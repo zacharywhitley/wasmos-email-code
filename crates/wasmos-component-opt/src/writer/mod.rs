@@ -94,10 +94,14 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                 // component_type_idx is populated when it emits.
             }
             ComponentType::Instance(it) => {
-                let idx = emit_instance_type_structural_or_fallback(&mut b, it)
-                    .with_context(|| {
-                        format!("emitting structural instance type {:?}", id)
-                    })?;
+                let idx = emit_instance_type_structural_or_fallback(
+                    &mut b,
+                    it,
+                    &component_type_idx,
+                )
+                .with_context(|| {
+                    format!("emitting structural instance type {:?}", id)
+                })?;
                 component_type_idx.insert(id, idx);
             }
             ComponentType::Defined(dt) => {
@@ -113,10 +117,14 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                 component_type_idx.insert(id, idx);
             }
             ComponentType::Component(ct) => {
-                let idx = emit_component_type_structural_or_fallback(&mut b, ct)
-                    .with_context(|| {
-                        format!("emitting structural component type {:?}", id)
-                    })?;
+                let idx = emit_component_type_structural_or_fallback(
+                    &mut b,
+                    ct,
+                    &component_type_idx,
+                )
+                .with_context(|| {
+                    format!("emitting structural component type {:?}", id)
+                })?;
                 component_type_idx.insert(id, idx);
             }
         }
@@ -618,10 +626,14 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                         // Skip.
                     }
                     ComponentType::Instance(it) => {
-                        let idx = emit_instance_type_structural_or_fallback(&mut b, it)
-                            .with_context(|| {
-                                format!("emitting structural instance type {:?}", id)
-                            })?;
+                        let idx = emit_instance_type_structural_or_fallback(
+                            &mut b,
+                            it,
+                            &component_type_idx,
+                        )
+                        .with_context(|| {
+                            format!("emitting structural instance type {:?}", id)
+                        })?;
                         component_type_idx.insert(id, idx);
                     }
                     ComponentType::Defined(dt) => {
@@ -638,10 +650,14 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                         component_type_idx.insert(id, idx);
                     }
                     ComponentType::Component(ct) => {
-                        let idx = emit_component_type_structural_or_fallback(&mut b, ct)
-                            .with_context(|| {
-                                format!("emitting structural component type {:?}", id)
-                            })?;
+                        let idx = emit_component_type_structural_or_fallback(
+                            &mut b,
+                            ct,
+                            &component_type_idx,
+                        )
+                        .with_context(|| {
+                            format!("emitting structural component type {:?}", id)
+                        })?;
                         component_type_idx.insert(id, idx);
                     }
                 }
@@ -1403,6 +1419,7 @@ fn emit_instance_type(b: &mut wasm_encoder::ComponentBuilder, body: &[u8]) -> Re
 fn emit_instance_type_structural_or_fallback(
     b: &mut wasm_encoder::ComponentBuilder,
     it: &crate::ir::InstanceType,
+    outer_type_idx: &HashMap<ComponentTypeId, u32>,
 ) -> Result<u32> {
     // Try the structural path first — the TypeBounds gap that
     // used to make this unsafe (Eq vs SubResource on Type-kind
@@ -1412,7 +1429,7 @@ fn emit_instance_type_structural_or_fallback(
     // shape), fall back to the whole-body path when `body` is
     // populated; if the caller cleared `body` on purpose,
     // surface the structural error.
-    match try_emit_instance_type_from_decls(b, it) {
+    match try_emit_instance_type_from_decls(b, it, outer_type_idx) {
         Ok(idx) => Ok(idx),
         Err(structural_err) => {
             if it.body.is_empty() {
@@ -1426,10 +1443,24 @@ fn emit_instance_type_structural_or_fallback(
 fn try_emit_instance_type_from_decls(
     b: &mut wasm_encoder::ComponentBuilder,
     it: &crate::ir::InstanceType,
+    outer_type_idx: &HashMap<ComponentTypeId, u32>,
 ) -> Result<u32> {
     use crate::ir::InstanceDecl;
     use wasm_encoder::{Alias as EncAlias, InstanceType as EncInstanceType};
     let mut enc = EncInstanceType::new();
+    // Build the outer-binary-index → outer-IR-ID reverse map so
+    // we can translate `alias outer 1 <bin_idx>` decls to the
+    // outer IR IDs that inner Func/Defined refs use.
+    let outer_binary_to_ir: HashMap<u32, ComponentTypeId> = outer_type_idx
+        .iter()
+        .map(|(&id, &bin)| (bin, id))
+        .collect();
+    // Track local component-type-space position as we walk decls
+    // and record IR-ID → local-slot for each outer-alias
+    // populating the local type space. Later Func/Defined
+    // sub-decls translate their inner refs through this map.
+    let mut outer_ir_to_local: HashMap<ComponentTypeId, u32> = HashMap::new();
+    let mut local_type_counter: u32 = 0;
     for decl in &it.decls {
         match decl {
             InstanceDecl::CoreType { raw, .. } => {
@@ -1442,20 +1473,44 @@ fn try_emit_instance_type_from_decls(
                 reencoder
                     .parse_component_core_type(enc.core_type(), wp_core)
                     .map_err(|e| anyhow::anyhow!("reencode instance-type inner core-type: {e:?}"))?;
+                // CoreType occupies the local core-type space,
+                // not component-type space — no local counter
+                // bump.
             }
             InstanceDecl::Type { raw, inner, .. } => {
-                // Prefer structural emit for the Resource inner
-                // variant — its fields (rep + dtor) don't need
-                // local-ref translation, so the writer can drive
-                // the encoder directly. Func / Defined / opaque
-                // cases still route through `raw` because typed
-                // refs would need an IR-ID → local-binary-index
-                // reverse map (deferred substrate).
+                // Resource: structural emit — no typed refs.
                 if let Some(boxed) = inner.as_deref() {
                     if let crate::ir::InnerComponentType::Resource(r) = boxed {
                         let rep = translate_core_val_type_writer(r.rep);
                         enc.ty().resource(rep, r.dtor);
+                        local_type_counter += 1;
                         continue;
+                    }
+                    // Func / Defined: attempt structural emit
+                    // when every typed ref resolves through
+                    // `outer_ir_to_local`.
+                    match boxed {
+                        crate::ir::InnerComponentType::Func(ft) => {
+                            if let Some(()) = try_emit_inner_func_structural(
+                                &mut enc,
+                                ft,
+                                &outer_ir_to_local,
+                            ) {
+                                local_type_counter += 1;
+                                continue;
+                            }
+                        }
+                        crate::ir::InnerComponentType::Defined(dt) => {
+                            if let Some(()) = try_emit_inner_defined_structural(
+                                &mut enc,
+                                dt,
+                                &outer_ir_to_local,
+                            ) {
+                                local_type_counter += 1;
+                                continue;
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 if raw.is_empty() {
@@ -1467,6 +1522,7 @@ fn try_emit_instance_type_from_decls(
                 reencoder
                     .parse_component_type(enc.ty(), wp_ty)
                     .map_err(|e| anyhow::anyhow!("reencode instance-type inner component-type: {e:?}"))?;
+                local_type_counter += 1;
             }
             InstanceDecl::OuterAlias { kind, count, index } => {
                 let enc_kind = translate_outer_alias_kind(*kind);
@@ -1475,6 +1531,21 @@ fn try_emit_instance_type_from_decls(
                     count: *count,
                     index: *index,
                 });
+                // Only Type-kind outer aliases contribute to the
+                // local component-type space; other kinds
+                // populate their own spaces.
+                if matches!(kind, crate::ir::OuterAliasKind::Type) {
+                    // For count == 1 aliases we can route the
+                    // outer binary index back to an IR ID so
+                    // future Func / Defined refs can be emitted
+                    // structurally against this slot.
+                    if *count == 1 {
+                        if let Some(&outer_id) = outer_binary_to_ir.get(index) {
+                            outer_ir_to_local.insert(outer_id, local_type_counter);
+                        }
+                    }
+                    local_type_counter += 1;
+                }
             }
             InstanceDecl::InstanceExportAlias {
                 kind,
@@ -1487,6 +1558,9 @@ fn try_emit_instance_type_from_decls(
                     instance: *instance_index,
                     name: name.as_str(),
                 });
+                if matches!(kind, crate::ir::ComponentExternKind::Type) {
+                    local_type_counter += 1;
+                }
             }
             InstanceDecl::Export {
                 name,
@@ -1500,10 +1574,177 @@ fn try_emit_instance_type_from_decls(
                     *type_bounds_sub_resource,
                 );
                 enc.export(name.as_str(), ty_ref);
+                if matches!(kind, crate::ir::ComponentExternKind::Type) {
+                    local_type_counter += 1;
+                }
             }
         }
     }
     Ok(b.type_instance(None, &enc))
+}
+
+/// Try structural emit of an inner Func type. Returns `Some(())`
+/// on success; `None` when a typed ref can't route through
+/// `outer_ir_to_local` (caller falls back to raw bytes).
+fn try_emit_inner_func_structural(
+    enc: &mut wasm_encoder::InstanceType,
+    ft: &crate::ir::ComponentFuncType,
+    outer_ir_to_local: &HashMap<ComponentTypeId, u32>,
+) -> Option<()> {
+    let params_vec = ft
+        .params
+        .iter()
+        .map(|p| {
+            translate_ir_val_to_local(&p.ty, outer_ir_to_local)
+                .map(|v| (p.name.as_str(), v))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let result_opt = match ft.result.as_ref() {
+        None => None,
+        Some(r) => Some(translate_ir_val_to_local(r, outer_ir_to_local)?),
+    };
+    let mut fn_enc = enc.ty().function();
+    fn_enc.params(params_vec).result(result_opt);
+    Some(())
+}
+
+/// Try structural emit of an inner Defined type. Returns
+/// `Some(())` on success; `None` when a typed ref can't route.
+fn try_emit_inner_defined_structural(
+    enc: &mut wasm_encoder::InstanceType,
+    dt: &DefinedType,
+    outer_ir_to_local: &HashMap<ComponentTypeId, u32>,
+) -> Option<()> {
+    let d_enc = enc.ty().defined_type();
+    match dt {
+        DefinedType::Primitive(p) => {
+            d_enc.primitive(translate_primitive(*p));
+            Some(())
+        }
+        DefinedType::Own(id) => {
+            let local = *outer_ir_to_local.get(id)?;
+            d_enc.own(local);
+            Some(())
+        }
+        DefinedType::Borrow(id) => {
+            let local = *outer_ir_to_local.get(id)?;
+            d_enc.borrow(local);
+            Some(())
+        }
+        DefinedType::Flags(names) => {
+            d_enc.flags(names.iter().map(|s| s.as_str()));
+            Some(())
+        }
+        DefinedType::Enum(cases) => {
+            d_enc.enum_type(cases.iter().map(|s| s.as_str()));
+            Some(())
+        }
+        // For every other shape (Record / Variant / List / Tuple
+        // / Option / Result / Map / FixedLengthList / Stream /
+        // Future) the payload has inner ComponentValType refs;
+        // route each through `translate_ir_val_to_local` and
+        // bail if any fails. Kept sequential because the
+        // wasm-encoder defined-type encoder is single-shot.
+        DefinedType::List(t) => {
+            let vt = translate_ir_val_to_local(t, outer_ir_to_local)?;
+            d_enc.list(vt);
+            Some(())
+        }
+        DefinedType::FixedLengthList(t, n) => {
+            let vt = translate_ir_val_to_local(t, outer_ir_to_local)?;
+            d_enc.fixed_length_list(vt, *n);
+            Some(())
+        }
+        DefinedType::Option(t) => {
+            let vt = translate_ir_val_to_local(t, outer_ir_to_local)?;
+            d_enc.option(vt);
+            Some(())
+        }
+        DefinedType::Tuple(elems) => {
+            let vec = elems
+                .iter()
+                .map(|t| translate_ir_val_to_local(t, outer_ir_to_local))
+                .collect::<Option<Vec<_>>>()?;
+            d_enc.tuple(vec);
+            Some(())
+        }
+        DefinedType::Record(fields) => {
+            let vec = fields
+                .iter()
+                .map(|f| {
+                    translate_ir_val_to_local(&f.ty, outer_ir_to_local)
+                        .map(|vt| (f.name.as_str(), vt))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            d_enc.record(vec);
+            Some(())
+        }
+        DefinedType::Variant(cases) => {
+            let vec = cases
+                .iter()
+                .map(|c| {
+                    let inner = match c.ty.as_ref() {
+                        None => None,
+                        Some(t) => {
+                            Some(translate_ir_val_to_local(t, outer_ir_to_local)?)
+                        }
+                    };
+                    Some((c.name.as_str(), inner))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            d_enc.variant(vec);
+            Some(())
+        }
+        DefinedType::Result { ok, err } => {
+            let ok_v = match ok {
+                None => None,
+                Some(t) => Some(translate_ir_val_to_local(t, outer_ir_to_local)?),
+            };
+            let err_v = match err {
+                None => None,
+                Some(t) => Some(translate_ir_val_to_local(t, outer_ir_to_local)?),
+            };
+            d_enc.result(ok_v, err_v);
+            Some(())
+        }
+        DefinedType::Map(k, v) => {
+            let kv = translate_ir_val_to_local(k, outer_ir_to_local)?;
+            let vv = translate_ir_val_to_local(v, outer_ir_to_local)?;
+            d_enc.map(kv, vv);
+            Some(())
+        }
+        DefinedType::Stream(t) => {
+            let vt = match t {
+                None => None,
+                Some(t) => Some(translate_ir_val_to_local(t, outer_ir_to_local)?),
+            };
+            d_enc.stream(vt);
+            Some(())
+        }
+        DefinedType::Future(t) => {
+            let vt = match t {
+                None => None,
+                Some(t) => Some(translate_ir_val_to_local(t, outer_ir_to_local)?),
+            };
+            d_enc.future(vt);
+            Some(())
+        }
+    }
+}
+
+fn translate_ir_val_to_local(
+    v: &crate::ir::ComponentValType,
+    outer_ir_to_local: &HashMap<ComponentTypeId, u32>,
+) -> Option<wasm_encoder::ComponentValType> {
+    match v {
+        crate::ir::ComponentValType::Primitive(p) => Some(
+            wasm_encoder::ComponentValType::Primitive(translate_primitive(*p)),
+        ),
+        crate::ir::ComponentValType::Ref(id) => {
+            let local = *outer_ir_to_local.get(id)?;
+            Some(wasm_encoder::ComponentValType::Type(local))
+        }
+    }
 }
 
 fn parse_single_inner_core_type(raw: &[u8]) -> Result<wasmparser::CoreType<'_>> {
@@ -1595,8 +1836,13 @@ fn extern_kind_to_type_ref(
 fn emit_component_type_structural_or_fallback(
     b: &mut wasm_encoder::ComponentBuilder,
     ct: &crate::ir::NestedComponentType,
+    _outer_type_idx: &HashMap<ComponentTypeId, u32>,
 ) -> Result<u32> {
     // Same rationale as `emit_instance_type_structural_or_fallback`.
+    // Component-type bodies also carry Type sub-decls with inner
+    // Func/Defined, but their symmetric writer flip is a future
+    // slice — for now, delegate to the existing raw-driven path
+    // so nothing regresses on component-type shapes.
     match try_emit_component_type_from_decls(b, ct) {
         Ok(idx) => Ok(idx),
         Err(structural_err) => {
