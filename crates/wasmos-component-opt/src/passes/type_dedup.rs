@@ -317,31 +317,14 @@ fn fingerprint_type(ty: &ComponentType, per_type_fps: &[String]) -> String {
             // level. Unique per arena position.
             out.push_str(&format!("aliasslot[a{}]", aid.index()));
         }
-        // Structural instance types: fingerprint by the exported
-        // name+kind list (structural fast-path) AND the raw body
-        // bytes (byte-identical bodies with matching exports are
-        // structurally equivalent). Two instance types with
-        // different byte bodies but matching exports fail the tail
-        // check, so they don't merge — safe conservative rule.
+        // Instance types: fingerprint via the structural decl
+        // list, which ignores outer-alias raw indices — those
+        // differ across scopes for the same WIT interface. Every
+        // other bit (decl variant, kinds, counts, export
+        // names, local target indices) is stable.
         ComponentType::Instance(it) => {
-            out.push_str("instance[exports=");
-            for (i, e) in it.exports.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                out.push_str(&e.name);
-                out.push(':');
-                out.push_str(match e.kind {
-                    crate::ir::ComponentExternKind::Module => "module",
-                    crate::ir::ComponentExternKind::Func => "func",
-                    crate::ir::ComponentExternKind::Value => "value",
-                    crate::ir::ComponentExternKind::Type => "type",
-                    crate::ir::ComponentExternKind::Instance => "instance",
-                    crate::ir::ComponentExternKind::Component => "component",
-                });
-            }
-            out.push_str(";body=");
-            out.push_str(&hash_bytes(&it.body));
+            out.push_str("instance[");
+            fingerprint_instance_decls(&mut out, &it.decls);
             out.push(']');
         }
         // Structural defined types: fingerprint by walking the
@@ -364,16 +347,47 @@ fn fingerprint_type(ty: &ComponentType, per_type_fps: &[String]) -> String {
     out
 }
 
+/// Structural fingerprint over an instance-type body's decl
+/// list. Deliberately IGNORES the raw `index` on outer aliases
+/// and the raw `instance_index` on instance-export aliases —
+/// those values differ across scopes even for structurally-
+/// identical WIT interfaces. Everything else is verbatim.
+fn fingerprint_instance_decls(out: &mut String, decls: &[crate::ir::InstanceDecl]) {
+    use crate::ir::InstanceDecl as D;
+    for (i, d) in decls.iter().enumerate() {
+        if i > 0 {
+            out.push(';');
+        }
+        match d {
+            D::CoreType { body_hash } => {
+                out.push_str(&format!("coretype:{body_hash:x}"));
+            }
+            D::Type { body_hash } => {
+                out.push_str(&format!("type:{body_hash:x}"));
+            }
+            D::OuterAlias { kind, count, index: _ } => {
+                out.push_str(&format!("outer:{kind:?}:count={count}"));
+            }
+            D::InstanceExportAlias {
+                kind,
+                instance_index: _,
+                name,
+            } => {
+                out.push_str(&format!("iea:{kind:?}:{name}"));
+            }
+            D::Export {
+                name,
+                kind,
+                local_target,
+            } => {
+                out.push_str(&format!("export:{name}:{kind:?}:local={local_target}"));
+            }
+        }
+    }
+}
+
 /// Cheap non-cryptographic byte fingerprint. FxHash-style rolling
 /// hash — good enough for equivalence checks inside a single pass.
-fn hash_bytes(b: &[u8]) -> String {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for &x in b {
-        h ^= x as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    format!("{h:016x}")
-}
 
 fn fingerprint_defined(out: &mut String, dt: &crate::ir::DefinedType, per_type_fps: &[String]) {
     use crate::ir::DefinedType as D;

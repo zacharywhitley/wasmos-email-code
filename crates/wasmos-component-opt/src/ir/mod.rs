@@ -364,24 +364,27 @@ pub enum ComponentType {
 }
 
 /// Structural instance type. Carries the raw encoded body bytes
-/// for verbatim round-trip via `RoundtripReencoder`, plus the
-/// exported-item name+kind list surfaced structurally so
-/// `type-dedup` gets a fast-path shape check before hashing the
-/// body. Full IR modeling of every intra-body declaration
-/// (`Type`/`CoreType`/`Alias`) is a future extension — today the
-/// body bytes are opaque past the export-name/kind list.
+/// for verbatim round-trip AND a structural declaration list —
+/// the latter enables cross-scope fingerprinting that ignores
+/// specific outer-alias index values (which differ across
+/// scopes even for structurally-equivalent WIT interfaces).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InstanceType {
-    /// Every `export` declaration inside the instance-type body,
-    /// in source order, surfaced from the wasmparser
-    /// `InstanceTypeDeclaration::Export` items. Type-dedup uses
-    /// this list to cheaply reject non-equivalent instance types
-    /// before comparing full bodies.
+    /// Decomposed declaration list, in source order. Used by
+    /// `type-dedup` and `cross-component-dedup` to fingerprint
+    /// the body while ignoring outer-alias index values that
+    /// differ across scopes.
+    pub decls: Vec<InstanceDecl>,
+    /// Backwards-compat convenience: the export-name+kind list
+    /// derived from `decls`, kept as a materialized field so
+    /// callers that only need the shape check can grab it
+    /// cheaply.
     pub exports: Vec<InstanceExportDecl>,
     /// The full encoded body bytes of the instance-type entry
-    /// (starting at the `0x42` variant tag; running to the end of
-    /// the entry). The writer feeds this back through wasmparser +
-    /// wasm-encoder's `RoundtripReencoder` to re-emit.
+    /// (starting at the `0x42` variant tag; running to the end
+    /// of the entry). The writer feeds this back through
+    /// wasmparser + `RoundtripReencoder` to re-emit — decls are
+    /// for fingerprinting only, not emission.
     pub body: Vec<u8>,
 }
 
@@ -390,6 +393,44 @@ pub struct InstanceType {
 pub struct InstanceExportDecl {
     pub name: String,
     pub kind: ComponentExternKind,
+}
+
+/// One structural declaration inside an instance-type body.
+/// Every wasmparser `InstanceTypeDeclaration` variant lands here
+/// as a structural shape — enough information for a fingerprint
+/// to compute cross-scope equivalence.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum InstanceDecl {
+    /// A nested core-type decl. `body_hash` is a stable digest of
+    /// the encoded bytes so structurally-identical inner core
+    /// types match even without full IR decomposition.
+    CoreType { body_hash: u64 },
+    /// A nested component-type decl.
+    Type { body_hash: u64 },
+    /// An outer alias into an enclosing scope. Fingerprint keys
+    /// on `(kind, count)` only — `index` is round-tripped
+    /// verbatim via the body bytes but excluded from
+    /// fingerprints (it differs across scopes).
+    OuterAlias {
+        kind: OuterAliasKind,
+        count: u32,
+        index: u32,
+    },
+    /// An instance-export alias.
+    InstanceExportAlias {
+        kind: ComponentExternKind,
+        instance_index: u32,
+        name: String,
+    },
+    /// An `export` declaration. `local_target` is the binary
+    /// index into the instance body's own local index space
+    /// (populated by the preceding decls) — stable across scopes
+    /// as long as decl sequence matches.
+    Export {
+        name: String,
+        kind: ComponentExternKind,
+        local_target: u32,
+    },
 }
 
 /// Structural defined type — every variant of

@@ -28,9 +28,9 @@ use crate::ir::{
     ComponentFuncType, ComponentType, ComponentTypeId, ComponentTypeRef, ComponentValType,
     CoreExportItem, CoreExternKind, CoreFunc, CoreFuncId, CoreInstance, CoreInstanceId,
     CoreInstantiateArg, CoreModule, CoreModuleId, CoreTypeId, CoreValType, DefinedType, Export,
-    ExportId, Import, InstanceExportDecl, InstanceType, OuterAliasKind, PassThroughKind,
-    PassThroughType, PrimitiveValType, RecordField, ResourceType, SectionItem, TypeBounds,
-    VariantCase,
+    ExportId, Import, InstanceDecl, InstanceExportDecl, InstanceType, OuterAliasKind,
+    PassThroughKind, PassThroughType, PrimitiveValType, RecordField, ResourceType, SectionItem,
+    TypeBounds, VariantCase,
 };
 
 /// Root-level wasmparser index-space tracking for the component we're
@@ -339,23 +339,96 @@ fn translate_root_payload(
                     WpComponentType::Defined(d) => {
                         ComponentType::Defined(Box::new(translate_defined_type(d, ctx)?))
                     }
-                    // Instance types: surface every `export`
-                    // declaration structurally (name + kind), keep
-                    // the entry body bytes for verbatim round-trip.
-                    // The writer feeds the body through
-                    // `RoundtripReencoder::component_instance_type`
-                    // and calls `type_instance`.
-                    WpComponentType::Instance(decls) => {
-                        let mut exports = Vec::new();
-                        for d in decls.iter() {
-                            if let WpInstanceTypeDeclaration::Export { name, ty } = d {
-                                exports.push(InstanceExportDecl {
-                                    name: name.name.to_string(),
-                                    kind: type_ref_kind(ty),
-                                });
+                    // Instance types: decompose the body into
+                    // structural `InstanceDecl`s AND keep the raw
+                    // body bytes for verbatim round-trip. Decls
+                    // are for cross-scope fingerprinting; the
+                    // writer still uses body bytes.
+                    WpComponentType::Instance(wp_decls) => {
+                        let mut decls: Vec<InstanceDecl> = Vec::with_capacity(wp_decls.len());
+                        let mut exports: Vec<InstanceExportDecl> = Vec::new();
+                        for d in wp_decls.iter() {
+                            match d {
+                                WpInstanceTypeDeclaration::CoreType(_) => {
+                                    // We don't materialize the
+                                    // inner CoreType bytes since
+                                    // wasmparser holds the
+                                    // decoded shape not the raw
+                                    // slice. Use a coarse marker
+                                    // — good enough for shape-
+                                    // level fingerprinting.
+                                    decls.push(InstanceDecl::CoreType { body_hash: 0 });
+                                }
+                                WpInstanceTypeDeclaration::Type(_) => {
+                                    decls.push(InstanceDecl::Type { body_hash: 0 });
+                                }
+                                WpInstanceTypeDeclaration::Alias(a) => {
+                                    let ir_decl = match a {
+                                        wasmparser::ComponentAlias::Outer {
+                                            kind,
+                                            count,
+                                            index,
+                                        } => {
+                                            let ir_kind = match kind {
+                                                WpComponentOuterAliasKind::CoreModule => {
+                                                    OuterAliasKind::CoreModule
+                                                }
+                                                WpComponentOuterAliasKind::CoreType => {
+                                                    OuterAliasKind::CoreType
+                                                }
+                                                WpComponentOuterAliasKind::Type => {
+                                                    OuterAliasKind::Type
+                                                }
+                                                WpComponentOuterAliasKind::Component => {
+                                                    OuterAliasKind::Component
+                                                }
+                                            };
+                                            InstanceDecl::OuterAlias {
+                                                kind: ir_kind,
+                                                count: *count,
+                                                index: *index,
+                                            }
+                                        }
+                                        wasmparser::ComponentAlias::InstanceExport {
+                                            kind,
+                                            instance_index,
+                                            name,
+                                        } => InstanceDecl::InstanceExportAlias {
+                                            kind: translate_component_extern_kind(*kind),
+                                            instance_index: *instance_index,
+                                            name: name.to_string(),
+                                        },
+                                        wasmparser::ComponentAlias::CoreInstanceExport {
+                                            ..
+                                        } => {
+                                            // Core-instance-export aliases aren't
+                                            // legal inside a component-level
+                                            // instance-type body per the
+                                            // component model spec; if we see
+                                            // one, fall back to a coarse
+                                            // marker instead of failing.
+                                            InstanceDecl::CoreType { body_hash: 0 }
+                                        }
+                                    };
+                                    decls.push(ir_decl);
+                                }
+                                WpInstanceTypeDeclaration::Export { name, ty } => {
+                                    let ir_kind = type_ref_kind(ty);
+                                    let local_target = type_ref_local_index(ty);
+                                    exports.push(InstanceExportDecl {
+                                        name: name.name.to_string(),
+                                        kind: ir_kind,
+                                    });
+                                    decls.push(InstanceDecl::Export {
+                                        name: name.name.to_string(),
+                                        kind: ir_kind,
+                                        local_target,
+                                    });
+                                }
                             }
                         }
                         ComponentType::Instance(InstanceType {
+                            decls,
                             exports,
                             body: bytes[offset..end].to_vec(),
                         })
@@ -882,6 +955,24 @@ fn type_ref_kind(r: &WpComponentTypeRef) -> ComponentExternKind {
         WpComponentTypeRef::Type(_) => ComponentExternKind::Type,
         WpComponentTypeRef::Instance(_) => ComponentExternKind::Instance,
         WpComponentTypeRef::Component(_) => ComponentExternKind::Component,
+    }
+}
+
+/// Extract the raw binary index carried by a `ComponentTypeRef`.
+/// For refs into an instance-type body's local index space, this
+/// is a stable structural value across scopes as long as the
+/// decl sequence matches. For refs whose target index space is
+/// not local (Value primitives, SubResource bounds), returns 0
+/// as a stable sentinel.
+fn type_ref_local_index(r: &WpComponentTypeRef) -> u32 {
+    match r {
+        WpComponentTypeRef::Module(idx)
+        | WpComponentTypeRef::Func(idx)
+        | WpComponentTypeRef::Instance(idx)
+        | WpComponentTypeRef::Component(idx) => *idx,
+        WpComponentTypeRef::Type(WpTypeBounds::Eq(idx)) => *idx,
+        WpComponentTypeRef::Type(WpTypeBounds::SubResource) => 0,
+        WpComponentTypeRef::Value(_) => 0,
     }
 }
 

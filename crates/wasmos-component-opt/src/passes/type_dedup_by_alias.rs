@@ -67,8 +67,16 @@ impl Pass for TypeDedupByAlias {
         for item in &c.section_order {
             match *item {
                 SectionItem::ComponentType(id) => {
-                    ty_binary_idx[id.index() as usize] = Some(running_ty_idx);
-                    running_ty_idx += 1;
+                    // Prior compacting passes may have dropped
+                    // the entry this section-order slot points
+                    // at (or shifted ids beneath it). Skip
+                    // stale slots and keep the binary counter
+                    // moving only for surviving entries.
+                    let idx = id.index() as usize;
+                    if idx < ty_binary_idx.len() && c.component_types.get(id).is_some() {
+                        ty_binary_idx[idx] = Some(running_ty_idx);
+                        running_ty_idx += 1;
+                    }
                 }
                 SectionItem::Alias(id) => {
                     if let Some(a) = c.aliases.get(id) {
@@ -91,7 +99,8 @@ impl Pass for TypeDedupByAlias {
             let SectionItem::ComponentType(id) = *item else {
                 continue;
             };
-            let Some(binary_idx) = ty_binary_idx[id.index() as usize] else {
+            let idx = id.index() as usize;
+            let Some(binary_idx) = ty_binary_idx.get(idx).and_then(|x| *x) else {
                 continue;
             };
             let Some(ty) = c.component_types.get(id) else {
@@ -172,25 +181,36 @@ fn produces_type_slot(a: &Alias) -> bool {
 }
 
 fn fingerprint_instance(it: &InstanceType) -> String {
-    let mut s = String::from("instance:exports=");
-    for (i, e) in it.exports.iter().enumerate() {
-        if i > 0 {
-            s.push(',');
-        }
-        s.push_str(&e.name);
-        s.push(':');
-        s.push_str(match e.kind {
-            crate::ir::ComponentExternKind::Module => "module",
-            crate::ir::ComponentExternKind::Func => "func",
-            crate::ir::ComponentExternKind::Value => "value",
-            crate::ir::ComponentExternKind::Type => "type",
-            crate::ir::ComponentExternKind::Instance => "instance",
-            crate::ir::ComponentExternKind::Component => "component",
-        });
-    }
-    s.push_str(";body=");
-    s.push_str(&hash_bytes(&it.body));
+    let mut s = String::from("instance[");
+    fingerprint_instance_decls(&mut s, &it.decls);
+    s.push(']');
     s
+}
+
+fn fingerprint_instance_decls(out: &mut String, decls: &[crate::ir::InstanceDecl]) {
+    use crate::ir::InstanceDecl as D;
+    for (i, d) in decls.iter().enumerate() {
+        if i > 0 {
+            out.push(';');
+        }
+        match d {
+            D::CoreType { body_hash } => out.push_str(&format!("coretype:{body_hash:x}")),
+            D::Type { body_hash } => out.push_str(&format!("type:{body_hash:x}")),
+            D::OuterAlias { kind, count, index: _ } => {
+                out.push_str(&format!("outer:{kind:?}:count={count}"));
+            }
+            D::InstanceExportAlias {
+                kind,
+                instance_index: _,
+                name,
+            } => out.push_str(&format!("iea:{kind:?}:{name}")),
+            D::Export {
+                name,
+                kind,
+                local_target,
+            } => out.push_str(&format!("export:{name}:{kind:?}:local={local_target}")),
+        }
+    }
 }
 
 fn fingerprint_defined(dt: &crate::ir::DefinedType) -> String {
@@ -311,11 +331,3 @@ fn fp_val(s: &mut String, t: &crate::ir::ComponentValType) {
     }
 }
 
-fn hash_bytes(b: &[u8]) -> String {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for &x in b {
-        h ^= x as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    format!("{h:016x}")
-}

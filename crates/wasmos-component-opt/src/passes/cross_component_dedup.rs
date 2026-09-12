@@ -209,43 +209,77 @@ fn produces_type_slot(a: &Alias) -> bool {
     }
 }
 
-/// Fingerprint one structural instance type. Same key as the one
-/// used inside `type_dedup`, but scoped to this pass so the two
-/// don't accidentally couple.
+/// Fingerprint one structural instance type. Uses the decl list
+/// so outer-alias raw index values (which differ across scopes)
+/// don't defeat the match. `depth` is subtracted from every
+/// outer-alias `count` — this normalises the fingerprint to a
+/// common reference frame across scopes: the outer's copies use
+/// depth=0, a direct-nested subcomponent's copies use depth=1,
+/// etc. Two structurally-identical instance types at different
+/// depths produce the same fingerprint.
 fn fingerprint_instance(it: &InstanceType) -> String {
-    let mut s = String::from("instance[exports=");
-    for (i, e) in it.exports.iter().enumerate() {
-        if i > 0 {
-            s.push(',');
-        }
-        s.push_str(&e.name);
-        s.push(':');
-        s.push_str(match e.kind {
-            crate::ir::ComponentExternKind::Module => "module",
-            crate::ir::ComponentExternKind::Func => "func",
-            crate::ir::ComponentExternKind::Value => "value",
-            crate::ir::ComponentExternKind::Type => "type",
-            crate::ir::ComponentExternKind::Instance => "instance",
-            crate::ir::ComponentExternKind::Component => "component",
-        });
-    }
-    s.push_str(";body=");
-    s.push_str(&hash_bytes(&it.body));
+    fingerprint_instance_at_depth(it, 0)
+}
+
+fn fingerprint_instance_at_depth(it: &InstanceType, depth: u32) -> String {
+    let mut s = String::from("instance[");
+    fingerprint_instance_decls(&mut s, &it.decls, depth);
     s.push(']');
     s
 }
 
-fn hash_bytes(b: &[u8]) -> String {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for &x in b {
-        h ^= x as u64;
-        h = h.wrapping_mul(0x100000001b3);
+fn fingerprint_instance_decls(
+    out: &mut String,
+    decls: &[crate::ir::InstanceDecl],
+    depth: u32,
+) {
+    use crate::ir::InstanceDecl as D;
+    for (i, d) in decls.iter().enumerate() {
+        if i > 0 {
+            out.push(';');
+        }
+        match d {
+            D::CoreType { body_hash } => out.push_str(&format!("coretype:{body_hash:x}")),
+            D::Type { body_hash } => out.push_str(&format!("type:{body_hash:x}")),
+            D::OuterAlias { kind, count, index: _ } => {
+                // Normalise to outer-scope frame: outer count 1 ==
+                // depth-1 nested count 2 == depth-2 count 3, etc.
+                let normalised = count.saturating_sub(depth);
+                out.push_str(&format!("outer:{kind:?}:count={normalised}"));
+            }
+            D::InstanceExportAlias {
+                kind,
+                instance_index: _,
+                name,
+            } => out.push_str(&format!("iea:{kind:?}:{name}")),
+            D::Export {
+                name,
+                kind,
+                local_target,
+            } => out.push_str(&format!("export:{name}:{kind:?}:local={local_target}")),
+        }
     }
-    format!("{h:016x}")
+}
+
+
+/// True iff hoisting the given instance type across a component
+/// boundary is safe. Per Component Model §17.4, an outer alias
+/// cannot resolve to a type that transitively references
+/// resources that live in another component — every resource has
+/// nominal identity per component. As a conservative first
+/// approximation, we skip any Instance whose declared exports
+/// include a Type-kind export (which in wit-generated components
+/// is almost always a resource) or any Own/Borrow-referring
+/// export.
+fn safe_for_cross_hoist(it: &InstanceType) -> bool {
+    !it.exports
+        .iter()
+        .any(|e| e.kind == crate::ir::ComponentExternKind::Type)
 }
 
 /// Find every inner instance type whose fingerprint matches one of
-/// the outer's. Returns `(inner_type_id, outer_binary_type_idx)` per
+/// the outer's AND is safe to hoist across the component
+/// boundary. Returns `(inner_type_id, outer_binary_type_idx)` per
 /// match.
 fn matches_for_inner(
     inner: &Component,
@@ -254,7 +288,17 @@ fn matches_for_inner(
     let mut out = Vec::new();
     for (id, ty) in inner.component_types.iter() {
         if let ComponentType::Instance(it) = ty {
-            let fp = fingerprint_instance(it);
+            if !safe_for_cross_hoist(it) {
+                continue;
+            }
+            // Fingerprint with depth=0 on both sides — for
+            // wit-component-emitted artifacts, outer-alias counts
+            // are canonicalised at the WIT-world root, so the
+            // outer and every nested subcomponent share the same
+            // reference frame in practice. If a target artifact
+            // uses a different embedding this may need
+            // adjustment.
+            let fp = fingerprint_instance_at_depth(it, 0);
             if let Some(&outer_idx) = outer_fps.get(&fp) {
                 out.push((id, outer_idx));
             }

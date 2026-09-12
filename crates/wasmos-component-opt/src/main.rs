@@ -1149,8 +1149,8 @@ fn parse_core_opt_level(s: Option<&str>) -> Result<wasmos_component_opt::core_op
 
 fn pipeline_boxes_for_level(level: OptLevel) -> Vec<Box<dyn wasmos_component_opt::Pass>> {
     use wasmos_component_opt::passes::{
-        AliasCleanup, DeadEntityElimination, DuplicateModuleElimination, FuseIdentityAdapters,
-        TypeDeduplication, UnusedImportElimination,
+        AliasCleanup, CrossComponentDedup, DeadEntityElimination, DuplicateModuleElimination,
+        FuseIdentityAdapters, TypeDedupByAlias, TypeDeduplication, UnusedImportElimination,
     };
     let mut out: Vec<Box<dyn wasmos_component_opt::Pass>> = Vec::new();
     match level {
@@ -1160,13 +1160,18 @@ fn pipeline_boxes_for_level(level: OptLevel) -> Vec<Box<dyn wasmos_component_opt
             out.push(Box::new(DeadEntityElimination));
             out.push(Box::new(UnusedImportElimination));
         }
+        // Keep this in lockstep with `passes::pipeline_for(OptLevel::O2)`
+        // — that's the source of truth. Any pass added there must
+        // also land here.
         OptLevel::O2 | OptLevel::O3 | OptLevel::Os | OptLevel::Oz => {
             out.push(Box::new(AliasCleanup));
             out.push(Box::new(FuseIdentityAdapters));
             out.push(Box::new(DeadEntityElimination));
             out.push(Box::new(UnusedImportElimination));
             out.push(Box::new(TypeDeduplication));
+            out.push(Box::new(TypeDedupByAlias));
             out.push(Box::new(DuplicateModuleElimination));
+            out.push(Box::new(CrossComponentDedup));
         }
     }
     out
