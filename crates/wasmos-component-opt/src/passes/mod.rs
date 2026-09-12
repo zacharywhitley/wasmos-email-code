@@ -19,6 +19,7 @@ use anyhow::Result;
 use crate::ir::Component;
 
 pub mod alias_cleanup;
+pub mod canonical_boundary_elision;
 pub mod canonical_fuse;
 pub mod cross_component_dedup;
 pub mod dce;
@@ -30,6 +31,7 @@ pub mod type_dedup_by_alias;
 pub mod unused_imports;
 
 pub use alias_cleanup::AliasCleanup;
+pub use canonical_boundary_elision::CanonicalBoundaryElision;
 pub use canonical_fuse::FuseIdentityAdapters;
 pub use cross_component_dedup::CrossComponentDedup;
 pub use dce::DeadEntityElimination;
@@ -192,6 +194,7 @@ pub fn registered_passes() -> Vec<PassInfo> {
             strip_custom::StripCustomConfig::default(),
         )),
         info(&canonical_fuse::FuseIdentityAdapters),
+        info(&canonical_boundary_elision::CanonicalBoundaryElision),
         info(&cross_component_dedup::CrossComponentDedup),
     ];
     all.sort_by_key(|p| p.name);
@@ -217,6 +220,9 @@ pub fn make_pass(name: &str) -> Option<Box<dyn Pass>> {
         "canonical-fuse-identity" | "canonical-fuse" => {
             Some(Box::new(canonical_fuse::FuseIdentityAdapters))
         }
+        "canonical-boundary-elision" | "cbe" => Some(Box::new(
+            canonical_boundary_elision::CanonicalBoundaryElision,
+        )),
         "cross-component-dedup" => Some(Box::new(cross_component_dedup::CrossComponentDedup)),
         _ => None,
     }

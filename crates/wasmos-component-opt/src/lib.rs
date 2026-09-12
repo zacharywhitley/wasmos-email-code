@@ -4,6 +4,7 @@
 //! This crate is in an early bootstrap state. The public surface will
 //! grow as the phases described in the project specification land.
 
+pub mod canonical;
 pub mod canonical_analysis;
 pub mod capabilities;
 pub mod core_opt;

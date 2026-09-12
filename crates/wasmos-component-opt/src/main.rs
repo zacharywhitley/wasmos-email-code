@@ -205,6 +205,20 @@ enum Command {
         format: CanonicalFormat,
     },
 
+    /// Analyze `lift(lower(F)) => F` candidates. See
+    /// `docs/canonical-boundary-elision.md` §27. Analysis-only —
+    /// no rewrite. Elision itself lands as an experimental pass in
+    /// CBE-3+.
+    #[command(name = "canonical-boundaries")]
+    CanonicalBoundaries {
+        /// Path to the input binary, or `-` for stdin.
+        input: PathBuf,
+
+        /// Output format.
+        #[arg(long, value_enum, default_value_t = CanonicalFormat::Text)]
+        format: CanonicalFormat,
+    },
+
     /// Compute SHA-256 content hashes for every embedded core module (§42).
     ContentHash {
         /// Path to the input binary, or `-` for stdin.
@@ -398,6 +412,9 @@ fn main() -> Result<()> {
         Command::Capabilities { input, format } => cmd_capabilities(&input, format),
         Command::Diff { before, after, format } => cmd_diff(&before, &after, format),
         Command::Canonical { input, format } => cmd_canonical(&input, format),
+        Command::CanonicalBoundaries { input, format } => {
+            cmd_canonical_boundaries(&input, format)
+        }
         Command::ContentHash { input } => cmd_content_hash(&input),
         Command::Wat { input } => cmd_wat(&input),
         Command::Bench {
@@ -758,6 +775,147 @@ fn cmd_canonical(input: &Path, format: CanonicalFormat) -> Result<()> {
         ),
     }
     Ok(())
+}
+
+fn cmd_canonical_boundaries(input: &Path, format: CanonicalFormat) -> Result<()> {
+    use wasmos_component_opt::canonical::{
+        ElisionVerdict, find_boundary_candidates, prove_elidable,
+    };
+    let bytes = read_input(input)?;
+    let ir = parse(&bytes)?;
+    let candidates = find_boundary_candidates(&ir);
+    match format {
+        CanonicalFormat::Text => {
+            let mut out = String::new();
+            use std::fmt::Write as _;
+            if candidates.is_empty() {
+                let _ = writeln!(out, "no lift(lower(F)) sandwich candidates in this component");
+            }
+            let mut elidable = 0usize;
+            for (i, cand) in candidates.iter().enumerate() {
+                let proof = prove_elidable(cand, &ir);
+                if proof.verdict.is_elidable() {
+                    elidable += 1;
+                }
+                let _ = writeln!(out, "Boundary candidate CB{i}");
+                let _ = writeln!(out);
+                let _ = writeln!(out, "source:");
+                let _ = writeln!(out, "  component func {:?}", cand.lower_source_func);
+                let _ = writeln!(out, "lower:");
+                let _ = writeln!(out, "  core func {:?}", cand.lower_owner);
+                let _ = writeln!(out, "core path:");
+                for node in &cand.core_path {
+                    match node {
+                        wasmos_component_opt::canonical::CorePathNode::Alias { core_func, name } => {
+                            let _ = writeln!(out, "  alias {:?} ({})", core_func, name);
+                        }
+                        wasmos_component_opt::canonical::CorePathNode::InstanceItem {
+                            core_func,
+                            name,
+                        } => {
+                            let _ = writeln!(
+                                out,
+                                "  instance item {:?} ({})",
+                                core_func, name
+                            );
+                        }
+                    }
+                }
+                let _ = writeln!(out, "lift:");
+                let _ = writeln!(out, "  core func {:?}", cand.lift_core_func);
+                let _ = writeln!(out, "result:");
+                let _ = writeln!(out, "  component func {:?}", cand.result_func);
+                let _ = writeln!(out);
+                let _ = writeln!(out, "type equivalence:       {}", render_row(&proof.type_equivalence));
+                let _ = writeln!(out, "core path identity:     {}", render_row(&proof.core_path_identity));
+                let _ = writeln!(out, "canonical options:      {}", render_row(&proof.canonical_option_equivalence));
+                let _ = writeln!(out, "resource safety:        {}", render_row(&proof.resource_safety));
+                let _ = writeln!(out, "post-return:            {}", render_row(&proof.post_return_safety));
+                let _ = writeln!(out, "async:                  {}", render_row(&proof.async_safety));
+                let _ = writeln!(out, "reentrancy:             {}", render_row(&proof.reentrancy_safety));
+                let _ = writeln!(out, "start-effect:           {}", render_row(&proof.start_effect_safety));
+                let _ = writeln!(out);
+                match &proof.verdict {
+                    ElisionVerdict::Elidable => {
+                        let _ = writeln!(out, "VERDICT: ELIDABLE");
+                    }
+                    ElisionVerdict::Rejected(bs) => {
+                        let _ = writeln!(out, "VERDICT: NOT ELIDABLE");
+                        for b in bs {
+                            let _ = writeln!(out, "  barrier: {b}");
+                        }
+                    }
+                }
+                let _ = writeln!(out);
+            }
+            let _ = writeln!(
+                out,
+                "summary: {} candidate(s), {} elidable, {} rejected",
+                candidates.len(),
+                elidable,
+                candidates.len() - elidable
+            );
+            print!("{out}");
+        }
+        CanonicalFormat::Json => {
+            let items: Vec<serde_json::Value> = candidates
+                .iter()
+                .enumerate()
+                .map(|(i, cand)| {
+                    let proof = prove_elidable(cand, &ir);
+                    render_json(i, cand, &proof)
+                })
+                .collect();
+            let doc = serde_json::json!({
+                "count": candidates.len(),
+                "candidates": items,
+            });
+            println!("{}", serde_json::to_string_pretty(&doc)?);
+        }
+    }
+    Ok(())
+}
+
+fn render_row(r: &wasmos_component_opt::canonical::ProofResult) -> String {
+    match r {
+        wasmos_component_opt::canonical::ProofResult::Pass => "PASS".to_string(),
+        wasmos_component_opt::canonical::ProofResult::Fail(b) => format!("FAIL ({b})"),
+    }
+}
+
+fn render_json(
+    idx: usize,
+    cand: &wasmos_component_opt::canonical::BoundaryCandidate,
+    proof: &wasmos_component_opt::canonical::BoundaryElisionProof,
+) -> serde_json::Value {
+    use wasmos_component_opt::canonical::{ElisionVerdict, ProofResult};
+    fn pass(r: &ProofResult) -> bool {
+        matches!(r, ProofResult::Pass)
+    }
+    let verdict = match &proof.verdict {
+        ElisionVerdict::Elidable => serde_json::json!("elidable"),
+        ElisionVerdict::Rejected(bs) => serde_json::json!({
+            "rejected": bs.iter().map(|b| b.to_string()).collect::<Vec<_>>(),
+        }),
+    };
+    serde_json::json!({
+        "candidate": format!("CB{idx}"),
+        "source": format!("{:?}", cand.lower_source_func),
+        "result": format!("{:?}", cand.result_func),
+        "lower": format!("{:?}", cand.lower_owner),
+        "lift": format!("{:?}", cand.lift_core_func),
+        "verdict": verdict,
+        "proof": {
+            "type_equivalence": pass(&proof.type_equivalence),
+            "core_path_identity": pass(&proof.core_path_identity),
+            "canonical_options": pass(&proof.canonical_option_equivalence),
+            "resource_free": pass(&proof.resource_safety),
+            "post_return_free": pass(&proof.post_return_safety),
+            "synchronous": pass(&proof.async_safety),
+            "reentrancy_safe": pass(&proof.reentrancy_safety),
+            "start_effect_safe": pass(&proof.start_effect_safety),
+        }
+    })
 }
 
 fn cmd_graph(input: &Path, format: GraphFormat) -> Result<()> {

@@ -1,14 +1,31 @@
 # Canonical Boundary Elision
 
-**Status: design.** Not implemented. Milestones CBE-0 through CBE-9
-in §40 are the incremental delivery plan; the first landed slice
-will be CBE-0 (canonical IR shape + normalized options) with the
-scaffolding gated behind an `--experimental-canonical-elision`
-flag until differential testing closes.
+**Status:** CBE-0 through CBE-3 landed 2026-09-12. CBE-4 onward
+still pending.
+
+- CBE-0 (canonical IR shape + `NormalizedCanonicalOptions`) —
+  `src/canonical/options.rs`.
+- CBE-1 (canonical graph + candidate detection) —
+  `src/canonical/candidate.rs`; CLI `wasmos-component-opt
+  canonical-boundaries <file> [--format text|json]`.
+- CBE-2 (proof framework: `BoundaryCandidate`,
+  `BoundaryElisionProof`, `ElisionBarrier`, `ElisionVerdict`) —
+  `src/canonical/{proof,barriers}.rs`.
+- CBE-3 (scalar-only rewrite, `PassSafety::Experimental`) —
+  `src/passes/canonical_boundary_elision.rs`. Invocable as
+  `--passes canonical-boundary-elision` (or `cbe`). Currently
+  covers `bool`, integers, floats, and `char` only. All other
+  signatures are rejected by the scalar-domain gate that guards
+  the rewrite in addition to the standard proof obligations.
+
+The rewrite mutates use-sites only; the elided lift/lower/plumbing
+becomes unreachable and is removed by the ordinary DCE pass
+(design §19, §23). Test coverage lives in
+`tests/canonical_elision.rs`.
 
 The pipeline position, IR requirements, and CLI surface below are
-authoritative for the initial landing. Any deviation should update
-this document before code lands.
+authoritative. Any deviation should update this document before
+code lands.
 
 ## 1. Purpose
 
