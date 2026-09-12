@@ -263,6 +263,121 @@ fn instance_type_structural_writer_uses_decls_only() {
 }
 
 #[test]
+fn instance_type_inner_func_resolves_borrow_through_local_type_map() {
+    // Slice 3 of recursive ComponentType decomposition: an
+    // inner Func whose signature uses `borrow<T>` where `T`
+    // is an outer resource aliased into the instance-type
+    // body via `alias outer 1 <N>`. The local-type-map path
+    // resolves the borrow to the outer's IR ComponentTypeId.
+    use wasm_encoder::{
+        Alias as EncAlias, ComponentDefinedTypeEncoder, ComponentOuterAliasKind,
+        ComponentTypeRef as CTR, ComponentValType as EncComponentValType,
+        InstanceType as EncInstanceType, PrimitiveValType as PVT, TypeBounds,
+    };
+    use wasmos_component_opt::ir::{
+        ComponentType, DefinedType, InnerComponentType, InstanceDecl,
+    };
+
+    // Outer component: import a fresh resource type at slot 0,
+    // then declare an instance type that (a) aliases outer 1 to
+    // that resource, and (b) contains a Func whose param uses
+    // `borrow<local-slot>`.
+    let mut c = ComponentBuilder::default();
+    // Import resource: adds ComponentType slot 0 in outer.
+    let res_import = c.import(
+        "res",
+        CTR::Type(TypeBounds::SubResource),
+    );
+    let _ = res_import;
+
+    // Build an instance type body:
+    //   alias outer 1 <0>  →  local component-type slot 0
+    //   type $borrow = borrow<local 0>  → local slot 1
+    //   type $fn = func(x: $borrow)     → local slot 2
+    let mut it = EncInstanceType::new();
+    it.alias(EncAlias::Outer {
+        kind: ComponentOuterAliasKind::Type,
+        count: 1,
+        index: 0,
+    });
+    // Now define the borrow defined type (local slot 1).
+    let dt_encoder: ComponentDefinedTypeEncoder<'_> = it.ty().defined_type();
+    dt_encoder.borrow(0);
+    // Func using slot 1 as param (local slot 2).
+    {
+        let mut fn_enc = it.ty().function();
+        let params: [(&str, EncComponentValType); 1] =
+            [("x", EncComponentValType::Type(1))];
+        fn_enc
+            .params(params)
+            .result(Some(EncComponentValType::Primitive(PVT::U32)));
+    }
+    let _ = c.type_instance(None, &it);
+    let bytes = c.finish();
+    validate_binary(&bytes).expect("input validates");
+
+    let ir = parse(&bytes).expect("parse");
+    let (_, ir_it) = ir
+        .component_types
+        .iter()
+        .find_map(|(id, ty)| match ty {
+            ComponentType::Instance(it) => Some((id, it)),
+            _ => None,
+        })
+        .expect("expected instance type");
+
+    // Find the Func sub-decl (the third structural decl).
+    let mut type_decls = ir_it
+        .decls
+        .iter()
+        .filter(|d| matches!(d, InstanceDecl::Type { .. }));
+    // First Type decl = borrow-defined; second = func.
+    let borrow_decl = type_decls.next().expect("borrow-defined sub-decl");
+    let func_decl = type_decls.next().expect("func sub-decl");
+
+    // The borrow-defined type resolves through the local map.
+    // Slot 0 is the outer resource alias (should map to a
+    // ComponentTypeId in the outer arena). Slot 1 is the
+    // borrow itself (locally-defined). So the borrow's inner
+    // decomposition asks about slot 0 — that resolves.
+    match borrow_decl {
+        InstanceDecl::Type { inner, .. } => {
+            let inner = inner.as_ref().expect("borrow inner populated");
+            match inner.as_ref() {
+                InnerComponentType::Defined(dt) => match dt.as_ref() {
+                    DefinedType::Borrow(_) => {
+                        // Resolved. That's what we care about —
+                        // the outer ID is opaque here.
+                    }
+                    other => panic!("expected Borrow; got {other:?}"),
+                },
+                other => panic!("expected structural Defined; got {other:?}"),
+            }
+        }
+        _ => unreachable!(),
+    }
+
+    // The func decl references local slot 1 (the borrow).
+    // Slot 1 is None in the local map (locally-defined), so
+    // the reader cannot route it back to the outer arena and
+    // the inner should fall back to RecursiveOpaque.
+    match func_decl {
+        InstanceDecl::Type { inner, .. } => {
+            let inner = inner.as_ref().expect("func inner populated");
+            match inner.as_ref() {
+                InnerComponentType::RecursiveOpaque => {
+                    // Correct: local slot 1 has no outer ID.
+                }
+                other => panic!(
+                    "expected RecursiveOpaque for func referring to local-only slot; got {other:?}"
+                ),
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[test]
 fn instance_type_decls_populate_inner_component_type() {
     // Structural decomposition slice: `InstanceDecl::Type` and
     // `ComponentTypeDecl::Type` now carry an optional
