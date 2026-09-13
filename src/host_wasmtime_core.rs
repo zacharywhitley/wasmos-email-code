@@ -674,6 +674,36 @@ impl w::instance::HostWasmTable for HostState {
 }
 
 impl w::instance::HostWasmGlobal for HostState {
+    /// ADR-0031 Rev 4 §Registrar-orchestration — construct a global
+    /// with the given content-type + mutability + initial value. Needed
+    /// for the fiji-jit-loader-host-registrar's 3-way orchestration:
+    /// PIC dylink globals (`__memory_base`, `__table_base`,
+    /// `__stack_pointer`) + GOT.* placeholder set.
+    async fn new(
+        &mut self,
+        store: Resource<HostStore>,
+        content_type: ValType,
+        mutability: Mutability,
+        init: Val,
+    ) -> std::result::Result<Resource<HostWasmGlobal>, Error> {
+        let HostState {
+            table,
+            gc_table,
+            stores,
+            ..
+        } = self;
+        let s = stores.get_mut(&store).map_err(err)?;
+        let wt_ty = crate::conversions::wit_val_type_to_wasmtime(content_type);
+        let wt_mut = match mutability {
+            Mutability::Immutable => wasmtime::Mutability::Const,
+            Mutability::Mutable => wasmtime::Mutability::Var,
+        };
+        let wt_init = crate::conversions::wit_val_to_wasmtime(init, table, gc_table, &mut *s)?;
+        let g = wasmtime::Global::new(&mut *s, wasmtime::GlobalType::new(wt_ty, wt_mut), wt_init)
+            .map_err(err)?;
+        table.push(g).map_err(err)
+    }
+
     async fn content_type(
         &mut self,
         self_: Resource<HostWasmGlobal>,
