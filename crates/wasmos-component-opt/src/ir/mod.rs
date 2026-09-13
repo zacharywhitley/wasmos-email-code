@@ -424,35 +424,58 @@ pub struct InstanceType {
 impl InstanceType {
     /// True iff compacting passes must skip this Instance type.
     /// Blocked when:
-    /// 1. Deep outer aliases exist (in nested Type/CoreType raw
-    ///    bytes) — those refs would shift under outer-arena
-    ///    renumbering and we don't have back-references for them.
-    /// 2. Any top-level `OuterAlias` decl is non-Type-kind or
-    ///    a Type-kind ref whose `resolved_type_id` is `None`.
-    ///    Type-kind resolved refs are safe: the writer looks up
-    ///    the ID's current binary index at emit time.
+    /// 1. Any top-level `OuterAlias` decl is non-Type-kind or a
+    ///    Type-kind ref whose `resolved_type_id` is `None`.
+    /// 2. Any top-level Type sub-decl has an opaque or
+    ///    unmaterialized inner AND `has_deep_outer_alias_refs`
+    ///    is set — the writer would fall back to raw bytes that
+    ///    carry deep outer aliases stale under compaction.
+    /// 3. Any materialized nested `Instance` / `Component` inner
+    ///    itself reports `blocks_compaction()`.
     pub fn blocks_compaction(&self) -> bool {
-        if self.has_deep_outer_alias_refs {
-            return true;
-        }
         for d in &self.decls {
-            if let InstanceDecl::OuterAlias {
-                kind,
-                resolved_type_id,
-                ..
-            } = d
-            {
-                match kind {
+            match d {
+                InstanceDecl::OuterAlias {
+                    kind,
+                    resolved_type_id,
+                    ..
+                } => match kind {
                     OuterAliasKind::Type => {
                         if resolved_type_id.is_none() {
                             return true;
                         }
                     }
-                    // Non-Type-kind outer aliases target core-type /
-                    // core-module / component arenas — resolution
-                    // for those isn't tracked yet.
+                    // Non-Type-kind outer aliases target core-type
+                    // / core-module / component arenas —
+                    // resolution for those isn't tracked yet.
                     _ => return true,
-                }
+                },
+                InstanceDecl::Type { inner, .. } => match inner.as_deref() {
+                    Some(InnerComponentType::Instance(nested)) => {
+                        if nested.blocks_compaction() {
+                            return true;
+                        }
+                    }
+                    Some(InnerComponentType::Component(nested)) => {
+                        if nested.blocks_compaction() {
+                            return true;
+                        }
+                    }
+                    // Func/Defined/Resource have no outer aliases
+                    // inside — always safe.
+                    Some(InnerComponentType::Func(_))
+                    | Some(InnerComponentType::Defined(_))
+                    | Some(InnerComponentType::Resource(_)) => {}
+                    // RecursiveOpaque / None: raw is the emit
+                    // source, and it carries deep outer aliases
+                    // iff `has_deep_outer_alias_refs` is set.
+                    Some(InnerComponentType::RecursiveOpaque) | None => {
+                        if self.has_deep_outer_alias_refs {
+                            return true;
+                        }
+                    }
+                },
+                _ => {}
             }
         }
         false
@@ -462,24 +485,41 @@ impl InstanceType {
 impl NestedComponentType {
     /// Symmetric to `InstanceType::blocks_compaction`.
     pub fn blocks_compaction(&self) -> bool {
-        if self.has_deep_outer_alias_refs {
-            return true;
-        }
         for d in &self.decls {
-            if let ComponentTypeDecl::OuterAlias {
-                kind,
-                resolved_type_id,
-                ..
-            } = d
-            {
-                match kind {
+            match d {
+                ComponentTypeDecl::OuterAlias {
+                    kind,
+                    resolved_type_id,
+                    ..
+                } => match kind {
                     OuterAliasKind::Type => {
                         if resolved_type_id.is_none() {
                             return true;
                         }
                     }
                     _ => return true,
-                }
+                },
+                ComponentTypeDecl::Type { inner, .. } => match inner.as_deref() {
+                    Some(InnerComponentType::Instance(nested)) => {
+                        if nested.blocks_compaction() {
+                            return true;
+                        }
+                    }
+                    Some(InnerComponentType::Component(nested)) => {
+                        if nested.blocks_compaction() {
+                            return true;
+                        }
+                    }
+                    Some(InnerComponentType::Func(_))
+                    | Some(InnerComponentType::Defined(_))
+                    | Some(InnerComponentType::Resource(_)) => {}
+                    Some(InnerComponentType::RecursiveOpaque) | None => {
+                        if self.has_deep_outer_alias_refs {
+                            return true;
+                        }
+                    }
+                },
+                _ => {}
             }
         }
         false

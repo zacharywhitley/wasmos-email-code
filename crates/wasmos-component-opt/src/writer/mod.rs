@@ -1467,6 +1467,21 @@ fn try_emit_instance_type_from_decls(
     it: &crate::ir::InstanceType,
     outer_type_idx: &HashMap<ComponentTypeId, u32>,
 ) -> Result<u32> {
+    let enc = build_encoded_instance_type(it, outer_type_idx)?;
+    Ok(b.type_instance(None, &enc))
+}
+
+/// Build a `wasm_encoder::InstanceType` from an IR
+/// `InstanceType` by walking its `decls` and driving each
+/// sub-decl through structural encoders. Shared by the
+/// top-level emitter and the nested-inner-Instance emitter —
+/// the latter passes the result to
+/// `ComponentTypeEncoder::instance(&enc)` so nested Instance
+/// bodies survive compaction just like top-level ones.
+fn build_encoded_instance_type(
+    it: &crate::ir::InstanceType,
+    outer_type_idx: &HashMap<ComponentTypeId, u32>,
+) -> Result<wasm_encoder::InstanceType> {
     use crate::ir::InstanceDecl;
     use wasm_encoder::{Alias as EncAlias, InstanceType as EncInstanceType};
     let mut enc = EncInstanceType::new();
@@ -1508,9 +1523,10 @@ fn try_emit_instance_type_from_decls(
                         local_type_counter += 1;
                         continue;
                     }
-                    // Func / Defined: attempt structural emit
-                    // when every typed ref resolves through
-                    // `outer_ir_to_local`.
+                    // Func / Defined / Instance / Component:
+                    // attempt structural emit. Instance/Component
+                    // recurse via build_encoded_* so their nested
+                    // OuterAlias decls survive compaction.
                     match boxed {
                         crate::ir::InnerComponentType::Func(ft) => {
                             if let Some(()) = try_emit_inner_func_structural(
@@ -1527,6 +1543,26 @@ fn try_emit_instance_type_from_decls(
                                 enc.ty(),
                                 dt,
                                 &outer_ir_to_local,
+                            ) {
+                                local_type_counter += 1;
+                                continue;
+                            }
+                        }
+                        crate::ir::InnerComponentType::Instance(nested_it) => {
+                            if let Some(()) = try_emit_inner_instance_structural(
+                                enc.ty(),
+                                nested_it,
+                                outer_type_idx,
+                            ) {
+                                local_type_counter += 1;
+                                continue;
+                            }
+                        }
+                        crate::ir::InnerComponentType::Component(nested_ct) => {
+                            if let Some(()) = try_emit_inner_component_structural(
+                                enc.ty(),
+                                nested_ct,
+                                outer_type_idx,
                             ) {
                                 local_type_counter += 1;
                                 continue;
@@ -1571,19 +1607,23 @@ fn try_emit_instance_type_from_decls(
                 // local component-type space; other kinds
                 // populate their own spaces.
                 if matches!(kind, crate::ir::OuterAliasKind::Type) {
-                    // For count == 1 aliases we can route the
-                    // outer binary index back to an IR ID so
-                    // future Func / Defined refs can be emitted
-                    // structurally against this slot. Prefer the
-                    // reader-resolved IR ID over the binary-index
-                    // lookup so compaction / dedup remaps
-                    // propagate correctly.
-                    if *count == 1 {
-                        let outer_id_for_local = resolved_type_id
-                            .or_else(|| outer_binary_to_ir.get(&effective_index).copied());
-                        if let Some(outer_id) = outer_id_for_local {
-                            outer_ir_to_local.insert(outer_id, local_type_counter);
+                    // Record IR-ID → local-slot so future Func /
+                    // Defined refs emit structurally against this
+                    // slot. For count == 1 we can also fall back
+                    // to binary-index lookup; for count > 1
+                    // (nested bodies reaching enclosing scopes)
+                    // only the reader-resolved IR ID works —
+                    // outer_binary_to_ir is scoped to the
+                    // outermost arena.
+                    let outer_id_for_local = resolved_type_id.or_else(|| {
+                        if *count == 1 {
+                            outer_binary_to_ir.get(&effective_index).copied()
+                        } else {
+                            None
                         }
+                    });
+                    if let Some(outer_id) = outer_id_for_local {
+                        outer_ir_to_local.insert(outer_id, local_type_counter);
                     }
                     local_type_counter += 1;
                 }
@@ -1621,7 +1661,27 @@ fn try_emit_instance_type_from_decls(
             }
         }
     }
-    Ok(b.type_instance(None, &enc))
+    Ok(enc)
+}
+
+/// Structural emit of a nested `InnerComponentType::Instance`.
+/// Builds the nested `wasm_encoder::InstanceType` via
+/// `build_encoded_instance_type` and drives it into the
+/// enclosing decl's type encoder via `.instance(&enc)`.
+/// Returns `None` when the nested build fails so the caller
+/// can fall back to raw bytes.
+fn try_emit_inner_instance_structural(
+    ty_enc: wasm_encoder::ComponentTypeEncoder<'_>,
+    it: &crate::ir::InstanceType,
+    outer_type_idx: &HashMap<ComponentTypeId, u32>,
+) -> Option<()> {
+    match build_encoded_instance_type(it, outer_type_idx) {
+        Ok(enc) => {
+            ty_enc.instance(&enc);
+            Some(())
+        }
+        Err(_) => None,
+    }
 }
 
 /// Try structural emit of an inner Func type. Returns `Some(())`
@@ -1906,6 +1966,18 @@ fn try_emit_component_type_from_decls(
     ct: &crate::ir::NestedComponentType,
     outer_type_idx: &HashMap<ComponentTypeId, u32>,
 ) -> Result<u32> {
+    let enc = build_encoded_component_type(ct, outer_type_idx)?;
+    Ok(b.type_component(None, &enc))
+}
+
+/// Build a `wasm_encoder::ComponentType` from an IR
+/// `NestedComponentType`. Symmetric to
+/// `build_encoded_instance_type`. Shared by the top-level
+/// emitter and the nested-inner-Component emitter.
+fn build_encoded_component_type(
+    ct: &crate::ir::NestedComponentType,
+    outer_type_idx: &HashMap<ComponentTypeId, u32>,
+) -> Result<wasm_encoder::ComponentType> {
     use crate::ir::ComponentTypeDecl;
     use wasm_encoder::{Alias as EncAlias, ComponentType as EncCT};
     let mut enc = EncCT::new();
@@ -1963,6 +2035,26 @@ fn try_emit_component_type_from_decls(
                                 continue;
                             }
                         }
+                        crate::ir::InnerComponentType::Instance(nested_it) => {
+                            if let Some(()) = try_emit_inner_instance_structural(
+                                enc.ty(),
+                                nested_it,
+                                outer_type_idx,
+                            ) {
+                                local_type_counter += 1;
+                                continue;
+                            }
+                        }
+                        crate::ir::InnerComponentType::Component(nested_ct) => {
+                            if let Some(()) = try_emit_inner_component_structural(
+                                enc.ty(),
+                                nested_ct,
+                                outer_type_idx,
+                            ) {
+                                local_type_counter += 1;
+                                continue;
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -1994,12 +2086,15 @@ fn try_emit_component_type_from_decls(
                     index: effective_index,
                 });
                 if matches!(kind, crate::ir::OuterAliasKind::Type) {
-                    if *count == 1 {
-                        let outer_id_for_local = resolved_type_id
-                            .or_else(|| outer_binary_to_ir.get(&effective_index).copied());
-                        if let Some(outer_id) = outer_id_for_local {
-                            outer_ir_to_local.insert(outer_id, local_type_counter);
+                    let outer_id_for_local = resolved_type_id.or_else(|| {
+                        if *count == 1 {
+                            outer_binary_to_ir.get(&effective_index).copied()
+                        } else {
+                            None
                         }
+                    });
+                    if let Some(outer_id) = outer_id_for_local {
+                        outer_ir_to_local.insert(outer_id, local_type_counter);
                     }
                     local_type_counter += 1;
                 }
@@ -2058,7 +2153,25 @@ fn try_emit_component_type_from_decls(
     // `outer_ir_to_local`; the arm above still needs it to keep
     // the map's slot numbering aligned.
     let _ = local_type_counter;
-    Ok(b.type_component(None, &enc))
+    Ok(enc)
+}
+
+/// Structural emit of a nested `InnerComponentType::Component`.
+/// Builds the nested `wasm_encoder::ComponentType` via
+/// `build_encoded_component_type` and drives it into the
+/// enclosing decl's type encoder via `.component(&enc)`.
+fn try_emit_inner_component_structural(
+    ty_enc: wasm_encoder::ComponentTypeEncoder<'_>,
+    ct: &crate::ir::NestedComponentType,
+    outer_type_idx: &HashMap<ComponentTypeId, u32>,
+) -> Option<()> {
+    match build_encoded_component_type(ct, outer_type_idx) {
+        Ok(enc) => {
+            ty_enc.component(&enc);
+            Some(())
+        }
+        Err(_) => None,
+    }
 }
 
 fn parse_single_component_inner_core_type(raw: &[u8]) -> Result<wasmparser::CoreType<'_>> {

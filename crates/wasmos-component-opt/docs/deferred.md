@@ -321,20 +321,36 @@ multi-slice landing):
   borrowing, concurrency). Substrate is present (`async_`
   reaches the proof rows via `uses_async_values`); the
   elision pass itself must model the async ABI.
-- Deep outer-alias renumbering under compaction. Instance /
-  Component types with deep outer aliases (inside nested
-  Type sub-decls' raw bytes) still block compaction — the
-  refined gate uses `has_deep_outer_alias_refs` for exactly
-  this. Unlocking those needs structural per-decl emit for
-  `InnerComponentType::Instance` / `Component` (mirroring
-  the Func/Defined writer flip); the reader already
-  materializes the nested body, the writer still emits from
-  `raw`.
 - Non-Type-kind outer alias resolution. `resolved_type_id`
   covers Type-kind only; CoreType/CoreModule/Component
   aliases still block compaction on their bodies. Mirror
   slice — per-kind `resolved_*_id` fields — with bounded
   payoff on today's WIT-generated corpus.
+
+**Deep outer-alias renumbering landed 2026-09-12.**
+Nested `InnerComponentType::Instance` / `Component` variants
+now emit structurally via `try_emit_inner_instance_structural`
+/ `try_emit_inner_component_structural`, driven off
+`build_encoded_instance_type` / `build_encoded_component_type`
+extracted from the top-level writers. The Type sub-decl
+dispatch in both structural writers picks the nested-body
+helper when `inner` is `Instance/Component`. `blocks_compaction()`
+recurses through those materialized inner bodies, and the
+`OuterAlias` local-slot tracking in the writer no longer
+requires `count == 1` when `resolved_type_id` is set — so
+count > 1 (deep) aliases wire up too. DCE and type_dedup
+remap the nested `resolved_type_id` back-refs recursively
+via `remap_instance_type_ct` / `remap_instance_type_refs`.
+
+Corpus payoff: 10 cognition dist artifacts (t5, clip, vit,
+llama, whisper-mock, etc.) each shrink 30–34% at -O2
+--core-opt where they previously round-tripped byte-identical
+(the coarse gate blocked compaction on deep-alias bodies).
+Example: `text-generation.t5.wasm` 139664 → 96735 (−30.7%).
+Regression pin: existing
+`nested_instance_inner_resolves_alias_outer_count_2` still
+passes; wide-corpus roundtrip confirmed clean on every
+non-pre-existing-fail artifact.
 
 - Payoff on the remaining slices is bounded. Today's body-
   bytes round-trip is byte-identical on the whole corpus.

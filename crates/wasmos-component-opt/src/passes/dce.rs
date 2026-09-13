@@ -696,31 +696,11 @@ fn remap_component_type(
         // `resolved_type_id` over the raw binary index when
         // emitting.
         ComponentType::Instance(mut it) => {
-            for d in it.decls.iter_mut() {
-                if let crate::ir::InstanceDecl::OuterAlias {
-                    resolved_type_id: Some(id),
-                    ..
-                } = d
-                {
-                    if let Some(new_id) = ct_remap.get(id.index() as usize).and_then(|x| *x) {
-                        *id = new_id;
-                    }
-                }
-            }
+            remap_instance_type_ct(&mut it, ct_remap);
             ComponentType::Instance(it)
         }
         ComponentType::Component(mut ct) => {
-            for d in ct.decls.iter_mut() {
-                if let crate::ir::ComponentTypeDecl::OuterAlias {
-                    resolved_type_id: Some(id),
-                    ..
-                } = d
-                {
-                    if let Some(new_id) = ct_remap.get(id.index() as usize).and_then(|x| *x) {
-                        *id = new_id;
-                    }
-                }
-            }
+            remap_component_type_ct(&mut ct, ct_remap);
             ComponentType::Component(ct)
         }
         // Defined types are fully structural — walk each variant
@@ -729,6 +709,69 @@ fn remap_component_type(
         ComponentType::Defined(mut dt) => {
             remap_defined_refs(&mut dt, ct_remap);
             ComponentType::Defined(dt)
+        }
+    }
+}
+
+/// Recursively remap `resolved_type_id` back-references inside
+/// an Instance-type body — walks top-level OuterAlias decls plus
+/// any nested `Instance` / `Component` inner types under Type
+/// sub-decls. Needed so compaction propagates through the whole
+/// body's structural refs, including deep ones now that the
+/// writer emits nested bodies structurally.
+fn remap_instance_type_ct(
+    it: &mut crate::ir::InstanceType,
+    ct_remap: &[Option<crate::ir::ComponentTypeId>],
+) {
+    for d in it.decls.iter_mut() {
+        match d {
+            crate::ir::InstanceDecl::OuterAlias {
+                resolved_type_id: Some(id),
+                ..
+            } => {
+                if let Some(new_id) = ct_remap.get(id.index() as usize).and_then(|x| *x) {
+                    *id = new_id;
+                }
+            }
+            crate::ir::InstanceDecl::Type { inner, .. } => match inner.as_deref_mut() {
+                Some(crate::ir::InnerComponentType::Instance(nested_it)) => {
+                    remap_instance_type_ct(nested_it, ct_remap);
+                }
+                Some(crate::ir::InnerComponentType::Component(nested_ct)) => {
+                    remap_component_type_ct(nested_ct, ct_remap);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+}
+
+/// Symmetric to `remap_instance_type_ct`.
+fn remap_component_type_ct(
+    ct: &mut crate::ir::NestedComponentType,
+    ct_remap: &[Option<crate::ir::ComponentTypeId>],
+) {
+    for d in ct.decls.iter_mut() {
+        match d {
+            crate::ir::ComponentTypeDecl::OuterAlias {
+                resolved_type_id: Some(id),
+                ..
+            } => {
+                if let Some(new_id) = ct_remap.get(id.index() as usize).and_then(|x| *x) {
+                    *id = new_id;
+                }
+            }
+            crate::ir::ComponentTypeDecl::Type { inner, .. } => match inner.as_deref_mut() {
+                Some(crate::ir::InnerComponentType::Instance(nested_it)) => {
+                    remap_instance_type_ct(nested_it, ct_remap);
+                }
+                Some(crate::ir::InnerComponentType::Component(nested_ct)) => {
+                    remap_component_type_ct(nested_ct, ct_remap);
+                }
+                _ => {}
+            },
+            _ => {}
         }
     }
 }

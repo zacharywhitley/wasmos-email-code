@@ -149,32 +149,17 @@ impl Pass for TypeDeduplication {
             ComponentType::ExportSlot(eid) => ComponentType::ExportSlot(eid),
             // Resource has no IR-level refs to remap.
             other @ ComponentType::Resource(_) => other,
-            // Instance/Component: walk OuterAlias decls and
-            // remap `resolved_type_id` back-references through
-            // the dedup resolver so a merged target is followed
-            // to its survivor.
+            // Instance/Component: recursively walk OuterAlias
+            // `resolved_type_id` back-references — including
+            // ones inside materialized nested Instance/Component
+            // inner types — so merged targets follow to their
+            // survivor at every nesting depth.
             ComponentType::Instance(mut it) => {
-                for d in it.decls.iter_mut() {
-                    if let crate::ir::InstanceDecl::OuterAlias {
-                        resolved_type_id: Some(id),
-                        ..
-                    } = d
-                    {
-                        *id = resolve(*id);
-                    }
-                }
+                remap_instance_type_refs(&mut it, &resolve);
                 ComponentType::Instance(it)
             }
             ComponentType::Component(mut ct) => {
-                for d in ct.decls.iter_mut() {
-                    if let crate::ir::ComponentTypeDecl::OuterAlias {
-                        resolved_type_id: Some(id),
-                        ..
-                    } = d
-                    {
-                        *id = resolve(*id);
-                    }
-                }
+                remap_nested_component_type_refs(&mut ct, &resolve);
                 ComponentType::Component(ct)
             }
             // Defined: walk each variant and remap structural
@@ -223,6 +208,65 @@ impl Pass for TypeDeduplication {
 fn remap_val_type(t: &mut ComponentValType, resolve: &impl Fn(ComponentTypeId) -> ComponentTypeId) {
     if let ComponentValType::Ref(id) = t {
         *id = resolve(*id);
+    }
+}
+
+/// Recursively remap OuterAlias `resolved_type_id` refs inside
+/// an Instance-type body (including nested Instance/Component
+/// inner types under Type sub-decls). Symmetric to
+/// `dce::remap_instance_type_ct` but takes a resolver closure
+/// instead of a Vec-shaped ct_remap.
+fn remap_instance_type_refs(
+    it: &mut crate::ir::InstanceType,
+    resolve: &impl Fn(ComponentTypeId) -> ComponentTypeId,
+) {
+    for d in it.decls.iter_mut() {
+        match d {
+            crate::ir::InstanceDecl::OuterAlias {
+                resolved_type_id: Some(id),
+                ..
+            } => {
+                *id = resolve(*id);
+            }
+            crate::ir::InstanceDecl::Type { inner, .. } => match inner.as_deref_mut() {
+                Some(crate::ir::InnerComponentType::Instance(nested_it)) => {
+                    remap_instance_type_refs(nested_it, resolve);
+                }
+                Some(crate::ir::InnerComponentType::Component(nested_ct)) => {
+                    remap_nested_component_type_refs(nested_ct, resolve);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+}
+
+/// Symmetric to `remap_instance_type_refs` for
+/// `NestedComponentType`.
+fn remap_nested_component_type_refs(
+    ct: &mut crate::ir::NestedComponentType,
+    resolve: &impl Fn(ComponentTypeId) -> ComponentTypeId,
+) {
+    for d in ct.decls.iter_mut() {
+        match d {
+            crate::ir::ComponentTypeDecl::OuterAlias {
+                resolved_type_id: Some(id),
+                ..
+            } => {
+                *id = resolve(*id);
+            }
+            crate::ir::ComponentTypeDecl::Type { inner, .. } => match inner.as_deref_mut() {
+                Some(crate::ir::InnerComponentType::Instance(nested_it)) => {
+                    remap_instance_type_refs(nested_it, resolve);
+                }
+                Some(crate::ir::InnerComponentType::Component(nested_ct)) => {
+                    remap_nested_component_type_refs(nested_ct, resolve);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
     }
 }
 
