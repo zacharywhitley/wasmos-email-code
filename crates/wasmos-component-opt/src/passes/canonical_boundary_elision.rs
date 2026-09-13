@@ -445,7 +445,10 @@ fn render_barrier_table(counts: &BTreeMap<String, usize>) -> String {
 struct TypeAliasSpec {
     /// Binary index of the outer instance we're aliasing FROM.
     instance_index: u32,
-    /// Name of the type export in the inner instance.
+    /// Name of the type export in the inner instance — used
+    /// as the alias's own `name` field when emitting
+    /// `Alias::InstanceExport` (the lookup key into the nested
+    /// instance's export table).
     inner_export_name: String,
     /// The existing outer Type-kind export we'll retarget, or
     /// `None` when the outer has no matching export and we need
@@ -459,6 +462,13 @@ struct TypeAliasSpec {
     /// remaps Refs at that ct id to the newly-synthesized
     /// `ExportSlot` ct id.
     outer_ref_ct: crate::ir::ComponentTypeId,
+    /// Only populated for `Synthesize` specs — the final export
+    /// name to emit at the outer. May equal `inner_export_name`
+    /// when no collision, or a suffix-renamed variant
+    /// (`name`, `name-1`, `name-2`, ...) chosen by
+    /// `pick_synthesize_export_name` when the inner name
+    /// collides with an existing outer export.
+    synthesize_export_name: Option<String>,
 }
 
 /// A full reprojection plan for one candidate. Bundles all the
@@ -586,6 +596,7 @@ fn plan_reprojection(
                     inner_export_name: inner_export.name,
                     outer_export_id: Some(*outer_export_id),
                     outer_ref_ct: *outer_id,
+                    synthesize_export_name: None,
                 });
                 true
             }
@@ -595,28 +606,28 @@ fn plan_reprojection(
             ) => {
                 // Export-synthesis case: the outer imports the type
                 // (or otherwise doesn't have a matching Type export),
-                // and the nested exports its own. Refuse if the
-                // outer already has an export with the inner's name
-                // — synthesizing a same-named collision at the outer
-                // is invalid and we don't have a renaming heuristic
-                // yet. Refuse dedup here too: multiple synthesize
-                // specs for the same outer ct would clash.
+                // and the nested exports its own. If the outer
+                // already has an export with the inner's name, the
+                // rename heuristic picks a suffix-tagged variant
+                // (`name-1`, `name-2`, ...) that doesn't collide
+                // with either existing outer exports or synthesize
+                // specs already recorded for this candidate.
                 let inner_export = nested.exports.get(*inner_export_id).cloned();
                 let Some(inner_export) = inner_export else { return false };
                 if inner_export.kind != ComponentExternKind::Type {
                     return false;
                 }
-                if c.exports.iter().any(|(_, e)| e.name == inner_export.name) {
-                    return false;
-                }
                 if aliases.iter().any(|a| a.outer_ref_ct == *outer_id) {
                     return true;
                 }
+                let outer_name =
+                    pick_synthesize_export_name(&inner_export.name, c, &aliases);
                 aliases.push(TypeAliasSpec {
                     instance_index,
                     inner_export_name: inner_export.name,
                     outer_export_id: None,
                     outer_ref_ct: *outer_id,
+                    synthesize_export_name: Some(outer_name),
                 });
                 true
             }
@@ -690,6 +701,37 @@ fn plan_reprojection(
     })
 }
 
+/// Pick a unique export name for a synthesized outer Type
+/// export. Starts at the inner's export name; if that collides
+/// with an existing outer export OR a synthesize spec already
+/// recorded for this candidate, appends `-1`, `-2`, ... until a
+/// free slot is found. Returns the first non-colliding name.
+fn pick_synthesize_export_name(
+    inner_name: &str,
+    c: &Component,
+    already_planned: &[TypeAliasSpec],
+) -> String {
+    let taken = |name: &str| -> bool {
+        c.exports.iter().any(|(_, e)| e.name == name)
+            || already_planned.iter().any(|s| {
+                s.synthesize_export_name
+                    .as_deref()
+                    .map_or(false, |n| n == name)
+            })
+    };
+    if !taken(inner_name) {
+        return inner_name.to_string();
+    }
+    for i in 1u32.. {
+        let candidate = format!("{inner_name}-{i}");
+        if !taken(&candidate) {
+            return candidate;
+        }
+    }
+    // Unreachable in practice — the loop only exits by return.
+    inner_name.to_string()
+}
+
 /// Apply a `ReprojectionPlan` to the outer `Component`: allocate
 /// the type aliases + AliasSlot ct entries, retarget the matching
 /// Type exports, mark the aliases sticky (so DCE won't drop
@@ -755,8 +797,16 @@ fn apply_reprojection(
                 // ascription rebuild replaces Refs at the outer's
                 // original ct id with Refs at the new ExportSlot
                 // ct id.
+                // Use the planner-chosen name (may be
+                // suffix-tagged when the inner name would collide
+                // with an existing outer export). Falls back to
+                // the inner name for defensiveness.
+                let export_name = spec
+                    .synthesize_export_name
+                    .clone()
+                    .unwrap_or_else(|| spec.inner_export_name.clone());
                 let new_export_id = c.exports.push(Export {
-                    name: spec.inner_export_name.clone(),
+                    name: export_name,
                     kind: ComponentExternKind::Type,
                     target: ComponentExportTarget::Type(alias_slot_ct),
                     ascribed_type: None,

@@ -1086,6 +1086,103 @@ fn nested_component_sandwich_export_synthesize() -> Vec<u8> {
     c.finish()
 }
 
+/// CBE-4 synth-export rename heuristic fixture. The outer has
+/// an existing Type-kind export named `traffic-light` (of its
+/// own local enum). The outer separately imports `some-name`
+/// (Type-kind, Eq-bounded), used in the lift-func-type. The
+/// nested declares + exports ITS OWN type named `traffic-light`
+/// too. When CBE's synthesize path runs, it wants to add a
+/// Type-kind export at the outer for the inner's aliased type
+/// — but the name `traffic-light` is already taken. The rename
+/// heuristic picks `traffic-light-1` instead.
+///
+/// Byte-level warrant only — the runtime call is deferred (same
+/// host-side Type-import complexity as the paired-import and
+/// vanilla-synth fixtures).
+fn nested_component_sandwich_synth_rename() -> Vec<u8> {
+    let inner_core = {
+        let mut m = Module::new();
+        let mut types = TypeSection::new();
+        types.ty().function([], [wasm_encoder::ValType::I32]);
+        m.section(&types);
+        let mut funcs = FunctionSection::new();
+        funcs.function(0);
+        m.section(&funcs);
+        let mut exports = ExportSection::new();
+        exports.export("src", ExportKind::Func, 0);
+        m.section(&exports);
+        let mut code = CodeSection::new();
+        let mut f = Function::new([]);
+        f.instructions().i32_const(2).end();
+        code.function(&f);
+        m.section(&code);
+        m.finish()
+    };
+
+    let nested_bytes = {
+        let mut n = ComponentBuilder::default();
+        // Nested declares + exports its OWN "traffic-light"
+        // (structurally the same shape as the outer's, but a
+        // distinct nominal identity per the CM).
+        let (enum_ty, e_enc) = n.type_defined(None);
+        e_enc.enum_type(["red", "amber", "green"]);
+        let exported_enum =
+            n.export("traffic-light", ComponentExportKind::Type, enum_ty, None);
+        let (ty_idx, mut ty_enc) = n.type_function(None);
+        let np: [(&str, ComponentValType); 0] = [];
+        ty_enc
+            .params(np)
+            .result(Some(ComponentValType::Type(exported_enum)));
+        let mod_idx = n.core_module_raw(None, &inner_core);
+        let no_args: [(&str, ModuleArg); 0] = [];
+        let mod_inst = n.core_instantiate(None, mod_idx, no_args);
+        let src_cf = n.core_alias_export(None, mod_inst, "src", ExportKind::Func);
+        let no_opts: [CanonicalOption; 0] = [];
+        let f_inner = n.lift_func(None, src_cf, ty_idx, no_opts);
+        n.export("src", ComponentExportKind::Func, f_inner, None);
+        n.finish()
+    };
+
+    let mut c = ComponentBuilder::default();
+    // Outer has an EXISTING "traffic-light" Type-kind export
+    // (unrelated to the sandwich — its own local enum) — this
+    // is what triggers the rename heuristic when the synth path
+    // tries to add another "traffic-light" export.
+    let (existing_tl, tl_enc) = c.type_defined(None);
+    tl_enc.enum_type(["red", "amber", "green"]);
+    let _existing_export =
+        c.export("traffic-light", ComponentExportKind::Type, existing_tl, None);
+    // Outer imports "some-name" as Type, Eq-bounded to another
+    // local declaration. This ImportSlot is what the sandwich's
+    // lift-func-type references.
+    let (import_local, il_enc) = c.type_defined(None);
+    il_enc.enum_type(["red", "amber", "green"]);
+    let imported = c.import(
+        "some-name",
+        ComponentTypeRef::Type(TypeBounds::Eq(import_local)),
+    );
+    let nested_idx = c.component_raw(None, &nested_bytes);
+    // Nested has no imports, so no `with` args.
+    let no_inst_args: [(&str, ComponentExportKind, u32); 0] = [];
+    let nested_inst = c.instantiate(None, nested_idx, no_inst_args);
+    let f_aliased = c.alias_export(nested_inst, "src", ComponentExportKind::Func);
+    // Outer's lift-func-type references the imported slot —
+    // (ImportSlot, ExportSlot) pair for the CBE planner.
+    let (ty_idx, mut ty_enc) = c.type_function(None);
+    let np: [(&str, ComponentValType); 0] = [];
+    ty_enc
+        .params(np)
+        .result(Some(ComponentValType::Type(imported)));
+    let no_opts: [CanonicalOption; 0] = [];
+    let cf0 = c.lower_func(None, f_aliased, no_opts.clone());
+    let bundle_items: [(&str, ExportKind, u32); 1] = [("run", ExportKind::Func, cf0)];
+    let bundle_inst = c.core_instantiate_exports(None, bundle_items);
+    let bundled_cf = c.core_alias_export(None, bundle_inst, "run", ExportKind::Func);
+    let f_outer = c.lift_func(None, bundled_cf, ty_idx, no_opts);
+    c.export("run", ComponentExportKind::Func, f_outer, None);
+    c.finish()
+}
+
 /// CBE-9 (symmetric-async) fixture: a nullary sandwich where
 /// both lift and lower carry `CanonicalOption::Async` and the
 /// func type's `async_` flag is set. Under CBE-9 the domain
@@ -1611,6 +1708,41 @@ fn cbe4_two_enums_optimized_runs_correctly() {
     let v = instantiate_and_call_run_enum_1to1(&engine, &optimized, 1)
         .expect("optimized runs");
     assert_eq!(v, 1, "expected Cloudy (1) — pass-through from Amber (1)");
+}
+
+/// CBE-4 synth-export rename heuristic byte-level warrant.
+/// Fixture pre-plants an outer "traffic-light" Type-kind export,
+/// so when synth wants to add another "traffic-light" for the
+/// aliased inner type, the rename heuristic picks
+/// "traffic-light-1" and the emitted binary revalidates. Also
+/// re-parses the optimized bytes and asserts the renamed export
+/// is present — pins the heuristic against silent regressions.
+#[test]
+fn cbe4_synth_rename_optimizes_cleanly() {
+    let original = nested_component_sandwich_synth_rename();
+    validate_binary(&original).expect("synth-rename input validates");
+
+    let opt = wasmos_component_opt::Optimizer::new()
+        .level(wasmos_component_opt::OptLevel::O2);
+    let optimized = opt.optimize(&original).expect("optimize");
+    validate_binary(&optimized).expect("optimized validates");
+    assert!(
+        optimized.len() != original.len(),
+        "synth-rename sandwich must elide (byte size should differ post-rewrite)"
+    );
+
+    // Re-parse and confirm the rename actually fired.
+    let ir = parse(&optimized).expect("re-parse optimized");
+    let has_original = ir.exports.iter().any(|(_, e)| e.name == "traffic-light");
+    let has_renamed = ir.exports.iter().any(|(_, e)| e.name == "traffic-light-1");
+    assert!(
+        has_original,
+        "outer's pre-existing traffic-light export must survive DCE"
+    );
+    assert!(
+        has_renamed,
+        "synth path must emit a renamed traffic-light-1 export"
+    );
 }
 
 /// CBE-4 export-synthesis byte-level warrant: fixture where the

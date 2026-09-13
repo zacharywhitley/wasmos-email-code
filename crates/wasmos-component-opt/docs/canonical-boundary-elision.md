@@ -2060,13 +2060,13 @@ be an `ExportSlot`:
     only through a non-export slot), and the nested exports its
     OWN. Nominal identities differ, so a plain retarget won't
     bridge. The planner records a synthesize spec
-    (`outer_export_id = None`, `outer_ref_ct = outer's Ref ct`)
+    (`outer_export_id = None`, `outer_ref_ct = outer's Ref ct`,
+    `synthesize_export_name = pick_synthesize_export_name(...)`)
     and the applier:
       * Aliases the inner's Type export into the outer.
       * Adds a fresh Type-kind export projecting the alias
-        (name = inner's export name — refused if the outer
-        already has an export with that name; a renaming
-        heuristic is deferred).
+        (name = the planner's chosen `synthesize_export_name`
+        — see rename heuristic below).
       * Adds the alias's `AliasSlot` ct and the new export's
         `ExportSlot` ct, both threaded into `section_order`
         BEFORE the retargeted `run` export so the writer's
@@ -2081,6 +2081,17 @@ be an `ExportSlot`:
     Mixed shapes (some Refs retarget, some synthesize) are
     supported — the ascription rebuild walks the full ref-remap
     list so per-position dispatch stays consistent.
+
+    **Rename heuristic** (`pick_synthesize_export_name`, landed
+    2026-09-13): starts at the inner's export name; if that
+    collides with an existing outer export OR a synthesize spec
+    already recorded for this candidate, appends `-1`, `-2`,
+    ... until a free slot is found. Guarantees no collision at
+    emit time regardless of outer-side layout. Byte-level
+    warrant: `cbe4_synth_rename_optimizes_cleanly` — fixture
+    pre-plants an outer `traffic-light` export, so synth's
+    heuristic emits `traffic-light-1` and the test re-parses
+    the optimized bytes to assert both names are present.
 
 Byte-level warrants (both in
 `tests/canonical_elision_differential.rs`):
