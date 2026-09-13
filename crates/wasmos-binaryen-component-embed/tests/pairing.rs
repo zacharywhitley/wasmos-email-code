@@ -36,6 +36,77 @@ fn foldable_module() -> Vec<u8> {
     m.finish()
 }
 
+/// Match `wasmos-component-opt`'s golden helper — refresh via
+/// `UPDATE_GOLDEN=1 cargo test -p wasmos-binaryen-component-embed`.
+/// Trailing whitespace + final-newline normalization keeps diffs
+/// stable across editors.
+fn assert_golden(name: &str, actual: &str) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("golden")
+        .join(format!("{name}.txt"));
+    let actual_norm = normalize(actual);
+    let updating = std::env::var("UPDATE_GOLDEN")
+        .map(|v| v != "0" && !v.is_empty())
+        .unwrap_or(false);
+    if updating {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("mkdir goldens");
+        }
+        std::fs::write(&path, &actual_norm).expect("write golden");
+        eprintln!("[UPDATE_GOLDEN] wrote {}", path.display());
+        return;
+    }
+    let expected = match std::fs::read_to_string(&path) {
+        Ok(s) => normalize(&s),
+        Err(e) => panic!(
+            "golden `{}` missing ({e}). Run with `UPDATE_GOLDEN=1` to \
+             create it at {}.",
+            name,
+            path.display()
+        ),
+    };
+    if expected != actual_norm {
+        panic!(
+            "golden `{name}` mismatch.\n\
+             --- expected (from {}) ---\n{expected}\n\
+             --- actual ---\n{actual_norm}\n\
+             --- end ---\n\
+             Refresh with UPDATE_GOLDEN=1.",
+            path.display()
+        );
+    }
+}
+
+fn normalize(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for line in s.lines() {
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out
+}
+
+#[test]
+fn binaryen_oz_output_wat_snapshot() -> anyhow::Result<()> {
+    // WAT-form snapshot of the Binaryen-optimized foldable
+    // module. Pins Binaryen's output shape against version-bump
+    // regressions on the vendored artifact — a Binaryen change
+    // that alters constant-folding output (or reorders sections)
+    // shows up as a mismatch here and the reviewer decides
+    // whether to accept it via `UPDATE_GOLDEN=1`.
+    let opt = BinaryenComponentOptimizer::from_bytes(BYTES)?;
+    let module = foldable_module();
+    let cfg = CoreOptConfig {
+        level: CoreOptLevel::Oz,
+        ..CoreOptConfig::default()
+    };
+    let optimized = opt.optimize(&module, &cfg)?;
+    let wat = wasmprinter::print_bytes(&optimized).expect("wasmprinter");
+    assert_golden("binaryen_oz_foldable", &wat);
+    Ok(())
+}
+
 #[test]
 fn embedded_component_optimizes_trivial_core_module() -> anyhow::Result<()> {
     let opt = BinaryenComponentOptimizer::from_bytes(BYTES)?;

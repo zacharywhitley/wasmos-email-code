@@ -31,8 +31,9 @@ wasmtime::component::bindgen!({
 });
 
 use exports::tegmentum::binaryen::optimizer::{
-    FeatureSet, Options as OptimizerOptions, PassRun as WitPassRun,
-    Report as WitReport,
+    FeatureSet, FixpointIteration as WitFixpointIteration,
+    FixpointReport as WitFixpointReport, Options as OptimizerOptions,
+    PassRun as WitPassRun, Report as WitReport,
 };
 use exports::tegmentum::binaryen::analyzer::Analysis as WitAnalysis;
 
@@ -72,6 +73,50 @@ impl From<WitReport> for OptimizeReport {
         Self {
             wasm: w.wasm,
             passes: w.passes.into_iter().map(PassRun::from).collect(),
+        }
+    }
+}
+
+/// Public re-shape of one iteration of the fixpoint loop.
+#[derive(Debug, Clone)]
+pub struct FixpointIteration {
+    pub index: u32,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+    pub elapsed_ms: u64,
+}
+
+impl From<WitFixpointIteration> for FixpointIteration {
+    fn from(w: WitFixpointIteration) -> Self {
+        Self {
+            index: w.index,
+            bytes_in: w.bytes_in,
+            bytes_out: w.bytes_out,
+            elapsed_ms: w.elapsed_ms,
+        }
+    }
+}
+
+/// Public re-shape of the WIT `fixpoint-report` record.
+#[derive(Debug, Clone)]
+pub struct FixpointReport {
+    /// The final optimized bytes.
+    pub wasm: Vec<u8>,
+    /// One entry per iteration in run-order.
+    pub iterations: Vec<FixpointIteration>,
+    /// `true` when the loop ran the full `max_iterations` without
+    /// reaching a fixpoint (last iteration still shrank the
+    /// module); `false` when we stopped because bytes-out
+    /// equalled the previous iteration's bytes-out.
+    pub hit_max: bool,
+}
+
+impl From<WitFixpointReport> for FixpointReport {
+    fn from(w: WitFixpointReport) -> Self {
+        Self {
+            wasm: w.wasm,
+            iterations: w.iterations.into_iter().map(FixpointIteration::from).collect(),
+            hit_max: w.hit_max,
         }
     }
 }
@@ -251,6 +296,62 @@ impl BinaryenComponentOptimizer {
         validate_binary(&out.wasm).with_context(|| {
             format!(
                 "binaryen-component report output failed re-validation \
+                 (input {} bytes, output {} bytes)",
+                module.len(),
+                out.wasm.len()
+            )
+        })?;
+        Ok(out)
+    }
+
+    /// Run `passes` repeatedly until the serialized size stops
+    /// shrinking, or until `max_iterations` pipelines have run.
+    /// Requires an explicit pass list (same reason as
+    /// `optimize_with_report`: Binaryen's default -O pipeline
+    /// runs an opaque composite). Fails when `max_iterations` is
+    /// 0 or the pass list is empty. Returns per-iteration bytes-
+    /// in/out + elapsed-ms plus a `hit_max` flag so callers can
+    /// tell "stopped because it converged" from "ran out of
+    /// budget."
+    pub fn optimize_until_fixpoint(
+        &self,
+        module: &[u8],
+        cfg: &CoreOptConfig,
+        passes: &[String],
+        max_iterations: u32,
+    ) -> Result<FixpointReport> {
+        if passes.is_empty() {
+            return Err(anyhow!(
+                "optimize_until_fixpoint requires a non-empty pass list"
+            ));
+        }
+        if max_iterations == 0 {
+            return Err(anyhow!(
+                "optimize_until_fixpoint requires max_iterations >= 1"
+            ));
+        }
+        let _guard = self
+            .state
+            .lock()
+            .map_err(|_| anyhow!("binaryen-component mutex poisoned"))?;
+        let (mut store, binaryen) = self.instantiate()?;
+        let opts = OptimizerOptions {
+            optimize_level: level_to_optimize(cfg.level),
+            shrink_level: level_to_shrink(cfg.level),
+            debug_info: false,
+            features: FeatureSet::all(),
+            passes: Some(passes.to_vec()),
+        };
+        let report = binaryen
+            .tegmentum_binaryen_optimizer()
+            .call_optimize_until_fixpoint(&mut store, module, &opts, max_iterations)
+            .map_err(|e| anyhow!(e.to_string()))
+            .context("call binaryen optimize_until_fixpoint")?
+            .map_err(|s| anyhow!("binaryen optimize_until_fixpoint failed: {s}"))?;
+        let out: FixpointReport = report.into();
+        validate_binary(&out.wasm).with_context(|| {
+            format!(
+                "binaryen-component fixpoint output failed re-validation \
                  (input {} bytes, output {} bytes)",
                 module.len(),
                 out.wasm.len()

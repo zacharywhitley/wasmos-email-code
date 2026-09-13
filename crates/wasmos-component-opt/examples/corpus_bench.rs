@@ -30,6 +30,25 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Process-global aggregators for the "binaryen-necessity" columns
+/// in the matrix summary. Every `optimize_all_modules` call adds
+/// to these; the totals get printed alongside the size deltas at
+/// the end of each mode run. Reset at the start of each mode so
+/// matrix-mode's four runs report per-mode figures.
+static CORE_OPT_MODULES_TOUCHED: AtomicUsize = AtomicUsize::new(0);
+static CORE_OPT_MODULES_NO_OP: AtomicUsize = AtomicUsize::new(0);
+
+fn reset_no_op_counters() {
+    CORE_OPT_MODULES_TOUCHED.store(0, Ordering::Relaxed);
+    CORE_OPT_MODULES_NO_OP.store(0, Ordering::Relaxed);
+}
+
+fn record_no_op_stats(stats: &wasmos_component_opt::core_opt::CoreOptStats) {
+    CORE_OPT_MODULES_TOUCHED.fetch_add(stats.modules_touched, Ordering::Relaxed);
+    CORE_OPT_MODULES_NO_OP.fetch_add(stats.modules_no_op, Ordering::Relaxed);
+}
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -103,11 +122,12 @@ fn optimize_bytes_inner(bytes: &[u8], mode: Mode, top_level: bool) -> Result<Vec
             level: CoreOptLevel::O2,
             ..CoreOptConfig::default()
         };
-        let _ = wasmos_component_opt::core_opt::optimize_all_modules(
+        let stats = wasmos_component_opt::core_opt::optimize_all_modules(
             &mut component,
             &optimizer as &dyn CoreOptimizer,
             &cfg,
         )?;
+        record_no_op_stats(&stats);
     }
 
     let out = encode(&component)?;
@@ -144,11 +164,12 @@ fn core_opt_only(bytes: &[u8]) -> Result<Vec<u8>> {
         level: CoreOptLevel::O2,
         ..CoreOptConfig::default()
     };
-    let _ = wasmos_component_opt::core_opt::optimize_all_modules(
+    let stats = wasmos_component_opt::core_opt::optimize_all_modules(
         &mut component,
         &optimizer as &dyn CoreOptimizer,
         &cfg,
     )?;
+    record_no_op_stats(&stats);
     for (_id, nested) in component.nested_components.iter_mut() {
         if let Ok(new) = core_opt_only(&nested.bytes) {
             nested.bytes = new;
@@ -217,6 +238,10 @@ fn type_ref_label(r: &wasmos_component_opt::ir::ComponentTypeRef) -> String {
 }
 
 fn run_mode(mode: Mode, wasm_files: &[PathBuf]) -> (Vec<Row>, u64, u64) {
+    // Reset the "binaryen-necessity" counters at mode boundaries
+    // so matrix-mode reports each mode's rate separately rather
+    // than cumulative.
+    reset_no_op_counters();
     let mut rows: Vec<Row> = Vec::new();
     let mut total_before: u64 = 0;
     let mut total_after: u64 = 0;
@@ -342,6 +367,27 @@ fn print_rows(mode: Mode, rows: &mut [Row], total_before: u64, total_after: u64)
         if all_valid { "all" } else { "SOME FAILED" },
         if all_preserved { "all" } else { "SOME CHANGED" }
     );
+    // Binaryen-necessity summary: how many embedded core modules
+    // needed the core optimizer at all vs how many were no-ops
+    // (analyzer-gated skip, or the optimizer chose to do nothing).
+    // Only print when core-opt ran — otherwise the counters are 0
+    // and the line adds no information.
+    if mode.core_opt {
+        let touched = CORE_OPT_MODULES_TOUCHED.load(Ordering::Relaxed);
+        let no_op = CORE_OPT_MODULES_NO_OP.load(Ordering::Relaxed);
+        let rate = if touched > 0 {
+            100.0 * (no_op as f64) / (touched as f64)
+        } else {
+            0.0
+        };
+        println!(
+            "core-opt: {} modules touched, {} no-op ({:.1}%) — {} needed binaryen",
+            touched,
+            no_op,
+            rate,
+            touched.saturating_sub(no_op)
+        );
+    }
 }
 
 fn print_matrix_summary(runs: &[(Mode, u64, u64)]) {

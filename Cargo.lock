@@ -6202,6 +6202,7 @@ dependencies = [
  "anyhow",
  "wasm-encoder 0.253.0",
  "wasmos-component-opt",
+ "wasmprinter 0.253.0",
 ]
 
 [[package]]
