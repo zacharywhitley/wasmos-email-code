@@ -757,6 +757,48 @@ fn writer_stats_corpus_survey() {
 }
 
 #[test]
+fn async_component_func_type_roundtrips() {
+    // Substrate slice: `ComponentFuncType::async_` preserved
+    // across reader/writer. Pre-slice the reader hard-bailed on
+    // `async component function types are not yet supported`.
+    // Test walks an async () -> u32 through parse + encode +
+    // parse and asserts the flag survives.
+    use wasm_encoder::PrimitiveValType as EncPVT;
+
+    let mut c = ComponentBuilder::default();
+    let (_ty, mut ty_enc) = c.type_function(None);
+    ty_enc.async_(true);
+    let np: [(&str, ComponentValType); 0] = [];
+    ty_enc
+        .params(np)
+        .result(Some(ComponentValType::Primitive(EncPVT::U32)));
+    let bytes = c.finish();
+    validate_binary(&bytes).expect("input validates");
+
+    let ir = parse(&bytes).expect("parse");
+    let async_seen = ir
+        .component_types
+        .iter()
+        .any(|(_, t)| matches!(
+            t,
+            wasmos_component_opt::ir::ComponentType::Func(ft) if ft.async_
+        ));
+    assert!(async_seen, "reader must preserve async_ flag");
+
+    let re = encode(&ir).expect("encode");
+    validate_binary(&re).expect("re-emit validates");
+    let ir2 = parse(&re).expect("re-parse");
+    let async_seen2 = ir2
+        .component_types
+        .iter()
+        .any(|(_, t)| matches!(
+            t,
+            wasmos_component_opt::ir::ComponentType::Func(ft) if ft.async_
+        ));
+    assert!(async_seen2, "async_ flag must survive round-trip");
+}
+
+#[test]
 fn writer_stats_records_structural_emit_of_instance_type() {
     // Diagnostic pin: an InstanceType round-tripped through the
     // structural writer bumps `instance_structural`.

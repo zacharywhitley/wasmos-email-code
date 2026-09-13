@@ -111,6 +111,10 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
         match ty {
             ComponentType::Func(ft) => {
                 let (idx, mut enc) = b.type_function(None);
+                // `async_(bool)` must be called before params/result
+                // per wasm-encoder — encodes the 0x40/0x43 sync/async
+                // discriminant into the function-type body.
+                enc.async_(ft.async_);
                 let params: Vec<(&str, EncComponentValType)> = ft
                     .params
                     .iter()
@@ -646,6 +650,7 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                 match ty {
                     ComponentType::Func(ft) => {
                         let (idx, mut enc) = b.type_function(None);
+                        enc.async_(ft.async_);
                         let params: Vec<(&str, EncComponentValType)> = ft
                             .params
                             .iter()
@@ -1642,6 +1647,7 @@ fn try_emit_inner_func_structural(
         Some(r) => Some(translate_ir_val_to_local(r, outer_ir_to_local)?),
     };
     let mut fn_enc = ty_enc.function();
+    fn_enc.async_(ft.async_);
     fn_enc.params(params_vec).result(result_opt);
     Some(())
 }

@@ -322,9 +322,6 @@ fn translate_root_payload(
                 };
                 let ir_ty = match ty {
                     WpComponentType::Func(ft) => {
-                        if ft.async_ {
-                            bail!("async component function types are not yet supported");
-                        }
                         let mut params = Vec::with_capacity(ft.params.len());
                         for (name, wp_ty) in ft.params.iter() {
                             params.push(ComponentFuncParam {
@@ -337,7 +334,11 @@ fn translate_root_payload(
                             .as_ref()
                             .map(|t| translate_component_val_type_ctx(t, ctx))
                             .transpose()?;
-                        ComponentType::Func(ComponentFuncType { params, result })
+                        ComponentType::Func(ComponentFuncType {
+                            params,
+                            result,
+                            async_: ft.async_,
+                        })
                     }
                     // Defined types: full structural decomposition —
                     // every inner ref is an IR-level ComponentValType
@@ -1421,45 +1422,44 @@ fn try_decompose_inner_component_type(
             })
         }
         WpComponentType::Func(ft) => {
-            if ft.async_ {
-                crate::ir::InnerComponentType::RecursiveOpaque
+            // Try to translate params/result. Each typed ref
+            // must resolve through `local_map`; if any ref
+            // hits a `None` slot (locally-defined type we
+            // can't route back to the outer arena), fall
+            // back to opaque. `async_` is preserved verbatim —
+            // structural inner-Func decomposition works for
+            // both sync and async signatures.
+            let mut ok = true;
+            let mut params = Vec::with_capacity(ft.params.len());
+            for (name, wp_ty) in ft.params.iter() {
+                match translate_inner_val_type(wp_ty, local_map) {
+                    Some(t) => params.push(ComponentFuncParam {
+                        name: (*name).to_string(),
+                        ty: t,
+                    }),
+                    None => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            let mut result = None;
+            if ok {
+                if let Some(r) = ft.result.as_ref() {
+                    match translate_inner_val_type(r, local_map) {
+                        Some(t) => result = Some(t),
+                        None => ok = false,
+                    }
+                }
+            }
+            if ok {
+                crate::ir::InnerComponentType::Func(ComponentFuncType {
+                    params,
+                    result,
+                    async_: ft.async_,
+                })
             } else {
-                // Try to translate params/result. Each typed ref
-                // must resolve through `local_map`; if any ref
-                // hits a `None` slot (locally-defined type we
-                // can't route back to the outer arena), fall
-                // back to opaque.
-                let mut ok = true;
-                let mut params = Vec::with_capacity(ft.params.len());
-                for (name, wp_ty) in ft.params.iter() {
-                    match translate_inner_val_type(wp_ty, local_map) {
-                        Some(t) => params.push(ComponentFuncParam {
-                            name: (*name).to_string(),
-                            ty: t,
-                        }),
-                        None => {
-                            ok = false;
-                            break;
-                        }
-                    }
-                }
-                let mut result = None;
-                if ok {
-                    if let Some(r) = ft.result.as_ref() {
-                        match translate_inner_val_type(r, local_map) {
-                            Some(t) => result = Some(t),
-                            None => ok = false,
-                        }
-                    }
-                }
-                if ok {
-                    crate::ir::InnerComponentType::Func(ComponentFuncType {
-                        params,
-                        result,
-                    })
-                } else {
-                    crate::ir::InnerComponentType::RecursiveOpaque
-                }
+                crate::ir::InnerComponentType::RecursiveOpaque
             }
         }
         WpComponentType::Defined(d) => {

@@ -772,6 +772,15 @@ pub enum PassThroughKind {
 pub struct ComponentFuncType {
     pub params: Vec<ComponentFuncParam>,
     pub result: Option<ComponentValType>,
+    /// True iff the function type was declared `async`. Under
+    /// the component-model async ABI, an async function returns
+    /// via `task.return` rather than a synchronous result, and
+    /// its params/result may reference `stream`, `future`, or
+    /// `error-context` types. Callers should treat `async_`
+    /// funcs as opaque to the canonical-boundary-elision (CBE)
+    /// pass until §9 lands.
+    #[serde(default)]
+    pub async_: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

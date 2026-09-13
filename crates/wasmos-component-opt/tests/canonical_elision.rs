@@ -602,6 +602,7 @@ fn make_bare_ir_with_lift_lower(
             ty: param_ty,
         }],
         result: result_ty,
+        async_: false,
     }));
 
     // Import "src" as a component func of that type.
@@ -840,6 +841,7 @@ fn cbe6_alias_through_from_exports_resolves() {
             ty: ComponentValType::Primitive(PrimitiveValType::U32),
         }],
         result: Some(ComponentValType::Primitive(PrimitiveValType::U32)),
+        async_: false,
     }));
 
     // Underlying source: an imported component func.
@@ -932,6 +934,7 @@ fn cbe6_alias_sourced_sandwich_pending_type_substrate() {
             ty: ComponentValType::Primitive(PrimitiveValType::U32),
         }],
         result: Some(ComponentValType::Primitive(PrimitiveValType::U32)),
+        async_: false,
     }));
     let alias_id: AliasId = c.aliases.push(Alias::InstanceExport {
         kind: ComponentExternKind::Func,
@@ -1022,6 +1025,7 @@ fn cbe7_resource_classifier_marks_uses_resources() {
             ty: ComponentValType::Ref(borrow_id),
         }],
         result: Some(ComponentValType::Primitive(PrimitiveValType::U32)),
+        async_: false,
     };
     let r = compute_requirements(&ty, &c);
     assert!(r.uses_resources, "borrow<T> must flip uses_resources");

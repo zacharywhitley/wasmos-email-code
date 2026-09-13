@@ -73,6 +73,13 @@ impl CanonicalRequirements {
 /// full parameter + result tree once, monotonically ORing flags.
 pub fn compute(ty: &ComponentFuncType, c: &Component) -> CanonicalRequirements {
     let mut r = CanonicalRequirements::default();
+    // An async function type uses the async ABI regardless of
+    // its param/result shape (§9). CBE keeps its
+    // `!uses_async_values` gate; this substrate just surfaces
+    // the signal so the elision pass sees it.
+    if ty.async_ {
+        r.uses_async_values = true;
+    }
     for p in &ty.params {
         walk_val(&p.ty, c, &mut r, /*result_slot*/ false);
     }
@@ -228,6 +235,7 @@ mod tests {
                 .map(|(n, t)| ComponentFuncParam { name: n.to_string(), ty: t })
                 .collect(),
             result,
+            async_: false,
         }
     }
 
