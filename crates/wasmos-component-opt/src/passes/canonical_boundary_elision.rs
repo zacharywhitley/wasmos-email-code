@@ -23,7 +23,8 @@ use super::{Pass, PassContext, PassResult, PassSafety, PassStats};
 use std::collections::BTreeMap;
 
 use crate::canonical::proof::{
-    is_flat_composite_domain, is_memory_based_domain, is_scalar_domain,
+    is_async_symmetric_domain, is_flat_composite_domain, is_memory_based_domain,
+    is_resource_transparent_domain, is_scalar_domain,
 };
 use crate::canonical::{
     ElisionBarrier, ElisionVerdict, find_boundary_candidates, prove_elidable,
@@ -34,12 +35,20 @@ use crate::ir::{
 };
 
 /// Which of the design's semantic-domain milestones the pass
-/// accepts. CBE-3 is the safest and default.
+/// accepts. CBE-3 is the safest and default. Later milestones
+/// widen the accepted type-space progressively — see the
+/// `is_*_domain` predicates for each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Milestone {
     Cbe3,
     Cbe4,
     Cbe5,
+    /// CBE-7: adds `own<T>` / `borrow<T>` transparent handles on
+    /// top of CBE-5's memory-based types.
+    Cbe7,
+    /// CBE-9: adds symmetric-async signatures. `prove_async`
+    /// verifies both sides are async and lift has no callback.
+    Cbe9,
 }
 
 impl Default for Milestone {
@@ -67,6 +76,8 @@ impl CanonicalBoundaryElision {
             Milestone::Cbe3 => is_scalar_domain(cand, c),
             Milestone::Cbe4 => is_flat_composite_domain(cand, c),
             Milestone::Cbe5 => is_memory_based_domain(cand, c),
+            Milestone::Cbe7 => is_resource_transparent_domain(cand, c),
+            Milestone::Cbe9 => is_async_symmetric_domain(cand, c),
         }
     }
 }
@@ -76,7 +87,7 @@ impl Pass for CanonicalBoundaryElision {
         "canonical-boundary-elision"
     }
     fn description(&self) -> &'static str {
-        "Elide `lift(lower(F)) => F` for the CBE-3/4/5 semantic domains (design §40)."
+        "Elide `lift(lower(F)) => F` for the CBE-3/4/5/7/9 semantic domains (design §40)."
     }
     fn safety(&self) -> PassSafety {
         // Bumps to `Safe` after differential runtime tests close

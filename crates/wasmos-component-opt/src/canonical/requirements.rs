@@ -82,6 +82,30 @@ impl CanonicalRequirements {
     pub fn is_memory_based(&self) -> bool {
         !self.uses_resources && !self.uses_async_values
     }
+
+    /// True when the type sits inside CBE-7's domain: everything
+    /// CBE-5 accepts PLUS `own<T>` / `borrow<T>` resource handles
+    /// (which are transparent under same-scope identity elision
+    /// since the sandwich preserves resource-table identity).
+    /// First-class-func handles, direct `Resource(_)` values,
+    /// streams, futures, and opaque refs remain rejected.
+    pub fn is_resource_transparent(&self) -> bool {
+        !self.uses_non_transparent_resource && !self.uses_async_values
+    }
+
+    /// True when the type sits inside CBE-9's domain: async
+    /// signatures where `prove_async` establishes symmetric-ABI
+    /// identity. The type-space check itself allows async values;
+    /// the pass's own `prove_async` gate then verifies both lift
+    /// and lower are async and lift has no callback.
+    pub fn is_async_symmetric(&self) -> bool {
+        // Async signatures use `task.return` and may reference
+        // streams / futures. Under CBE-9 symmetric-async, the
+        // sandwich is identity — we still reject non-transparent
+        // resources (first-class-func / opaque refs) since those
+        // have per-instance identity separate from async ABI.
+        !self.uses_non_transparent_resource
+    }
 }
 
 /// Compute requirements for a component function type. Walks the

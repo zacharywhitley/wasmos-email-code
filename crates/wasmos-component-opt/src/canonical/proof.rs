@@ -861,6 +861,22 @@ pub fn is_memory_based_domain(candidate: &BoundaryCandidate, c: &Component) -> b
     domain_requirements(candidate, c).map_or(false, |r| r.is_memory_based())
 }
 
+/// CBE-7's domain: everything CBE-5 accepts PLUS `own<T>` /
+/// `borrow<T>` handles. Under same-scope identity elision the
+/// sandwich preserves resource-table identity so the transfer
+/// is a no-op. First-class-func handles, direct `Resource(_)`
+/// values, streams / futures, and opaque refs still reject.
+pub fn is_resource_transparent_domain(candidate: &BoundaryCandidate, c: &Component) -> bool {
+    domain_requirements(candidate, c).map_or(false, |r| r.is_resource_transparent())
+}
+
+/// CBE-9's domain: symmetric-async signatures. The type-space
+/// check allows async values; `prove_async` separately checks
+/// that both lift AND lower are async and lift has no callback.
+pub fn is_async_symmetric_domain(candidate: &BoundaryCandidate, c: &Component) -> bool {
+    domain_requirements(candidate, c).map_or(false, |r| r.is_async_symmetric())
+}
+
 fn domain_requirements(
     candidate: &BoundaryCandidate,
     c: &Component,

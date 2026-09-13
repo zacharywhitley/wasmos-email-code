@@ -350,6 +350,10 @@ enum CliCbeMilestone {
     Cbe4,
     #[value(name = "cbe-5", alias = "5")]
     Cbe5,
+    #[value(name = "cbe-7", alias = "7")]
+    Cbe7,
+    #[value(name = "cbe-9", alias = "9")]
+    Cbe9,
 }
 
 impl From<CliCbeMilestone> for wasmos_component_opt::passes::Milestone {
@@ -359,6 +363,8 @@ impl From<CliCbeMilestone> for wasmos_component_opt::passes::Milestone {
             CliCbeMilestone::Cbe3 => M::Cbe3,
             CliCbeMilestone::Cbe4 => M::Cbe4,
             CliCbeMilestone::Cbe5 => M::Cbe5,
+            CliCbeMilestone::Cbe7 => M::Cbe7,
+            CliCbeMilestone::Cbe9 => M::Cbe9,
         }
     }
 }
