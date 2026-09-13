@@ -46,12 +46,36 @@ use crate::ir::{
 pub struct WriterStats {
     pub instance_structural: u64,
     pub component_structural: u64,
+    /// Per-inner-decl counters. Track how often each variant of
+    /// `InnerComponentType` gets emitted via the structural path
+    /// vs falls back to the captured `raw` bytes. Complements
+    /// the top-level structural/raw ratio with per-decl detail —
+    /// useful for verifying the writer flip for `Func` / `Defined`
+    /// stays on the structural path in practice.
+    pub inner_func_structural: u64,
+    pub inner_func_raw_fallback: u64,
+    pub inner_defined_structural: u64,
+    pub inner_defined_raw_fallback: u64,
+    pub inner_resource_structural: u64,
+    pub inner_instance_structural: u64,
+    pub inner_instance_raw_fallback: u64,
+    pub inner_component_structural: u64,
+    pub inner_component_raw_fallback: u64,
 }
 
 thread_local! {
     static WRITER_STATS: RefCell<WriterStats> = const { RefCell::new(WriterStats {
         instance_structural: 0,
         component_structural: 0,
+        inner_func_structural: 0,
+        inner_func_raw_fallback: 0,
+        inner_defined_structural: 0,
+        inner_defined_raw_fallback: 0,
+        inner_resource_structural: 0,
+        inner_instance_structural: 0,
+        inner_instance_raw_fallback: 0,
+        inner_component_structural: 0,
+        inner_component_raw_fallback: 0,
     }) };
 }
 
@@ -60,6 +84,33 @@ fn bump_instance_structural() {
 }
 fn bump_component_structural() {
     WRITER_STATS.with(|s| s.borrow_mut().component_structural += 1);
+}
+pub(crate) fn bump_inner_func_structural() {
+    WRITER_STATS.with(|s| s.borrow_mut().inner_func_structural += 1);
+}
+pub(crate) fn bump_inner_func_raw_fallback() {
+    WRITER_STATS.with(|s| s.borrow_mut().inner_func_raw_fallback += 1);
+}
+pub(crate) fn bump_inner_defined_structural() {
+    WRITER_STATS.with(|s| s.borrow_mut().inner_defined_structural += 1);
+}
+pub(crate) fn bump_inner_defined_raw_fallback() {
+    WRITER_STATS.with(|s| s.borrow_mut().inner_defined_raw_fallback += 1);
+}
+pub(crate) fn bump_inner_resource_structural() {
+    WRITER_STATS.with(|s| s.borrow_mut().inner_resource_structural += 1);
+}
+pub(crate) fn bump_inner_instance_structural() {
+    WRITER_STATS.with(|s| s.borrow_mut().inner_instance_structural += 1);
+}
+pub(crate) fn bump_inner_instance_raw_fallback() {
+    WRITER_STATS.with(|s| s.borrow_mut().inner_instance_raw_fallback += 1);
+}
+pub(crate) fn bump_inner_component_structural() {
+    WRITER_STATS.with(|s| s.borrow_mut().inner_component_structural += 1);
+}
+pub(crate) fn bump_inner_component_raw_fallback() {
+    WRITER_STATS.with(|s| s.borrow_mut().inner_component_raw_fallback += 1);
 }
 
 /// Reset the per-thread writer stats to zero. Call before an
@@ -1610,6 +1661,7 @@ fn build_encoded_instance_type(
                     if let crate::ir::InnerComponentType::Resource(r) = boxed {
                         let rep = translate_core_val_type_writer(r.rep);
                         enc.ty().resource(rep, r.dtor);
+                        bump_inner_resource_structural();
                         local_type_counter += 1;
                         continue;
                     }
@@ -1617,47 +1669,66 @@ fn build_encoded_instance_type(
                     // attempt structural emit. Instance/Component
                     // recurse via build_encoded_* so their nested
                     // OuterAlias decls survive compaction.
+                    let mut structural_kind: Option<&'static str> = None;
                     match boxed {
                         crate::ir::InnerComponentType::Func(ft) => {
+                            structural_kind = Some("func");
                             if let Some(()) = try_emit_inner_func_structural(
                                 enc.ty(),
                                 ft,
                                 &outer_ir_to_local,
                             ) {
+                                bump_inner_func_structural();
                                 local_type_counter += 1;
                                 continue;
                             }
                         }
                         crate::ir::InnerComponentType::Defined(dt) => {
+                            structural_kind = Some("defined");
                             if let Some(()) = try_emit_inner_defined_structural(
                                 enc.ty(),
                                 dt,
                                 &outer_ir_to_local,
                             ) {
+                                bump_inner_defined_structural();
                                 local_type_counter += 1;
                                 continue;
                             }
                         }
                         crate::ir::InnerComponentType::Instance(nested_it) => {
+                            structural_kind = Some("instance");
                             if let Some(()) = try_emit_inner_instance_structural(
                                 enc.ty(),
                                 nested_it,
                                 outer_type_idx,
                             ) {
+                                bump_inner_instance_structural();
                                 local_type_counter += 1;
                                 continue;
                             }
                         }
                         crate::ir::InnerComponentType::Component(nested_ct) => {
+                            structural_kind = Some("component");
                             if let Some(()) = try_emit_inner_component_structural(
                                 enc.ty(),
                                 nested_ct,
                                 outer_type_idx,
                             ) {
+                                bump_inner_component_structural();
                                 local_type_counter += 1;
                                 continue;
                             }
                         }
+                        _ => {}
+                    }
+                    // Structural attempt didn't succeed — count the
+                    // fallback per kind before we drop through to the
+                    // reencoder path.
+                    match structural_kind {
+                        Some("func") => bump_inner_func_raw_fallback(),
+                        Some("defined") => bump_inner_defined_raw_fallback(),
+                        Some("instance") => bump_inner_instance_raw_fallback(),
+                        Some("component") => bump_inner_component_raw_fallback(),
                         _ => {}
                     }
                 }
@@ -2101,50 +2172,67 @@ fn build_encoded_component_type(
                     if let crate::ir::InnerComponentType::Resource(r) = boxed {
                         let rep = translate_core_val_type_writer(r.rep);
                         enc.ty().resource(rep, r.dtor);
+                        bump_inner_resource_structural();
                         local_type_counter += 1;
                         continue;
                     }
+                    let mut structural_kind: Option<&'static str> = None;
                     match boxed {
                         crate::ir::InnerComponentType::Func(ft) => {
+                            structural_kind = Some("func");
                             if let Some(()) = try_emit_inner_func_structural(
                                 enc.ty(),
                                 ft,
                                 &outer_ir_to_local,
                             ) {
+                                bump_inner_func_structural();
                                 local_type_counter += 1;
                                 continue;
                             }
                         }
                         crate::ir::InnerComponentType::Defined(dt) => {
+                            structural_kind = Some("defined");
                             if let Some(()) = try_emit_inner_defined_structural(
                                 enc.ty(),
                                 dt,
                                 &outer_ir_to_local,
                             ) {
+                                bump_inner_defined_structural();
                                 local_type_counter += 1;
                                 continue;
                             }
                         }
                         crate::ir::InnerComponentType::Instance(nested_it) => {
+                            structural_kind = Some("instance");
                             if let Some(()) = try_emit_inner_instance_structural(
                                 enc.ty(),
                                 nested_it,
                                 outer_type_idx,
                             ) {
+                                bump_inner_instance_structural();
                                 local_type_counter += 1;
                                 continue;
                             }
                         }
                         crate::ir::InnerComponentType::Component(nested_ct) => {
+                            structural_kind = Some("component");
                             if let Some(()) = try_emit_inner_component_structural(
                                 enc.ty(),
                                 nested_ct,
                                 outer_type_idx,
                             ) {
+                                bump_inner_component_structural();
                                 local_type_counter += 1;
                                 continue;
                             }
                         }
+                        _ => {}
+                    }
+                    match structural_kind {
+                        Some("func") => bump_inner_func_raw_fallback(),
+                        Some("defined") => bump_inner_defined_raw_fallback(),
+                        Some("instance") => bump_inner_instance_raw_fallback(),
+                        Some("component") => bump_inner_component_raw_fallback(),
                         _ => {}
                     }
                 }

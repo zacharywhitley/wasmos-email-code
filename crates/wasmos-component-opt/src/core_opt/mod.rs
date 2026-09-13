@@ -185,6 +185,28 @@ pub struct CoreOptStats {
     /// component's alias graph survived). Subset of
     /// `modules_touched`.
     pub modules_tree_shaken: usize,
+    /// Per-module tree-shake breakdown, in the same order the
+    /// runner visited the core-modules arena. Each entry
+    /// records the module id + how many exports the module had
+    /// pre-strip and how many survived. Empty when tree-shake
+    /// didn't fire for that module.
+    pub per_module: Vec<PerModuleStats>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PerModuleStats {
+    pub module: crate::ir::CoreModuleId,
+    pub bytes_before: usize,
+    pub bytes_after: usize,
+    /// Count of exports in the module's export section before
+    /// tree-shake. `None` if we didn't compute a used-exports
+    /// set for this module (no aliases pointing at it, or
+    /// module was fallback-marked from arg-passing analysis).
+    pub exports_before: Option<usize>,
+    /// Count of exports that survived tree-shake. Equal to
+    /// `exports_before` when no stripping fired (every export
+    /// was kept).
+    pub exports_after: Option<usize>,
 }
 
 pub fn optimize_all_modules(
@@ -204,29 +226,44 @@ pub fn optimize_all_modules(
         let before = module.bytes.len();
         let mut input_bytes: std::borrow::Cow<[u8]> =
             std::borrow::Cow::Borrowed(&module.bytes);
+        let mut exports_before: Option<usize> = None;
+        let mut exports_after: Option<usize> = None;
         if let Some(used) = used_by_module.get(&id) {
+            // Even when nothing is stripped, record the pre-count
+            // so the report tells the whole story.
+            let total = count_module_exports(&module.bytes).unwrap_or(0);
+            exports_before = Some(total);
             match strip_module_exports_to(&module.bytes, used) {
                 Ok(Some(stripped)) => {
                     input_bytes = std::borrow::Cow::Owned(stripped);
                     stats.modules_tree_shaken += 1;
+                    exports_after = Some(used.len().min(total));
                 }
                 Ok(None) => {
-                    // Every export is used — no stripping needed.
+                    exports_after = Some(total);
                 }
                 Err(_e) => {
                     // Tree-shake failed (unparseable module, etc.).
                     // Fall back to the original bytes — wasm-opt
                     // still gets to try its own DCE.
+                    exports_after = Some(total);
                 }
             }
         }
         let optimized = optimizer.optimize(&input_bytes, cfg).with_context(|| {
             format!("core-opt failed on core module {id:?}")
         })?;
-        let _ = id;
+        let after_bytes = optimized.len();
         stats.modules_touched += 1;
         stats.bytes_before += before;
-        stats.bytes_after += optimized.len();
+        stats.bytes_after += after_bytes;
+        stats.per_module.push(PerModuleStats {
+            module: id,
+            bytes_before: before,
+            bytes_after: after_bytes,
+            exports_before,
+            exports_after,
+        });
         module.bytes = optimized;
     }
     Ok(stats)
@@ -561,6 +598,22 @@ pub fn strip_module_exports_to(
 fn emit_export_section(out: &mut Vec<u8>, section: &wasm_encoder::ExportSection) {
     use wasm_encoder::Section;
     section.append_to(out);
+}
+
+/// Count the entries in a core module's export section.
+/// Returns `None` if parsing fails or the module has no export
+/// section.
+pub fn count_module_exports(bytes: &[u8]) -> Option<usize> {
+    for payload in wasmparser::Parser::new(0).parse_all(bytes) {
+        let Ok(p) = payload else {
+            return None;
+        };
+        if let wasmparser::Payload::ExportSection(reader) = p {
+            let count = reader.count();
+            return Some(count as usize);
+        }
+    }
+    None
 }
 
 fn write_leb128_u32(out: &mut Vec<u8>, mut v: u32) {
