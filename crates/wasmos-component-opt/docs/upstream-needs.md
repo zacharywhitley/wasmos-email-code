@@ -93,3 +93,99 @@ pulls the addition via `[patch.crates-io]` off the tegmentum fork
 branch cut from v1.253.0 (matching wasmos's declared pin). Once
 the change lands in a released tag we bump the pin here and drop
 the patch.
+
+---
+
+## Wasmtime: re-export of an imported function is not implemented
+
+**Status**: not yet filed. Reproducer + expected behavior below;
+ready to file at `bytecodealliance/wasmtime` when we prioritize.
+
+### Summary
+
+Wasmtime's component-model runtime rejects any component whose
+exported function's underlying identity roots at an imported
+function — even when the export chain flows through a
+`FromExports` component-instance wrap. The instantiation fails
+at parse time with:
+
+```
+failed to parse WebAssembly module
+component export `<name>` is a reexport of an imported function
+which is not implemented
+```
+
+The rejection follows the alias chain through any intermediate
+wrap, so shape variants that bury the identity behind a
+`FromExports` bundle still trip the check.
+
+### Why this matters for wasmos-component-opt
+
+The Canonical Boundary Elision pass (`§30`, `PassSafety::Safe`
+at `-O2` since 2026-09-13) rewrites `lift(lower(F))` identity
+sandwiches to route straight through `F`. When `F` is an
+imported host function, the post-elision export is a "re-export
+of an imported function" — Wasmtime's parse guard trips before
+the binary can instantiate.
+
+Our runtime differential coverage (design §36) works around it
+via a two-instance nested-component fixture where `F` is
+aliased out of a nested component that lifts a core function to
+a component-func — the post-elision export becomes
+`ComponentFunc::Alias` into a nested instance, which Wasmtime
+accepts. But the natural / simpler differential shape — same-
+component `lift(lower(F))` with an imported `F` — remains
+blocked. See
+`tests/canonical_elision_differential.rs::import_sandwich_before_and_after_match_in_wasmtime`
+and `fromexports_wrapped_sandwich_before_and_after_match_in_wasmtime`
+for recorded diagnostics of both attempts.
+
+### Minimal reproducer
+
+`crates/wasmos-component-opt/tests/canonical_elision_differential.rs::import_lift_lower_sandwich`
+already builds the exact shape via `wasm_encoder::ComponentBuilder`:
+
+```rust
+let mut c = ComponentBuilder::default();
+let (ty_idx, mut ty_enc) = c.type_function(None);
+ty_enc.params::<[(&str, ComponentValType); 0]>([])
+      .result(Some(ComponentValType::Primitive(PrimitiveValType::U32)));
+let f0 = c.import("src", ComponentTypeRef::Func(ty_idx));
+c.export("src_direct", ComponentExportKind::Func, f0, None);
+c.finish()
+```
+
+The exported `src_direct` targets `f0`, which is a direct
+component-import. Wasmtime instantiation fails with the
+re-export message above.
+
+### Expected behavior
+
+Wasmtime should either:
+
+1. Accept the re-export by treating the exported func as an
+   alias to the imported func at instantiation time, forwarding
+   calls through the host-provided implementation; OR
+2. Reject it at COMPILE / LINK time with a clearer error
+   pointing at the offending export by name — the current
+   `not implemented` message reads as "you hit a code path
+   nobody finished," which prompts callers to look for a
+   workaround where the right answer might be "the spec permits
+   this and we just haven't implemented it."
+
+### Unblocks
+
+- Simpler CBE runtime differential fixtures (no need for the
+  two-instance nested-component workaround).
+- Downstream consumers who build components that legitimately
+  re-export imported functions (e.g. minimal proxy components,
+  interface-forwarding shells).
+- Any pass in this crate that redirects an export to an
+  imported func — CBE is the current one; canonical fusion,
+  identity elision, and other rewrites might do the same.
+
+### Not blocking
+
+We ship around this today via the two-instance nested-
+component shape. The upstream fix would let us delete some
+workaround code but doesn't gate any current functionality.
