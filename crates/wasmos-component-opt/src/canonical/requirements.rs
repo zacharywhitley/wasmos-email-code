@@ -15,11 +15,13 @@ use crate::ir::{
     ComponentValType, DefinedType, PrimitiveValType,
 };
 
-/// Follow `ExportSlot` -> source type chains as long as the
-/// projected export target is a plain typed value (`Defined` /
-/// `Instance` / `Component`). Stops at any Resource / Func /
-/// other-slot underlying type, or after a small depth cap so a
-/// pathological chain can't loop the walker.
+/// Follow `ExportSlot` / `ImportSlot` -> source type chains as
+/// long as the projected target is a plain typed value
+/// (`Defined` / `Instance` / `Component`). Stops at any
+/// Resource / Func / other-slot underlying type, or after a
+/// small depth cap so a pathological chain can't loop the
+/// walker. Type imports peel through `TypeBounds::Eq`;
+/// `TypeBounds::SubResource` stays un-peeled (nominal identity).
 fn peel_export_slot_to_ref<'a>(
     id: ComponentTypeId,
     ty: &'a ComponentType,
@@ -28,31 +30,48 @@ fn peel_export_slot_to_ref<'a>(
     let mut cur_id = id;
     let mut cur = ty;
     for _ in 0..8 {
-        let ComponentType::ExportSlot(eid) = cur else {
-            return (cur_id, cur);
+        let next_id = match cur {
+            ComponentType::ExportSlot(eid) => {
+                let Some(export) = c.exports.get(*eid) else {
+                    return (cur_id, cur);
+                };
+                let ComponentExportTarget::Type(src_id) = export.target else {
+                    return (cur_id, cur);
+                };
+                src_id
+            }
+            ComponentType::ImportSlot(iid) => {
+                let Some(import) = c.imports.get(*iid) else {
+                    return (cur_id, cur);
+                };
+                let crate::ir::ComponentTypeRef::Type(bounds) = &import.type_ref
+                else {
+                    return (cur_id, cur);
+                };
+                let crate::ir::TypeBounds::Eq(target) = bounds else {
+                    return (cur_id, cur);
+                };
+                *target
+            }
+            _ => return (cur_id, cur),
         };
-        let Some(export) = c.exports.get(*eid) else {
-            return (cur_id, cur);
-        };
-        let ComponentExportTarget::Type(src_id) = export.target else {
-            return (cur_id, cur);
-        };
-        let Some(next) = c.component_types.get(src_id) else {
+        let Some(next) = c.component_types.get(next_id) else {
             return (cur_id, cur);
         };
         // Only peel through plain typed values. Resource / Func /
-        // AliasSlot / ImportSlot underlying types keep the outer
-        // slot's handle-shape treatment.
+        // other-slot underlying types keep the outer slot's
+        // handle-shape treatment.
         if !matches!(
             next,
             ComponentType::Defined(_)
                 | ComponentType::Instance(_)
                 | ComponentType::Component(_)
                 | ComponentType::ExportSlot(_)
+                | ComponentType::ImportSlot(_)
         ) {
             return (cur_id, cur);
         }
-        cur_id = src_id;
+        cur_id = next_id;
         cur = next;
     }
     (cur_id, cur)

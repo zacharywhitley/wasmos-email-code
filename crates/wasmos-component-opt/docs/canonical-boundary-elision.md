@@ -1982,16 +1982,49 @@ positions therefore emit exactly one type alias + one retarget,
 not one per position. The applier iterates `plan.type_aliases`
 so its per-alias section_order + retarget logic stays correct.
 
+**ImportSlot substrate landed 2026-09-13.** Two-track extension:
+
+1. `peel_export_slot` (in `canonical/proof.rs`) and
+   `peel_export_slot_to_ref` (in `canonical/requirements.rs`)
+   both learned to peel `ComponentType::ImportSlot(iid)` when
+   the import carries `ComponentTypeRef::Type(TypeBounds::Eq(
+   target))`. The peel resolves to the bound target so the
+   cross-arena walker and the canonical-requirements analysis
+   compare imported-typed positions structurally, matching
+   wit-component's pattern of one component importing a type
+   the outer instantiates with its own. `TypeBounds::SubResource`
+   stays un-peeled (nominal per-scope identity).
+2. `plan_reprojection` (in `passes/canonical_boundary_elision.rs`)
+   accepts inner Refs pointing at `ImportSlot`s with an `Eq`
+   bound. It emits NO alias for these positions — the outer's
+   instantiation `with`-clause substitution already routes the
+   inner import to an outer-visible type identity, so the
+   ascription (using `lift.ty`) resolves correctly at
+   wasmparser. Same-signature mixes of `ExportSlot`- and
+   `ImportSlot`-inner refs are supported: the ExportSlot half
+   emits aliases + retargets, the ImportSlot half is a no-op.
+
+Unit tests pin the walker's peel:
+`cross_arena_walker_peels_import_slot_via_eq_bound` and
+`cross_arena_walker_does_not_peel_import_slot_subresource_bound`
+in `canonical::proof::tests`.
+
 Follow-on slices (deferred):
 
+- Runtime warrant for a mixed ExportSlot+ImportSlot cross-arena
+  sandwich fixture (wit-component-style: outer declares the
+  enum, nested imports it, nested's src func-type uses the
+  imported type, outer sandwiches). Building the fixture with
+  wasm-encoder's builder is non-trivial; substrate is ready.
 - Multi-type multi-Ref (distinct enums / records referenced
   simultaneously) — the planner already loops over all refs but
   the current warrant only exercises same-type dedup; a fixture
   with two DIFFERENT named types would confirm cross-name
   independence.
-- Refs whose inner side is `AliasSlot` / `ImportSlot`, not
-  `ExportSlot` — e.g. types the inner instance itself aliased
-  from a further-nested component.
+- Refs whose inner side is `AliasSlot` — types the inner
+  instance itself aliased from a further-nested component's
+  instance. Would require walking the inner arena's alias
+  graph to reach the underlying type.
 - Cross-arena rewrites where the outer doesn't yet have a
   matching Type-kind export: plan would need to synthesize the
   export (name conflicts, wit-component-compatible layout).

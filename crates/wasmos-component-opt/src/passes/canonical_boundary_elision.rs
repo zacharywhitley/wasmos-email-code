@@ -512,12 +512,22 @@ fn plan_reprojection(
     }
 
     // Zip param/result refs from both sides. For each Ref pair,
-    // resolve the inner side to an `ExportSlot` and record the
-    // corresponding outer `ExportSlot`. Dedup by outer export id
-    // so a signature that names the same type in multiple
-    // positions only emits ONE alias + retarget — otherwise the
-    // apply would install redundant aliases and retarget the
-    // same export multiple times.
+    // resolve the inner side and plan the appropriate rewrite:
+    //
+    //   * `ExportSlot` — the inner declared and exported the
+    //     type; the outer needs an alias + retarget so wasmparser
+    //     can resolve the aliased func's signature. Dedup by
+    //     outer export id so signatures naming the same type in
+    //     multiple positions emit exactly ONE alias.
+    //   * `ImportSlot` (with `TypeBounds::Eq`) — the inner
+    //     imports the type; at instantiation time the outer
+    //     supplied it via a `with`-clause substitution, so the
+    //     type identity ALREADY flows through wasmparser without
+    //     any outer-side alias emission. Verify the outer side
+    //     is a peer `ExportSlot` (the outer's own type export)
+    //     and continue without recording a spec.
+    //   * Anything else — refuse (falls back to
+    //     `ComponentDomainMismatch`).
     let mut aliases: Vec<TypeAliasSpec> = Vec::new();
     let mut visit_ref = |inner: &ComponentValType, outer: &ComponentValType| -> bool {
         let (ComponentValType::Ref(inner_id), ComponentValType::Ref(outer_id)) =
@@ -525,38 +535,51 @@ fn plan_reprojection(
         else {
             return true;
         };
-        let Some(ComponentType::ExportSlot(inner_export_id)) =
-            nested.component_types.get(*inner_id)
-        else {
-            return false;
-        };
-        let inner_export = nested.exports.get(*inner_export_id).cloned();
-        let Some(inner_export) = inner_export else { return false };
-        if inner_export.kind != ComponentExternKind::Type {
-            return false;
-        }
-        // Outer side must be an ExportSlot too (peel model) —
-        // that's the type-space slot whose target we'll retarget.
+        // Outer side must be an ExportSlot in both branches —
+        // that's what the ascription resolution points at.
         let Some(ComponentType::ExportSlot(outer_export_id)) =
             c.component_types.get(*outer_id)
         else {
             return false;
         };
-        // Dedup: multiple Refs to the same outer ExportSlot
-        // collapse to one alias. Different outer exports that
-        // resolve through the same inner name are kept as
-        // separate specs — each outer export retargets
-        // independently.
-        if aliases.iter().any(|a| a.outer_export_id == *outer_export_id) {
-            return true;
+        match nested.component_types.get(*inner_id) {
+            Some(ComponentType::ExportSlot(inner_export_id)) => {
+                let inner_export = nested.exports.get(*inner_export_id).cloned();
+                let Some(inner_export) = inner_export else { return false };
+                if inner_export.kind != ComponentExternKind::Type {
+                    return false;
+                }
+                if aliases.iter().any(|a| a.outer_export_id == *outer_export_id) {
+                    return true;
+                }
+                aliases.push(TypeAliasSpec {
+                    instance_index,
+                    inner_export_name: inner_export.name,
+                    outer_export_id: *outer_export_id,
+                    outer_export_slot_ct: *outer_id,
+                });
+                true
+            }
+            Some(ComponentType::ImportSlot(inner_import_id)) => {
+                let Some(imp) = nested.imports.get(*inner_import_id) else {
+                    return false;
+                };
+                // Only `TypeBounds::Eq` — nominal `SubResource`
+                // has per-scope identity and can't flow through.
+                let crate::ir::ComponentTypeRef::Type(bounds) = &imp.type_ref
+                else {
+                    return false;
+                };
+                if !matches!(bounds, crate::ir::TypeBounds::Eq(_)) {
+                    return false;
+                }
+                // No alias needed — the instantiation's
+                // `with`-clause substitution has already routed
+                // this position to the outer's type identity.
+                true
+            }
+            _ => false,
         }
-        aliases.push(TypeAliasSpec {
-            instance_index,
-            inner_export_name: inner_export.name,
-            outer_export_id: *outer_export_id,
-            outer_export_slot_ct: *outer_id,
-        });
-        true
     };
     for (sp, lp) in src_ty.params.iter().zip(&lift_ty.params) {
         if !visit_ref(&sp.ty, &lp.ty) {
@@ -573,10 +596,12 @@ fn plan_reprojection(
         _ => return None,
     }
 
-    if aliases.is_empty() {
-        return None;
-    }
-
+    // NOTE: `aliases` may be empty when every Ref pair went the
+    // ImportSlot route (no alias emission required — the outer's
+    // `with`-clause substitution already routes each position to
+    // an outer-visible type identity). The planner still returns
+    // `Some`; the applier's per-alias loop is a no-op in that
+    // case and only the ascription runs.
     Some(ReprojectionPlan {
         candidate_idx,
         type_aliases: aliases,

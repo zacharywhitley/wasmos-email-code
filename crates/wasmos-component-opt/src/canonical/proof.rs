@@ -575,21 +575,27 @@ fn cross_arena_val_equivalent(
     }
 }
 
-/// Peel an ExportSlot placeholder to its underlying source
-/// `ComponentType`. `Export`s of typed items carry a distinct
-/// nominal-identity slot at the type-space index they occupy, but
-/// the SOURCE type they project is what actually determines
-/// structural equivalence. CBE-4 needs this: a fixture that
-/// declares an enum, exports it, and references the exported slot
-/// in a func-type result has an `ExportSlot` in that func-type
-/// position — the cross-arena walker must reach the underlying
-/// `Defined(Enum)` to compare against the sibling side. The peel
-/// only follows Type-kind exports; every other export target is
-/// left un-peeled and the walker's default rejection stands.
+/// Peel `ExportSlot` and `ImportSlot` placeholders to their
+/// underlying source `ComponentType`. `Export`s of typed items
+/// carry a distinct nominal-identity slot at the type-space
+/// index they occupy, but the SOURCE type they project is what
+/// actually determines structural equivalence. `Import`s of
+/// typed items with a `TypeBounds::Eq(target)` bound also
+/// project a placeholder slot whose underlying identity is the
+/// bound `target`; peeling to that lets cross-arena walkers
+/// compare shapes when one side reaches its type via an import
+/// binding (a wit-component pattern where the inner imports a
+/// type that the outer instantiates with its own definition).
+///
+/// The peel only follows Type-kind exports and `Eq`-bounded
+/// type imports; every other target is left un-peeled and the
+/// walker's default rejection stands. Depth-capped by
+/// `CROSS_ARENA_EQUIV_DEPTH_CAP` so pathological chains don't
+/// loop.
 fn peel_export_slot<'a>(t: &'a ComponentType, c: &'a Component) -> &'a ComponentType {
     let mut cur = t;
     for _ in 0..CROSS_ARENA_EQUIV_DEPTH_CAP {
-        match cur {
+        let next_id = match cur {
             ComponentType::ExportSlot(eid) => {
                 let Some(export) = c.exports.get(*eid) else {
                     return cur;
@@ -597,16 +603,30 @@ fn peel_export_slot<'a>(t: &'a ComponentType, c: &'a Component) -> &'a Component
                 let ComponentExportTarget::Type(src_id) = export.target else {
                     return cur;
                 };
-                let Some(next) = c.component_types.get(src_id) else {
+                src_id
+            }
+            ComponentType::ImportSlot(iid) => {
+                let Some(import) = c.imports.get(*iid) else {
                     return cur;
                 };
-                if std::ptr::eq(cur as *const _, next as *const _) {
+                let crate::ir::ComponentTypeRef::Type(bounds) = &import.type_ref
+                else {
                     return cur;
-                }
-                cur = next;
+                };
+                let crate::ir::TypeBounds::Eq(target) = bounds else {
+                    return cur;
+                };
+                *target
             }
             _ => return cur,
+        };
+        let Some(next) = c.component_types.get(next_id) else {
+            return cur;
+        };
+        if std::ptr::eq(cur as *const _, next as *const _) {
+            return cur;
         }
+        cur = next;
     }
     cur
 }
@@ -1473,6 +1493,83 @@ mod tests {
         assert!(cross_arena_func_types_equivalent(&a, &ca, &b, &cb));
         // Symmetric — peel works from either side.
         assert!(cross_arena_func_types_equivalent(&b, &cb, &a, &ca));
+    }
+
+    /// CBE-4 substrate: an ImportSlot placeholder with a
+    /// `TypeBounds::Eq(target)` bound peels through the bound to
+    /// the target type. Lets the cross-arena walker compare a
+    /// nested component's imported-type-typed func-signature
+    /// against a sibling arena's Defined type without spuriously
+    /// rejecting on the `(ImportSlot, Defined)` catch-all.
+    #[test]
+    fn cross_arena_walker_peels_import_slot_via_eq_bound() {
+        use crate::ir::{
+            ComponentTypeRef, DefinedType, Import, TypeBounds,
+        };
+
+        let mut ca = Component::new();
+        let en_a = ca.component_types.push(ComponentType::Defined(Box::new(
+            DefinedType::Enum(vec!["red".into(), "blue".into()]),
+        )));
+        // Import bound `eq` to the local enum — projects an
+        // ImportSlot at a new type-space slot.
+        let imp_a = ca.imports.push(Import {
+            name: "traffic-light".into(),
+            type_ref: ComponentTypeRef::Type(TypeBounds::Eq(en_a)),
+        });
+        let slot_a = ca.component_types.push(ComponentType::ImportSlot(imp_a));
+
+        let mut cb = Component::new();
+        let en_b = cb.component_types.push(ComponentType::Defined(Box::new(
+            DefinedType::Enum(vec!["red".into(), "blue".into()]),
+        )));
+
+        let a = ComponentFuncType {
+            params: vec![],
+            result: Some(ComponentValType::Ref(slot_a)),
+            async_: false,
+        };
+        let b = ComponentFuncType {
+            params: vec![],
+            result: Some(ComponentValType::Ref(en_b)),
+            async_: false,
+        };
+        assert!(cross_arena_func_types_equivalent(&a, &ca, &b, &cb));
+        assert!(cross_arena_func_types_equivalent(&b, &cb, &a, &ca));
+    }
+
+    /// SubResource-bounded imports have nominal identity and
+    /// MUST NOT peel — the walker leaves them un-peeled and the
+    /// default rejection stands.
+    #[test]
+    fn cross_arena_walker_does_not_peel_import_slot_subresource_bound() {
+        use crate::ir::{
+            ComponentTypeRef, DefinedType, Import, TypeBounds,
+        };
+
+        let mut ca = Component::new();
+        let imp_a = ca.imports.push(Import {
+            name: "handle".into(),
+            type_ref: ComponentTypeRef::Type(TypeBounds::SubResource),
+        });
+        let slot_a = ca.component_types.push(ComponentType::ImportSlot(imp_a));
+
+        let mut cb = Component::new();
+        let en_b = cb.component_types.push(ComponentType::Defined(Box::new(
+            DefinedType::Enum(vec!["red".into(), "blue".into()]),
+        )));
+
+        let a = ComponentFuncType {
+            params: vec![],
+            result: Some(ComponentValType::Ref(slot_a)),
+            async_: false,
+        };
+        let b = ComponentFuncType {
+            params: vec![],
+            result: Some(ComponentValType::Ref(en_b)),
+            async_: false,
+        };
+        assert!(!cross_arena_func_types_equivalent(&a, &ca, &b, &cb));
     }
 
     /// Cross-arena resources are nominal per component — even
