@@ -372,6 +372,40 @@ lexical dups across nesteds, not same-scope structural dups
 inside the outer's type space. No outer table in the current
 corpus has same-scope Instance-type dups.
 
+## CrossComponentDedup post-encode validation gate
+
+`CrossComponentDedup` hoists an inner Instance-type into an
+outer alias inside each matching nested. The
+`safe_for_cross_hoist` check screens the common resource-
+carrying types, but resolution chains through ImportSlot /
+ExportSlot / cross-scope AliasSlot are impossible to prove
+safe from the IR alone — the outer-alias target can
+transitively reference a resource not defined in the current
+component, which wasmparser rejects with
+`cannot alias outer type which transitively refers to
+resources not defined in the current component` (§17.4).
+
+Landed 2026-09-12: apply nested-body rewrites tentatively,
+snapshot originals, encode the whole outer, run
+`validate_binary` — on failure restore every original nested
+body and return `PassResult::unchanged`. Note the validation
+must be on the whole outer, NOT on the nested bytes in
+isolation: a legitimate `alias outer 1 X` in a nested body is
+invalid AS A TOP-LEVEL component (there's no enclosing scope)
+but valid AS AN EMBEDDED component.
+
+Corpus payoff: 11 artifacts that previously failed with the
+§17.4 error now optimize + validate cleanly at
+`-O 2 --core-opt`:
+- composed_stdfs_over_zerofs 6.5 MB → 4.2 MB (−36.1%)
+- composed_nested_cm_portable −24.7%, composed_nested_cm_u32 −24.1%
+- whisper-ort 15 MB → 12.6 MB (−17.2%)
+- composed_nested_cm{,_async} −17.9%
+- piper.static-table 9.4 MB → 8 MB (−15.7%)
+- encode-audio.ffmpeg 21.6 MB → 19 MB (−12.1%)
+- ocr.tesseract 14.6 MB → 12.9 MB (−11.5%)
+- text-generation.t5.composed{,.past-kv} ~−9.0%
+
 ## Cognition-side integration
 
 Wiring `wasmos-component-opt optimize --level 2 --core-opt`

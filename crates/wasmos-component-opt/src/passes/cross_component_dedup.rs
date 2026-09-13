@@ -36,7 +36,7 @@ use anyhow::Result;
 
 use super::{Pass, PassContext, PassResult, PassSafety, PassStats};
 use crate::ir::{
-    Alias, ArenaId, Component, ComponentType, ComponentTypeId, InstanceType, NestedComponent,
+    Alias, ArenaId, Component, ComponentType, ComponentTypeId, InstanceType,
     OuterAliasKind, SectionItem,
 };
 
@@ -121,12 +121,41 @@ impl Pass for CrossComponentDedup {
             return Ok(PassResult::unchanged());
         }
 
+        // Apply tentatively, snapshotting originals so we can
+        // roll back if the whole-outer re-encode is rejected by
+        // wasmparser — an outer alias hoisted into a nested body
+        // can transitively reference resources not defined in
+        // the current component (§17.4). The safety check
+        // `safe_for_cross_hoist` screens the common cases but
+        // can't prove safety for chains through ImportSlot /
+        // ExportSlot / cross-scope AliasSlot, so we rely on
+        // post-encode validation as the authoritative gate.
+        let mut originals: Vec<(usize, Vec<u8>)> = Vec::with_capacity(new_nested_bytes.len());
         for (idx, bytes) in new_nested_bytes {
-            if let Some(nc) = c.nested_components.get_mut(
-                crate::ir::NestedComponentId(idx as u32),
-            ) {
-                *nc = NestedComponent { bytes };
+            let nested_id = crate::ir::NestedComponentId(idx as u32);
+            if let Some(nc) = c.nested_components.get_mut(nested_id) {
+                originals.push((idx, std::mem::take(&mut nc.bytes)));
+                nc.bytes = bytes;
             }
+        }
+
+        // Whole-outer encode + validate — rejects when a hoist
+        // produced an invalid alias chain in ANY nested. On
+        // failure, restore every original nested body and
+        // report unchanged.
+        let outer_bytes = crate::writer::encode(c).ok();
+        let ok = outer_bytes
+            .as_ref()
+            .map(|b| crate::validate_binary(b).is_ok())
+            .unwrap_or(false);
+        if !ok {
+            for (idx, original) in originals {
+                let nested_id = crate::ir::NestedComponentId(idx as u32);
+                if let Some(nc) = c.nested_components.get_mut(nested_id) {
+                    nc.bytes = original;
+                }
+            }
+            return Ok(PassResult::unchanged());
         }
 
         Ok(PassResult::changed(PassStats {
