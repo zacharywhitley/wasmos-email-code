@@ -474,3 +474,90 @@ fn import_sandwich_before_and_after_match_in_wasmtime() {
         }
     }
 }
+
+/// Tree-shake correctness fixture (core_opt.rs
+/// `strip_module_exports_to`). Builds a two-instance nested-
+/// component sandwich whose inner core module exports TWO
+/// funcs — `src` (used) and `dead_extra` (never aliased). Runs
+/// the full `-O2 --core-opt Oz` pipeline (auto-enabled by
+/// default now) and asserts that the optimized component:
+///   1. Validates via wasmparser.
+///   2. Instantiates in Wasmtime.
+///   3. Returns the ground-truth constant (42) from `run`.
+///
+/// If tree-shake incorrectly dropped `src` (or wasm-opt DCE'd
+/// code that was still reachable), the optimized component
+/// would fail one of these steps.
+#[test]
+fn tree_shake_does_not_break_live_exports() {
+    let inner_core = {
+        let mut m = Module::new();
+        let mut types = TypeSection::new();
+        types.ty().function([], [wasm_encoder::ValType::I32]);
+        m.section(&types);
+        let mut funcs = FunctionSection::new();
+        funcs.function(0);
+        funcs.function(0);
+        m.section(&funcs);
+        // Two exports: `src` (used) + `dead_extra` (never aliased).
+        // Tree-shake should drop `dead_extra`, and wasm-opt should
+        // then drop its body.
+        let mut exports = ExportSection::new();
+        exports.export("src", ExportKind::Func, 0);
+        exports.export("dead_extra", ExportKind::Func, 1);
+        m.section(&exports);
+        let mut code = CodeSection::new();
+        let mut f = Function::new([]);
+        f.instructions().i32_const(42).end();
+        code.function(&f);
+        let mut g = Function::new([]);
+        g.instructions().i32_const(999).end();
+        code.function(&g);
+        m.section(&code);
+        m.finish()
+    };
+
+    let nested_bytes = {
+        let mut n = ComponentBuilder::default();
+        let (ty_idx, mut ty_enc) = n.type_function(None);
+        let np: [(&str, ComponentValType); 0] = [];
+        ty_enc.params(np).result(Some(ComponentValType::Primitive(
+            PrimitiveValType::U32,
+        )));
+        let mod_idx = n.core_module_raw(None, &inner_core);
+        let no_args: [(&str, ModuleArg); 0] = [];
+        let mod_inst = n.core_instantiate(None, mod_idx, no_args);
+        let src_cf = n.core_alias_export(None, mod_inst, "src", ExportKind::Func);
+        let no_opts: [CanonicalOption; 0] = [];
+        let f_inner = n.lift_func(None, src_cf, ty_idx, no_opts);
+        n.export("src", ComponentExportKind::Func, f_inner, None);
+        n.finish()
+    };
+
+    let mut c = ComponentBuilder::default();
+    let nested_idx = c.component_raw(None, &nested_bytes);
+    let no_inst_args: [(&str, ComponentExportKind, u32); 0] = [];
+    let nested_inst = c.instantiate(None, nested_idx, no_inst_args);
+    let f_aliased = c.alias_export(nested_inst, "src", ComponentExportKind::Func);
+    c.export("run", ComponentExportKind::Func, f_aliased, None);
+    let original = c.finish();
+    validate_binary(&original).expect("input validates");
+
+    // Run the full -O2 pipeline. Auto-core-opt fires when
+    // wasm-opt is on PATH — the test still passes when it's
+    // not (tree-shake path just isn't exercised).
+    let opt = wasmos_component_opt::Optimizer::new()
+        .level(wasmos_component_opt::OptLevel::O2);
+    let optimized = opt.optimize(&original).expect("optimize");
+    validate_binary(&optimized).expect("optimized validates");
+
+    let mut cfg = Config::new();
+    cfg.wasm_component_model(true);
+    let engine = Engine::new(&cfg).expect("engine");
+    let v =
+        instantiate_and_call_run_noargs(&engine, &optimized).expect("optimized runs");
+    assert_eq!(
+        v, 42,
+        "tree-shake+wasm-opt must preserve the live path (src → 42)"
+    );
+}

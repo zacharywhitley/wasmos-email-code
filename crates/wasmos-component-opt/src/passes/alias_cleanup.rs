@@ -68,6 +68,27 @@ impl Pass for AliasCleanup {
                 used_aliases.insert(*a);
             }
         }
+        // ComponentFunc::Alias also consumes an AliasId. Missing this
+        // case previously hid behind the aliases-opaque guard;
+        // un-opaquing aliases (sticky-aliases slice) makes it fire and
+        // drop the alias out from under a live component-func. Add it.
+        for (_id, cf) in c.component_funcs.iter() {
+            if let crate::ir::ComponentFunc::Alias(a) = cf {
+                used_aliases.insert(*a);
+            }
+        }
+        // ComponentType::AliasSlot ALSO consumes an AliasId (Type-kind
+        // aliases project into the component-type space via an
+        // AliasSlot). And sticky aliases (population by TDBA etc.)
+        // must survive independent of who references them.
+        for (_id, ty) in c.component_types.iter() {
+            if let crate::ir::ComponentType::AliasSlot(a) = ty {
+                used_aliases.insert(*a);
+            }
+        }
+        for &a in c.sticky_aliases.iter() {
+            used_aliases.insert(a);
+        }
 
         let before = c.aliases.len();
         let alias_remap = c
@@ -86,6 +107,51 @@ impl Pass for AliasCleanup {
             ),
             other => other,
         });
+        // Rewrite component-func alias refs too. Previously this
+        // was hidden by the aliases-opaque guard (which prevented
+        // the pass from ever compacting when any Alias entry
+        // existed); un-opaquing means we must fully consume the
+        // remap.
+        c.component_funcs.transform(|_, cf| match cf {
+            crate::ir::ComponentFunc::Alias(a) => crate::ir::ComponentFunc::Alias(
+                alias_remap[a.index() as usize]
+                    .expect("live component-func alias ref must survive alias cleanup"),
+            ),
+            other => other,
+        });
+        // AliasSlot in component_types + sticky_aliases likewise.
+        c.component_types.transform(|_, ty| match ty {
+            crate::ir::ComponentType::AliasSlot(a) => crate::ir::ComponentType::AliasSlot(
+                alias_remap[a.index() as usize]
+                    .expect("live AliasSlot must survive alias cleanup"),
+            ),
+            other => other,
+        });
+        if !c.sticky_aliases.is_empty() {
+            let old: Vec<AliasId> = c.sticky_aliases.iter().copied().collect();
+            c.sticky_aliases.clear();
+            for a in old {
+                if let Some(Some(new)) = alias_remap.get(a.index() as usize).copied() {
+                    c.sticky_aliases.insert(new);
+                }
+            }
+        }
+        // section_order carries AliasIds too.
+        if !c.section_order.is_empty() {
+            c.section_order.retain_mut(|item| match item {
+                crate::ir::SectionItem::Alias(id) => match alias_remap
+                    .get(id.index() as usize)
+                    .and_then(|x| *x)
+                {
+                    Some(new) => {
+                        *id = new;
+                        true
+                    }
+                    None => false,
+                },
+                _ => true,
+            });
+        }
 
         let notes = if ctx.explain {
             vec![format!("removed {removed} unreferenced alias(es)")]
