@@ -302,6 +302,19 @@ impl Pipeline {
                         });
                     }
                 }
+            } else if ctx.explain && !result.stats.notes.is_empty() {
+                // Passes that ran candidate-detection + proof but
+                // rewrote nothing still surface their per-candidate
+                // breakdown under `--explain`. Without this drain,
+                // corpus sweeps over artifacts that produce
+                // rejection reasons (e.g. `ReentrancyRisk`,
+                // `ComponentDomainMismatch`) would see zero output.
+                for note in result.stats.notes {
+                    ctx.log.push(PassLogEntry {
+                        pass: pass.name().to_string(),
+                        message: note,
+                    });
+                }
             }
         }
         Ok(any_changed)
