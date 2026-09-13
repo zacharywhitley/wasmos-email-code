@@ -335,3 +335,148 @@ fn pipeline_size_delta_survey() {
         }
     }
 }
+
+// ============================================================================
+// Per-pass activity survey — which component-level passes actually fire on
+// real corpus artifacts, and how much do they contribute? Reads the
+// `RunStats::pass_log` from an explain-enabled `-O2` run and aggregates by
+// pass name across the whole corpus.
+// ============================================================================
+
+#[derive(Default, Debug)]
+struct PassActivity {
+    artifacts_touched: std::collections::BTreeSet<String>,
+    invocations: usize,
+    entities_removed: usize,
+}
+
+fn parse_removed(msg: &str) -> Option<usize> {
+    // Log lines look like "changed: removed N entities".
+    let idx = msg.find("removed ")?;
+    let rest = &msg[idx + "removed ".len()..];
+    let n_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    rest[..n_end].parse::<usize>().ok()
+}
+
+#[test]
+#[ignore]
+fn per_pass_activity_survey() {
+    let roots: Vec<PathBuf> = match std::env::var("CBE_SURVEY_ROOTS") {
+        Ok(v) => v.split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect(),
+        Err(_) => {
+            let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            vec![crate_dir.join("tests").join("e2e-fixtures")]
+        }
+    };
+
+    // Explain-enabled -O2 (no core-opt — we care about the
+    // component-level passes only here). The optimizer recurses
+    // into nested subcomponents but its facade discards the
+    // nested `RunStats`, so we recurse MANUALLY here: parse
+    // the outer, run the optimizer on the outer, then walk
+    // each nested subcomponent's bytes with the same optimizer
+    // to capture its pass log too.
+    let opt = Optimizer::new().level(OptLevel::O2).explain(true);
+    let mut per_pass: std::collections::BTreeMap<String, PassActivity> =
+        std::collections::BTreeMap::new();
+    let mut artifacts = 0usize;
+
+    fn walk_and_optimize(
+        bytes: &[u8],
+        opt: &Optimizer,
+        outer_name: &str,
+        per_pass: &mut std::collections::BTreeMap<String, PassActivity>,
+        local: &mut std::collections::BTreeMap<String, (usize, usize)>,
+    ) {
+        // Optimize this level with the pipeline and collect its
+        // pass_log. `.recurse_nested(false)` so we control the
+        // recursion ourselves and don't lose sub_stats.
+        let opt_no_recurse = Optimizer::new()
+            .level(OptLevel::O2)
+            .explain(true)
+            .recurse_nested(false);
+        if let Ok((_out, stats)) = opt_no_recurse.optimize_with_stats(bytes) {
+            for entry in &stats.pass_log {
+                if let Some(n) = parse_removed(&entry.message) {
+                    let e = local.entry(entry.pass.clone()).or_default();
+                    e.0 += 1;
+                    e.1 += n;
+                }
+            }
+        }
+        // Recurse: parse the raw bytes just to enumerate nested
+        // subcomponents. We use the ORIGINAL bytes for the
+        // recursion — the optimized outer's nested.bytes may
+        // have been rewritten to reference the enclosing scope
+        // and no longer parse standalone.
+        let _ = outer_name;
+        let ir = match wasmos_component_opt::parse(bytes) {
+            Ok(ir) => ir,
+            Err(_) => return,
+        };
+        for (_id, nested) in ir.nested_components.iter() {
+            if !nested.bytes.is_empty() {
+                walk_and_optimize(&nested.bytes, opt, outer_name, per_pass, local);
+            }
+        }
+    }
+
+    for root in &roots {
+        eprintln!("=== root: {} ===", root.display());
+        let entries = match std::fs::read_dir(root) {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        let mut paths: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().map_or(false, |x| x == "wasm"))
+            .collect();
+        paths.sort();
+        for p in paths {
+            let bytes = match std::fs::read(&p) {
+                Ok(b) => b,
+                Err(_) => continue,
+            };
+            let name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("?")
+                .to_string();
+            let mut local: std::collections::BTreeMap<String, (usize, usize)> =
+                std::collections::BTreeMap::new();
+            walk_and_optimize(&bytes, &opt, &name, &mut per_pass, &mut local);
+            artifacts += 1;
+            if local.is_empty() {
+                eprintln!("  {name}: no pass fired at any nesting depth");
+            } else {
+                eprintln!("  {name}:");
+                for (pass, (inv, rm)) in &local {
+                    eprintln!("    {pass}: {inv} invocation(s), {rm} entities removed");
+                    let entry = per_pass.entry(pass.clone()).or_default();
+                    entry.artifacts_touched.insert(name.clone());
+                    entry.invocations += inv;
+                    entry.entities_removed += rm;
+                }
+            }
+        }
+    }
+
+    eprintln!();
+    eprintln!("=== per-pass aggregate ({} artifacts) ===", artifacts);
+    // Sort by entities_removed descending — the most impactful
+    // pass surfaces first.
+    let mut rows: Vec<(&String, &PassActivity)> = per_pass.iter().collect();
+    rows.sort_by(|a, b| b.1.entities_removed.cmp(&a.1.entities_removed));
+    for (pass, act) in rows {
+        eprintln!(
+            "  {pass}: {} artifact(s), {} invocation(s), {} entities removed",
+            act.artifacts_touched.len(),
+            act.invocations,
+            act.entities_removed,
+        );
+    }
+    if per_pass.is_empty() {
+        eprintln!("  (no component-level passes fired on any artifact)");
+    }
+}
