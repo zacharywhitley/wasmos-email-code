@@ -110,19 +110,18 @@ pub fn has_opaque_entries(c: &Component) -> bool {
     let opaque_type = c.component_types.iter().any(|(_, t)| match t {
         ComponentType::PassThrough(_)
         | ComponentType::AliasSlot(_)
-        | ComponentType::ImportSlot(_)
         | ComponentType::Resource(_) => true,
-        // ExportSlot is safe to un-opaque: exports aren't
-        // compacted so its ExportId payload stays valid, and
-        // the walker treats every export as a root. ImportSlot
-        // is provisionally kept opaque: attempting to un-opaque
-        // it (with or without iid remapping in remap_component_
-        // type) produces `ascribed type of export is not
-        // compatible with item's type` wasmparser rejections on
-        // real corpus artifacts (encode-audio.ffmpeg,
-        // wasi_nn_executorch_component). Follow-up substrate
-        // work needed — see `docs/deferred.md`.
-        ComponentType::ExportSlot(_) => false,
+        // ImportSlot / ExportSlot are structural placeholders
+        // with stable arena-ID payloads. The walker traces them
+        // via `Ref::Import(iid)` / exports-as-roots;
+        // `remap_component_type` updates ImportSlot's iid through
+        // `imp_remap`; ExportSlot's eid stays valid because
+        // exports aren't compacted. Compaction is safe as long
+        // as the writer resolves inner ct-refs through
+        // `component_type_idx` (which it does via
+        // `translate_val_type_via_map` since the commit that
+        // added this comment).
+        ComponentType::ImportSlot(_) | ComponentType::ExportSlot(_) => false,
         // Instance/Component types block compaction only when
         // their body has deep outer-alias refs or top-level
         // OuterAlias decls we can't renumber (non-Type-kind or
@@ -175,9 +174,7 @@ pub fn opaque_entry_categories(c: &Component) -> std::collections::BTreeMap<&'st
         match t {
             ComponentType::PassThrough(_) => incr("type:PassThrough"),
             ComponentType::AliasSlot(_) => incr("type:AliasSlot"),
-            ComponentType::ImportSlot(_) => incr("type:ImportSlot"),
-            // ExportSlot un-opaqued (safe: exports aren't
-            // compacted, so its eid stays valid).
+            // ImportSlot / ExportSlot are no longer opaque.
             ComponentType::Resource(_) => incr("type:Resource"),
             ComponentType::Instance(it) if it.blocks_compaction() => {
                 incr("type:Instance(blocks)")

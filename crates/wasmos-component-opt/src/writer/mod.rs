@@ -118,9 +118,18 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                 let params: Vec<(&str, EncComponentValType)> = ft
                     .params
                     .iter()
-                    .map(|p| (p.name.as_str(), translate_val_type(&p.ty)))
-                    .collect();
-                let result = ft.result.as_ref().map(translate_val_type);
+                    .map(|p| {
+                        Ok::<_, anyhow::Error>((
+                            p.name.as_str(),
+                            translate_val_type_via_map(&p.ty, &component_type_idx)?,
+                        ))
+                    })
+                    .collect::<Result<_>>()?;
+                let result = ft
+                    .result
+                    .as_ref()
+                    .map(|r| translate_val_type_via_map(r, &component_type_idx))
+                    .transpose()?;
                 enc.params(params).result(result);
                 component_type_idx.insert(id, idx);
             }
@@ -690,9 +699,18 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                         let params: Vec<(&str, EncComponentValType)> = ft
                             .params
                             .iter()
-                            .map(|p| (p.name.as_str(), translate_val_type(&p.ty)))
-                            .collect();
-                        let result = ft.result.as_ref().map(translate_val_type);
+                            .map(|p| {
+                                Ok::<_, anyhow::Error>((
+                                    p.name.as_str(),
+                                    translate_val_type_via_map(&p.ty, &component_type_idx)?,
+                                ))
+                            })
+                            .collect::<Result<_>>()?;
+                        let result = ft
+                            .result
+                            .as_ref()
+                            .map(|r| translate_val_type_via_map(r, &component_type_idx))
+                            .transpose()?;
                         enc.params(params).result(result);
                         component_type_idx.insert(id, idx);
                     }
