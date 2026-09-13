@@ -1940,9 +1940,15 @@ fn component_type_has_outer_alias(t: &WpComponentType<'_>) -> bool {
 /// can't classify — the caller falls back to `PassThrough` in
 /// that case so we never regress round-trip correctness.
 ///
-/// Today only `FromExports` with Func items resolves; other
-/// item kinds (Type / Instance / Component / Module / Value) and
-/// `Instantiate` are pending IR substrate.
+/// Both `FromExports` and `Instantiate` decompose today via
+/// `resolve_extern_kind_to_item_ref`, which handles every arg
+/// kind whose index space `ImportContext` tracks (Func / Type /
+/// Module / Component / Instance — see 94e6acd0). Value-kind
+/// items are the last remaining hole — see the
+/// `TODO(§60-value)` on that helper for what closing it needs.
+/// `Instantiate` additionally requires the target to be a
+/// nested component (imported / outer-aliased component
+/// targets would need a separate IR variant).
 fn try_decompose_component_instance(
     wp: &wasmparser::ComponentInstance<'_>,
     ctx: &ImportContext,
@@ -1988,9 +1994,9 @@ fn try_decompose_component_instance(
 /// Convert a wasmparser `(ComponentExternalKind, index)` pair to an
 /// IR `ComponentInstanceItemRef`. Handles every kind whose index
 /// space has an entry in `ImportContext` — Func / Type / Module /
-/// Component / Instance. Value-kind items would need a dedicated
-/// tracker (not modeled yet); returns `None` so the caller falls
-/// back to `PassThrough`.
+/// Component / Instance. Value-kind items still bail; see the
+/// `TODO(§60-value)` on the Value arm below. Returns `None` so
+/// the caller falls back to `PassThrough`.
 fn resolve_extern_kind_to_item_ref(
     kind: ComponentExternalKind,
     index: u32,
@@ -2023,6 +2029,36 @@ fn resolve_extern_kind_to_item_ref(
                 *ctx.instances.get(index as usize)?,
             ))
         }
+        // TODO(§60-value): close the last remaining arg kind. The
+        // IR has no substrate for the component value index
+        // space today, so we can't produce a structural item
+        // ref here:
+        //
+        //   * no `ValueId` newtype
+        //   * no `component_values` arena on `Component`
+        //   * no `ComponentValue` enum (Import / Alias /
+        //     InstanceItem population variants)
+        //   * no `ComponentInstanceItemRef::Value` variant
+        //   * `ImportContext` has no `values` tracker; value
+        //     imports (line ~878, `ComponentTypeRef::Value`
+        //     branch) and value instance-export aliases
+        //     (line ~284, `_ => {}` in the InstanceExport arm)
+        //     currently push nothing
+        //
+        // Closing the hole means adding all of the above, plus
+        // arms in every ItemRef consumer:
+        //
+        //   * writer/mod.rs `resolve_instance_item`
+        //   * passes/dce.rs `enqueue_instance_item_target`
+        //   * canonical/proof.rs `resolve_alias_func_type`
+        //
+        // Component Model values are also single-use / linearly
+        // consumed, so the DCE walker will need value-specific
+        // liveness (a value that's read once and never referenced
+        // again is still live). Deferred until a corpus entry
+        // actually exercises the shape — every Phase-1 producer
+        // we've seen elides values entirely. Returning `None`
+        // keeps the caller safely on `PassThrough` bytes.
         ComponentExternalKind::Value => None,
     }
 }
