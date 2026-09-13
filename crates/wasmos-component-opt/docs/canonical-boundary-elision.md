@@ -1825,40 +1825,54 @@ Pre-slice, both `CrossInstance` and `Unknown` collapsed to
 `UnknownSemantics`. The classification prepares the substrate
 for cross-arena positive elision.
 
-**Positive elision (landed 2026-09-13, `resolve_instantiate_export_func_type`):**
-An alias through `ComponentInstance::Instantiate` targeting a
-nested's exported func now resolves when the export has a
-**primitive-only signature** — no `ComponentValType::Ref(_)` in
-params or result. The resolver parses the nested's bytes,
-finds the export by name, resolves its func type in the
-nested's arena, and — if primitive-only — returns the cloned
-signature. Primitive-only types have no arena-specific refs,
-so `val_types_equivalent`'s structural equality on primitives
-works verbatim across arenas.
+**Positive elision — cross-arena ref bridging landed 2026-09-13.**
+`resolve_instantiate_export_func_type` parses the nested via
+`ComponentInstance::Instantiate`, finds the named export, and
+resolves its func type in the nested's arena. Result shape:
+
+- **Primitive-only signature** → `Resolved { ty, arena: None }`.
+  Same-arena equivalence via `val_types_equivalent` (primitives
+  compare by value) works verbatim; skips the cost of cloning
+  the nested arena.
+- **Ref-carrying signature** → `Resolved { ty, arena: Some(nested_ir) }`.
+  The nested's parsed IR is carried alongside the type so
+  `prove_type_equivalence` can dispatch to the cross-arena
+  walker.
+
+`cross_arena_func_types_equivalent` walks both types
+recursively, resolving `Ref(id)` on each side against its
+respective `Component`. Handles every `DefinedType` variant
+(Record / Variant / Tuple / List / FixedLengthList / Option /
+Result / Flags / Enum / Map / Stream / Future). Recursion is
+depth-capped at 32 so pathological input can't loop.
+
+Resources stay opaque cross-arena — `ComponentType::Resource(_)`
+is nominal per component, so even structurally-identical
+resource types on both sides are NOT equivalent under the
+walker. `own<T>` / `borrow<T>` in nested exports therefore keep
+CBE-6 in the reject camp (waiting on the broader resource-
+identity substrate CBE-7 gates on).
 
 Instantiation `args` can substitute types on the nested's
-IMPORT side, but the EXPORT side's types are fixed by the
-nested's own declarations, so args-substitution doesn't affect
-primitive-only exports.
-
-Non-primitive Instantiate exports (params/result containing
-records, variants, own/borrow, lists, streams, etc.) stay at
-`CrossInstance` pending the broader cross-arena ref-bridging
-substrate the design doc explicitly gates on.
+IMPORT side but never on the EXPORT side, so args-substitution
+doesn't affect the walker's correctness.
 
 Tests:
-- `cbe6_instantiate_export_primitive_only_resolves` — unit
-  test constructs a synthetic nested with `(u32) -> u32`
-  export, wires the outer alias-through-Instantiate, asserts
-  the resolver returns `Resolved(...)` with the correct
-  primitive signature.
-- `cbe6_instantiate_export_with_ref_stays_cross_instance` —
-  negative pin ensures nested exports with `ComponentValType::Ref(_)`
-  stay at `CrossInstance` (would need cross-arena bridging).
-- `cbe6_alias_through_instantiate_reports_domain_mismatch`
-  (integration) — original barrier-classification pin still
-  fires when the nested's bytes are empty (test fixture) so
-  the negative diagnostic path also stays covered.
+- `cbe6_instantiate_export_primitive_only_resolves` — nested
+  `(u32) -> u32` export; asserts `arena=None`.
+- `cbe6_instantiate_export_with_ref_resolves_cross_arena` —
+  nested `(enum) -> ()`; asserts `arena=Some(_)`.
+- `cross_arena_walker_matches_identical_enums` — identical
+  enum shapes in distinct arenas are equivalent.
+- `cross_arena_walker_rejects_different_enum_shape` — divergent
+  enum cases don't match.
+- `cross_arena_walker_rejects_resources` — nominal per-component
+  identity preserved.
+- `cross_arena_walker_matches_nested_record` — record with
+  string+u32 fields matches structurally across arenas.
+- Existing `cbe6_alias_through_instantiate_reports_domain_mismatch`
+  (integration) — nested with empty bytes still fires
+  ComponentDomainMismatch (opaque-bytes case preserved).
 
 ### CBE-7 — Resource-Aware Elision
 

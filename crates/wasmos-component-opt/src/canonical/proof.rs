@@ -194,8 +194,8 @@ fn prove_type_equivalence(
     candidate: &BoundaryCandidate,
     c: &Component,
 ) -> ProofResult {
-    let src_ty = match resolve_func_type(candidate.lower_source_func, c) {
-        FuncTypeResolution::Resolved(t) => t,
+    let (src_ty, src_arena) = match resolve_func_type(candidate.lower_source_func, c) {
+        FuncTypeResolution::Resolved { ty, arena } => (ty, arena),
         other => return ProofResult::Fail(other.to_barrier()),
     };
     let lift = match c.component_funcs.get(candidate.lift_owner) {
@@ -206,7 +206,16 @@ fn prove_type_equivalence(
         Some(ComponentType::Func(ft)) => ft,
         _ => return ProofResult::Fail(ElisionBarrier::UnknownSemantics),
     };
-    if func_types_equivalent(&src_ty, lift_ty, c) {
+    let equivalent = match &src_arena {
+        // Same-arena: `src_ty` refs live in `c`, use existing
+        // ComponentTypeId-equality walker.
+        None => func_types_equivalent(&src_ty, lift_ty, c),
+        // Cross-arena: `src_ty` refs live in `nested`, use the
+        // structural walker that resolves refs against the
+        // appropriate arena on each side.
+        Some(nested) => cross_arena_func_types_equivalent(&src_ty, nested, lift_ty, c),
+    };
+    if equivalent {
         ProofResult::Pass
     } else {
         ProofResult::Fail(ElisionBarrier::TypeMismatch)
@@ -223,19 +232,23 @@ fn prove_type_equivalence(
 /// can filter cross-instance rejections without inspecting the
 /// full pass log.
 enum FuncTypeResolution {
-    /// Resolved to a concrete func type. Owned so the resolver
-    /// can return types cloned out of a NESTED component's arena
-    /// (via alias → `ComponentInstance::Instantiate` → nested's
-    /// exported func) without lifetime-tying to a single
-    /// `Component`. The clone is cheap — `ComponentFuncType` is
-    /// a small Vec-of-params + one Option.
-    Resolved(ComponentFuncType),
-    /// Alias resolves through a `ComponentInstance::Instantiate`
-    /// or `PassThrough` and we can't currently bridge the type
-    /// into the outer's arena for structural equivalence. CBE-6
-    /// positive elision now handles primitive-only Instantiate
-    /// exports (no refs to bridge); everything else stays here
-    /// pending further substrate.
+    /// Resolved to a concrete func type. `arena` is `None` when
+    /// `ty` came from the caller's outer `Component` (same-arena
+    /// — the caller can compare refs directly by
+    /// `ComponentTypeId`). `Some(nested)` when the resolver
+    /// walked through a `ComponentInstance::Instantiate` and
+    /// parsed the nested component; `ty`'s refs (if any) resolve
+    /// against `nested`. Callers must use cross-arena structural
+    /// equivalence in that case.
+    Resolved {
+        ty: ComponentFuncType,
+        arena: Option<Component>,
+    },
+    /// Alias resolves through a `ComponentInstance::PassThrough`
+    /// whose types live in opaque bytes we can't inspect.
+    /// `Instantiate` cases that CANNOT be bridged (nested parse
+    /// error, missing export, non-func target, etc.) also land
+    /// here.
     CrossInstance,
     Unknown,
 }
@@ -243,7 +256,7 @@ enum FuncTypeResolution {
 impl FuncTypeResolution {
     fn to_barrier(&self) -> ElisionBarrier {
         match self {
-            FuncTypeResolution::Resolved(_) => ElisionBarrier::UnknownSemantics,
+            FuncTypeResolution::Resolved { .. } => ElisionBarrier::UnknownSemantics,
             FuncTypeResolution::CrossInstance => ElisionBarrier::ComponentDomainMismatch,
             FuncTypeResolution::Unknown => ElisionBarrier::UnknownSemantics,
         }
@@ -298,7 +311,10 @@ fn resolve_func_type_inner(
         }
     };
     match c.component_types.get(ty_id) {
-        Some(ComponentType::Func(ft)) => FuncTypeResolution::Resolved(ft.clone()),
+        Some(ComponentType::Func(ft)) => FuncTypeResolution::Resolved {
+            ty: ft.clone(),
+            arena: None,
+        },
         _ => FuncTypeResolution::Unknown,
     }
 }
@@ -398,15 +414,25 @@ fn resolve_instantiate_export_func_type(
     };
     // Resolve the target's func type WITHIN the nested's arena.
     let nested_ft = match resolve_func_type_inner(cf_id, &nested_ir, 0) {
-        FuncTypeResolution::Resolved(ft) => ft,
+        FuncTypeResolution::Resolved { ty, .. } => ty,
         _ => return FuncTypeResolution::CrossInstance,
     };
-    // Primitive-only signature — no arena-specific refs, safe
-    // to hand to the outer's structural equivalence check.
+    // Primitive-only signatures don't reference either arena's
+    // types, so same-arena `func_types_equivalent` works. Skip
+    // the cost of cloning the nested arena in that case.
     if is_primitive_only_func_type(&nested_ft) {
-        FuncTypeResolution::Resolved(nested_ft)
-    } else {
-        FuncTypeResolution::CrossInstance
+        return FuncTypeResolution::Resolved {
+            ty: nested_ft,
+            arena: None,
+        };
+    }
+    // Ref-carrying signatures need the nested's arena for
+    // structural equivalence lookup. Callers dispatch on
+    // `arena.is_some()` and call
+    // `cross_arena_func_types_equivalent`.
+    FuncTypeResolution::Resolved {
+        ty: nested_ft,
+        arena: Some(nested_ir),
     }
 }
 
@@ -458,6 +484,219 @@ fn val_types_equivalent(a: &ComponentValType, b: &ComponentValType, _c: &Compone
     }
 }
 
+/// CBE-6 cross-arena structural equivalence. Called when the
+/// source func type resolves through a
+/// `ComponentInstance::Instantiate` and refs live in the nested
+/// arena. Walks both types recursively, resolving `Ref(id)` on
+/// each side against its respective `Component`. Recursion is
+/// depth-capped so pathological input can't loop.
+///
+/// Resource types are NOMINAL per component — cross-arena
+/// resources are NEVER equivalent, so any `own<T>` / `borrow<T>`
+/// or direct `Resource(_)` ref in either signature makes the
+/// walker return false.
+const CROSS_ARENA_EQUIV_DEPTH_CAP: u32 = 32;
+
+fn cross_arena_func_types_equivalent(
+    a: &ComponentFuncType,
+    a_c: &Component,
+    b: &ComponentFuncType,
+    b_c: &Component,
+) -> bool {
+    if a.async_ != b.async_ {
+        return false;
+    }
+    if a.params.len() != b.params.len() {
+        return false;
+    }
+    for (ap, bp) in a.params.iter().zip(&b.params) {
+        if ap.name != bp.name {
+            return false;
+        }
+        if !cross_arena_val_equivalent(&ap.ty, a_c, &bp.ty, b_c, 0) {
+            return false;
+        }
+    }
+    match (a.result.as_ref(), b.result.as_ref()) {
+        (None, None) => true,
+        (Some(x), Some(y)) => cross_arena_val_equivalent(x, a_c, y, b_c, 0),
+        _ => false,
+    }
+}
+
+fn cross_arena_val_equivalent(
+    a: &ComponentValType,
+    a_c: &Component,
+    b: &ComponentValType,
+    b_c: &Component,
+    depth: u32,
+) -> bool {
+    if depth > CROSS_ARENA_EQUIV_DEPTH_CAP {
+        return false;
+    }
+    match (a, b) {
+        (ComponentValType::Primitive(x), ComponentValType::Primitive(y)) => x == y,
+        (ComponentValType::Ref(x), ComponentValType::Ref(y)) => {
+            let (Some(at), Some(bt)) =
+                (a_c.component_types.get(*x), b_c.component_types.get(*y))
+            else {
+                return false;
+            };
+            cross_arena_component_types_equivalent(at, a_c, bt, b_c, depth + 1)
+        }
+        // LocalRef would only appear inside `InnerComponentType`
+        // bodies (nested instance/component TYPE bodies) —
+        // never at the top-level `ComponentFuncType` walker.
+        _ => false,
+    }
+}
+
+fn cross_arena_component_types_equivalent(
+    a: &ComponentType,
+    a_c: &Component,
+    b: &ComponentType,
+    b_c: &Component,
+    depth: u32,
+) -> bool {
+    if depth > CROSS_ARENA_EQUIV_DEPTH_CAP {
+        return false;
+    }
+    match (a, b) {
+        (ComponentType::Func(af), ComponentType::Func(bf)) => {
+            // Nested func type — recurse.
+            if af.async_ != bf.async_ || af.params.len() != bf.params.len() {
+                return false;
+            }
+            for (ap, bp) in af.params.iter().zip(&bf.params) {
+                if ap.name != bp.name {
+                    return false;
+                }
+                if !cross_arena_val_equivalent(&ap.ty, a_c, &bp.ty, b_c, depth + 1) {
+                    return false;
+                }
+            }
+            match (af.result.as_ref(), bf.result.as_ref()) {
+                (None, None) => true,
+                (Some(x), Some(y)) => {
+                    cross_arena_val_equivalent(x, a_c, y, b_c, depth + 1)
+                }
+                _ => false,
+            }
+        }
+        (ComponentType::Defined(ad), ComponentType::Defined(bd)) => {
+            cross_arena_defined_types_equivalent(ad, a_c, bd, b_c, depth + 1)
+        }
+        // Resource types are nominal per component.
+        (ComponentType::Resource(_), ComponentType::Resource(_)) => false,
+        // Everything else (Instance / Component nested type
+        // bodies, AliasSlot / ImportSlot / ExportSlot placeholders,
+        // PassThrough) is opaque.
+        _ => false,
+    }
+}
+
+fn cross_arena_defined_types_equivalent(
+    a: &crate::ir::DefinedType,
+    a_c: &Component,
+    b: &crate::ir::DefinedType,
+    b_c: &Component,
+    depth: u32,
+) -> bool {
+    use crate::ir::DefinedType as D;
+    if depth > CROSS_ARENA_EQUIV_DEPTH_CAP {
+        return false;
+    }
+    match (a, b) {
+        (D::Primitive(x), D::Primitive(y)) => x == y,
+        (D::Record(x), D::Record(y)) => {
+            x.len() == y.len()
+                && x.iter().zip(y).all(|(af, bf)| {
+                    af.name == bf.name
+                        && cross_arena_val_equivalent(
+                            &af.ty,
+                            a_c,
+                            &bf.ty,
+                            b_c,
+                            depth + 1,
+                        )
+                })
+        }
+        (D::Variant(x), D::Variant(y)) => {
+            x.len() == y.len()
+                && x.iter().zip(y).all(|(ac, bc)| {
+                    ac.name == bc.name
+                        && match (ac.ty.as_ref(), bc.ty.as_ref()) {
+                            (None, None) => true,
+                            (Some(av), Some(bv)) => cross_arena_val_equivalent(
+                                av,
+                                a_c,
+                                bv,
+                                b_c,
+                                depth + 1,
+                            ),
+                            _ => false,
+                        }
+                })
+        }
+        (D::Tuple(x), D::Tuple(y)) => {
+            x.len() == y.len()
+                && x.iter().zip(y).all(|(av, bv)| {
+                    cross_arena_val_equivalent(av, a_c, bv, b_c, depth + 1)
+                })
+        }
+        (D::List(x), D::List(y)) | (D::Option(x), D::Option(y)) => {
+            cross_arena_val_equivalent(x, a_c, y, b_c, depth + 1)
+        }
+        (D::FixedLengthList(x, xn), D::FixedLengthList(y, yn)) => {
+            xn == yn && cross_arena_val_equivalent(x, a_c, y, b_c, depth + 1)
+        }
+        (
+            D::Result { ok: aok, err: aerr },
+            D::Result { ok: bok, err: berr },
+        ) => {
+            let ok_eq = match (aok, bok) {
+                (None, None) => true,
+                (Some(x), Some(y)) => {
+                    cross_arena_val_equivalent(x, a_c, y, b_c, depth + 1)
+                }
+                _ => false,
+            };
+            let err_eq = match (aerr, berr) {
+                (None, None) => true,
+                (Some(x), Some(y)) => {
+                    cross_arena_val_equivalent(x, a_c, y, b_c, depth + 1)
+                }
+                _ => false,
+            };
+            ok_eq && err_eq
+        }
+        (D::Flags(x), D::Flags(y)) => x == y,
+        (D::Enum(x), D::Enum(y)) => x == y,
+        (D::Map(ak, av), D::Map(bk, bv)) => {
+            cross_arena_val_equivalent(ak, a_c, bk, b_c, depth + 1)
+                && cross_arena_val_equivalent(av, a_c, bv, b_c, depth + 1)
+        }
+        // Own / Borrow point at Resource types — nominal, never
+        // cross-arena equivalent.
+        (D::Own(_), D::Own(_)) | (D::Borrow(_), D::Borrow(_)) => false,
+        (D::Stream(x), D::Stream(y)) => match (x, y) {
+            (None, None) => true,
+            (Some(av), Some(bv)) => {
+                cross_arena_val_equivalent(av, a_c, bv, b_c, depth + 1)
+            }
+            _ => false,
+        },
+        (D::Future(x), D::Future(y)) => match (x, y) {
+            (None, None) => true,
+            (Some(av), Some(bv)) => {
+                cross_arena_val_equivalent(av, a_c, bv, b_c, depth + 1)
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// §14 + CBE-8 refinement. Post-return runs after lifted return
 /// values are consumed and canonically performs deallocation or
 /// destructor work on values the canonical ABI moved through
@@ -485,9 +724,10 @@ fn prove_post_return_safety(
         return ProofResult::Pass;
     }
     let ty = match resolve_func_type(candidate.lift_owner, c) {
-        FuncTypeResolution::Resolved(t) => t,
-        // If we can't inspect the func type we can't tell whether
-        // canonical memory participates — stay conservative.
+        // `candidate.lift_owner` is a Lift in the outer arena,
+        // so `arena` is always None here. Cross-arena is
+        // structurally impossible for the lift side.
+        FuncTypeResolution::Resolved { ty, arena: None } => ty,
         _ => return ProofResult::Fail(ElisionBarrier::PostReturn),
     };
     let req = compute_requirements(&ty, c);
@@ -555,7 +795,7 @@ fn prove_options_and_resources(
     lift: &NormalizedCanonicalOptions,
 ) -> (ProofResult, ProofResult) {
     let ty = match resolve_func_type(candidate.lift_owner, c) {
-        FuncTypeResolution::Resolved(t) => t,
+        FuncTypeResolution::Resolved { ty, arena: None } => ty,
         other => {
             let barrier = other.to_barrier();
             return (ProofResult::Fail(barrier.clone()), ProofResult::Fail(barrier));
@@ -626,7 +866,9 @@ fn domain_requirements(
     c: &Component,
 ) -> Option<CanonicalRequirements> {
     match resolve_func_type(candidate.lift_owner, c) {
-        FuncTypeResolution::Resolved(ty) => Some(compute_requirements(&ty, c)),
+        FuncTypeResolution::Resolved { ty, arena: None } => {
+            Some(compute_requirements(&ty, c))
+        }
         _ => None,
     }
 }
@@ -910,10 +1152,15 @@ mod tests {
         let cf_id = outer.component_funcs.push(ComponentFunc::Alias(alias_id));
 
         // Resolver must now return `Resolved` with the nested's
-        // primitive-only signature.
+        // primitive-only signature. `arena` must be None since
+        // primitive-only doesn't need cross-arena bridging.
         let res = resolve_func_type(cf_id, &outer);
         match res {
-            FuncTypeResolution::Resolved(ft) => {
+            FuncTypeResolution::Resolved { ty: ft, arena } => {
+                assert!(
+                    arena.is_none(),
+                    "primitive-only nested export must set arena=None"
+                );
                 assert_eq!(ft.params.len(), 1);
                 assert_eq!(ft.params[0].name, "n");
                 assert!(matches!(
@@ -930,19 +1177,20 @@ mod tests {
                 match other {
                     FuncTypeResolution::CrossInstance => "CrossInstance",
                     FuncTypeResolution::Unknown => "Unknown",
-                    FuncTypeResolution::Resolved(_) => unreachable!(),
+                    FuncTypeResolution::Resolved { .. } => unreachable!(),
                 }
             ),
         }
     }
 
-    /// Negative pin: an Instantiate export whose func signature
-    /// carries a non-primitive `ComponentValType::Ref(_)` stays
-    /// at `CrossInstance` — cross-arena ref bridging isn't
-    /// implemented (would need the full substrate the design
-    /// doc gates on).
+    /// Positive: an Instantiate export whose func signature
+    /// carries a `ComponentValType::Ref(_)` now returns
+    /// `Resolved { arena: Some(_) }` — the resolver carries the
+    /// nested's parsed IR so `prove_type_equivalence` can walk
+    /// both arenas structurally. Cross-arena bridging landed
+    /// alongside this positive path.
     #[test]
-    fn cbe6_instantiate_export_with_ref_stays_cross_instance() {
+    fn cbe6_instantiate_export_with_ref_resolves_cross_arena() {
         use crate::ir::{
             Alias, ComponentExternKind, ComponentFunc, ComponentInstance, Export,
             ComponentExportTarget, Import, NestedComponent, ComponentTypeRef,
@@ -992,9 +1240,182 @@ mod tests {
         });
         let cf_id = outer.component_funcs.push(ComponentFunc::Alias(alias_id));
 
-        assert!(matches!(
-            resolve_func_type(cf_id, &outer),
-            FuncTypeResolution::CrossInstance
-        ));
+        match resolve_func_type(cf_id, &outer) {
+            FuncTypeResolution::Resolved { ty, arena: Some(_) } => {
+                assert_eq!(ty.params.len(), 1);
+                assert_eq!(ty.params[0].name, "e");
+                assert!(matches!(ty.params[0].ty, ComponentValType::Ref(_)));
+            }
+            other => panic!(
+                "expected Resolved with Some(arena) for ref-carrying \
+                 nested export; got kind {}",
+                match other {
+                    FuncTypeResolution::Resolved { arena: None, .. } =>
+                        "Resolved(arena=None)",
+                    FuncTypeResolution::CrossInstance => "CrossInstance",
+                    FuncTypeResolution::Unknown => "Unknown",
+                    FuncTypeResolution::Resolved { arena: Some(_), .. } => unreachable!(),
+                }
+            ),
+        }
+    }
+
+    // ------ CBE-6 cross-arena walker ------
+
+    /// Cross-arena equivalence on identical enum shapes in
+    /// distinct components returns true — the walker resolves
+    /// both `Ref(id)` sides against their respective arenas.
+    #[test]
+    fn cross_arena_walker_matches_identical_enums() {
+        use crate::ir::DefinedType;
+
+        let mut ca = Component::new();
+        let en_a = ca.component_types.push(ComponentType::Defined(Box::new(
+            DefinedType::Enum(vec!["red".into(), "blue".into()]),
+        )));
+
+        let mut cb = Component::new();
+        let en_b = cb.component_types.push(ComponentType::Defined(Box::new(
+            DefinedType::Enum(vec!["red".into(), "blue".into()]),
+        )));
+
+        let a = ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "color".into(),
+                ty: ComponentValType::Ref(en_a),
+            }],
+            result: None,
+            async_: false,
+        };
+        let b = ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "color".into(),
+                ty: ComponentValType::Ref(en_b),
+            }],
+            result: None,
+            async_: false,
+        };
+        assert!(cross_arena_func_types_equivalent(&a, &ca, &b, &cb));
+    }
+
+    #[test]
+    fn cross_arena_walker_rejects_different_enum_shape() {
+        use crate::ir::DefinedType;
+
+        let mut ca = Component::new();
+        let en_a = ca.component_types.push(ComponentType::Defined(Box::new(
+            DefinedType::Enum(vec!["red".into(), "blue".into()]),
+        )));
+
+        let mut cb = Component::new();
+        let en_b = cb.component_types.push(ComponentType::Defined(Box::new(
+            DefinedType::Enum(vec!["red".into(), "green".into()]),
+        )));
+
+        let a = ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "c".into(),
+                ty: ComponentValType::Ref(en_a),
+            }],
+            result: None,
+            async_: false,
+        };
+        let b = ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "c".into(),
+                ty: ComponentValType::Ref(en_b),
+            }],
+            result: None,
+            async_: false,
+        };
+        assert!(!cross_arena_func_types_equivalent(&a, &ca, &b, &cb));
+    }
+
+    /// Cross-arena resources are nominal per component — even
+    /// structurally-identical resource types on both sides are
+    /// NOT equivalent under the walker.
+    #[test]
+    fn cross_arena_walker_rejects_resources() {
+        use crate::ir::{CoreValType, ResourceType};
+
+        let mut ca = Component::new();
+        let res_a = ca.component_types.push(ComponentType::Resource(ResourceType {
+            rep: CoreValType::I32,
+            dtor: None,
+        }));
+
+        let mut cb = Component::new();
+        let res_b = cb.component_types.push(ComponentType::Resource(ResourceType {
+            rep: CoreValType::I32,
+            dtor: None,
+        }));
+
+        let a = ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "h".into(),
+                ty: ComponentValType::Ref(res_a),
+            }],
+            result: None,
+            async_: false,
+        };
+        let b = ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "h".into(),
+                ty: ComponentValType::Ref(res_b),
+            }],
+            result: None,
+            async_: false,
+        };
+        assert!(!cross_arena_func_types_equivalent(&a, &ca, &b, &cb));
+    }
+
+    /// Recursion inside a nested record — walker follows both
+    /// sides in lockstep.
+    #[test]
+    fn cross_arena_walker_matches_nested_record() {
+        use crate::ir::DefinedType;
+
+        let build = || -> (Component, crate::ir::ComponentTypeId) {
+            let mut c = Component::new();
+            // record { name: string, age: u32 }
+            let rec = c.component_types.push(ComponentType::Defined(Box::new(
+                DefinedType::Record(vec![
+                    crate::ir::RecordField {
+                        name: "name".into(),
+                        ty: ComponentValType::Primitive(
+                            crate::ir::PrimitiveValType::String,
+                        ),
+                    },
+                    crate::ir::RecordField {
+                        name: "age".into(),
+                        ty: ComponentValType::Primitive(
+                            crate::ir::PrimitiveValType::U32,
+                        ),
+                    },
+                ]),
+            )));
+            (c, rec)
+        };
+
+        let (ca, rec_a) = build();
+        let (cb, rec_b) = build();
+
+        let a = ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "person".into(),
+                ty: ComponentValType::Ref(rec_a),
+            }],
+            result: None,
+            async_: false,
+        };
+        let b = ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "person".into(),
+                ty: ComponentValType::Ref(rec_b),
+            }],
+            result: None,
+            async_: false,
+        };
+        assert!(cross_arena_func_types_equivalent(&a, &ca, &b, &cb));
     }
 }
