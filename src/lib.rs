@@ -472,7 +472,6 @@ wasmtime::component::bindgen!({
         "host:wasmtime/instance.wasm-table": HostWasmTable,
         "host:wasmtime/instance.wasm-global": HostWasmGlobal,
         "host:wasmtime/linker.linker": HostLinker,
-        "host:wasmtime/linker-callback.cancel-token": crate::host_wasmtime_component::HostCancelToken,
         "host:wasmtime/wasi.wasi-ctx-builder": HostWasiCtxBuilder,
         "host:wasmtime/component.component": HostComponent,
         "host:wasmtime/component.component-linker": HostComponentLinker,
@@ -842,11 +841,6 @@ mod host_layer1;
 // instance.wasm-memory/wasm-table/wasm-global} — extracted to a sibling.
 // Also carries the wasmos:runtime/types + tegmentum:common/errors
 // marker impls (both `impl Host for {HostState,GuestStoreState} {}` pairs).
-/// ADR-0031 §Invocation slice — scoped-borrow TLS for reaching the
-/// outer `Store<HostState>` from nested-store linker-callback
-/// closures. Public so external embedders can call `set` from their
-/// guest-invocation wrapper.
-pub mod callback_dispatch_tls;
 mod host_wasmtime_core;
 
 // `host:wasmtime/{linker,wasi,component}` Host trait impls — extracted.
