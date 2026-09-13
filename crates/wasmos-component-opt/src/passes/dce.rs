@@ -134,9 +134,15 @@ pub fn has_opaque_entries(c: &Component) -> bool {
     // are IR-level ComponentValType) and survives compaction
     // cleanly, so it's NOT in the list.
     let opaque_type = c.component_types.iter().any(|(_, t)| match t {
-        ComponentType::PassThrough(_)
-        | ComponentType::AliasSlot(_)
-        | ComponentType::Resource(_) => true,
+        ComponentType::PassThrough(_) | ComponentType::Resource(_) => true,
+        // AliasSlot(aid) is compaction-safe: `remap_component_type`
+        // remaps aid through `alias_remap`; the walker enqueues
+        // `Ref::Alias(aid)` when it visits AliasSlot so a live
+        // slot's underlying alias survives; and `sticky_aliases`
+        // (populated by TDBA) preserves AliasSlots created
+        // specifically for slot preservation so DCE's second
+        // iteration can't drop them.
+        ComponentType::AliasSlot(_) => false,
         // ImportSlot / ExportSlot are structural placeholders
         // with stable arena-ID payloads. The walker traces them
         // via `Ref::Import(iid)` / exports-as-roots;
@@ -173,9 +179,15 @@ pub fn has_opaque_entries(c: &Component) -> bool {
                 | crate::ir::ComponentExportTarget::Component(_)
         )
     });
-    let opaque_alias = c.aliases.iter().any(|(_, a)| {
-        matches!(a, Alias::InstanceExport { .. } | Alias::Outer { .. })
-    });
+    // Alias entries are compaction-safe: `InstanceExport` and
+    // `Outer` reference targets outside this component's IR-typed
+    // spaces (component-instance space by binary index, and outer
+    // scopes) — DCE doesn't touch either. Users of these aliases
+    // via `AliasId` (AliasSlot, CoreFunc::Alias) are remapped
+    // through `alias_remap`, and `sticky_aliases` protects
+    // position-preserving aliases from being dropped.
+    let opaque_alias = false;
+    let _ = &c.aliases;
     let opaque_instance = c
         .instances
         .iter()
@@ -199,8 +211,9 @@ pub fn opaque_entry_categories(c: &Component) -> std::collections::BTreeMap<&'st
     for (_, t) in c.component_types.iter() {
         match t {
             ComponentType::PassThrough(_) => incr("type:PassThrough"),
-            ComponentType::AliasSlot(_) => incr("type:AliasSlot"),
-            // ImportSlot / ExportSlot are no longer opaque.
+            // AliasSlot / ImportSlot / ExportSlot are no longer
+            // opaque — remap through alias_remap / imp_remap /
+            // stable exports respectively.
             ComponentType::Resource(_) => incr("type:Resource"),
             ComponentType::Instance(it) if it.blocks_compaction() => {
                 incr("type:Instance(blocks)")
@@ -228,13 +241,7 @@ pub fn opaque_entry_categories(c: &Component) -> std::collections::BTreeMap<&'st
             _ => {}
         }
     }
-    for (_, a) in c.aliases.iter() {
-        match a {
-            Alias::InstanceExport { .. } => incr("alias:InstanceExport"),
-            Alias::Outer { .. } => incr("alias:Outer"),
-            _ => {}
-        }
-    }
+    // Aliases are no longer opacity-inducing.
     for (_, i) in c.instances.iter() {
         if matches!(i, crate::ir::ComponentInstance::PassThrough(_)) {
             incr("instance:PassThrough");
@@ -272,6 +279,27 @@ pub fn compute_reachable(c: &Component) -> LiveSets {
     let mut live = LiveSets::default();
     let mut queue: Vec<Ref> = Vec::new();
 
+    // Sticky-alias roots: any rewrite pass that created an alias
+    // specifically to preserve a binary index-space slot (e.g.
+    // `TypeDedupByAlias`) marks that alias in
+    // `c.sticky_aliases`. Seed each as a reachability root so
+    // compaction never drops it. The walker's Ref::Alias arm
+    // handles the standard Alias-family cases; the sticky alias's
+    // underlying AliasSlot (if any) becomes live via the standard
+    // type-walker path when someone else references it.
+    for &aid in c.sticky_aliases.iter() {
+        queue.push(Ref::Alias(aid));
+    }
+    // AliasSlots whose alias is sticky are themselves live: they
+    // occupy the preserved type-space slot in section_order and
+    // dropping them would shift downstream. Seed them explicitly.
+    for (ct_id, ty) in c.component_types.iter() {
+        if let ComponentType::AliasSlot(aid) = ty {
+            if c.sticky_aliases.contains(aid) {
+                queue.push(Ref::ComponentType(ct_id));
+            }
+        }
+    }
     for (_id, e) in c.exports.iter() {
         match e.target {
             ComponentExportTarget::Func(cf) => queue.push(Ref::ComponentFunc(cf)),
@@ -302,15 +330,15 @@ pub fn compute_reachable(c: &Component) -> LiveSets {
     // present. This is a temporary over-approximation that will
     // narrow as pass-through kinds get first-class IR representations.
     // Conservative seed: whenever any opacity-inducing entry
-    // exists (PassThrough / AliasSlot / Instance / Resource),
-    // keep every ComponentType live because the walker cannot
-    // inspect their inner refs. Defined is now fully structural,
-    // so it doesn't need this seed.
+    // exists (PassThrough / Instance / Resource), keep every
+    // ComponentType live because the walker cannot inspect their
+    // inner refs. Defined is fully structural; AliasSlot /
+    // ImportSlot / ExportSlot are structural placeholders that
+    // walk correctly on their own.
     let has_opaque_seed = c.component_types.iter().any(|(_, t)| {
         matches!(
             t,
             ComponentType::PassThrough(_)
-                | ComponentType::AliasSlot(_)
                 | ComponentType::Instance(_)
                 | ComponentType::Resource(_)
         )
@@ -678,6 +706,21 @@ fn compact(c: &mut Component, live: &LiveSets, _explain: bool) -> RemovedCounts 
         };
         if let Some(t) = e.ascribed_type.take() {
             e.ascribed_type = Some(remap_type_ref(t, &ct_remap, &core_ty_remap));
+        }
+    }
+
+    // Remap `sticky_aliases` across the aliases-arena compaction.
+    // Sticky aliases were seeded live above so they always have a
+    // Some entry in `alias_remap`; unwrap-or-old_id is defensive.
+    if !c.sticky_aliases.is_empty() {
+        let old: Vec<crate::ir::AliasId> = c.sticky_aliases.iter().copied().collect();
+        c.sticky_aliases.clear();
+        for aid in old {
+            let new = alias_remap
+                .get(aid.index() as usize)
+                .and_then(|x| *x)
+                .unwrap_or(aid);
+            c.sticky_aliases.insert(new);
         }
     }
 

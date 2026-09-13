@@ -126,6 +126,12 @@ impl Pass for TypeDedupByAlias {
                 count: 0,
                 index: *survivor_binary_idx,
             });
+            // Mark this alias sticky: it exists to PRESERVE the
+            // duplicate's type-space slot, not because anything
+            // else references it. Without this marker, a later
+            // DCE pass with aliases un-opaque would drop it and
+            // shift every downstream binary type-space position.
+            c.sticky_aliases.insert(alias_id);
             if let Some(slot) = c.component_types.get_mut(*dup_id) {
                 *slot = ComponentType::AliasSlot(alias_id);
             }

@@ -215,6 +215,25 @@ pub struct Component {
     /// compatibility with hand-built IRs.
     #[serde(default)]
     pub section_order: Vec<SectionItem>,
+
+    /// Aliases that MUST NOT be dropped by DCE even when the walker
+    /// finds them unreachable from exports. Populated by rewrite
+    /// passes (`TypeDedupByAlias`) that create outer-alias-count-0
+    /// slots specifically to PRESERVE a binary type-space position
+    /// after deduping a duplicate type. Dropping such an alias
+    /// would shift every downstream type-space slot and invalidate
+    /// export ascribed-type refs.
+    ///
+    /// DCE seeds `Ref::Alias(aid)` for each id in this set at
+    /// reachability-computation start; the walker then also marks
+    /// any `AliasSlot(aid)` pointing at these as live via the
+    /// standard type-walker path. Compaction of the aliases arena
+    /// updates the set with the post-compaction ids.
+    ///
+    /// Empty for freshly-parsed components — populated only when a
+    /// rewrite pass introduces position-preserving aliases.
+    #[serde(default)]
+    pub sticky_aliases: std::collections::BTreeSet<AliasId>,
 }
 
 /// One item in the reader's recorded section-emission order.
