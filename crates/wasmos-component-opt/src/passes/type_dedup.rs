@@ -73,8 +73,8 @@ impl Pass for TypeDeduplication {
             | ComponentType::ExportSlot(_)
             | ComponentType::Defined(_)
             | ComponentType::Resource(_) => true,
-            ComponentType::Instance(it) => it.has_outer_alias_refs,
-            ComponentType::Component(ct) => ct.has_outer_alias_refs,
+            ComponentType::Instance(it) => it.blocks_compaction(),
+            ComponentType::Component(ct) => ct.blocks_compaction(),
             ComponentType::Func(_) => false,
         });
         if has_opaque {
@@ -147,12 +147,36 @@ impl Pass for TypeDeduplication {
             ComponentType::AliasSlot(aid) => ComponentType::AliasSlot(aid),
             ComponentType::ImportSlot(iid) => ComponentType::ImportSlot(iid),
             ComponentType::ExportSlot(eid) => ComponentType::ExportSlot(eid),
-            // Instance/Resource: refs (if any) are baked into
-            // body bytes or absent; the opaque guard gates
-            // compaction so this arm rarely runs.
-            other @ ComponentType::Instance(_)
-            | other @ ComponentType::Component(_)
-            | other @ ComponentType::Resource(_) => other,
+            // Resource has no IR-level refs to remap.
+            other @ ComponentType::Resource(_) => other,
+            // Instance/Component: walk OuterAlias decls and
+            // remap `resolved_type_id` back-references through
+            // the dedup resolver so a merged target is followed
+            // to its survivor.
+            ComponentType::Instance(mut it) => {
+                for d in it.decls.iter_mut() {
+                    if let crate::ir::InstanceDecl::OuterAlias {
+                        resolved_type_id: Some(id),
+                        ..
+                    } = d
+                    {
+                        *id = resolve(*id);
+                    }
+                }
+                ComponentType::Instance(it)
+            }
+            ComponentType::Component(mut ct) => {
+                for d in ct.decls.iter_mut() {
+                    if let crate::ir::ComponentTypeDecl::OuterAlias {
+                        resolved_type_id: Some(id),
+                        ..
+                    } = d
+                    {
+                        *id = resolve(*id);
+                    }
+                }
+                ComponentType::Component(ct)
+            }
             // Defined: walk each variant and remap structural
             // inner refs so cross-refs survive dedup.
             ComponentType::Defined(mut dt) => {
@@ -465,7 +489,7 @@ fn fingerprint_instance_decls(out: &mut String, decls: &[crate::ir::InstanceDecl
                     }
                 }
             }
-            D::OuterAlias { kind, count, index: _ } => {
+            D::OuterAlias { kind, count, .. } => {
                 out.push_str(&format!("outer:{kind:?}:count={count}"));
             }
             D::InstanceExportAlias {

@@ -586,6 +586,124 @@ fn dce_runs_with_self_contained_instance_type_in_the_arena() {
     assert_eq!(after.sections.component_imports, 0);
 }
 
+/// Component with an unused import + an Instance type whose
+/// body carries a `Type`-kind `alias outer 1 X`. Pre-slice this
+/// would block DCE (has_outer_alias_refs=true blocks the coarse
+/// gate). With the refined gate consulting
+/// `blocks_compaction()`, DCE runs because the outer alias is
+/// Type-kind AND resolved AND no deep outer aliases exist.
+fn component_with_type_import_outer_alias_instance_and_unused_import() -> Vec<u8> {
+    use wasm_encoder::{Alias as EncAlias, ComponentOuterAliasKind};
+
+    let core_bytes = tiny_core_module_run();
+    let mut c = ComponentBuilder::default();
+
+    // Type slot 0: () -> () — a target for the outer alias.
+    let (target_ty, mut target_enc) = c.type_function(None);
+    let np: [(&str, ComponentValType); 0] = [];
+    target_enc.params(np).result(None);
+
+    // Type slot 1: () -> () for the unused func import.
+    let (log_ty, mut log_ty_enc) = c.type_function(None);
+    log_ty_enc.params(np).result(None);
+    let _log_idx = c.import("log", ComponentTypeRef::Func(log_ty));
+
+    // Instance type body: `alias outer 1 0` (points at the
+    // outer func type). Reader records resolved_type_id ->
+    // ComponentTypeId(0). Instance itself lands at slot 2.
+    let mut it = EncInstanceType::new();
+    it.alias(EncAlias::Outer {
+        kind: ComponentOuterAliasKind::Type,
+        count: 1,
+        index: 0,
+    });
+    let _it_idx = c.type_instance(None, &it);
+    let _ = target_ty;
+
+    // Live export.
+    let (run_ty, mut run_ty_enc) = c.type_function(None);
+    run_ty_enc.params(np).result(None);
+    let mod_idx = c.core_module_raw(None, &core_bytes);
+    let no_args: [(&str, ModuleArg); 0] = [];
+    let core_inst = c.core_instantiate(None, mod_idx, no_args);
+    let core_func = c.core_alias_export(None, core_inst, "run", ExportKind::Func);
+    let no_options: [CanonicalOption; 0] = [];
+    let comp_func = c.lift_func(None, core_func, run_ty, no_options);
+    c.export("run", ComponentExportKind::Func, comp_func, None);
+
+    c.finish()
+}
+
+#[test]
+fn dce_runs_with_outer_aliasing_instance_when_alias_resolved() {
+    // Regression pin for the DCE gate loosening on outer-
+    // aliasing Instance types. The Instance has a Type-kind
+    // `alias outer 1 X` that the reader resolves to an outer
+    // arena ID. The refined gate accepts it since:
+    // - No deep outer aliases (no nested Type sub-decls).
+    // - Every top-level OuterAlias is Type-kind AND resolved.
+    let bytes = component_with_type_import_outer_alias_instance_and_unused_import();
+    validate_binary(&bytes).expect("input validates");
+    let mut ir = parse_verify(&bytes);
+
+    // Sanity check the flag shape.
+    let it = ir
+        .component_types
+        .iter()
+        .find_map(|(_, t)| match t {
+            wasmos_component_opt::ir::ComponentType::Instance(it) => Some(it),
+            _ => None,
+        })
+        .expect("Instance type in arena");
+    assert!(
+        it.has_outer_alias_refs,
+        "reader must flag the outer alias in the Instance body"
+    );
+    assert!(
+        !it.has_deep_outer_alias_refs,
+        "no deep outer alias — this body has only a top-level Alias decl"
+    );
+    let all_resolved = it.decls.iter().all(|d| {
+        !matches!(
+            d,
+            wasmos_component_opt::ir::InstanceDecl::OuterAlias {
+                resolved_type_id: None,
+                ..
+            }
+        )
+    });
+    assert!(
+        all_resolved,
+        "reader must resolve the Type-kind outer alias to an IR ID"
+    );
+    assert!(
+        !it.blocks_compaction(),
+        "blocks_compaction() must return false for a fully-resolved Type-kind alias"
+    );
+
+    let mut ctx = PassContext::default();
+    let r = DeadEntityElimination.run(&mut ir, &mut ctx).unwrap();
+    assert!(
+        r.changed,
+        "DCE must fire on this component now that the gate consults blocks_compaction()"
+    );
+    // The unused "log" import must be pruned; the "res" import
+    // stays because the Instance type's alias references it.
+    let import_names: Vec<&str> = ir
+        .imports
+        .iter()
+        .map(|(_, i)| i.name.as_str())
+        .collect();
+    assert!(
+        !import_names.contains(&"log"),
+        "unused log import must be dropped; imports left: {:?}",
+        import_names
+    );
+
+    let out = encode_verify(&ir);
+    validate_binary(&out).expect("output validates");
+}
+
 #[test]
 fn type_dedup_merges_instance_types_without_outer_alias_refs() {
     // The refined `type_dedup` guard: Instance types with

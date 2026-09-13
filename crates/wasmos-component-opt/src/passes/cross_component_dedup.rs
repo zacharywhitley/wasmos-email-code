@@ -199,7 +199,7 @@ fn fingerprint_instance_decls(
         match d {
             D::CoreType { body_hash, .. } => out.push_str(&format!("coretype:{body_hash:x}")),
             D::Type { body_hash, .. } => out.push_str(&format!("type:{body_hash:x}")),
-            D::OuterAlias { kind, count, index: _ } => {
+            D::OuterAlias { kind, count, .. } => {
                 // Normalise to outer-scope frame: outer count 1 ==
                 // depth-1 nested count 2 == depth-2 count 3, etc.
                 let normalised = count.saturating_sub(depth);

@@ -220,7 +220,7 @@ fn fingerprint_instance_decls(out: &mut String, decls: &[crate::ir::InstanceDecl
                     }
                 }
             }
-            D::OuterAlias { kind, count, index: _ } => {
+            D::OuterAlias { kind, count, .. } => {
                 out.push_str(&format!("outer:{kind:?}:count={count}"));
             }
             D::InstanceExportAlias {

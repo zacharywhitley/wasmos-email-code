@@ -410,10 +410,21 @@ fn translate_root_payload(
                                                     OuterAliasKind::Component
                                                 }
                                             };
+                                            let resolved_type_id = if matches!(
+                                                kind,
+                                                WpComponentOuterAliasKind::Type
+                                            ) {
+                                                resolve_outer_alias_type(
+                                                    *count, *index, ctx, &[],
+                                                )
+                                            } else {
+                                                None
+                                            };
                                             InstanceDecl::OuterAlias {
                                                 kind: ir_kind,
                                                 count: *count,
                                                 index: *index,
+                                                resolved_type_id,
                                             }
                                         }
                                         wasmparser::ComponentAlias::InstanceExport {
@@ -463,10 +474,14 @@ fn translate_root_payload(
                         let has_outer_alias_refs = wp_decls
                             .iter()
                             .any(instance_decl_has_outer_alias);
+                        let has_deep_outer_alias_refs = wp_decls
+                            .iter()
+                            .any(instance_decl_has_deep_outer_alias);
                         ComponentType::Instance(InstanceType {
                             decls,
                             exports,
                             has_outer_alias_refs,
+                            has_deep_outer_alias_refs,
                         })
                     }
                     // Full nested component-type entry: decompose the
@@ -536,10 +551,21 @@ fn translate_root_payload(
                                                     OuterAliasKind::Component
                                                 }
                                             };
+                                            let resolved_type_id = if matches!(
+                                                kind,
+                                                WpComponentOuterAliasKind::Type
+                                            ) {
+                                                resolve_outer_alias_type(
+                                                    *count, *index, ctx, &[],
+                                                )
+                                            } else {
+                                                None
+                                            };
                                             crate::ir::ComponentTypeDecl::OuterAlias {
                                                 kind: ir_kind,
                                                 count: *count,
                                                 index: *index,
+                                                resolved_type_id,
                                             }
                                         }
                                         wasmparser::ComponentAlias::InstanceExport {
@@ -597,11 +623,15 @@ fn translate_root_payload(
                         let has_outer_alias_refs = decls
                             .iter()
                             .any(component_decl_has_outer_alias);
+                        let has_deep_outer_alias_refs = decls
+                            .iter()
+                            .any(component_decl_has_deep_outer_alias);
                         ComponentType::Component(crate::ir::NestedComponentType {
                             imports: imports_flat,
                             exports: exports_flat,
                             decls: ir_decls,
                             has_outer_alias_refs,
+                            has_deep_outer_alias_refs,
                         })
                     }
                     // Resource types: capture rep + dtor
@@ -1202,6 +1232,22 @@ fn instance_decl_has_outer_alias(d: &WpInstanceTypeDeclaration<'_>) -> bool {
     }
 }
 
+/// Like `instance_decl_has_outer_alias` but only counts DEEP
+/// outer aliases — refs inside nested Type sub-decls' raw bodies.
+/// Top-level `Alias(Outer{..})` decls don't count here since
+/// they're structural in `decls` and can be renumbered via
+/// `resolved_type_id`.
+fn instance_decl_has_deep_outer_alias(d: &WpInstanceTypeDeclaration<'_>) -> bool {
+    match d {
+        WpInstanceTypeDeclaration::Type(inner) => {
+            component_type_has_outer_alias(inner)
+        }
+        WpInstanceTypeDeclaration::Alias(_)
+        | WpInstanceTypeDeclaration::CoreType(_)
+        | WpInstanceTypeDeclaration::Export { .. } => false,
+    }
+}
+
 /// Recursively walk a `ComponentTypeDeclaration` (component-type
 /// body, which extends instance-type decls with `Import`).
 fn component_decl_has_outer_alias(d: &wasmparser::ComponentTypeDeclaration<'_>) -> bool {
@@ -1215,6 +1261,19 @@ fn component_decl_has_outer_alias(d: &wasmparser::ComponentTypeDeclaration<'_>) 
         wasmparser::ComponentTypeDeclaration::CoreType(_) => false,
         wasmparser::ComponentTypeDeclaration::Import(_) => false,
         wasmparser::ComponentTypeDeclaration::Export { .. } => false,
+    }
+}
+
+/// Deep-only variant of `component_decl_has_outer_alias`.
+fn component_decl_has_deep_outer_alias(d: &wasmparser::ComponentTypeDeclaration<'_>) -> bool {
+    match d {
+        wasmparser::ComponentTypeDeclaration::Type(inner) => {
+            component_type_has_outer_alias(inner)
+        }
+        wasmparser::ComponentTypeDeclaration::Alias(_)
+        | wasmparser::ComponentTypeDeclaration::CoreType(_)
+        | wasmparser::ComponentTypeDeclaration::Import(_)
+        | wasmparser::ComponentTypeDeclaration::Export { .. } => false,
     }
 }
 
@@ -1482,10 +1541,16 @@ fn build_nested_instance_type_from_wp_decls(
                         WpComponentOuterAliasKind::Type => OuterAliasKind::Type,
                         WpComponentOuterAliasKind::Component => OuterAliasKind::Component,
                     };
+                    let resolved_type_id = if matches!(kind, WpComponentOuterAliasKind::Type) {
+                        resolve_outer_alias_type(*count, *index, ctx, enclosing_maps)
+                    } else {
+                        None
+                    };
                     decls.push(InstanceDecl::OuterAlias {
                         kind: ir_kind,
                         count: *count,
                         index: *index,
+                        resolved_type_id,
                     });
                 }
                 wasmparser::ComponentAlias::InstanceExport {
@@ -1522,10 +1587,12 @@ fn build_nested_instance_type_from_wp_decls(
         }
     }
     let has_outer_alias_refs = wp_decls.iter().any(instance_decl_has_outer_alias);
+    let has_deep_outer_alias_refs = wp_decls.iter().any(instance_decl_has_deep_outer_alias);
     Some(crate::ir::InstanceType {
         decls,
         exports,
         has_outer_alias_refs,
+        has_deep_outer_alias_refs,
     })
 }
 
@@ -1576,10 +1643,16 @@ fn build_nested_component_type_from_wp_decls(
                         WpComponentOuterAliasKind::Type => OuterAliasKind::Type,
                         WpComponentOuterAliasKind::Component => OuterAliasKind::Component,
                     };
+                    let resolved_type_id = if matches!(kind, WpComponentOuterAliasKind::Type) {
+                        resolve_outer_alias_type(*count, *index, ctx, enclosing_maps)
+                    } else {
+                        None
+                    };
                     decls.push(CTD::OuterAlias {
                         kind: ir_kind,
                         count: *count,
                         index: *index,
+                        resolved_type_id,
                     });
                 }
                 wasmparser::ComponentAlias::InstanceExport {
@@ -1631,11 +1704,13 @@ fn build_nested_component_type_from_wp_decls(
         }
     }
     let has_outer_alias_refs = wp_decls.iter().any(component_decl_has_outer_alias);
+    let has_deep_outer_alias_refs = wp_decls.iter().any(component_decl_has_deep_outer_alias);
     Some(crate::ir::NestedComponentType {
         imports: imports_flat,
         exports,
         decls,
         has_outer_alias_refs,
+        has_deep_outer_alias_refs,
     })
 }
 

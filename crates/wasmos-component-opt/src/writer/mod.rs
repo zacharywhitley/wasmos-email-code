@@ -1541,12 +1541,26 @@ fn try_emit_instance_type_from_decls(
                     .map_err(|e| anyhow::anyhow!("reencode instance-type inner component-type: {e:?}"))?;
                 local_type_counter += 1;
             }
-            InstanceDecl::OuterAlias { kind, count, index } => {
+            InstanceDecl::OuterAlias {
+                kind,
+                count,
+                index,
+                resolved_type_id,
+            } => {
                 let enc_kind = translate_outer_alias_kind(*kind);
+                // Prefer the resolved IR ID over the raw binary
+                // index — under compaction / dedup the raw
+                // `index` becomes stale, while the IR ID is
+                // remapped by the compacting pass and re-looked-
+                // up here via `outer_type_idx`.
+                let effective_index = resolved_type_id
+                    .as_ref()
+                    .and_then(|id| outer_type_idx.get(id).copied())
+                    .unwrap_or(*index);
                 enc.alias(EncAlias::Outer {
                     kind: enc_kind,
                     count: *count,
-                    index: *index,
+                    index: effective_index,
                 });
                 // Only Type-kind outer aliases contribute to the
                 // local component-type space; other kinds
@@ -1555,9 +1569,14 @@ fn try_emit_instance_type_from_decls(
                     // For count == 1 aliases we can route the
                     // outer binary index back to an IR ID so
                     // future Func / Defined refs can be emitted
-                    // structurally against this slot.
+                    // structurally against this slot. Prefer the
+                    // reader-resolved IR ID over the binary-index
+                    // lookup so compaction / dedup remaps
+                    // propagate correctly.
                     if *count == 1 {
-                        if let Some(&outer_id) = outer_binary_to_ir.get(index) {
+                        let outer_id_for_local = resolved_type_id
+                            .or_else(|| outer_binary_to_ir.get(&effective_index).copied());
+                        if let Some(outer_id) = outer_id_for_local {
                             outer_ir_to_local.insert(outer_id, local_type_counter);
                         }
                     }
@@ -1952,16 +1971,27 @@ fn try_emit_component_type_from_decls(
                     .map_err(|e| anyhow::anyhow!("reencode component-type inner component-type: {e:?}"))?;
                 local_type_counter += 1;
             }
-            ComponentTypeDecl::OuterAlias { kind, count, index } => {
+            ComponentTypeDecl::OuterAlias {
+                kind,
+                count,
+                index,
+                resolved_type_id,
+            } => {
                 let enc_kind = translate_outer_alias_kind(*kind);
+                let effective_index = resolved_type_id
+                    .as_ref()
+                    .and_then(|id| outer_type_idx.get(id).copied())
+                    .unwrap_or(*index);
                 enc.alias(EncAlias::Outer {
                     kind: enc_kind,
                     count: *count,
-                    index: *index,
+                    index: effective_index,
                 });
                 if matches!(kind, crate::ir::OuterAliasKind::Type) {
                     if *count == 1 {
-                        if let Some(&outer_id) = outer_binary_to_ir.get(index) {
+                        let outer_id_for_local = resolved_type_id
+                            .or_else(|| outer_binary_to_ir.get(&effective_index).copied());
+                        if let Some(outer_id) = outer_id_for_local {
                             outer_ir_to_local.insert(outer_id, local_type_counter);
                         }
                     }

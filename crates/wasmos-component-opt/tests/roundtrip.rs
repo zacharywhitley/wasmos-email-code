@@ -935,6 +935,7 @@ fn ir_verify_catches_stale_inner_component_type_ref() {
         }],
         exports: Vec::new(),
         has_outer_alias_refs: false,
+        has_deep_outer_alias_refs: false,
     };
     let _ = c.component_types.push(ComponentType::Instance(it));
     let err = verify_ir(&c).expect_err("expected dangling-ref rejection");

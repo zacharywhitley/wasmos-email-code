@@ -410,6 +410,80 @@ pub struct InstanceType {
     /// indices that would shift under compaction.
     #[serde(default = "default_true")]
     pub has_outer_alias_refs: bool,
+    /// True iff any `alias outer` decl exists DEEP inside this
+    /// body — specifically inside nested Type/CoreType sub-decls'
+    /// raw bytes. Top-level OuterAlias decls in `decls` set
+    /// `has_outer_alias_refs` but leave this false. Compacting
+    /// passes can safely renumber the outer arena when the
+    /// top-level OuterAlias decls all carry `resolved_type_id`
+    /// AND this flag is false (no deep refs to become stale).
+    #[serde(default = "default_true")]
+    pub has_deep_outer_alias_refs: bool,
+}
+
+impl InstanceType {
+    /// True iff compacting passes must skip this Instance type.
+    /// Blocked when:
+    /// 1. Deep outer aliases exist (in nested Type/CoreType raw
+    ///    bytes) — those refs would shift under outer-arena
+    ///    renumbering and we don't have back-references for them.
+    /// 2. Any top-level `OuterAlias` decl is non-Type-kind or
+    ///    a Type-kind ref whose `resolved_type_id` is `None`.
+    ///    Type-kind resolved refs are safe: the writer looks up
+    ///    the ID's current binary index at emit time.
+    pub fn blocks_compaction(&self) -> bool {
+        if self.has_deep_outer_alias_refs {
+            return true;
+        }
+        for d in &self.decls {
+            if let InstanceDecl::OuterAlias {
+                kind,
+                resolved_type_id,
+                ..
+            } = d
+            {
+                match kind {
+                    OuterAliasKind::Type => {
+                        if resolved_type_id.is_none() {
+                            return true;
+                        }
+                    }
+                    // Non-Type-kind outer aliases target core-type /
+                    // core-module / component arenas — resolution
+                    // for those isn't tracked yet.
+                    _ => return true,
+                }
+            }
+        }
+        false
+    }
+}
+
+impl NestedComponentType {
+    /// Symmetric to `InstanceType::blocks_compaction`.
+    pub fn blocks_compaction(&self) -> bool {
+        if self.has_deep_outer_alias_refs {
+            return true;
+        }
+        for d in &self.decls {
+            if let ComponentTypeDecl::OuterAlias {
+                kind,
+                resolved_type_id,
+                ..
+            } = d
+            {
+                match kind {
+                    OuterAliasKind::Type => {
+                        if resolved_type_id.is_none() {
+                            return true;
+                        }
+                    }
+                    _ => return true,
+                }
+            }
+        }
+        false
+    }
 }
 
 fn default_true() -> bool {
@@ -471,6 +545,15 @@ pub enum InstanceDecl {
         kind: OuterAliasKind,
         count: u32,
         index: u32,
+        /// For Type-kind aliases: the outer arena IR ID this
+        /// slot resolves to (when the reader could route it
+        /// through the scope stack). Preserved by compacting
+        /// passes so the writer can look up the current binary
+        /// index in `outer_type_idx`. `None` for other kinds
+        /// or unresolvable multi-scope Type refs; the writer
+        /// then falls back to the raw `index`.
+        #[serde(default)]
+        resolved_type_id: Option<ComponentTypeId>,
     },
     /// An instance-export alias.
     InstanceExportAlias {
@@ -589,6 +672,9 @@ pub struct NestedComponentType {
     /// defensive fallback when the reader can't fully classify.
     #[serde(default = "default_true")]
     pub has_outer_alias_refs: bool,
+    /// See `InstanceType::has_deep_outer_alias_refs`.
+    #[serde(default = "default_true")]
+    pub has_deep_outer_alias_refs: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -618,6 +704,9 @@ pub enum ComponentTypeDecl {
         kind: OuterAliasKind,
         count: u32,
         index: u32,
+        /// See `InstanceDecl::OuterAlias::resolved_type_id`.
+        #[serde(default)]
+        resolved_type_id: Option<ComponentTypeId>,
     },
     InstanceExportAlias {
         kind: ComponentExternKind,

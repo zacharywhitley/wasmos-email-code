@@ -88,8 +88,16 @@ pub fn has_opaque_entries(c: &Component) -> bool {
         | ComponentType::ImportSlot(_)
         | ComponentType::ExportSlot(_)
         | ComponentType::Resource(_) => true,
-        ComponentType::Instance(it) => it.has_outer_alias_refs,
-        ComponentType::Component(ct) => ct.has_outer_alias_refs,
+        // Instance/Component types block compaction only when
+        // their body has deep outer-alias refs or top-level
+        // OuterAlias decls we can't renumber (non-Type-kind or
+        // unresolved Type-kind). Resolved Type-kind top-level
+        // aliases carry `resolved_type_id`, which
+        // `remap_component_type` updates through `ct_remap`, so
+        // the writer's fresh `outer_type_idx` lookup yields the
+        // correct post-compaction binary index.
+        ComponentType::Instance(it) => it.blocks_compaction(),
+        ComponentType::Component(ct) => ct.blocks_compaction(),
         _ => false,
     });
     let opaque_export = c.exports.iter().any(|(_, e)| {
@@ -678,12 +686,43 @@ fn remap_component_type(
         // Export-slot placeholders reference an export id;
         // similarly stable.
         ComponentType::ExportSlot(eid) => ComponentType::ExportSlot(eid),
-        // Instance / Component types carry their inner refs as
-        // raw body bytes — no IR-level refs to remap; the opaque
-        // guard gates compaction. Resource has no refs.
-        other @ ComponentType::Instance(_)
-        | other @ ComponentType::Component(_)
-        | other @ ComponentType::Resource(_) => other,
+        // Resource has no IR-level refs to remap.
+        other @ ComponentType::Resource(_) => other,
+        // Instance and Component types carry their inner refs as
+        // raw body bytes plus per-decl `resolved_type_id`
+        // back-references on OuterAlias decls. Walk those and
+        // remap through `ct_remap` so compaction preserves the
+        // outer-alias resolution — the writer prefers
+        // `resolved_type_id` over the raw binary index when
+        // emitting.
+        ComponentType::Instance(mut it) => {
+            for d in it.decls.iter_mut() {
+                if let crate::ir::InstanceDecl::OuterAlias {
+                    resolved_type_id: Some(id),
+                    ..
+                } = d
+                {
+                    if let Some(new_id) = ct_remap.get(id.index() as usize).and_then(|x| *x) {
+                        *id = new_id;
+                    }
+                }
+            }
+            ComponentType::Instance(it)
+        }
+        ComponentType::Component(mut ct) => {
+            for d in ct.decls.iter_mut() {
+                if let crate::ir::ComponentTypeDecl::OuterAlias {
+                    resolved_type_id: Some(id),
+                    ..
+                } = d
+                {
+                    if let Some(new_id) = ct_remap.get(id.index() as usize).and_then(|x| *x) {
+                        *id = new_id;
+                    }
+                }
+            }
+            ComponentType::Component(ct)
+        }
         // Defined types are fully structural — walk each variant
         // and remap inner ComponentValType refs so cross-refs
         // survive compaction.
