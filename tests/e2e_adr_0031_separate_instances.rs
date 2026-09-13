@@ -95,40 +95,42 @@ async fn e2e_adr_0031_separate_instances_dispatch_succeeds() {
     let mut init_iface = registrar_linker
         .instance("fiji:jit-recipient/init@0.1.0")
         .expect("declare init interface");
+    // Stub both variants — registrar now calls initialize_owned.
+    // Both stubs accept the args (dropping ResourceAny handles) and
+    // return Ok(_).
+    fn stub_init_variant<'a>(
+        mut store: wasmtime::StoreContextMut<'a, HostState>,
+        _ty: wasmtime::component::types::ComponentFunc,
+        args: &'a [Val],
+        results: &'a mut [Val],
+    ) -> Box<dyn std::future::Future<Output = wasmtime::Result<()>> + Send + 'a> {
+        let mut handles: Vec<wasmtime::component::ResourceAny> = Vec::new();
+        for v in args {
+            if let Val::Resource(r) = v {
+                handles.push(*r);
+            }
+        }
+        let results_write = if !results.is_empty() {
+            Some(&mut results[0])
+        } else {
+            None
+        };
+        Box::new(async move {
+            for r in handles {
+                r.resource_drop_async(&mut store).await.ok();
+            }
+            if let Some(slot) = results_write {
+                *slot = Val::Result(Ok(None));
+            }
+            Ok(())
+        })
+    }
     init_iface
-        .func_new_async(
-            "initialize",
-            |mut store: wasmtime::StoreContextMut<'_, HostState>,
-             _ty: wasmtime::component::types::ComponentFunc,
-             args: &[Val],
-             results: &mut [Val]| {
-                // Copy the ResourceAny handles out of args (ResourceAny
-                // is Copy) so we can drop them inside the async block.
-                let mut borrows: Vec<wasmtime::component::ResourceAny> = Vec::new();
-                for v in args {
-                    if let Val::Resource(r) = v {
-                        borrows.push(*r);
-                    }
-                }
-                let results_write = if !results.is_empty() {
-                    Some(&mut results[0])
-                } else {
-                    None
-                };
-                Box::new(async move {
-                    // Drop each borrow handle so wasmtime doesn't
-                    // complain about leaked borrow handles.
-                    for r in borrows {
-                        r.resource_drop_async(&mut store).await.ok();
-                    }
-                    if let Some(slot) = results_write {
-                        *slot = Val::Result(Ok(None));
-                    }
-                    Ok(())
-                })
-            },
-        )
+        .func_new_async("initialize", stub_init_variant)
         .expect("wire initialize stub");
+    init_iface
+        .func_new_async("initialize-owned", stub_init_variant)
+        .expect("wire initialize-owned stub");
 
     // Register the recipient in HostState BEFORE running the
     // registrar — the registrar's first ADR-0031 call is
