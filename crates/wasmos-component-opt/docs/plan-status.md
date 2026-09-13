@@ -185,6 +185,8 @@ see at a glance what's done, what's partial, and what's deferred.
   pass rewrites `lift(lower(f))` chains where both boundaries carry
   no options, redirects every user, and lets DCE reclaim the
   intermediate boundary. Narrow scope on purpose per §53's guidance.
+  Per-pattern justification checklist at
+  `docs/canonical-abi-transformations.md`.
   DONE for the identity-adapter case.
 - **§54 Phase 8 component fusion** — `fusion` analysis command +
   `ComponentInstance` IR entities (`Instantiate` / `FromExports` with
@@ -280,8 +282,13 @@ open are:
 5. **Differential runtime testing** (§33). Instantiate the input and
    the optimized output in Wasmtime and compare observable behavior
    for a bounded set of inputs.
-6. **Canonical ABI transformations** (§53). Currently report-only;
-   each pattern needs its own justification and negative tests.
+6. **Canonical ABI transformations** (§53). Per-pattern justification
+   checklist lives at `docs/canonical-abi-transformations.md`: P1
+   (`lift(lower(F))`) is actioned by `canonical-boundary-elision`
+   and `canonical-fuse-identity`; P2 (`lower(lift(A))`) is
+   un-actioned with a documented soundness sketch + negative /
+   positive fixture requirements; P3 (`option_set_clusters`) is
+   informational only.
 7. **Cost model** (§55). Simple size + import-count baseline with a
    plugin trait so §56 can grow on top.
 8. **Canonical Boundary Elision.** Own design doc at
