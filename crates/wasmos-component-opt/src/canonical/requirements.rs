@@ -11,9 +11,52 @@
 //! require memory" is a soundness bug.
 
 use crate::ir::{
-    Component, ComponentFuncType, ComponentType, ComponentTypeId, ComponentValType,
-    DefinedType, PrimitiveValType,
+    Component, ComponentExportTarget, ComponentFuncType, ComponentType, ComponentTypeId,
+    ComponentValType, DefinedType, PrimitiveValType,
 };
+
+/// Follow `ExportSlot` -> source type chains as long as the
+/// projected export target is a plain typed value (`Defined` /
+/// `Instance` / `Component`). Stops at any Resource / Func /
+/// other-slot underlying type, or after a small depth cap so a
+/// pathological chain can't loop the walker.
+fn peel_export_slot_to_ref<'a>(
+    id: ComponentTypeId,
+    ty: &'a ComponentType,
+    c: &'a Component,
+) -> (ComponentTypeId, &'a ComponentType) {
+    let mut cur_id = id;
+    let mut cur = ty;
+    for _ in 0..8 {
+        let ComponentType::ExportSlot(eid) = cur else {
+            return (cur_id, cur);
+        };
+        let Some(export) = c.exports.get(*eid) else {
+            return (cur_id, cur);
+        };
+        let ComponentExportTarget::Type(src_id) = export.target else {
+            return (cur_id, cur);
+        };
+        let Some(next) = c.component_types.get(src_id) else {
+            return (cur_id, cur);
+        };
+        // Only peel through plain typed values. Resource / Func /
+        // AliasSlot / ImportSlot underlying types keep the outer
+        // slot's handle-shape treatment.
+        if !matches!(
+            next,
+            ComponentType::Defined(_)
+                | ComponentType::Instance(_)
+                | ComponentType::Component(_)
+                | ComponentType::ExportSlot(_)
+        ) {
+            return (cur_id, cur);
+        }
+        cur_id = src_id;
+        cur = next;
+    }
+    (cur_id, cur)
+}
 
 /// Which canonical-ABI dimensions a type touches. Every field is a
 /// monotone-OR union across params + results.
@@ -174,6 +217,13 @@ fn walk_ref(id: ComponentTypeId, c: &Component, r: &mut CanonicalRequirements, i
         r.uses_non_transparent_resource = true;
         return;
     };
+    // Peel `ExportSlot` when it projects a plain typed value — an
+    // `Export` of a `Defined` (record / variant / enum / …) or a
+    // nested `Instance` / `Component` type is a pure aliasing
+    // indirection with no resource semantics. Only Resource /
+    // Func / other-slot targets are handle-shaped; those fall
+    // through to the handle-shaped classifier below.
+    let (id, ty) = peel_export_slot_to_ref(id, ty, c);
     match ty {
         ComponentType::Defined(d) => walk_defined(d, c, r, is_result),
         // Instance / Component / PassThrough types aren't

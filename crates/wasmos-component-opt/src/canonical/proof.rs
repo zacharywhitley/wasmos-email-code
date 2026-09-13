@@ -12,7 +12,10 @@ use crate::canonical::barriers::ElisionBarrier;
 use crate::canonical::candidate::BoundaryCandidate;
 use crate::canonical::options::{NormalizedCanonicalOptions, normalize_options};
 use crate::canonical::requirements::{CanonicalRequirements, compute as compute_requirements};
-use crate::ir::{Component, ComponentFunc, ComponentFuncType, ComponentType, ComponentValType, CoreFunc};
+use crate::ir::{
+    Component, ComponentExportTarget, ComponentFunc, ComponentFuncType, ComponentType,
+    ComponentValType, CoreFunc,
+};
 
 /// Per-obligation outcome. Split from the verdict so the analysis
 /// CLI can render each row independently even when the whole
@@ -215,11 +218,36 @@ fn prove_type_equivalence(
         // appropriate arena on each side.
         Some(nested) => cross_arena_func_types_equivalent(&src_ty, nested, lift_ty, c),
     };
-    if equivalent {
-        ProofResult::Pass
-    } else {
-        ProofResult::Fail(ElisionBarrier::TypeMismatch)
+    if !equivalent {
+        return ProofResult::Fail(ElisionBarrier::TypeMismatch);
     }
+    // Cross-arena rewrite safety: even when the two signatures are
+    // structurally equivalent, retargeting the outer export at the
+    // inner alias leaks the INNER arena's nominal type identities
+    // into the outer's export. wasmparser rejects
+    // "func not valid to be used as export" whenever the func's
+    // declared signature references a named type (Defined /
+    // Instance / Component / Slot) that isn't itself re-projected
+    // into the outer's type space. Elision would need to alias the
+    // type alongside the func to stay valid; that plumbing is a
+    // future CBE-4 slice. Refuse rewrite conservatively.
+    if src_arena.is_some() && func_type_carries_named_ref(lift_ty) {
+        return ProofResult::Fail(ElisionBarrier::ComponentDomainMismatch);
+    }
+    ProofResult::Pass
+}
+
+/// Structural predicate: does a component function type reference
+/// any `Ref`-shaped param/result (Defined / Instance / Component /
+/// Slot / Resource)? All-primitive signatures return `false` and
+/// are safe to expose across arenas; anything with a Ref means the
+/// signature carries a nominal type identity.
+fn func_type_carries_named_ref(ty: &ComponentFuncType) -> bool {
+    fn val_has_ref(v: &ComponentValType) -> bool {
+        matches!(v, ComponentValType::Ref(_))
+    }
+    ty.params.iter().any(|p| val_has_ref(&p.ty))
+        || ty.result.as_ref().map_or(false, val_has_ref)
 }
 
 /// Result of `resolve_func_type`. CBE-6 substrate: distinguishes
@@ -551,6 +579,42 @@ fn cross_arena_val_equivalent(
     }
 }
 
+/// Peel an ExportSlot placeholder to its underlying source
+/// `ComponentType`. `Export`s of typed items carry a distinct
+/// nominal-identity slot at the type-space index they occupy, but
+/// the SOURCE type they project is what actually determines
+/// structural equivalence. CBE-4 needs this: a fixture that
+/// declares an enum, exports it, and references the exported slot
+/// in a func-type result has an `ExportSlot` in that func-type
+/// position — the cross-arena walker must reach the underlying
+/// `Defined(Enum)` to compare against the sibling side. The peel
+/// only follows Type-kind exports; every other export target is
+/// left un-peeled and the walker's default rejection stands.
+fn peel_export_slot<'a>(t: &'a ComponentType, c: &'a Component) -> &'a ComponentType {
+    let mut cur = t;
+    for _ in 0..CROSS_ARENA_EQUIV_DEPTH_CAP {
+        match cur {
+            ComponentType::ExportSlot(eid) => {
+                let Some(export) = c.exports.get(*eid) else {
+                    return cur;
+                };
+                let ComponentExportTarget::Type(src_id) = export.target else {
+                    return cur;
+                };
+                let Some(next) = c.component_types.get(src_id) else {
+                    return cur;
+                };
+                if std::ptr::eq(cur as *const _, next as *const _) {
+                    return cur;
+                }
+                cur = next;
+            }
+            _ => return cur,
+        }
+    }
+    cur
+}
+
 fn cross_arena_component_types_equivalent(
     a: &ComponentType,
     a_c: &Component,
@@ -561,6 +625,8 @@ fn cross_arena_component_types_equivalent(
     if depth > CROSS_ARENA_EQUIV_DEPTH_CAP {
         return false;
     }
+    let a = peel_export_slot(a, a_c);
+    let b = peel_export_slot(b, b_c);
     match (a, b) {
         (ComponentType::Func(af), ComponentType::Func(bf)) => {
             // Nested func type — recurse.
@@ -1370,6 +1436,47 @@ mod tests {
             async_: false,
         };
         assert!(!cross_arena_func_types_equivalent(&a, &ca, &b, &cb));
+    }
+
+    /// CBE-4 substrate: an ExportSlot placeholder in the func-type
+    /// slot compares equivalent to the same-shaped Defined enum in
+    /// a sibling arena. Without the peel, the walker would fall
+    /// through to `_ => false` on `(ExportSlot, Defined)` and
+    /// spuriously reject the sandwich.
+    #[test]
+    fn cross_arena_walker_peels_export_slot_to_defined() {
+        use crate::ir::{ComponentExternKind, DefinedType};
+
+        let mut ca = Component::new();
+        let en_a = ca.component_types.push(ComponentType::Defined(Box::new(
+            DefinedType::Enum(vec!["red".into(), "blue".into()]),
+        )));
+        let exp_a = ca.exports.push(crate::ir::Export {
+            name: "color".into(),
+            kind: ComponentExternKind::Type,
+            target: ComponentExportTarget::Type(en_a),
+            ascribed_type: None,
+        });
+        let slot_a = ca.component_types.push(ComponentType::ExportSlot(exp_a));
+
+        let mut cb = Component::new();
+        let en_b = cb.component_types.push(ComponentType::Defined(Box::new(
+            DefinedType::Enum(vec!["red".into(), "blue".into()]),
+        )));
+
+        let a = ComponentFuncType {
+            params: vec![],
+            result: Some(ComponentValType::Ref(slot_a)),
+            async_: false,
+        };
+        let b = ComponentFuncType {
+            params: vec![],
+            result: Some(ComponentValType::Ref(en_b)),
+            async_: false,
+        };
+        assert!(cross_arena_func_types_equivalent(&a, &ca, &b, &cb));
+        // Symmetric — peel works from either side.
+        assert!(cross_arena_func_types_equivalent(&b, &cb, &a, &ca));
     }
 
     /// Cross-arena resources are nominal per component — even

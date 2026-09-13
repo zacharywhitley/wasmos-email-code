@@ -1906,9 +1906,49 @@ Tests:
   identity preserved.
 - `cross_arena_walker_matches_nested_record` — record with
   string+u32 fields matches structurally across arenas.
+- `cross_arena_walker_peels_export_slot_to_defined` — an
+  `ExportSlot` projected from a `Defined` enum on one side
+  compares equivalent to the bare `Defined` enum on the other.
 - Existing `cbe6_alias_through_instantiate_reports_domain_mismatch`
   (integration) — nested with empty bytes still fires
   ComponentDomainMismatch (opaque-bytes case preserved).
+
+**ExportSlot peel landed 2026-09-13.** Two peel points:
+
+1. `peel_export_slot` in `canonical/proof.rs` — the cross-arena
+   equivalence walker follows `ComponentType::ExportSlot(eid)` to
+   the underlying source `ComponentType` via
+   `c.exports[eid].target == ComponentExportTarget::Type(src_id)`,
+   depth-capped by `CROSS_ARENA_EQUIV_DEPTH_CAP`. Before the peel,
+   `(ExportSlot, Defined)` fell through the `_ => false` catch-all
+   in `cross_arena_component_types_equivalent`, spuriously
+   rejecting sandwiches whose outer func-type declared its result
+   against an exported-enum slot.
+2. `peel_export_slot_to_ref` in `canonical/requirements.rs` —
+   `walk_ref` peels the same slot chain but only through plain
+   typed value targets (`Defined` / `Instance` / `Component` /
+   further `ExportSlot`). Resource / Func / other-slot underlying
+   types keep the outer slot's handle-shape treatment so
+   `uses_non_transparent_resource` stays correct.
+
+**Cross-arena named-ref safety gate landed 2026-09-13.**
+`func_type_carries_named_ref` in `canonical/proof.rs` (used at
+the end of `prove_type_equivalence`): even when the two
+signatures are structurally equivalent, retargeting the outer
+export at the inner alias leaks the INNER arena's nominal type
+identities into the outer's export. `wasmparser` rejects
+"func not valid to be used as export" whenever the func's
+declared signature references a named type not itself
+re-projected into the outer's type space. When `src_arena` is
+`Some(_)` (cross-arena) and any param/result is a `Ref`, the
+proof now returns `Fail(ComponentDomainMismatch)` — a soundness
+gate that prevents the pass from emitting a wasmparser-invalid
+binary. All-primitive cross-arena signatures continue to elide.
+The remaining CBE-4 slice is cross-arena type-alias re-projection
+during rewrite (aliasing the exported type into the outer's type
+space alongside the func); until that lands, the enum fixture in
+`tests/canonical_elision_differential.rs` is retained as
+scaffolding.
 
 ### CBE-7 — Resource-Aware Elision
 
