@@ -180,6 +180,11 @@ pub struct CoreOptStats {
     pub modules_touched: usize,
     pub bytes_before: usize,
     pub bytes_after: usize,
+    /// Modules whose export section was tree-shaken before
+    /// wasm-opt ran (only exports reached from the outer
+    /// component's alias graph survived). Subset of
+    /// `modules_touched`.
+    pub modules_tree_shaken: usize,
 }
 
 pub fn optimize_all_modules(
@@ -188,15 +193,34 @@ pub fn optimize_all_modules(
     cfg: &CoreOptConfig,
 ) -> Result<CoreOptStats> {
     let mut stats = CoreOptStats::default();
+    // Component-level tree-shake: compute which exports of each core
+    // module are actually reached from the outer component (via
+    // `Alias::CoreInstanceExport { instance = Instantiate(M), name }`).
+    // Strip the module's export section to just those before running
+    // wasm-opt — the reduced export set is a tighter root set for
+    // wasm-opt's `--remove-unused-module-elements` cascade.
+    let used_by_module = compute_used_exports_by_module(c);
     for (id, module) in c.core_modules.iter_mut() {
         let before = module.bytes.len();
-        // For byte-identical modules that will be deduped later, we'd
-        // otherwise re-optimize the same input N times. Simple guard:
-        // remember the hashes we've optimized so far.
-        //
-        // (Deferred until we have a shared hash cache — for now the
-        // usual sequence is `module-dedup` before `core-opt`.)
-        let optimized = optimizer.optimize(&module.bytes, cfg).with_context(|| {
+        let mut input_bytes: std::borrow::Cow<[u8]> =
+            std::borrow::Cow::Borrowed(&module.bytes);
+        if let Some(used) = used_by_module.get(&id) {
+            match strip_module_exports_to(&module.bytes, used) {
+                Ok(Some(stripped)) => {
+                    input_bytes = std::borrow::Cow::Owned(stripped);
+                    stats.modules_tree_shaken += 1;
+                }
+                Ok(None) => {
+                    // Every export is used — no stripping needed.
+                }
+                Err(_e) => {
+                    // Tree-shake failed (unparseable module, etc.).
+                    // Fall back to the original bytes — wasm-opt
+                    // still gets to try its own DCE.
+                }
+            }
+        }
+        let optimized = optimizer.optimize(&input_bytes, cfg).with_context(|| {
             format!("core-opt failed on core module {id:?}")
         })?;
         let _ = id;
@@ -206,6 +230,349 @@ pub fn optimize_all_modules(
         module.bytes = optimized;
     }
     Ok(stats)
+}
+
+/// Component-level tree-shake analysis: for each `CoreModuleId`,
+/// compute the set of export names that are actually reached by
+/// an `Alias::CoreInstanceExport` whose target `instance` is a
+/// `CoreInstance::Instantiate` of that module.
+///
+/// Modules with NO aliases pointing at them (edge case: a
+/// module that was instantiated but nothing was aliased out — the
+/// instantiation itself is a side-effect only) are not in the
+/// returned map. Callers should treat "absent" as "unknown → don't
+/// strip." Modules whose instantiation feeds into arg-passing to
+/// other instantiations (M's exports referenced by name via
+/// `CoreInstantiateArg`s of another Instantiate) also count as
+/// used.
+pub fn compute_used_exports_by_module(
+    c: &Component,
+) -> std::collections::HashMap<crate::ir::CoreModuleId, std::collections::HashSet<String>> {
+    use crate::ir::{Alias, CoreInstance};
+    let mut out: std::collections::HashMap<
+        crate::ir::CoreModuleId,
+        std::collections::HashSet<String>,
+    > = std::collections::HashMap::new();
+    // Map: instance -> module it instantiates.
+    let mut inst_module: std::collections::HashMap<
+        crate::ir::CoreInstanceId,
+        crate::ir::CoreModuleId,
+    > = std::collections::HashMap::new();
+    for (iid, inst) in c.core_instances.iter() {
+        if let CoreInstance::Instantiate { module, .. } = inst {
+            inst_module.insert(iid, *module);
+        }
+    }
+    // First pass: aliases pull exports out by name.
+    for (_, alias) in c.aliases.iter() {
+        if let Alias::CoreInstanceExport { instance, name, .. } = alias {
+            if let Some(mid) = inst_module.get(instance) {
+                out.entry(*mid).or_default().insert(name.clone());
+            }
+        }
+    }
+    // Second pass: CoreInstantiate args pass whole instances. When
+    // an argument-supplied instance IS a module instance (i.e., a
+    // FromExports of items), the receiving module's imports name
+    // WHICH exports of the arg-instance it wants — but the caller
+    // side just says "pass instance X as arg name Y." So aliasing
+    // isn't the only path — `CoreInstantiateArg` also reads
+    // exports of the arg instance by whatever names the callee
+    // imports. Without a cross-instance-body scan we can't
+    // determine which names — treat any module that is the SOURCE
+    // of an arg-instance in another Instantiate as "all exports
+    // used" (conservative — leave that module out of the map so
+    // the tree-shake skips it).
+    let mut used_as_arg: std::collections::HashSet<crate::ir::CoreModuleId> =
+        std::collections::HashSet::new();
+    for (_, inst) in c.core_instances.iter() {
+        if let CoreInstance::Instantiate { args, .. } = inst {
+            for arg in args {
+                if let Some(src_mid) = inst_module.get(&arg.instance) {
+                    used_as_arg.insert(*src_mid);
+                }
+            }
+        }
+    }
+    // Also: FromExports items reference core funcs / memories /
+    // etc. by their local index. Those local indices resolve to
+    // CoreFunc / etc. arena entries in the outer, and each such
+    // entry is either a canonical wrap (Lower / Lift-via-canon) or
+    // an alias into a core instance. The alias case is already
+    // handled by the alias-pass above. The canonical case reads a
+    // component-func, not a module export, so it doesn't touch
+    // this analysis.
+    //
+    // Remove modules that are "used-as-arg" — for those we don't
+    // have per-export info, so keep the export section untouched.
+    for mid in used_as_arg {
+        out.remove(&mid);
+    }
+    out
+}
+
+/// Rewrite a core module's export section to include only the
+/// names in `keep`. Returns `Ok(Some(new_bytes))` when the module
+/// was rewritten (i.e., strictly narrowed), `Ok(None)` when every
+/// existing export is already in `keep` (no rewrite needed), and
+/// `Err(_)` when the module fails to parse.
+pub fn strip_module_exports_to(
+    bytes: &[u8],
+    keep: &std::collections::HashSet<String>,
+) -> Result<Option<Vec<u8>>> {
+    use wasm_encoder::ExportSection;
+    use wasmparser::{Parser, Payload};
+
+    // First pass: find the export section's range and decide
+    // whether stripping actually reduces the set.
+    let mut export_section_range: Option<std::ops::Range<usize>> = None;
+    let mut existing_exports: Vec<(String, wasmparser::ExternalKind, u32)> = Vec::new();
+    for payload in Parser::new(0).parse_all(bytes) {
+        let p = payload.map_err(|e| anyhow::anyhow!("parse: {e}"))?;
+        if let Payload::ExportSection(reader) = p {
+            export_section_range = Some(reader.range());
+            for e in reader {
+                let ex = e.map_err(|e| anyhow::anyhow!("export: {e}"))?;
+                existing_exports.push((ex.name.to_string(), ex.kind, ex.index));
+            }
+            break;
+        }
+    }
+    let Some(range) = export_section_range else {
+        // No export section — nothing to strip.
+        return Ok(None);
+    };
+    let will_drop = existing_exports.iter().any(|(n, _, _)| !keep.contains(n));
+    if !will_drop {
+        return Ok(None);
+    }
+    // Build the replacement export section from the retained
+    // entries. Section id for `export` in core Wasm is 7.
+    let mut new_exports = ExportSection::new();
+    for (name, kind, idx) in &existing_exports {
+        if !keep.contains(name) {
+            continue;
+        }
+        let enc_kind = match kind {
+            wasmparser::ExternalKind::Func => wasm_encoder::ExportKind::Func,
+            wasmparser::ExternalKind::Table => wasm_encoder::ExportKind::Table,
+            wasmparser::ExternalKind::Memory => wasm_encoder::ExportKind::Memory,
+            wasmparser::ExternalKind::Global => wasm_encoder::ExportKind::Global,
+            wasmparser::ExternalKind::Tag => wasm_encoder::ExportKind::Tag,
+            // Exact-typed forms (introduced by the typed-continuations
+            // / GC proposals) aren't yet round-tripped by
+            // wasm_encoder::ExportKind. Fall back to skipping this
+            // export from the tree-shake output; wasm-opt will still
+            // see the ORIGINAL export section for this case since
+            // the caller falls back to the input on any error.
+            _ => anyhow::bail!(
+                "unsupported ExternalKind variant during tree-shake: {kind:?}"
+            ),
+        };
+        new_exports.export(name, enc_kind, *idx);
+    }
+
+    // Second pass: emit the module with the export section
+    // replaced. The new export section is encoded via
+    // ExportSection which writes its own section header (id +
+    // LEB len). RawSection also handles other sections' bytes
+    // verbatim.
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    // Copy the module preamble (magic + version).
+    if bytes.len() < 8 {
+        anyhow::bail!("module too short: {} bytes", bytes.len());
+    }
+    out.extend_from_slice(&bytes[..8]);
+    // Iterate sections and either copy their raw bytes or replace
+    // the export section.
+    for payload in Parser::new(0).parse_all(bytes) {
+        let p = payload.map_err(|e| anyhow::anyhow!("parse: {e}"))?;
+        let (sid, r) = match &p {
+            Payload::TypeSection(r) => (1u8, r.range()),
+            Payload::ImportSection(r) => (2, r.range()),
+            Payload::FunctionSection(r) => (3, r.range()),
+            Payload::TableSection(r) => (4, r.range()),
+            Payload::MemorySection(r) => (5, r.range()),
+            Payload::GlobalSection(r) => (6, r.range()),
+            Payload::ExportSection(r) => {
+                // Skip — replaced by `new_exports` below.
+                let _ = r;
+                continue;
+            }
+            Payload::StartSection { range, .. } => (8, range.clone()),
+            Payload::ElementSection(r) => (9, r.range()),
+            Payload::CodeSectionStart { range, .. } => (10, range.clone()),
+            Payload::DataSection(r) => (11, r.range()),
+            Payload::DataCountSection { range, .. } => (12, range.clone()),
+            Payload::TagSection(r) => (13, r.range()),
+            Payload::CustomSection(cr) => (0, cr.range()),
+            _ => continue,
+        };
+        // For CodeSection we get CodeSectionStart's range; the
+        // section body immediately follows CodeSectionStart's
+        // header. Wasmparser reports `range` as the SECTION
+        // PAYLOAD range (excluding the section-id + LEB len that
+        // precede it in the binary). Emit via `RawSection`.
+        let data = &bytes[r.clone()];
+        out.push(sid);
+        write_leb128_u32(&mut out, data.len() as u32);
+        out.extend_from_slice(data);
+    }
+    // Insert the replacement export section AT THE POSITION where
+    // the original section was — sections in a core module must
+    // appear in the canonical order. `wasm-encoder::ExportSection`
+    // knows how to emit itself as a section with header. We take a
+    // different approach: after the loop above we've written every
+    // OTHER section already. Now insert exports at the right
+    // canonical spot. Core-Wasm section-id order is fixed:
+    //   type=1, import=2, function=3, table=4, memory=5, global=6,
+    //   export=7, start=8, element=9, code=10, data=11, ...
+    // We need to place the export section between global(6) and
+    // start(8). Since we skipped it in the loop, we need to
+    // insert it at the right byte offset.
+    //
+    // Simpler: rebuild the whole binary with a fresh section
+    // walker that inserts the exports at position 7. We restart.
+    let _ = range;
+    // Re-do: walk sections in order (id-sorted for the
+    // canonical-order slots 1..12, then customs interleaved
+    // afterward — but the module we're rewriting already has
+    // canonical order, so we can just track "have we written
+    // the exports yet" and insert them before the first section
+    // with id > 7.
+    let mut out2: Vec<u8> = Vec::with_capacity(bytes.len());
+    out2.extend_from_slice(&bytes[..8]);
+    let mut wrote_exports = false;
+    for payload in Parser::new(0).parse_all(bytes) {
+        let p = payload.map_err(|e| anyhow::anyhow!("parse: {e}"))?;
+        let (sid, r): (u8, std::ops::Range<usize>) = match &p {
+            Payload::TypeSection(r) => (1, r.range()),
+            Payload::ImportSection(r) => (2, r.range()),
+            Payload::FunctionSection(r) => (3, r.range()),
+            Payload::TableSection(r) => (4, r.range()),
+            Payload::MemorySection(r) => (5, r.range()),
+            Payload::GlobalSection(r) => (6, r.range()),
+            Payload::ExportSection(_) => {
+                // Emit the replacement here.
+                emit_export_section(&mut out2, &new_exports);
+                wrote_exports = true;
+                continue;
+            }
+            Payload::StartSection { range, .. } => (8, range.clone()),
+            Payload::ElementSection(r) => (9, r.range()),
+            Payload::CodeSectionStart { range, .. } => (10, range.clone()),
+            Payload::DataSection(r) => (11, r.range()),
+            Payload::DataCountSection { range, .. } => (12, range.clone()),
+            Payload::TagSection(r) => (13, r.range()),
+            Payload::CustomSection(cr) => (0, cr.range()),
+            _ => continue,
+        };
+        // If we haven't written exports yet and this section id is
+        // strictly greater than 7 (export), insert them now.
+        if !wrote_exports && sid > 7 && sid != 0 {
+            emit_export_section(&mut out2, &new_exports);
+            wrote_exports = true;
+        }
+        let data = &bytes[r];
+        out2.push(sid);
+        write_leb128_u32(&mut out2, data.len() as u32);
+        out2.extend_from_slice(data);
+    }
+    if !wrote_exports {
+        emit_export_section(&mut out2, &new_exports);
+    }
+    let _ = out;
+    Ok(Some(out2))
+}
+
+fn emit_export_section(out: &mut Vec<u8>, section: &wasm_encoder::ExportSection) {
+    use wasm_encoder::Section;
+    section.append_to(out);
+}
+
+fn write_leb128_u32(out: &mut Vec<u8>, mut v: u32) {
+    loop {
+        let mut byte = (v & 0x7f) as u8;
+        v >>= 7;
+        if v != 0 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if v == 0 {
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_two_export_module() -> Vec<u8> {
+        // Two funcs: type () -> i32, one returns 42, other 99.
+        // Exports: "keep" (func 0), "drop" (func 1).
+        use wasm_encoder::{
+            CodeSection, ExportKind, ExportSection, Function, FunctionSection, Module,
+            TypeSection,
+        };
+        let mut m = Module::new();
+        let mut types = TypeSection::new();
+        types.ty().function([], [wasm_encoder::ValType::I32]);
+        m.section(&types);
+        let mut funcs = FunctionSection::new();
+        funcs.function(0);
+        funcs.function(0);
+        m.section(&funcs);
+        let mut exports = ExportSection::new();
+        exports.export("keep", ExportKind::Func, 0);
+        exports.export("drop", ExportKind::Func, 1);
+        m.section(&exports);
+        let mut code = CodeSection::new();
+        let mut f0 = Function::new([]);
+        f0.instructions().i32_const(42).end();
+        code.function(&f0);
+        let mut f1 = Function::new([]);
+        f1.instructions().i32_const(99).end();
+        code.function(&f1);
+        m.section(&code);
+        m.finish()
+    }
+
+    #[test]
+    fn strip_module_exports_drops_unused() {
+        let bytes = build_two_export_module();
+        let mut keep = std::collections::HashSet::new();
+        keep.insert("keep".to_string());
+        let stripped = strip_module_exports_to(&bytes, &keep).unwrap();
+        assert!(stripped.is_some(), "expected stripping to fire");
+        let stripped = stripped.unwrap();
+
+        // Re-parse and verify only "keep" survives.
+        let mut names: Vec<String> = Vec::new();
+        for payload in wasmparser::Parser::new(0).parse_all(&stripped) {
+            if let wasmparser::Payload::ExportSection(r) = payload.unwrap() {
+                for e in r {
+                    names.push(e.unwrap().name.to_string());
+                }
+            }
+        }
+        assert_eq!(names, vec!["keep".to_string()]);
+
+        // wasmparser validates the stripped module.
+        wasmparser::Validator::new()
+            .validate_all(&stripped)
+            .expect("stripped module validates");
+    }
+
+    #[test]
+    fn strip_module_exports_no_op_when_all_kept() {
+        let bytes = build_two_export_module();
+        let mut keep = std::collections::HashSet::new();
+        keep.insert("keep".to_string());
+        keep.insert("drop".to_string());
+        let stripped = strip_module_exports_to(&bytes, &keep).unwrap();
+        assert!(stripped.is_none(), "no rewrite when every export is kept");
+    }
 }
 
 // ============================================================================
