@@ -1047,6 +1047,35 @@ impl HostState {
         }
     }
 
+    /// ADR-0031 Revision 3 §Cancellation — trip every in-flight
+    /// cancel-token. Called from the embedder's guest-invocation
+    /// teardown path (whether normal completion, error, panic, or
+    /// store shutdown) so any recipient currently blocked inside
+    /// `handle-linker-callback` observes the trip on its next
+    /// `is-cancelled` poll and returns `err("cancelled")` promptly.
+    ///
+    /// Idempotent — safe to call whether or not any callbacks are
+    /// in flight, and safe to call multiple times.
+    ///
+    /// Wired into `invoke_with_scope` via a Drop-guard so all
+    /// three ADR-0031 rev 3 trip signals collapse here:
+    /// - Registrar-initiated (via cancel-inflight-callback)
+    /// - Store shutdown (invoke_with_scope future dropped)
+    /// - Deadline expiry (body returns Err → unwind fires guard)
+    ///
+    /// For the "trip BEFORE wasmtime traps at epoch deadline"
+    /// variant — where the recipient observes cancellation while
+    /// still executing rather than after the outer wasm trap — the
+    /// embedder configures `wasmtime::Store::epoch_deadline_callback`
+    /// on their outer store and calls this helper from the callback
+    /// body. wasmos does not force that wiring because not all
+    /// embedders use epoch-based deadlines.
+    pub fn trip_all_inflight_cancel_tokens(&self) {
+        for flag in self.in_flight_cancel_tokens.values() {
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
     /// Register a callback recipient under `uri`. Returns the cap
     /// allocated to it (for the embedder's own record-keeping; guests
     /// look it up via `resolve-callback-recipient`).

@@ -538,6 +538,35 @@ where
     let raw_ptr = std::ptr::NonNull::from(&mut *store);
     let _tls_guard = unsafe { crate::callback_dispatch_tls::install_raw(raw_ptr) };
 
+    // ADR-0031 Revision 3 §Cancellation — RAII guard that trips
+    // every in-flight cancel-token on drop. Covers ALL teardown
+    // paths uniformly: normal completion (body returns Ok/Err),
+    // deadline expiry (body returns Err), panic (unwind through
+    // catch_unwind), and store shutdown initiated externally
+    // (invoke_with_scope future dropped before body completes).
+    //
+    // Recipients blocked inside handle-linker-callback observe the
+    // trip on their next is-cancelled poll and can return
+    // err("cancelled") promptly rather than run to natural
+    // completion after the caller has abandoned interest.
+    //
+    // Uses NonNull<HostState> instead of &mut to avoid double-borrow;
+    // the pointer is valid for the invoke_with_scope function's
+    // lifetime (which strictly outlasts the future).
+    struct TripAllOnDrop(std::ptr::NonNull<HostState>);
+    impl Drop for TripAllOnDrop {
+        fn drop(&mut self) {
+            // SAFETY: HostState pointer valid for invoke_with_scope
+            // duration; Drop runs BEFORE invoke_with_scope returns.
+            // trip_all_inflight_cancel_tokens takes &self so no
+            // exclusive borrow required.
+            unsafe { self.0.as_ref().trip_all_inflight_cancel_tokens(); }
+        }
+    }
+    // SAFETY: guarded by the same lifetime invariant as TLS install.
+    unsafe impl Send for TripAllOnDrop {}
+    let _cancel_guard = TripAllOnDrop(std::ptr::NonNull::from(store.data_mut()));
+
     // Wrap the inner future in AssertUnwindSafe so a panic on the
     // wasm-guest side unwinds through catch_unwind rather than
     // aborting; then run the clear step unconditionally before
