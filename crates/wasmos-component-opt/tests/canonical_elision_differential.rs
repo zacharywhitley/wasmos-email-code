@@ -385,21 +385,38 @@ fn nested_component_sandwich_optimized_runs_correctly() {
 }
 
 /// CBE-4 (flat composite) fixture: a nested-component sandwich
-/// with an enum return type. Enums fit CBE-4's domain (single
-/// scalar leaf, no memory / no strings / no lists). Nested core
-/// returns discriminant 2 (Green). The optimized `run` must
-/// return the same enum-encoded value.
+/// with an enum return type.
 ///
-/// NOTE: this fixture currently fails input validation with
-/// "func not valid to be used as export" — the specific
-/// interaction between the enum-typed export at the outer and
-/// wasm-encoder's export-section emission hasn't been root-caused.
-/// Kept as `#[ignore]` scaffolding for a future turn to
-/// isolate. CBE-9's domain gate accepts everything CBE-4 accepts,
-/// and the CBE-9 test below exercises the shared proof
-/// machinery, so this specific fixture isn't gating substrate
-/// safety today.
-#[allow(dead_code)]
+/// ROOT CAUSE (2026-09-13): wasm-encoder's `ComponentBuilder`
+/// currently makes this shape hard to express. wasmparser
+/// requires that any NAMED type referenced by an export
+/// (`referenced` in the type-identity tracker) ALSO appear as
+/// an export or import — the "all_valtypes_named" check in
+/// `wasmparser/validator/component.rs`. When we define an
+/// enum type at type-space slot 0 and a func-type whose
+/// result references slot 0, exporting the func fails because
+/// the enum's identity isn't declared in the exports set.
+///
+/// Adding `export("...", Type, enum_ty, None)` doesn't fix it:
+/// that export creates a NEW type-space slot (say slot 2) with
+/// the same identity, but the func-type still references the
+/// ORIGINAL slot 0. wasmparser's tracker keys off the specific
+/// `ComponentTypeId` in the type-space entry, not the shared
+/// nominal identity — so the "not exported" verdict stands.
+///
+/// The proper fix is to re-declare the func-type using the
+/// exported slot's index (returned by `.export()`), but the
+/// current wasm-encoder API declares types eagerly (types
+/// come first in section order) and the export index isn't
+/// known until the export section emits. Requires either an
+/// upstream ergonomic in wasm-encoder or a manual pre-computed
+/// slot layout — neither of which this scaffolding-only
+/// fixture is worth.
+///
+/// CBE-9's domain gate is a strict superset of CBE-4's — the
+/// existing `cbe9_symmetric_sandwich_optimized_runs_correctly`
+/// test exercises the same proof machinery for the flat-
+/// composite case whenever a workload happens to include one.
 fn nested_component_sandwich_enum_return() -> Vec<u8> {
     let inner_core = {
         let mut m = Module::new();
@@ -423,8 +440,7 @@ fn nested_component_sandwich_enum_return() -> Vec<u8> {
 
     let nested_bytes = {
         let mut n = ComponentBuilder::default();
-        // Define the enum type first (component-type slot 0), then
-        // the func type () -> enum (slot 1).
+        // Enum type at slot 0 + func type at slot 1.
         let (enum_ty, e_enc) = n.type_defined(None);
         e_enc.enum_type(["red", "amber", "green"]);
         let (ty_idx, mut ty_enc) = n.type_function(None);
@@ -438,6 +454,11 @@ fn nested_component_sandwich_enum_return() -> Vec<u8> {
         let src_cf = n.core_alias_export(None, mod_inst, "src", ExportKind::Func);
         let no_opts: [CanonicalOption; 0] = [];
         let f_inner = n.lift_func(None, src_cf, ty_idx, no_opts);
+        // Component-model requires named types referenced by an
+        // export to also be exported. Export the enum type FIRST
+        // (which projects a Type-kind slot into the type-space),
+        // then export the func that references it.
+        n.export("traffic-light", ComponentExportKind::Type, enum_ty, None);
         n.export("src", ComponentExportKind::Func, f_inner, None);
         n.finish()
     };
@@ -447,10 +468,6 @@ fn nested_component_sandwich_enum_return() -> Vec<u8> {
     let no_inst_args: [(&str, ComponentExportKind, u32); 0] = [];
     let nested_inst = c.instantiate(None, nested_idx, no_inst_args);
     let f_aliased = c.alias_export(nested_inst, "src", ComponentExportKind::Func);
-    // Outer needs its OWN enum type + func type. Post-elision the
-    // outer `run` export routes directly to `f_aliased`, bypassing
-    // the outer sandwich entirely; the outer types persist as
-    // section entries but no code path uses them.
     let (enum_ty, e_enc) = c.type_defined(None);
     e_enc.enum_type(["red", "amber", "green"]);
     let (ty_idx, mut ty_enc) = c.type_function(None);
@@ -464,6 +481,9 @@ fn nested_component_sandwich_enum_return() -> Vec<u8> {
     let bundle_inst = c.core_instantiate_exports(None, bundle_items);
     let bundled_cf = c.core_alias_export(None, bundle_inst, "run", ExportKind::Func);
     let f_outer = c.lift_func(None, bundled_cf, ty_idx, no_opts);
+    // Same named-type-must-be-exported requirement as in the
+    // nested — export the enum first, then the func.
+    c.export("traffic-light", ComponentExportKind::Type, enum_ty, None);
     c.export("run", ComponentExportKind::Func, f_outer, None);
     c.finish()
 }
@@ -547,10 +567,12 @@ fn nested_component_sandwich_async() -> Vec<u8> {
     c.finish()
 }
 
-/// CBE-4 differential (kept as scaffolding). The enum fixture
-/// currently fails input validation; the CBE-9 test below
-/// covers the shared proof machinery. See the note on
-/// `nested_component_sandwich_enum_return`.
+/// CBE-4 differential (kept as scaffolding; root cause
+/// documented on `nested_component_sandwich_enum_return`).
+/// Requires a wasm-encoder ergonomic — or manual type-space
+/// layout — that lets us reference an exported type's projected
+/// slot from a func-type declared before the export. CBE-9's
+/// domain gate covers this shape's proof machinery today.
 #[test]
 #[ignore]
 fn cbe4_enum_return_optimized_runs_correctly() {

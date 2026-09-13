@@ -587,3 +587,232 @@ fn pass_rejection_reason_survey() {
         eprintln!("  (no skip diagnostics recorded — passes either fired or were silent)");
     }
 }
+
+// ============================================================================
+// Per-module tree-shake survey — consumes `CoreOptStats.per_module`
+// (added by the coverage-widening slice) to report how many exports
+// each embedded core module started with, how many survived the
+// component-level tree-shake, and the resulting byte deltas.
+//
+// Runs with `wasm-opt` on PATH only — the tree-shake path is fed
+// bytes to wasm-opt so an absent binary makes the whole run a no-op.
+// Skipped otherwise with a printed note.
+// ============================================================================
+
+#[test]
+#[ignore]
+fn tree_shake_per_module_survey() {
+    use wasmos_component_opt::core_opt::CoreOptLevel;
+
+    let roots: Vec<PathBuf> = match std::env::var("CBE_SURVEY_ROOTS") {
+        Ok(v) => v.split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect(),
+        Err(_) => {
+            let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            vec![crate_dir.join("tests").join("e2e-fixtures")]
+        }
+    };
+
+    let have_wasm_opt = std::process::Command::new("wasm-opt")
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !have_wasm_opt {
+        eprintln!("(wasm-opt not on PATH — tree-shake survey skipped)");
+        return;
+    }
+
+    // Aggregate across artifacts.
+    let mut total_modules = 0usize;
+    let mut total_shaken = 0usize;
+    let mut total_exports_before: u64 = 0;
+    let mut total_exports_after: u64 = 0;
+    let mut total_bytes_before: u64 = 0;
+    let mut total_bytes_after: u64 = 0;
+
+    for root in &roots {
+        eprintln!("=== root: {} ===", root.display());
+        let entries = match std::fs::read_dir(root) {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        let mut paths: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().map_or(false, |x| x == "wasm"))
+            .collect();
+        paths.sort();
+        for p in paths {
+            let bytes = match std::fs::read(&p) {
+                Ok(b) => b,
+                Err(_) => continue,
+            };
+            let opt = Optimizer::new()
+                .level(OptLevel::O2)
+                .wasm_opt()
+                .core_opt_level(CoreOptLevel::Oz);
+            let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("?");
+            match opt.optimize_with_stats(&bytes) {
+                Ok((_out, stats)) => {
+                    let Some(core) = stats.core_opt else {
+                        eprintln!("  {name}: core-opt stats absent");
+                        continue;
+                    };
+                    if core.per_module.is_empty() {
+                        eprintln!("  {name}: no per-module data");
+                        continue;
+                    }
+                    let mut n_shrunk = 0usize;
+                    for m in &core.per_module {
+                        if let (Some(b), Some(a)) = (m.exports_before, m.exports_after) {
+                            total_exports_before += b as u64;
+                            total_exports_after += a as u64;
+                            if a < b {
+                                n_shrunk += 1;
+                            }
+                        }
+                        total_bytes_before += m.bytes_before as u64;
+                        total_bytes_after += m.bytes_after as u64;
+                    }
+                    total_modules += core.modules_touched;
+                    total_shaken += core.modules_tree_shaken;
+                    eprintln!(
+                        "  {name}: {} modules, {} shaken, {} export-shrunk",
+                        core.modules_touched, core.modules_tree_shaken, n_shrunk
+                    );
+                }
+                Err(e) => eprintln!("  {name}: opt err: {e}"),
+            }
+        }
+    }
+
+    eprintln!();
+    eprintln!("=== per-module tree-shake aggregate ===");
+    eprintln!("  modules_touched:      {}", total_modules);
+    eprintln!("  modules_tree_shaken:  {}", total_shaken);
+    eprintln!(
+        "  exports before → after: {} → {} ({} dropped)",
+        total_exports_before,
+        total_exports_after,
+        total_exports_before.saturating_sub(total_exports_after)
+    );
+    eprintln!(
+        "  bytes before → after: {} → {}",
+        total_bytes_before, total_bytes_after
+    );
+}
+
+// ============================================================================
+// Writer per-inner-decl survey — consumes the `WriterStats`
+// per-inner-decl counters (added by the coverage-widening slice)
+// to confirm the writer flip for Func/Defined/Instance/Component
+// inner types stays on the structural path across the whole
+// corpus. `inner_*_raw_fallback` counts should be 0 on well-formed
+// input; any non-zero row identifies a shape that failed the
+// structural emit and fell back to `raw` bytes.
+// ============================================================================
+
+#[test]
+#[ignore]
+fn writer_inner_decl_survey() {
+    use wasmos_component_opt::{
+        encode, parse as parse_component, reset_writer_stats, take_writer_stats,
+    };
+
+    let roots: Vec<PathBuf> = match std::env::var("CBE_SURVEY_ROOTS") {
+        Ok(v) => v.split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect(),
+        Err(_) => {
+            let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            vec![crate_dir.join("tests").join("e2e-fixtures")]
+        }
+    };
+
+    let mut agg = wasmos_component_opt::WriterStats::default();
+    let mut artifacts = 0usize;
+
+    for root in &roots {
+        eprintln!("=== root: {} ===", root.display());
+        let entries = match std::fs::read_dir(root) {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        let mut paths: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().map_or(false, |x| x == "wasm"))
+            .collect();
+        paths.sort();
+        for p in paths {
+            let bytes = match std::fs::read(&p) {
+                Ok(b) => b,
+                Err(_) => continue,
+            };
+            let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("?");
+            let ir = match parse_component(&bytes) {
+                Ok(ir) => ir,
+                Err(_) => continue,
+            };
+            reset_writer_stats();
+            if encode(&ir).is_err() {
+                continue;
+            }
+            let s = take_writer_stats();
+            artifacts += 1;
+            eprintln!(
+                "  {name}: inst-body={} comp-body={} inner: func={}/{} def={}/{} res={} inst={}/{} comp={}/{}",
+                s.instance_structural,
+                s.component_structural,
+                s.inner_func_structural,
+                s.inner_func_raw_fallback,
+                s.inner_defined_structural,
+                s.inner_defined_raw_fallback,
+                s.inner_resource_structural,
+                s.inner_instance_structural,
+                s.inner_instance_raw_fallback,
+                s.inner_component_structural,
+                s.inner_component_raw_fallback,
+            );
+            agg.instance_structural += s.instance_structural;
+            agg.component_structural += s.component_structural;
+            agg.inner_func_structural += s.inner_func_structural;
+            agg.inner_func_raw_fallback += s.inner_func_raw_fallback;
+            agg.inner_defined_structural += s.inner_defined_structural;
+            agg.inner_defined_raw_fallback += s.inner_defined_raw_fallback;
+            agg.inner_resource_structural += s.inner_resource_structural;
+            agg.inner_instance_structural += s.inner_instance_structural;
+            agg.inner_instance_raw_fallback += s.inner_instance_raw_fallback;
+            agg.inner_component_structural += s.inner_component_structural;
+            agg.inner_component_raw_fallback += s.inner_component_raw_fallback;
+        }
+    }
+
+    eprintln!();
+    eprintln!("=== writer inner-decl aggregate ({} artifacts) ===", artifacts);
+    eprintln!("  instance-body structural:   {}", agg.instance_structural);
+    eprintln!("  component-body structural:  {}", agg.component_structural);
+    eprintln!(
+        "  inner Func:      {} structural, {} raw fallback",
+        agg.inner_func_structural, agg.inner_func_raw_fallback
+    );
+    eprintln!(
+        "  inner Defined:   {} structural, {} raw fallback",
+        agg.inner_defined_structural, agg.inner_defined_raw_fallback
+    );
+    eprintln!(
+        "  inner Resource:  {} structural (no fallback)",
+        agg.inner_resource_structural
+    );
+    eprintln!(
+        "  inner Instance:  {} structural, {} raw fallback",
+        agg.inner_instance_structural, agg.inner_instance_raw_fallback
+    );
+    eprintln!(
+        "  inner Component: {} structural, {} raw fallback",
+        agg.inner_component_structural, agg.inner_component_raw_fallback
+    );
+    // Non-zero raw fallbacks are informational (not asserted) —
+    // they identify shapes that still need substrate work to
+    // fully model.
+}

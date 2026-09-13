@@ -486,30 +486,13 @@ pub fn compute_reachable(c: &Component) -> LiveSets {
                     match inst {
                         crate::ir::ComponentInstance::Instantiate { component, args } => {
                             queue.push(Ref::NestedComponent(*component));
-                            // FromExports-shaped args pass ComponentInstanceItems;
-                            // Instantiate's `args` are ComponentInstanceItems too.
                             for item in args {
-                                match item.target {
-                                    crate::ir::ComponentInstanceItemRef::Func(f) => {
-                                        queue.push(Ref::ComponentFunc(f));
-                                    }
-                                    // Other item kinds reference component-instance-
-                                    // space slots we don't yet track structurally
-                                    // (types, values, instances-of-instances). Best-
-                                    // effort: leave them alone. compact() doesn't
-                                    // drop the arg-referenced entities beyond what
-                                    // we already trace.
-                                    _ => {}
-                                }
+                                enqueue_instance_item_target(&mut queue, item.target);
                             }
                         }
                         crate::ir::ComponentInstance::FromExports(items) => {
                             for item in items {
-                                if let crate::ir::ComponentInstanceItemRef::Func(f) =
-                                    item.target
-                                {
-                                    queue.push(Ref::ComponentFunc(f));
-                                }
+                                enqueue_instance_item_target(&mut queue, item.target);
                             }
                         }
                         crate::ir::ComponentInstance::PassThrough(_) => {}
@@ -542,6 +525,26 @@ fn queue_option_refs(queue: &mut Vec<Ref>, options: &[CanonicalOption]) {
             | CanonicalOption::CoreType(_)
             | CanonicalOption::Async
             | CanonicalOption::Gc => {}
+        }
+    }
+}
+
+/// Enqueue the transitive-live target of a ComponentInstanceItemRef.
+/// Covers every variant so DCE traces reachability through all
+/// arg-passing shapes (not just Func-kind items).
+fn enqueue_instance_item_target(
+    queue: &mut Vec<Ref>,
+    target: crate::ir::ComponentInstanceItemRef,
+) {
+    match target {
+        crate::ir::ComponentInstanceItemRef::Func(f) => queue.push(Ref::ComponentFunc(f)),
+        crate::ir::ComponentInstanceItemRef::Module(m) => queue.push(Ref::CoreModule(m)),
+        crate::ir::ComponentInstanceItemRef::Type(ct) => queue.push(Ref::ComponentType(ct)),
+        crate::ir::ComponentInstanceItemRef::Component(n) => {
+            queue.push(Ref::NestedComponent(n))
+        }
+        crate::ir::ComponentInstanceItemRef::Instance(i) => {
+            queue.push(Ref::ComponentInstance(i))
         }
     }
 }
