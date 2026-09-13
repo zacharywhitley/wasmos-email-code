@@ -135,6 +135,19 @@ impl Optimizer {
         if self.core_optimizer.is_some() {
             return self;
         }
+        // Prefer the in-process `binaryen-component` backend when the
+        // feature is compiled in AND the `BINARYEN_COMPONENT` env var
+        // points at a loadable component — that avoids subprocess
+        // + temp-file churn per core module. Fall back to the
+        // `wasm-opt` subprocess when neither of those is available.
+        #[cfg(feature = "binaryen-component")]
+        {
+            if let Some(opt) = crate::core_opt::BinaryenComponentOptimizer::from_env() {
+                self.core_optimizer = Some(Box::new(opt));
+                self.core_opt_config.level = CoreOptLevel::Oz;
+                return self;
+            }
+        }
         let ok = std::process::Command::new("wasm-opt")
             .arg("--version")
             .stdout(std::process::Stdio::null())
@@ -149,6 +162,36 @@ impl Optimizer {
             self.core_opt_config.level = CoreOptLevel::Oz;
         }
         self
+    }
+
+    /// Route core-module optimization through Tegmentum's
+    /// `binaryen-wasm` component instead of the `wasm-opt`
+    /// subprocess. Loads the component bytes from `path` at
+    /// construction time. Feature-gated on `binaryen-component`.
+    #[cfg(feature = "binaryen-component")]
+    pub fn binaryen_component_from_path(
+        mut self,
+        path: impl AsRef<std::path::Path>,
+    ) -> anyhow::Result<Self> {
+        let opt = crate::core_opt::BinaryenComponentOptimizer::from_path(path)?;
+        self.core_optimizer = Some(Box::new(opt));
+        self.core_opt_config.level = CoreOptLevel::Oz;
+        Ok(self)
+    }
+
+    /// Route core-module optimization through the caller-supplied
+    /// `binaryen-wasm` component bytes. See
+    /// `binaryen_component_from_path` for the from-path variant.
+    /// Feature-gated on `binaryen-component`.
+    #[cfg(feature = "binaryen-component")]
+    pub fn binaryen_component_from_bytes(
+        mut self,
+        bytes: &[u8],
+    ) -> anyhow::Result<Self> {
+        let opt = crate::core_opt::BinaryenComponentOptimizer::from_bytes(bytes)?;
+        self.core_optimizer = Some(Box::new(opt));
+        self.core_opt_config.level = CoreOptLevel::Oz;
+        Ok(self)
     }
 
     pub fn level(mut self, level: OptLevel) -> Self {

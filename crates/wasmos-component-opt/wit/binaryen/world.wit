@@ -1,0 +1,11 @@
+package wasmos:binaryen-consumer@0.1.0;
+
+/// Minimal consumer world for wasmos-component-opt's binaryen-component
+/// backend. Mirrors the exports of tegmentum's binaryen-wasm component
+/// that we actually call from the native optimizer — deliberately just
+/// the `optimizer` interface, not the full construction/introspection
+/// surface. Keeps the bindgen surface small and the version skew easy
+/// to reason about.
+world binaryen-consumer {
+    export tegmentum:binaryen/optimizer@0.1.0;
+}

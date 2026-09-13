@@ -6301,6 +6301,7 @@ dependencies = [
  "wasmparser 0.253.0",
  "wasmprinter 0.253.0",
  "wasmtime 48.0.1",
+ "wasmtime-wasi 48.0.1",
 ]
 
 [[package]]

@@ -14,6 +14,16 @@ path = "src/lib.rs"
 name = "wasmos-component-opt"
 path = "src/main.rs"
 
+[features]
+default = []
+# Route the core-module optimizer through Tegmentum's binaryen-wasm
+# component (loaded via Wasmtime's component-model runtime) instead
+# of shelling out to a `wasm-opt` binary. Adds `wasmtime` +
+# `wasmtime-wasi` as prod deps and pulls in the bindgen! substrate
+# for `tegmentum:binaryen/optimizer`. See
+# `src/core_opt/binaryen.rs`.
+binaryen-component = ["dep:wasmtime", "dep:wasmtime-wasi"]
+
 [dependencies]
 anyhow = { workspace = true }
 clap = { version = "4", features = ["derive"] }
@@ -24,6 +34,13 @@ wasmparser = { workspace = true }
 # share a single copy across the workspace.
 wasm-encoder = { version = "0.253", features = ["wasmparser"] }
 wasmprinter = "0.253"
+# Optional deps for the `binaryen-component` feature (default off).
+# `component-model-bytes` gives us `Component::from_binary`, which we
+# use when the caller supplies the binaryen-wasm bytes at runtime
+# (no `include_bytes!` — the 8+ MB artifact stays out of downstream
+# binaries unless the caller opts in explicitly).
+wasmtime = { workspace = true, features = ["component-model-bytes"], optional = true }
+wasmtime-wasi = { workspace = true, optional = true }
 
 # Differential runtime tests for canonical boundary elision
 # (design §36) instantiate both the input and the optimized

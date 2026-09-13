@@ -19,6 +19,14 @@ use anyhow::{Context, Result, bail};
 use crate::ir::Component;
 use crate::verify::validate_binary;
 
+/// In-process Binaryen backend that routes core-module optimization
+/// through the `binaryen-wasm` component instead of shelling out to
+/// `wasm-opt`. Feature-gated on `binaryen-component`.
+#[cfg(feature = "binaryen-component")]
+pub mod binaryen;
+#[cfg(feature = "binaryen-component")]
+pub use binaryen::BinaryenComponentOptimizer;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CoreOptLevel {
     #[default]

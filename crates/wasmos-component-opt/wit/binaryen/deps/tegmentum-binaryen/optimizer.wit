@@ -1,0 +1,189 @@
+package tegmentum:binaryen@0.1.0;
+
+/// Wasm feature-set control. Bit order mirrors binaryen's wasm-features.h
+/// enum 1:1 so the WIT `flags` serialization lines up with the u32 that
+/// BinaryenFeatures expects. Lives here (not in binaryen:core) so both
+/// tegmentum:binaryen/optimizer and binaryen:core/module can `use` it
+/// without a package cycle.
+interface features {
+    flags feature-set {
+        atomics,                    // 1<<0
+        mutable-globals,            // 1<<1
+        trunc-sat,                  // 1<<2  (NontrappingFPToInt in the C API)
+        simd,                       // 1<<3
+        bulk-memory,                // 1<<4
+        sign-ext,                   // 1<<5
+        exception-handling,         // 1<<6
+        tail-call,                  // 1<<7
+        reference-types,            // 1<<8
+        multivalue,                 // 1<<9
+        gc,                         // 1<<10
+        memory64,                   // 1<<11
+        relaxed-simd,               // 1<<12
+        extended-const,             // 1<<13
+        strings,                    // 1<<14
+        multi-memory,               // 1<<15
+        stack-switching,            // 1<<16
+        shared-everything,          // 1<<17
+        fp16,                       // 1<<18
+        bulk-memory-opt,            // 1<<19
+        call-indirect-overlong,     // 1<<20
+        custom-descriptors,         // 1<<21
+        acquire-release-atomics,    // 1<<22
+        custom-page-sizes,          // 1<<23
+        multibyte,                  // 1<<24
+        wide-arithmetic,            // 1<<25
+        compact-imports,            // 1<<26
+        relaxed-atomics,            // 1<<27
+    }
+}
+
+/// Primary consumer surface for downstream Wasm-component tooling
+/// (component-opt, others). Deliberately flat: bytes in, bytes out, one
+/// options record. See project memory `architecture-tegmentum-optimizer`
+/// for why this exists alongside `binaryen:core/module`.
+interface optimizer {
+    use features.{feature-set};
+
+    record options {
+        /// 0..3, mirrors wasm-opt -O0..-O3.
+        optimize-level: u8,
+        /// 0..2, mirrors wasm-opt -Os / -Oz-ish shrink pressure.
+        shrink-level: u8,
+        /// Preserve debug info in the output. Off by default gives smaller
+        /// output; on is what you want for iterative development.
+        debug-info: bool,
+        /// Feature set the input is allowed to use. Mismatched sets abort
+        /// parsing with a diagnostic. All-bits-on is the safe default for
+        /// downstream tooling that doesn't want to sniff.
+        features: feature-set,
+        /// If some, run this exact pass sequence (BinaryenModuleRunPasses).
+        /// If none, run Binaryen's default optimizer pipeline
+        /// (BinaryenModuleOptimize). Optimize-level, shrink-level and
+        /// debug-info apply either way — Binaryen holds them as globals
+        /// that both entry points consult.
+        passes: option<list<string>>,
+    }
+
+    /// Read a wasm binary, run Binaryen's default optimizer pipeline at the
+    /// requested levels, write the optimized binary back. On error the string
+    /// carries whatever Binaryen's Fatal produced (parse error, bad pass
+    /// invariant, etc.) instead of aborting the guest.
+    optimize: func(
+        wasm: list<u8>,
+        options: options,
+    ) -> result<list<u8>, string>;
+
+    /// What one pass did, as measured by wrapping a
+    /// BinaryenModuleRunPasses([one]) call: bytes-in/bytes-out are the
+    /// serialized binary size before/after; elapsed-ms is wall-clock
+    /// time; changed is bytes-out != bytes-in (a false negative when a
+    /// pass canonicalizes without changing size, but useful as a
+    /// first-pass "did this pass earn its cost" filter). Ordering
+    /// matches the order passes ran.
+    record pass-run {
+        name: string,
+        bytes-in: u64,
+        bytes-out: u64,
+        elapsed-ms: u64,
+        changed: bool,
+    }
+
+    /// Output of optimize-with-report: the same bytes optimize()
+    /// would return, plus one pass-run per pass in the request.
+    record report {
+        wasm: list<u8>,
+        passes: list<pass-run>,
+    }
+
+    /// Same as optimize, but returns a per-pass breakdown alongside the
+    /// bytes. Requires `passes: some([...])` — the report is per-named-
+    /// pass, so it doesn't make sense with the default -O pipeline
+    /// (which runs an internal composite pass whose sub-steps aren't
+    /// individually observable through the C API). Passing
+    /// `passes: none` returns an err.
+    ///
+    /// Cost: one BinaryenModuleAllocateAndWrite per pass (to measure
+    /// bytes-out). Meaningful for tuning; skip it in a tight optimize
+    /// loop.
+    optimize-with-report: func(
+        wasm: list<u8>,
+        options: options,
+    ) -> result<report, string>;
+
+    /// One iteration of an optimize-until-fixpoint run: the whole
+    /// pass list ran once, and this record captures what happened.
+    /// bytes-in is the serialized size going into the iteration;
+    /// bytes-out is the size after all passes ran. Ordering matches
+    /// the loop.
+    record fixpoint-iteration {
+        /// 0-indexed.
+        index: u32,
+        bytes-in: u64,
+        bytes-out: u64,
+        elapsed-ms: u64,
+    }
+
+    /// Output of optimize-until-fixpoint: the final bytes plus one
+    /// entry per iteration. hit-max is true when the loop ran the
+    /// full max-iterations without reaching a fixpoint (last
+    /// iteration still shrank the module); false when we stopped
+    /// because bytes-out equalled the previous iteration's bytes-out.
+    record fixpoint-report {
+        wasm: list<u8>,
+        iterations: list<fixpoint-iteration>,
+        hit-max: bool,
+    }
+
+    /// Run `options.passes` repeatedly until the serialized size stops
+    /// shrinking, or until max-iterations pipelines have run. Requires
+    /// `passes: some([...])` (same reason as optimize-with-report). At
+    /// least one iteration always runs; max-iterations == 0 errs.
+    ///
+    /// Stopping condition: current iteration's bytes-out equals the
+    /// previous iteration's bytes-out. That's slightly weaker than
+    /// bytes-in == bytes-out for one iteration (which would miss a
+    /// canonicalizing-but-not-shrinking pipeline that flip-flops
+    /// between two forms of the same size) but is the standard
+    /// "no more progress" signal downstream optimizer loops use.
+    ///
+    /// Cost: for N iterations, one full pass-list run + one
+    /// BinaryenModuleAllocateAndWrite per iteration. The size
+    /// measurement is the only overhead beyond a hand-rolled loop.
+    optimize-until-fixpoint: func(
+        wasm: list<u8>,
+        options: options,
+        max-iterations: u32,
+    ) -> result<fixpoint-report, string>;
+}
+
+/// Read-only inspection of a wasm binary. Returned by a single call so
+/// downstream callers (component-opt) can decide "is this worth
+/// optimizing, and how" without doing 4-5 round-trips through the
+/// resource API.
+interface analyzer {
+    use features.{feature-set};
+
+    record analysis {
+        /// The feature set the parsed module has after Binaryen finishes
+        /// reading it — i.e. `BinaryenModuleGetFeatures` on the module
+        /// produced by `BinaryenModuleReadWithFeatures`. That's the UNION
+        /// of the features the module's target-features section declares
+        /// and the features passed to `analyze`, not just what the module
+        /// itself declares. Sniff a module's declared-only feature set by
+        /// analyzing with `feature-set{}` (empty) as the `features` arg.
+        features: feature-set,
+        num-functions: u32,
+        num-exports: u32,
+        num-globals: u32,
+        num-tables: u32,
+        has-memory: bool,
+    }
+
+    /// Read a wasm binary and return a summary. Same error surface as
+    /// optimize: parse failures come back as the Fatal message.
+    analyze: func(
+        wasm: list<u8>,
+        features: feature-set,
+    ) -> result<analysis, string>;
+}
