@@ -1011,11 +1011,13 @@ mod tests {
     }
 
     #[test]
-    fn cbe7_first_class_func_value_is_non_transparent() {
-        // A ComponentType::Func used directly as a value slot
-        // (via Ref) is opaque under CBE-7 — set the non-
-        // transparent flag so prove_options_and_resources
-        // rejects.
+    fn cbe7_first_class_local_func_value_is_transparent() {
+        // Tier 3 (2026-09-13): a local `ComponentType::Func(_)`
+        // used as a val-slot ref is a first-class func handle
+        // whose per-instance identity is preserved by the
+        // sandwich under same-scope elision — treat as
+        // transparent (uses_own_or_borrow), not
+        // uses_non_transparent_resource.
         let mut c = Component::new();
         let ft_id = c.component_types.push(ComponentType::Func(
             ComponentFuncType {
@@ -1033,7 +1035,15 @@ mod tests {
             async_: false,
         };
         let r = compute_requirements(&ty, &c);
-        assert!(r.uses_non_transparent_resource);
+        assert!(
+            r.uses_own_or_borrow,
+            "local first-class func value must flip uses_own_or_borrow"
+        );
+        assert!(
+            !r.uses_non_transparent_resource,
+            "local first-class func value must NOT flip \
+             uses_non_transparent_resource"
+        );
     }
 
     // ------ CBE-8 (post-return) ------

@@ -956,6 +956,69 @@ fn cbe7_stream_signature_rejected_by_cbe7_milestone() {
     );
 }
 
+/// CBE-7 Tier 3: a `lift(lower(F))` sandwich whose param is a
+/// first-class func value (via `Ref(func_type_id)` where the
+/// target is a local `ComponentType::Func(_)`) now elides
+/// under `Milestone::Cbe7`. Pre-Tier-3 the func value flipped
+/// `uses_non_transparent_resource` and blocked CBE-7 at the
+/// proof-row level.
+#[test]
+fn cbe7_first_class_func_sandwich_elides_under_cbe7_milestone() {
+    use wasmos_component_opt::canonical::{
+        find_boundary_candidates, prove_elidable, ElisionVerdict,
+    };
+    use wasmos_component_opt::ir::{
+        ComponentFuncType, ComponentType, ComponentValType,
+    };
+    use wasmos_component_opt::passes::{
+        CanonicalBoundaryElision, Milestone, Pass, PassContext,
+    };
+
+    let mut ir = make_bare_ir_with_lift_lower(
+        ComponentValType::Primitive(wasmos_component_opt::ir::PrimitiveValType::U32),
+        Some(ComponentValType::Primitive(
+            wasmos_component_opt::ir::PrimitiveValType::U32,
+        )),
+    );
+    // Push a fresh Func type + rewrite the sandwich param to
+    // reference it as a first-class func value.
+    let callback_ft = ir.component_types.push(ComponentType::Func(ComponentFuncType {
+        params: vec![],
+        result: None,
+        async_: false,
+    }));
+    for (_, ty) in ir.component_types.iter_mut() {
+        if let ComponentType::Func(ft) = ty {
+            // Skip the callback_ft itself — rewrite only the
+            // outer sandwich's func type.
+            if ft.params.is_empty() {
+                continue;
+            }
+            for p in ft.params.iter_mut() {
+                p.ty = ComponentValType::Ref(callback_ft);
+            }
+        }
+    }
+
+    let cands = find_boundary_candidates(&ir);
+    assert_eq!(cands.len(), 1);
+    let proof = prove_elidable(&cands[0], &ir);
+    assert_eq!(
+        proof.verdict,
+        ElisionVerdict::Elidable,
+        "first-class local func sandwich must prove elidable; got {:?}",
+        proof.verdict
+    );
+
+    let mut cbe7 = CanonicalBoundaryElision::new(Milestone::Cbe7);
+    let mut ctx = PassContext::new();
+    let r = cbe7.run(&mut ir, &mut ctx).unwrap();
+    assert!(
+        r.changed,
+        "Cbe7 milestone must rewrite a first-class local func sandwich"
+    );
+}
+
 // ============================================================================
 // §28 explain mode + §29 statistics rollup
 // ============================================================================

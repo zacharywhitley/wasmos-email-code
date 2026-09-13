@@ -1983,6 +1983,25 @@ rewrite.
 - Post-return with result-side allocation → `PostReturn` (CBE-8).
 - Reentrant `Lift → Lower → Lift` → `ReentrancyRisk`.
 
+**Tier 3 first-class func handles (landed 2026-09-13, `walk_ref`).**
+`walk_ref` no longer treats `ComponentType::Func(_)` as a hard
+non-transparent value. A first-class func handle has
+per-instance identity in wasmtime's component-instance table
+just like a resource handle, and the same "same-scope elision
+keeps the handle in the same table" argument applies. The
+walker now dispatches to `classify_resource_origin` for every
+handle-shaped value slot — Resource, Func, ImportSlot,
+AliasSlot, ExportSlot — treating same-scope origins as
+transparent (`uses_own_or_borrow`) and cross-instance / opaque
+origins as blocking (`uses_non_transparent_resource`). Only
+`Instance` / `Component` / `PassThrough` types stay
+unconditionally non-transparent — they aren't handle-shaped
+values.
+
+Regression pin `cbe7_first_class_func_sandwich_elides_under_cbe7_milestone`
+proves the pass rewrites a sandwich whose param is a local
+first-class func handle.
+
 **Tier 2 same-instance guard (landed 2026-09-13, `classify_resource_origin`).**
 The `walk_defined` walker no longer flags `uses_own_or_borrow`
 unconditionally — it inspects the handle's target

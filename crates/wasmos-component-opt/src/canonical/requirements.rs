@@ -175,29 +175,37 @@ fn walk_ref(id: ComponentTypeId, c: &Component, r: &mut CanonicalRequirements, i
         return;
     };
     match ty {
-        // A `Resource(_)` used DIRECTLY as a value slot (not
-        // wrapped in own/borrow) is unusual and semantically
-        // opaque — treat as non-transparent.
-        ComponentType::Resource(_) => {
-            r.uses_resources = true;
-            r.uses_non_transparent_resource = true;
-        }
-        // A first-class func handle in a value slot has its own
-        // per-instance identity that elision cannot preserve.
-        ComponentType::Func(_) => {
-            r.uses_resources = true;
-            r.uses_non_transparent_resource = true;
-        }
         ComponentType::Defined(d) => walk_defined(d, c, r, is_result),
+        // Instance / Component / PassThrough types aren't
+        // handle-shaped values — reject unconditionally.
         ComponentType::Instance(_)
         | ComponentType::Component(_)
-        | ComponentType::AliasSlot(_)
-        | ComponentType::ImportSlot(_)
-        | ComponentType::ExportSlot(_)
         | ComponentType::PassThrough(_) => {
-            // Opaque or non-value-shaped; force rejection.
             r.uses_resources = true;
             r.uses_non_transparent_resource = true;
+        }
+        // CBE-7 Tier 3: handle-shaped values — bare resource
+        // handles, first-class func values, and any of the
+        // slot variants (Import/Alias/Export) — dispatch to the
+        // same-instance classifier. Same-scope origins stay
+        // transparent under identity elision; cross-instance
+        // and opaque origins block.
+        ComponentType::Resource(_)
+        | ComponentType::Func(_)
+        | ComponentType::AliasSlot(_)
+        | ComponentType::ImportSlot(_)
+        | ComponentType::ExportSlot(_) => {
+            r.uses_resources = true;
+            match classify_resource_origin(id, c) {
+                ResourceOrigin::LocalDefinition
+                | ResourceOrigin::Imported
+                | ResourceOrigin::SameScopeAlias => {
+                    r.uses_own_or_borrow = true;
+                }
+                ResourceOrigin::CrossInstance | ResourceOrigin::Opaque => {
+                    r.uses_non_transparent_resource = true;
+                }
+            }
         }
     }
 }
@@ -344,7 +352,12 @@ fn classify_resource_origin_inner(
         return ResourceOrigin::Opaque;
     };
     match ty {
-        ComponentType::Resource(_) => ResourceOrigin::LocalDefinition,
+        // Local `Resource(_)` and `Func(_)` definitions live in
+        // this component's arena; their handle identity is
+        // rooted in the current instance's tables.
+        ComponentType::Resource(_) | ComponentType::Func(_) => {
+            ResourceOrigin::LocalDefinition
+        }
         ComponentType::ImportSlot(iid) => {
             match c.imports.get(*iid).map(|imp| &imp.type_ref) {
                 Some(ComponentTypeRef::Type(_)) => ResourceOrigin::Imported,
@@ -395,10 +408,10 @@ fn classify_resource_origin_inner(
         ComponentType::ExportSlot(_) | ComponentType::PassThrough(_) => {
             ResourceOrigin::Opaque
         }
-        // A `Defined` type used as a resource-handle target is a
-        // spec oddity — treat as opaque.
+        // A `Defined` type used as a resource-handle target is
+        // a spec oddity — treat as opaque. Instance / Component
+        // type bodies aren't handle-shaped either.
         ComponentType::Defined(_)
-        | ComponentType::Func(_)
         | ComponentType::Instance(_)
         | ComponentType::Component(_) => ResourceOrigin::Opaque,
     }
