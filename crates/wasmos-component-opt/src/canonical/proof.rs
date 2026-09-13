@@ -1686,6 +1686,114 @@ mod tests {
         assert!(!cross_arena_func_types_equivalent(&a, &ca, &b, &cb));
     }
 
+    /// CBE-4 substrate: an `AliasSlot` whose alias resolves
+    /// through an `Instantiate` of a further-nested component is
+    /// peeled to that component's exported type. The walker
+    /// parses the further-nested's bytes on demand.
+    #[test]
+    fn cross_arena_walker_peels_alias_slot_via_instantiate() {
+        use crate::ir::{
+            Alias, ComponentExternKind, ComponentInstance, DefinedType,
+            NestedComponent,
+        };
+        use wasm_encoder::{
+            ComponentBuilder, ComponentExportKind,
+        };
+
+        // Deep-nested: declares + exports "traffic-light".
+        let deep_bytes = {
+            let mut d = ComponentBuilder::default();
+            let (enum_ty, e_enc) = d.type_defined(None);
+            e_enc.enum_type(["red", "amber", "green"]);
+            let _ = d.export(
+                "traffic-light",
+                ComponentExportKind::Type,
+                enum_ty,
+                None,
+            );
+            d.finish()
+        };
+
+        // Arena A: hand-built nested-like IR that embeds
+        // deep_bytes, instantiates it, and aliases its
+        // "traffic-light" type into a fresh AliasSlot.
+        let mut ca = Component::new();
+        let deep_id = ca
+            .nested_components
+            .push(NestedComponent { bytes: deep_bytes });
+        let _inst = ca.instances.push(ComponentInstance::Instantiate {
+            component: deep_id,
+            args: Vec::new(),
+        });
+        let alias_id = ca.aliases.push(Alias::InstanceExport {
+            kind: ComponentExternKind::Type,
+            instance_index: 0,
+            name: "traffic-light".into(),
+        });
+        let slot_a = ca
+            .component_types
+            .push(ComponentType::AliasSlot(alias_id));
+
+        // Arena B: plain Defined enum with the same shape.
+        let mut cb = Component::new();
+        let en_b = cb.component_types.push(ComponentType::Defined(Box::new(
+            DefinedType::Enum(vec!["red".into(), "amber".into(), "green".into()]),
+        )));
+
+        let a = ComponentFuncType {
+            params: vec![],
+            result: Some(ComponentValType::Ref(slot_a)),
+            async_: false,
+        };
+        let b = ComponentFuncType {
+            params: vec![],
+            result: Some(ComponentValType::Ref(en_b)),
+            async_: false,
+        };
+        assert!(cross_arena_func_types_equivalent(&a, &ca, &b, &cb));
+        // Symmetric.
+        assert!(cross_arena_func_types_equivalent(&b, &cb, &a, &ca));
+    }
+
+    /// AliasSlot pointing at an alias whose target instance is
+    /// NOT a decomposable `Instantiate` (or whose nested has no
+    /// matching Type export) stays un-peeled — the walker
+    /// declines and falls through to the default rejection.
+    #[test]
+    fn cross_arena_walker_declines_alias_slot_without_target() {
+        use crate::ir::{Alias, ComponentExternKind, DefinedType};
+
+        // Arena A: an AliasSlot pointing at an alias that
+        // targets a non-existent instance (no ComponentInstance
+        // entries in the arena).
+        let mut ca = Component::new();
+        let alias_id = ca.aliases.push(Alias::InstanceExport {
+            kind: ComponentExternKind::Type,
+            instance_index: 0,
+            name: "missing".into(),
+        });
+        let slot_a = ca
+            .component_types
+            .push(ComponentType::AliasSlot(alias_id));
+
+        let mut cb = Component::new();
+        let en_b = cb.component_types.push(ComponentType::Defined(Box::new(
+            DefinedType::Enum(vec!["red".into(), "amber".into()]),
+        )));
+
+        let a = ComponentFuncType {
+            params: vec![],
+            result: Some(ComponentValType::Ref(slot_a)),
+            async_: false,
+        };
+        let b = ComponentFuncType {
+            params: vec![],
+            result: Some(ComponentValType::Ref(en_b)),
+            async_: false,
+        };
+        assert!(!cross_arena_func_types_equivalent(&a, &ca, &b, &cb));
+    }
+
     /// Cross-arena resources are nominal per component — even
     /// structurally-identical resource types on both sides are
     /// NOT equivalent under the walker.
