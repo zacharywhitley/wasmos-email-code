@@ -272,40 +272,113 @@ pub fn compute_used_exports_by_module(
         }
     }
     // Second pass: CoreInstantiate args pass whole instances. When
-    // an argument-supplied instance IS a module instance (i.e., a
-    // FromExports of items), the receiving module's imports name
-    // WHICH exports of the arg-instance it wants — but the caller
-    // side just says "pass instance X as arg name Y." So aliasing
-    // isn't the only path — `CoreInstantiateArg` also reads
-    // exports of the arg instance by whatever names the callee
-    // imports. Without a cross-instance-body scan we can't
-    // determine which names — treat any module that is the SOURCE
-    // of an arg-instance in another Instantiate as "all exports
-    // used" (conservative — leave that module out of the map so
-    // the tree-shake skips it).
-    let mut used_as_arg: std::collections::HashSet<crate::ir::CoreModuleId> =
+    // an argument-supplied instance IS a module instance, the
+    // receiving module's imports name WHICH exports of the arg-
+    // instance it wants (imports of the form
+    // `(import "<arg-name>" "<field>" ...)`). Parse the receiving
+    // module's imports section to determine which exports of each
+    // source module are actually used by name.
+    //
+    // If receiving-module parse fails, fall back to the safe path:
+    // mark the source module as "used-as-arg-unknown" so the
+    // tree-shake pass skips it entirely.
+    let mut fallback_all: std::collections::HashSet<crate::ir::CoreModuleId> =
         std::collections::HashSet::new();
     for (_, inst) in c.core_instances.iter() {
-        if let CoreInstance::Instantiate { args, .. } = inst {
+        if let CoreInstance::Instantiate {
+            module: receiving_mid,
+            args,
+        } = inst
+        {
+            // Build a lookup: arg-name → source module id.
+            let mut arg_to_module: std::collections::HashMap<
+                &str,
+                crate::ir::CoreModuleId,
+            > = std::collections::HashMap::new();
             for arg in args {
                 if let Some(src_mid) = inst_module.get(&arg.instance) {
-                    used_as_arg.insert(*src_mid);
+                    arg_to_module.insert(arg.name.as_str(), *src_mid);
+                }
+            }
+            if arg_to_module.is_empty() {
+                continue;
+            }
+            // Look up receiving module's bytes.
+            let Some(receiving) = c.core_modules.get(*receiving_mid) else {
+                for src in arg_to_module.values() {
+                    fallback_all.insert(*src);
+                }
+                continue;
+            };
+            // Scan its imports. wasmparser walks each Import section
+            // entry; for each, its `module` field names the wasm-
+            // instantiation-arg and `name` names the exported item
+            // from that arg's instance.
+            let mut ok = true;
+            let mut per_import: Vec<(String, String)> = Vec::new();
+            for payload in wasmparser::Parser::new(0).parse_all(&receiving.bytes) {
+                let Ok(p) = payload else {
+                    ok = false;
+                    break;
+                };
+                if let wasmparser::Payload::ImportSection(reader) = p {
+                    for group in reader {
+                        let Ok(group) = group else {
+                            ok = false;
+                            break;
+                        };
+                        match group {
+                            wasmparser::Imports::Single(_, imp) => {
+                                per_import.push((
+                                    imp.module.to_string(),
+                                    imp.name.to_string(),
+                                ));
+                            }
+                            wasmparser::Imports::Compact1 { module, items } => {
+                                for it in items {
+                                    let Ok(it) = it else {
+                                        ok = false;
+                                        break;
+                                    };
+                                    per_import.push((
+                                        module.to_string(),
+                                        it.name.to_string(),
+                                    ));
+                                }
+                            }
+                            wasmparser::Imports::Compact2 { module, names, .. } => {
+                                for n in names {
+                                    let Ok(n) = n else {
+                                        ok = false;
+                                        break;
+                                    };
+                                    per_import.push((module.to_string(), n.to_string()));
+                                }
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+            if !ok {
+                for src in arg_to_module.values() {
+                    fallback_all.insert(*src);
+                }
+                continue;
+            }
+            // Map each (arg-name, field) import to (source-module,
+            // export-name).
+            for (mod_field, name) in per_import {
+                if let Some(src_mid) = arg_to_module.get(mod_field.as_str()) {
+                    out.entry(*src_mid).or_default().insert(name);
                 }
             }
         }
     }
-    // Also: FromExports items reference core funcs / memories /
-    // etc. by their local index. Those local indices resolve to
-    // CoreFunc / etc. arena entries in the outer, and each such
-    // entry is either a canonical wrap (Lower / Lift-via-canon) or
-    // an alias into a core instance. The alias case is already
-    // handled by the alias-pass above. The canonical case reads a
-    // component-func, not a module export, so it doesn't touch
-    // this analysis.
-    //
-    // Remove modules that are "used-as-arg" — for those we don't
-    // have per-export info, so keep the export section untouched.
-    for mid in used_as_arg {
+    // Remove fallback modules — for those we couldn't scan the
+    // receiver's imports, so we don't have per-export info and
+    // must keep the export section untouched.
+    for mid in fallback_all {
         out.remove(&mid);
     }
     out
