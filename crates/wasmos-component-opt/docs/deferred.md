@@ -140,12 +140,22 @@ three progressive slices:
   map. When any ref hits `None`, the decl falls back to
   `RecursiveOpaque`.
 
-The writer keeps using `raw` bytes for `Func` / `Defined`
-inner emission today; those variants of `inner` are
-inspection substrate. Fully flipping the writer for
-`Func` / `Defined` requires translating IR ComponentTypeIds
-BACK into local binary indices at emit time — a separate
-slice.
+**Writer flip for `Func` / `Defined` inner types — landed
+2026-09-13** (`try_emit_inner_func_structural` /
+`try_emit_inner_defined_structural` in `writer/mod.rs`).
+Both take an `outer_ir_to_local: &HashMap<ComponentTypeId, u32>`
+built as the writer walks the enclosing body's outer-alias
+decls in order, tracking the local component-type-space
+counter. Each inner ref (via `translate_ir_val_to_local`)
+maps `Ref(outer_id)` → local binary slot when the outer id is
+in the map, `LocalRef(n)` → same-position sibling. When either
+translation fails the caller falls back to the previously-
+captured `raw` bytes (defensive; the corpus survey shows the
+fallback is unreachable today).
+
+The earlier "requires translating IR ComponentTypeIds BACK
+into local binary indices" note in the substrate-planning
+history above is superseded by this flip.
 
 **Consumers of the `InnerComponentType` substrate landed
 2026-09-12** — the substrate has four real users:
