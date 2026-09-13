@@ -101,7 +101,7 @@ fn optimize_bytes_inner(bytes: &[u8], mode: Mode, top_level: bool) -> Result<Vec
         let optimizer = ExternalCoreOptimizer::wasm_opt();
         let cfg = CoreOptConfig {
             level: CoreOptLevel::O2,
-            extra_args: Vec::new(),
+            ..CoreOptConfig::default()
         };
         let _ = wasmos_component_opt::core_opt::optimize_all_modules(
             &mut component,
@@ -142,7 +142,7 @@ fn core_opt_only(bytes: &[u8]) -> Result<Vec<u8>> {
     let optimizer = ExternalCoreOptimizer::wasm_opt();
     let cfg = CoreOptConfig {
         level: CoreOptLevel::O2,
-        extra_args: Vec::new(),
+        ..CoreOptConfig::default()
     };
     let _ = wasmos_component_opt::core_opt::optimize_all_modules(
         &mut component,

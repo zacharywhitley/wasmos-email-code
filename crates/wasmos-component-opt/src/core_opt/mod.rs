@@ -57,6 +57,14 @@ impl CoreOptLevel {
 pub struct CoreOptConfig {
     pub level: CoreOptLevel,
     pub extra_args: Vec<String>,
+    /// Explicit Binaryen pass list. When non-empty, backends run
+    /// EXACTLY these passes instead of the default `-O` pipeline
+    /// (Binaryen's `wasm-opt -p <pass>...` shape, or the
+    /// component's `optimize` with `passes: Some(...)`). Empty ≡
+    /// "run the default pipeline". Preferred over `extra_args`
+    /// for pass control — first-class field means both the
+    /// subprocess and the component backend see the same list.
+    pub passes: Vec<String>,
 }
 
 impl Default for CoreOptConfig {
@@ -64,6 +72,7 @@ impl Default for CoreOptConfig {
         Self {
             level: CoreOptLevel::O2,
             extra_args: Vec::new(),
+            passes: Vec::new(),
         }
     }
 }
@@ -132,6 +141,12 @@ impl CoreOptimizer for ExternalCoreOptimizer {
         }
         for a in &cfg.extra_args {
             cmd.arg(a);
+        }
+        // Explicit pass list — wasm-opt `-p <name>` per pass.
+        // Overrides the -O pipeline when non-empty (wasm-opt still
+        // accepts -O alongside -p and applies both; harmless here).
+        for pass in &cfg.passes {
+            cmd.arg("-p").arg(pass);
         }
         cmd.arg(cfg.level.as_flag())
             .arg(&tmp_in)

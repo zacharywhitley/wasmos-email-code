@@ -194,6 +194,21 @@ impl Optimizer {
         Ok(self)
     }
 
+    /// Explicit Binaryen pass list for core-module optimization.
+    /// When set, backends (both the `wasm-opt` subprocess and the
+    /// `binaryen-component` in-process path) run EXACTLY these
+    /// passes on every core module instead of the default `-O`
+    /// pipeline. Order is preserved. Preferred over pushing
+    /// `--pass-name` into `extra_args`.
+    pub fn core_opt_passes<I, S>(mut self, passes: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.core_opt_config.passes = passes.into_iter().map(Into::into).collect();
+        self
+    }
+
     pub fn level(mut self, level: OptLevel) -> Self {
         self.level = Some(level);
         // At -O2 and above, auto-enable wasm-opt on embedded core

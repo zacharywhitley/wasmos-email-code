@@ -50,7 +50,7 @@ fn main() -> anyhow::Result<()> {
     println!("input: {} bytes", trivial.len());
     let cfg = CoreOptConfig {
         level: CoreOptLevel::Oz,
-        extra_args: vec![],
+        ..CoreOptConfig::default()
     };
     let optimized = opt.optimize(&trivial, &cfg)?;
     println!("optimized: {} bytes ({:+} bytes)",

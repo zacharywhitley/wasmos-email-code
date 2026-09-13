@@ -31,8 +31,78 @@ wasmtime::component::bindgen!({
 });
 
 use exports::tegmentum::binaryen::optimizer::{
-    FeatureSet, Options as OptimizerOptions,
+    FeatureSet, Options as OptimizerOptions, PassRun as WitPassRun,
+    Report as WitReport,
 };
+use exports::tegmentum::binaryen::analyzer::Analysis as WitAnalysis;
+
+/// Public re-shape of the WIT `pass-run` record — surfaced by
+/// `optimize_with_report` so callers don't have to import the
+/// bindgen-generated symbol tree.
+#[derive(Debug, Clone)]
+pub struct PassRun {
+    pub name: String,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+    pub elapsed_ms: u64,
+    pub changed: bool,
+}
+
+impl From<WitPassRun> for PassRun {
+    fn from(w: WitPassRun) -> Self {
+        Self {
+            name: w.name,
+            bytes_in: w.bytes_in,
+            bytes_out: w.bytes_out,
+            elapsed_ms: w.elapsed_ms,
+            changed: w.changed,
+        }
+    }
+}
+
+/// Public re-shape of the WIT `report` record.
+#[derive(Debug, Clone)]
+pub struct OptimizeReport {
+    pub wasm: Vec<u8>,
+    pub passes: Vec<PassRun>,
+}
+
+impl From<WitReport> for OptimizeReport {
+    fn from(w: WitReport) -> Self {
+        Self {
+            wasm: w.wasm,
+            passes: w.passes.into_iter().map(PassRun::from).collect(),
+        }
+    }
+}
+
+/// Public re-shape of the WIT `analysis` record.
+#[derive(Debug, Clone)]
+pub struct Analysis {
+    /// Feature-set bits Binaryen resolved for the module. See
+    /// `tegmentum:binaryen/features.feature-set` for the flag
+    /// layout — the value is a u32 representing the union of
+    /// feature bits.
+    pub features_bits: u32,
+    pub num_functions: u32,
+    pub num_exports: u32,
+    pub num_globals: u32,
+    pub num_tables: u32,
+    pub has_memory: bool,
+}
+
+impl From<WitAnalysis> for Analysis {
+    fn from(w: WitAnalysis) -> Self {
+        Self {
+            features_bits: w.features.as_array().iter().copied().fold(0u32, |a, b| a | (b as u32)),
+            num_functions: w.num_functions,
+            num_exports: w.num_exports,
+            num_globals: w.num_globals,
+            num_tables: w.num_tables,
+            has_memory: w.has_memory,
+        }
+    }
+}
 
 struct HostState {
     table: ResourceTable,
@@ -103,6 +173,91 @@ impl BinaryenComponentOptimizer {
         let path = std::env::var("BINARYEN_COMPONENT").ok()?;
         Self::from_path(path).ok()
     }
+
+    /// Instantiate the component once and hand back both the
+    /// store and the typed export handle. Callers use this to
+    /// invoke arbitrary interface methods without going through
+    /// the `CoreOptimizer` trait. Serialized via the mutex — see
+    /// `optimize` for the rationale.
+    fn instantiate(&self) -> Result<(Store<HostState>, BinaryenConsumer)> {
+        let mut linker = Linker::<HostState>::new(&self.engine);
+        wasmtime_wasi::p2::add_to_linker_sync(&mut linker)
+            .map_err(|e| anyhow!(e.to_string()))
+            .context("wire WASI into binaryen component linker")?;
+        let wasi = WasiCtxBuilder::new().build();
+        let state = HostState {
+            table: ResourceTable::new(),
+            wasi,
+        };
+        let mut store = Store::new(&self.engine, state);
+        let binaryen =
+            BinaryenConsumer::instantiate(&mut store, &self.component, &linker)
+                .map_err(|e| anyhow!(e.to_string()))
+                .context("instantiate binaryen component")?;
+        Ok((store, binaryen))
+    }
+
+    /// Analyze a wasm binary without optimizing — returns the
+    /// module's feature-set + counts (funcs, exports, globals,
+    /// tables, memory-present). Cheap heuristic gate for callers
+    /// that want to skip Oz on trivial modules or sniff the
+    /// declared feature-set before choosing a pipeline.
+    pub fn analyze(&self, module: &[u8]) -> Result<Analysis> {
+        let _guard = self
+            .state
+            .lock()
+            .map_err(|_| anyhow!("binaryen-component mutex poisoned"))?;
+        let (mut store, binaryen) = self.instantiate()?;
+        let result = binaryen
+            .tegmentum_binaryen_analyzer()
+            .call_analyze(&mut store, module, FeatureSet::all())
+            .map_err(|e| anyhow!(e.to_string()))
+            .context("call binaryen analyzer")?
+            .map_err(|s| anyhow!("binaryen analyze failed: {s}"))?;
+        Ok(result.into())
+    }
+
+    /// Optimize + per-pass telemetry. Requires an explicit pass
+    /// list — Binaryen's default -O pipeline runs an internal
+    /// composite whose sub-steps aren't individually observable
+    /// through the C API (see the WIT doc-comment on
+    /// `optimize-with-report`). Returns per-pass byte deltas +
+    /// elapsed wall-clock ms alongside the final bytes.
+    pub fn optimize_with_report(
+        &self,
+        module: &[u8],
+        cfg: &CoreOptConfig,
+        passes: &[String],
+    ) -> Result<OptimizeReport> {
+        let _guard = self
+            .state
+            .lock()
+            .map_err(|_| anyhow!("binaryen-component mutex poisoned"))?;
+        let (mut store, binaryen) = self.instantiate()?;
+        let opts = OptimizerOptions {
+            optimize_level: level_to_optimize(cfg.level),
+            shrink_level: level_to_shrink(cfg.level),
+            debug_info: false,
+            features: FeatureSet::all(),
+            passes: Some(passes.to_vec()),
+        };
+        let report = binaryen
+            .tegmentum_binaryen_optimizer()
+            .call_optimize_with_report(&mut store, module, &opts)
+            .map_err(|e| anyhow!(e.to_string()))
+            .context("call binaryen optimize_with_report")?
+            .map_err(|s| anyhow!("binaryen optimize_with_report failed: {s}"))?;
+        let out: OptimizeReport = report.into();
+        validate_binary(&out.wasm).with_context(|| {
+            format!(
+                "binaryen-component report output failed re-validation \
+                 (input {} bytes, output {} bytes)",
+                module.len(),
+                out.wasm.len()
+            )
+        })?;
+        Ok(out)
+    }
 }
 
 fn level_to_optimize(level: CoreOptLevel) -> u8 {
@@ -138,21 +293,7 @@ impl CoreOptimizer for BinaryenComponentOptimizer {
             .state
             .lock()
             .map_err(|_| anyhow!("binaryen-component mutex poisoned"))?;
-
-        let mut linker = Linker::<HostState>::new(&self.engine);
-        wasmtime_wasi::p2::add_to_linker_sync(&mut linker)
-            .map_err(|e| anyhow!(e.to_string()))
-            .context("wire WASI into binaryen component linker")?;
-
-        let wasi = WasiCtxBuilder::new().build();
-        let state = HostState {
-            table: ResourceTable::new(),
-            wasi,
-        };
-        let mut store = Store::new(&self.engine, state);
-        let binaryen = BinaryenConsumer::instantiate(&mut store, &self.component, &linker)
-            .map_err(|e| anyhow!(e.to_string()))
-            .context("instantiate binaryen component")?;
+        let (mut store, binaryen) = self.instantiate()?;
 
         let opts = OptimizerOptions {
             optimize_level: level_to_optimize(cfg.level),
@@ -161,13 +302,18 @@ impl CoreOptimizer for BinaryenComponentOptimizer {
             // All feature bits on — downstream tooling shouldn't
             // have to sniff. Matches binaryen-wasm's own default.
             features: FeatureSet::all(),
-            // If the caller passed `extra_args` that look like
-            // pass names (single-token `--pass-name` or
-            // `pass-name`), route them through the explicit
-            // `passes` list. Anything else is ignored — the
-            // subprocess-only knobs (--flag) don't map cleanly
-            // onto the component's options record.
-            passes: extract_passes(&cfg.extra_args),
+            // Prefer the first-class `passes` field when the
+            // caller supplied one (via `CoreOptConfig` or
+            // `.core_opt_passes(...)` on the facade). Fall back to
+            // heuristic scraping of `extra_args` for the
+            // subprocess-shape configs that were the only path
+            // before this field landed. Empty ≡ None ≡ run
+            // Binaryen's default -O pipeline.
+            passes: if !cfg.passes.is_empty() {
+                Some(cfg.passes.clone())
+            } else {
+                extract_passes(&cfg.extra_args)
+            },
         };
 
         let optimized = binaryen

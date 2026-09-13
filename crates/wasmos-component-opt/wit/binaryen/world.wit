@@ -8,4 +8,5 @@ package wasmos:binaryen-consumer@0.1.0;
 /// to reason about.
 world binaryen-consumer {
     export tegmentum:binaryen/optimizer@0.1.0;
+    export tegmentum:binaryen/analyzer@0.1.0;
 }
