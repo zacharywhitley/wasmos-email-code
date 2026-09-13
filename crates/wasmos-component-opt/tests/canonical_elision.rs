@@ -979,6 +979,100 @@ fn cbe6_alias_sourced_sandwich_pending_type_substrate() {
     }
 }
 
+/// CBE-8 refinement: post-return elision is safe when the
+/// RESULT side doesn't allocate — even if params carry
+/// strings / lists. Post-return only cleans result-side
+/// allocations per §canon-lift; param-side memory is consumed
+/// synchronously by the copy and doesn't rely on post-return.
+///
+/// Pre-slice the coarse `!requires_memory` gate rejected any
+/// signature touching memory anywhere; the refined gate uses
+/// `!requires_realloc_for_results` and passes signatures that
+/// take `string` / `list<T>` params but return scalars.
+#[test]
+fn cbe8_post_return_safe_when_only_params_use_memory() {
+    use wasmos_component_opt::ir::{
+        Alias, AliasId, CanonicalLift, CanonicalLower, CanonicalOption, Component,
+        ComponentFunc, ComponentFuncParam, ComponentFuncType, ComponentType,
+        ComponentValType, CoreExportItem, CoreExternKind, CoreFunc, CoreInstance,
+        PrimitiveValType,
+    };
+
+    let mut c = Component::new();
+    // Func type: (string) -> u32
+    let ft_id = c.component_types.push(ComponentType::Func(ComponentFuncType {
+        params: vec![ComponentFuncParam {
+            name: "s".into(),
+            ty: ComponentValType::Primitive(PrimitiveValType::String),
+        }],
+        result: Some(ComponentValType::Primitive(PrimitiveValType::U32)),
+        async_: false,
+    }));
+
+    // Import that provides the source func.
+    let src_import = c.imports.push(wasmos_component_opt::ir::Import {
+        name: "src".into(),
+        type_ref: wasmos_component_opt::ir::ComponentTypeRef::Func(ft_id),
+    });
+    let src_cf = c.component_funcs.push(ComponentFunc::Import(src_import));
+
+    // Lower(src) → core.
+    let low_cf = c.core_funcs.push(CoreFunc::Lower(CanonicalLower {
+        func: src_cf,
+        options: vec![],
+    }));
+
+    // Bundle the lowered core func under name "run".
+    let bundle_inst = c.core_instances.push(CoreInstance::FromExports {
+        items: vec![CoreExportItem {
+            name: "run".into(),
+            kind: CoreExternKind::Func,
+            index: 0,
+        }],
+    });
+    let alias_bundled: AliasId = c.aliases.push(Alias::CoreInstanceExport {
+        instance: bundle_inst,
+        kind: CoreExternKind::Func,
+        name: "run".into(),
+    });
+    let bundled_cf = c.core_funcs.push(CoreFunc::Alias(alias_bundled));
+
+    // Fake post-return callback (any CoreFuncId works — the
+    // proof only inspects presence/absence).
+    let post_cf = low_cf; // reuse for id purposes.
+    let _lifted = c.component_funcs.push(ComponentFunc::Lift(CanonicalLift {
+        core_func: bundled_cf,
+        ty: ft_id,
+        options: vec![CanonicalOption::PostReturn(post_cf)],
+    }));
+
+    let cands = find_boundary_candidates(&c);
+    assert_eq!(cands.len(), 1, "expected exactly one boundary candidate");
+    let proof = prove_elidable(&cands[0], &c);
+    // The boundary may or may not pass in aggregate — other
+    // barriers can fire (Reentrancy, TypeMismatch on ImportSlot,
+    // etc.). The specific CBE-8 claim: `PostReturn` must NOT
+    // appear.
+    let barriers = match &proof.verdict {
+        wasmos_component_opt::canonical::proof::ElisionVerdict::Elidable => Vec::new(),
+        wasmos_component_opt::canonical::proof::ElisionVerdict::Rejected(bs) => bs.clone(),
+    };
+    assert!(
+        !barriers.contains(&ElisionBarrier::PostReturn),
+        "PostReturn must NOT fire when only params use memory; got {barriers:?}"
+    );
+    // The proof row itself must be Pass regardless of the
+    // aggregate verdict.
+    assert!(
+        matches!(
+            proof.post_return_safety,
+            wasmos_component_opt::canonical::proof::ProofResult::Pass
+        ),
+        "post_return_safety row must be Pass; got {:?}",
+        proof.post_return_safety
+    );
+}
+
 /// CBE-6 barrier classification: an alias whose target instance
 /// is `ComponentInstance::Instantiate` now fires the previously
 /// -latent `ComponentDomainMismatch` barrier (was

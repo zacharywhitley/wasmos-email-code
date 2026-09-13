@@ -1911,6 +1911,45 @@ destructor semantics preserved elsewhere
 
 Do not combine this with CBE-5.
 
+**Refinement (landed 2026-09-13, `prove_post_return_safety`):**
+The safe gate narrowed from `!requires_memory` to
+`!requires_realloc_for_results`. Per the spec's §canon-lift
+`post-return` option, the callback runs "after the return value
+has been fully consumed by the caller" and its job is to release
+resources used to represent the RETURN VALUE. Param-side
+allocations are consumed synchronously by the canonical copy
+and don't rely on post-return for cleanup.
+
+The refined gate:
+
+- `post_return` absent → `Pass` (unchanged).
+- `post_return` present + `!requires_realloc_for_results` →
+  `Pass`. Elision is safe even if PARAMS use strings / lists —
+  post-return had no result-side allocation to clean.
+- `post_return` present + `requires_realloc_for_results` →
+  `Fail(PostReturn)`. Result-side allocation must be
+  preserved elsewhere, which the current substrate can't
+  prove.
+
+Concretely: a `(string) -> u32` sandwich with post-return now
+elides where previously the coarse gate blocked it. Signatures
+returning `string` / `list<T>` / `map<K,V>` continue to fail
+until the "destructor semantics preserved elsewhere" analysis
+lands.
+
+Tests:
+- Two proof unit tests
+  (`cbe8_requirements_split_param_string_result_scalar`,
+  `cbe8_requirements_result_string_flips_realloc_for_results`)
+  pin the requirements walker's per-side classification.
+- Integration test `cbe8_post_return_safe_when_only_params_use_memory`
+  builds a `(string) -> u32` sandwich with post-return and
+  asserts `post_return_safety = Pass` + no `PostReturn` in the
+  aggregate barriers.
+- Existing `post_return_lift_still_fires_with_memory` (result-
+  side `string`) continues to reject — the negative case is
+  preserved.
+
 ### CBE-9 — Async
 
 Treat as a separate subsystem.

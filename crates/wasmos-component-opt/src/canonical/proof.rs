@@ -412,10 +412,17 @@ fn prove_post_return_safety(
         _ => return ProofResult::Fail(ElisionBarrier::PostReturn),
     };
     let req = compute_requirements(ty, c);
-    if !req.requires_memory {
-        // No canonical memory participates → post-return has
-        // nothing to deallocate → the callback is effectively
-        // dead alongside the elided representation. Safe.
+    // CBE-8: post-return runs "after the return value has been
+    // fully consumed by the caller" to release resources used to
+    // represent the RETURN VALUE (component-model spec, §canon
+    // lift `post-return` option). Param-side allocations are
+    // consumed synchronously by the lift's canonical copy and
+    // don't rely on post-return for cleanup. So elision is safe
+    // whenever the result side doesn't allocate — even if params
+    // participate in memory (a `string` / `list<T>` param is
+    // fine; only a `string` / `list<T>` return would need
+    // deallocation the elided lift would skip).
+    if !req.requires_realloc_for_results {
         ProofResult::Pass
     } else {
         ProofResult::Fail(ElisionBarrier::PostReturn)
@@ -690,6 +697,53 @@ mod tests {
         };
         let r = compute_requirements(&ty, &c);
         assert!(r.uses_non_transparent_resource);
+    }
+
+    // ------ CBE-8 (post-return) ------
+
+    #[test]
+    fn cbe8_requirements_split_param_string_result_scalar() {
+        // params: (string) -> u32. Param string flips
+        // requires_memory + requires_realloc_for_params, but
+        // NOT requires_realloc_for_results (result is scalar).
+        let c = Component::new();
+        let ty = ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "s".into(),
+                ty: ComponentValType::Primitive(crate::ir::PrimitiveValType::String),
+            }],
+            result: Some(ComponentValType::Primitive(
+                crate::ir::PrimitiveValType::U32,
+            )),
+            async_: false,
+        };
+        let r = compute_requirements(&ty, &c);
+        assert!(r.requires_memory);
+        assert!(r.requires_realloc_for_params);
+        assert!(
+            !r.requires_realloc_for_results,
+            "scalar u32 result must not flip requires_realloc_for_results"
+        );
+    }
+
+    #[test]
+    fn cbe8_requirements_result_string_flips_realloc_for_results() {
+        // params: (u32) -> string. Result string DOES flip
+        // requires_realloc_for_results — post-return elision
+        // must fail here.
+        let c = Component::new();
+        let ty = ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "n".into(),
+                ty: ComponentValType::Primitive(crate::ir::PrimitiveValType::U32),
+            }],
+            result: Some(ComponentValType::Primitive(
+                crate::ir::PrimitiveValType::String,
+            )),
+            async_: false,
+        };
+        let r = compute_requirements(&ty, &c);
+        assert!(r.requires_realloc_for_results);
     }
 
     #[test]
