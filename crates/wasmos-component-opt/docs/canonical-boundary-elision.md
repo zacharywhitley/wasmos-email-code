@@ -2055,23 +2055,52 @@ be an `ExportSlot`:
     passes it through the instantiation's `with`-clause to the
     nested's own imported slot. Both sides converge on the
     same identity with no outer-side alias or retarget needed.
-  * `(ImportSlot, ExportSlot)` — refused. Bridging a nested
-    export's identity to an outer's import identity would need
-    a synthesized outer-side Type export whose name doesn't
-    collide with the outer's imports and whose new ExportSlot
-    ct id gets threaded into a fresh ascription func-type.
-    Non-trivial plumbing; deferred.
+  * `(ImportSlot, ExportSlot)` — **export-synthesis** path
+    (landed 2026-09-13). The outer imports the type (or has it
+    only through a non-export slot), and the nested exports its
+    OWN. Nominal identities differ, so a plain retarget won't
+    bridge. The planner records a synthesize spec
+    (`outer_export_id = None`, `outer_ref_ct = outer's Ref ct`)
+    and the applier:
+      * Aliases the inner's Type export into the outer.
+      * Adds a fresh Type-kind export projecting the alias
+        (name = inner's export name — refused if the outer
+        already has an export with that name; a renaming
+        heuristic is deferred).
+      * Adds the alias's `AliasSlot` ct and the new export's
+        `ExportSlot` ct, both threaded into `section_order`
+        BEFORE the retargeted `run` export so the writer's
+        `component_type_idx` is populated when the ascription
+        resolves.
+      * Rebuilds the ascription: clones `lift.ty`, walks its
+        params/result, remaps every `ComponentValType::Ref` at
+        the outer's original ct id to a Ref at the new
+        ExportSlot ct id, adds the rewritten
+        `ComponentType::Func` to the arena, and sets the
+        redirected run export's `ascribed_type` to it.
+    Mixed shapes (some Refs retarget, some synthesize) are
+    supported — the ascription rebuild walks the full ref-remap
+    list so per-position dispatch stays consistent.
 
-Byte-level warrant: `cbe4_paired_import_optimizes_cleanly`
-in `tests/canonical_elision_differential.rs`. Fixture builds
-a wit-component-instance-style shape where BOTH the outer
-and the nested import `traffic-light` (each `Eq`-bounded to
-a local declaration for shape); the outer's lift-func-type
-uses outer's ImportSlot. CBE elides the sandwich under `-O2`;
-the optimized output revalidates and shrinks. Runtime call
-deferred — satisfying a component-level Type import via
-Wasmtime's linker adds host-side complexity not germane to
-the substrate slice.
+Byte-level warrants (both in
+`tests/canonical_elision_differential.rs`):
+
+- `cbe4_paired_import_optimizes_cleanly` — paired-ImportSlot
+  fixture where BOTH outer and nested import `traffic-light`.
+  Exercises the `(ImportSlot, ImportSlot)` planner path (no
+  alias, no retarget — the outer's import already puts the
+  identity in `exported_types`).
+- `cbe4_export_synthesize_optimizes_cleanly` — export-
+  synthesis fixture where the outer imports `traffic-light`
+  but the nested declares + exports its OWN. Exercises the
+  `(ImportSlot, ExportSlot)` planner path: applier synthesizes
+  a fresh outer Type-kind export projecting an alias of the
+  inner's type, and rebuilds the ascription func-type via the
+  ref-remap walk.
+
+Runtime calls for both are deferred — satisfying a component-
+level Type import via Wasmtime's linker adds host-side
+complexity not germane to the substrate slice.
 
 Follow-on slices (deferred):
 

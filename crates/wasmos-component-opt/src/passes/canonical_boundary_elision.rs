@@ -422,24 +422,43 @@ fn render_barrier_table(counts: &BTreeMap<String, usize>) -> String {
     s
 }
 
-/// One reprojection step: alias an inner instance's Type export
-/// into the outer arena, then retarget the outer's matching Type
-/// export at the aliased slot. `alias_slot_ct` is filled in during
-/// apply — the applier allocates the alias + AliasSlot then
-/// records the fresh `ComponentTypeId` so section_order threading
-/// stays deterministic.
+/// One reprojection step. Two flavors depending on what the outer
+/// already has:
+///
+///   * **Retarget** (`outer_export_id: Some`) — the outer has an
+///     existing Type-kind export whose target we swap for a fresh
+///     alias-of-inner-type. The `ExportSlot` ct id (whose export
+///     is the retarget victim) is `outer_ref_ct`; every Ref in
+///     the lift's ty that pointed at it now transparently resolves
+///     through the alias.
+///   * **Synthesize** (`outer_export_id: None`) — the outer has
+///     no Type export the lift's Ref points at. We ADD a fresh
+///     Type-kind export projecting a new alias-of-inner-type,
+///     then rebuild the func-type ascription with Refs remapped
+///     from the outer's original ct id (`outer_ref_ct`) to the
+///     new ExportSlot's ct id. Applies when the outer imports the
+///     type (its ImportSlot's `created` id IS in wasmparser's
+///     `exported_types`, but its nominal identity DIFFERS from
+///     the inner's own ExportSlot identity, so a bridging export
+///     is required to satisfy the retargeted func's ascription).
 #[derive(Debug)]
 struct TypeAliasSpec {
     /// Binary index of the outer instance we're aliasing FROM.
     instance_index: u32,
     /// Name of the type export in the inner instance.
     inner_export_name: String,
-    /// The existing outer Type-kind export we'll retarget.
-    outer_export_id: crate::ir::ExportId,
-    /// The outer's ExportSlot `ComponentTypeId` for this export —
-    /// unchanged by the retarget; recorded here so the ascription
-    /// walker can confirm the lift's ty already references it.
-    outer_export_slot_ct: crate::ir::ComponentTypeId,
+    /// The existing outer Type-kind export we'll retarget, or
+    /// `None` when the outer has no matching export and we need
+    /// to synthesize a fresh one.
+    outer_export_id: Option<crate::ir::ExportId>,
+    /// The outer's original Ref ct id — used by the ascription
+    /// walker: for `Retarget` specs it's the outer's existing
+    /// `ExportSlot` (whose export gets its target swapped); for
+    /// `Synthesize` specs it's whatever the outer Ref pointed at
+    /// (typically an `ImportSlot`), and the ascription rebuild
+    /// remaps Refs at that ct id to the newly-synthesized
+    /// `ExportSlot` ct id.
+    outer_ref_ct: crate::ir::ComponentTypeId,
 }
 
 /// A full reprojection plan for one candidate. Bundles all the
@@ -556,14 +575,48 @@ fn plan_reprojection(
                 if inner_export.kind != ComponentExternKind::Type {
                     return false;
                 }
-                if aliases.iter().any(|a| a.outer_export_id == *outer_export_id) {
+                if aliases
+                    .iter()
+                    .any(|a| a.outer_export_id == Some(*outer_export_id))
+                {
                     return true;
                 }
                 aliases.push(TypeAliasSpec {
                     instance_index,
                     inner_export_name: inner_export.name,
-                    outer_export_id: *outer_export_id,
-                    outer_export_slot_ct: *outer_id,
+                    outer_export_id: Some(*outer_export_id),
+                    outer_ref_ct: *outer_id,
+                });
+                true
+            }
+            (
+                Some(ComponentType::ImportSlot(_)),
+                Some(ComponentType::ExportSlot(inner_export_id)),
+            ) => {
+                // Export-synthesis case: the outer imports the type
+                // (or otherwise doesn't have a matching Type export),
+                // and the nested exports its own. Refuse if the
+                // outer already has an export with the inner's name
+                // — synthesizing a same-named collision at the outer
+                // is invalid and we don't have a renaming heuristic
+                // yet. Refuse dedup here too: multiple synthesize
+                // specs for the same outer ct would clash.
+                let inner_export = nested.exports.get(*inner_export_id).cloned();
+                let Some(inner_export) = inner_export else { return false };
+                if inner_export.kind != ComponentExternKind::Type {
+                    return false;
+                }
+                if c.exports.iter().any(|(_, e)| e.name == inner_export.name) {
+                    return false;
+                }
+                if aliases.iter().any(|a| a.outer_ref_ct == *outer_id) {
+                    return true;
+                }
+                aliases.push(TypeAliasSpec {
+                    instance_index,
+                    inner_export_name: inner_export.name,
+                    outer_export_id: None,
+                    outer_ref_ct: *outer_id,
                 });
                 true
             }
@@ -650,9 +703,15 @@ fn apply_reprojection(
     redirected_export_target: ComponentFuncId,
 ) {
     use crate::ir::{
-        Alias, ComponentExternKind, ComponentTypeRef, SectionItem,
+        Alias, ComponentExternKind, ComponentFuncType, ComponentTypeRef,
+        ComponentValType, Export, SectionItem,
     };
-    // Walk aliases in-order so section_order stays consistent.
+    // Ref remap: old outer Ref ct → new outer Ref ct. Populated
+    // by the Synthesize path; used at the end to rebuild lift.ty
+    // into a fresh func-type for the ascription.
+    let mut ref_remap: Vec<(crate::ir::ComponentTypeId, crate::ir::ComponentTypeId)> =
+        Vec::new();
+
     for spec in &plan.type_aliases {
         // 1. Add the type-alias entry.
         let alias_id = c.aliases.push(Alias::InstanceExport {
@@ -666,40 +725,153 @@ fn apply_reprojection(
         let alias_slot_ct = c
             .component_types
             .push(ComponentType::AliasSlot(alias_id));
-        // 3. Retarget the outer's existing Type-kind export at
-        // this alias slot.
-        c.exports.transform(|id, mut e| {
-            if id == spec.outer_export_id {
-                e.target = ComponentExportTarget::Type(alias_slot_ct);
+
+        match spec.outer_export_id {
+            Some(existing) => {
+                // Retarget path: swap the existing Type export's
+                // target for the new alias slot. Its own
+                // ExportSlot ct id (the outer's Ref target in
+                // lift.ty) is unchanged, so no ascription rebuild
+                // is needed for this spec.
+                c.exports.transform(|id, mut e| {
+                    if id == existing {
+                        e.target = ComponentExportTarget::Type(alias_slot_ct);
+                    }
+                    e
+                });
+                let export_pos = c.section_order.iter().position(|item| {
+                    matches!(item, SectionItem::Export(eid) if *eid == existing)
+                });
+                let insert_at = export_pos.unwrap_or(c.section_order.len());
+                c.section_order
+                    .insert(insert_at, SectionItem::ComponentType(alias_slot_ct));
+                c.section_order
+                    .insert(insert_at, SectionItem::Alias(alias_id));
             }
-            e
-        });
-        // 4. section_order — insert Alias + AliasSlot immediately
-        // BEFORE the retargeted export. Find the export's position.
-        let export_pos = c.section_order.iter().position(|item| {
-            matches!(item, SectionItem::Export(eid) if *eid == spec.outer_export_id)
-        });
-        let insert_at = export_pos.unwrap_or(c.section_order.len());
-        c.section_order
-            .insert(insert_at, SectionItem::ComponentType(alias_slot_ct));
-        c.section_order
-            .insert(insert_at, SectionItem::Alias(alias_id));
+            None => {
+                // Synthesize path: add a fresh Type-kind export
+                // projecting the alias slot, add its ExportSlot ct
+                // id, and record the ref-remap entry so the
+                // ascription rebuild replaces Refs at the outer's
+                // original ct id with Refs at the new ExportSlot
+                // ct id.
+                let new_export_id = c.exports.push(Export {
+                    name: spec.inner_export_name.clone(),
+                    kind: ComponentExternKind::Type,
+                    target: ComponentExportTarget::Type(alias_slot_ct),
+                    ascribed_type: None,
+                });
+                let new_export_slot_ct = c
+                    .component_types
+                    .push(ComponentType::ExportSlot(new_export_id));
+                // Section order: alias + AliasSlot + new Export +
+                // its ExportSlot MUST land before the retargeted
+                // run export so the ascription type resolves. Find
+                // the earliest Export in section_order whose target
+                // matches the redirected func — that's the run
+                // export — and insert before it. If not found (an
+                // unusual IR shape), fall back to appending.
+                let run_export_pos =
+                    c.section_order.iter().position(|item| match item {
+                        SectionItem::Export(eid) => c
+                            .exports
+                            .get(*eid)
+                            .map(|e| {
+                                matches!(
+                                    e.target,
+                                    ComponentExportTarget::Func(f)
+                                        if f == redirected_export_target
+                                )
+                            })
+                            .unwrap_or(false),
+                        _ => false,
+                    });
+                let insert_at =
+                    run_export_pos.unwrap_or(c.section_order.len());
+                c.section_order
+                    .insert(insert_at, SectionItem::ComponentType(new_export_slot_ct));
+                c.section_order
+                    .insert(insert_at, SectionItem::Export(new_export_id));
+                c.section_order
+                    .insert(insert_at, SectionItem::ComponentType(alias_slot_ct));
+                c.section_order
+                    .insert(insert_at, SectionItem::Alias(alias_id));
+                ref_remap.push((spec.outer_ref_ct, new_export_slot_ct));
+            }
+        }
     }
-    // 5. Set the redirected run export's ascribed_type to the
-    // plan's ascribe_ty. Find the export whose target is the
-    // redirected func and update its ascription.
+
+    // Compute the ascription's ComponentTypeId. When ref_remap is
+    // empty, reuse the plan's ascribe_ty (the lift's own ty). When
+    // any Ref needs remapping, build a fresh func-type by cloning
+    // lift.ty and rewriting matching Refs.
+    let ascribe_ty = if ref_remap.is_empty() {
+        plan.ascribe_ty
+    } else {
+        let base = match c.component_types.get(plan.ascribe_ty) {
+            Some(ComponentType::Func(ft)) => ft.clone(),
+            _ => {
+                let _ = plan.candidate_idx;
+                return;
+            }
+        };
+        let remap = |v: ComponentValType| -> ComponentValType {
+            if let ComponentValType::Ref(id) = &v {
+                for (old, new_id) in &ref_remap {
+                    if id == old {
+                        return ComponentValType::Ref(*new_id);
+                    }
+                }
+            }
+            v
+        };
+        let params = base
+            .params
+            .into_iter()
+            .map(|mut p| {
+                p.ty = remap(p.ty);
+                p
+            })
+            .collect();
+        let result = base.result.map(remap);
+        let fresh = ComponentFuncType {
+            params,
+            result,
+            async_: base.async_,
+        };
+        let new_ft_id = c.component_types.push(ComponentType::Func(fresh));
+        // Thread the new func-type into section_order BEFORE the
+        // redirected run export so the writer resolves it via
+        // `component_type_idx` when emitting the ascription.
+        let run_export_pos =
+            c.section_order.iter().position(|item| match item {
+                SectionItem::Export(eid) => c
+                    .exports
+                    .get(*eid)
+                    .map(|e| {
+                        matches!(
+                            e.target,
+                            ComponentExportTarget::Func(f)
+                                if f == redirected_export_target
+                        )
+                    })
+                    .unwrap_or(false),
+                _ => false,
+            });
+        let insert_at = run_export_pos.unwrap_or(c.section_order.len());
+        c.section_order
+            .insert(insert_at, SectionItem::ComponentType(new_ft_id));
+        new_ft_id
+    };
+
+    // Set the redirected run export's ascription.
     c.exports.transform(|_, mut e| {
         if matches!(e.target, ComponentExportTarget::Func(f) if f == redirected_export_target)
             && e.ascribed_type.is_none()
         {
-            e.ascribed_type = Some(ComponentTypeRef::Func(plan.ascribe_ty));
+            e.ascribed_type = Some(ComponentTypeRef::Func(ascribe_ty));
         }
         e
     });
-    // Silence unused-field warning at build; kept for future
-    // extensions that consume `candidate_idx`.
     let _ = plan.candidate_idx;
-    for spec in &plan.type_aliases {
-        let _ = spec.outer_export_slot_ct;
-    }
 }

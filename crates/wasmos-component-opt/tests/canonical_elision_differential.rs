@@ -995,6 +995,97 @@ fn nested_component_sandwich_paired_import() -> Vec<u8> {
     c.finish()
 }
 
+/// CBE-4 export-synthesis fixture:
+/// `(outer=ImportSlot, inner=ExportSlot)`. Outer imports
+/// `traffic-light` (Eq-bounded to a local declaration for shape)
+/// and uses its ImportSlot in the lift-func-type. Nested
+/// declares + exports its OWN `traffic-light`. The two identities
+/// differ nominally, so a straightforward retarget wouldn't help.
+///
+/// The planner detects this shape and marks a synthesize spec.
+/// `apply_reprojection` then:
+///   1. Aliases the inner's traffic-light into the outer,
+///   2. Adds a fresh Type-kind export projecting that alias
+///      (name = inner's export name — refused if collision),
+///   3. Builds a fresh outer func-type by cloning `lift.ty` and
+///      rewriting Refs from outer's ImportSlot ct id to the new
+///      ExportSlot ct id,
+///   4. Sets the retargeted `run` export's `ascribed_type` to
+///      the fresh func-type.
+///
+/// The outer's export "traffic-light" (synthesized) coexists
+/// alongside its own import "traffic-light" — the CM's import
+/// and export namespaces are separate.
+fn nested_component_sandwich_export_synthesize() -> Vec<u8> {
+    let inner_core = {
+        let mut m = Module::new();
+        let mut types = TypeSection::new();
+        types.ty().function([], [wasm_encoder::ValType::I32]);
+        m.section(&types);
+        let mut funcs = FunctionSection::new();
+        funcs.function(0);
+        m.section(&funcs);
+        let mut exports = ExportSection::new();
+        exports.export("src", ExportKind::Func, 0);
+        m.section(&exports);
+        let mut code = CodeSection::new();
+        let mut f = Function::new([]);
+        f.instructions().i32_const(2).end();
+        code.function(&f);
+        m.section(&code);
+        m.finish()
+    };
+
+    let nested_bytes = {
+        let mut n = ComponentBuilder::default();
+        let (enum_ty, e_enc) = n.type_defined(None);
+        e_enc.enum_type(["red", "amber", "green"]);
+        let exported_enum =
+            n.export("traffic-light", ComponentExportKind::Type, enum_ty, None);
+        let (ty_idx, mut ty_enc) = n.type_function(None);
+        let np: [(&str, ComponentValType); 0] = [];
+        ty_enc
+            .params(np)
+            .result(Some(ComponentValType::Type(exported_enum)));
+        let mod_idx = n.core_module_raw(None, &inner_core);
+        let no_args: [(&str, ModuleArg); 0] = [];
+        let mod_inst = n.core_instantiate(None, mod_idx, no_args);
+        let src_cf = n.core_alias_export(None, mod_inst, "src", ExportKind::Func);
+        let no_opts: [CanonicalOption; 0] = [];
+        let f_inner = n.lift_func(None, src_cf, ty_idx, no_opts);
+        n.export("src", ComponentExportKind::Func, f_inner, None);
+        n.finish()
+    };
+
+    let mut c = ComponentBuilder::default();
+    // Outer imports traffic-light (Eq-bounded).
+    let (enum_ty, e_enc) = c.type_defined(None);
+    e_enc.enum_type(["red", "amber", "green"]);
+    let imported_tl = c.import(
+        "traffic-light",
+        ComponentTypeRef::Type(TypeBounds::Eq(enum_ty)),
+    );
+    let nested_idx = c.component_raw(None, &nested_bytes);
+    // Nested has no imports, so no `with` args needed.
+    let no_inst_args: [(&str, ComponentExportKind, u32); 0] = [];
+    let nested_inst = c.instantiate(None, nested_idx, no_inst_args);
+    let f_aliased = c.alias_export(nested_inst, "src", ComponentExportKind::Func);
+    // Outer's lift-func-type references outer's ImportSlot.
+    let (ty_idx, mut ty_enc) = c.type_function(None);
+    let np: [(&str, ComponentValType); 0] = [];
+    ty_enc
+        .params(np)
+        .result(Some(ComponentValType::Type(imported_tl)));
+    let no_opts: [CanonicalOption; 0] = [];
+    let cf0 = c.lower_func(None, f_aliased, no_opts.clone());
+    let bundle_items: [(&str, ExportKind, u32); 1] = [("run", ExportKind::Func, cf0)];
+    let bundle_inst = c.core_instantiate_exports(None, bundle_items);
+    let bundled_cf = c.core_alias_export(None, bundle_inst, "run", ExportKind::Func);
+    let f_outer = c.lift_func(None, bundled_cf, ty_idx, no_opts);
+    c.export("run", ComponentExportKind::Func, f_outer, None);
+    c.finish()
+}
+
 /// CBE-9 (symmetric-async) fixture: a nullary sandwich where
 /// both lift and lower carry `CanonicalOption::Async` and the
 /// func type's `async_` flag is set. Under CBE-9 the domain
@@ -1520,6 +1611,30 @@ fn cbe4_two_enums_optimized_runs_correctly() {
     let v = instantiate_and_call_run_enum_1to1(&engine, &optimized, 1)
         .expect("optimized runs");
     assert_eq!(v, 1, "expected Cloudy (1) — pass-through from Amber (1)");
+}
+
+/// CBE-4 export-synthesis byte-level warrant: fixture where the
+/// outer imports the type but the nested exports its own —
+/// `(outer=ImportSlot, inner=ExportSlot)`. The planner produces
+/// a synthesize spec; `apply_reprojection` allocates a fresh
+/// outer Type-kind export (name = inner's export name) plus a
+/// fresh func-type whose Refs point at the new ExportSlot, then
+/// ascribes the retargeted `run` export against it. Runtime
+/// call deferred (same host-side Type-import complexity as the
+/// paired-import case).
+#[test]
+fn cbe4_export_synthesize_optimizes_cleanly() {
+    let original = nested_component_sandwich_export_synthesize();
+    validate_binary(&original).expect("export-synth input validates");
+
+    let opt = wasmos_component_opt::Optimizer::new()
+        .level(wasmos_component_opt::OptLevel::O2);
+    let optimized = opt.optimize(&original).expect("optimize");
+    validate_binary(&optimized).expect("optimized validates");
+    assert!(
+        optimized.len() != original.len(),
+        "export-synthesis sandwich must elide (byte size should differ post-rewrite)"
+    );
 }
 
 /// CBE-4 paired-ImportSlot byte-level warrant: exercises the
