@@ -126,8 +126,15 @@ see at a glance what's done, what's partial, and what's deferred.
 - **§32 IR verification** — `verify_ir` with the invariants that
   apply to the current subset; `--verify-each` runs it before + after
   the pipeline. DONE.
-- **§33 Differential testing** — not yet automated against Wasmtime
-  (would need a runtime). OPEN.
+- **§33 Differential testing** — `tests/wasm_smith_fuzz.rs::
+  wasm_smith_parity_bounded_wasmtime` instantiates both the input and
+  the optimized output in Wasmtime with fuel bounds, picks a lifted
+  no-arg core export, and requires observable-value parity. Skips
+  iterations where the input traps, exhausts fuel, or uses a proposal
+  Wasmtime rejects; a budget-attempts / target-passes loop keeps the
+  parity signal alive (~3% real-pass rate on the current wasm-smith
+  config, so the default targets 5 comparisons in ≤200 attempts).
+  DONE for the modeled subset.
 - **§34 Round-trip tests** — synthetic + import-only + import-and-
   re-export + a 108-case stress matrix. DONE for the modeled subset.
 - **§35 Fuzzing** — no `wasm-smith`/`cargo-fuzz` scaffolding yet.
@@ -276,10 +283,14 @@ open are:
    `ComponentType::Resource { rep, dtor }` in the IR + reader/writer,
    plus resource-related canonical ops (ResourceNew/Drop/Rep) that
    the analysis walker already counts.
-3. **Differential runtime testing** (§33). Instantiate the input and
-   the optimized output in Wasmtime and compare observable behavior
-   for a bounded set of inputs. Complements the roundtrip-only
-   wasm-smith fuzz (§35, abfbc856) with observable-behavior parity.
+3. **Differential runtime testing** (§33). ~~Instantiate the input and
+   the optimized output in Wasmtime and compare observable behavior for
+   a bounded set of inputs.~~ DONE — `tests/wasm_smith_fuzz.rs::
+   wasm_smith_parity_bounded_wasmtime` extends the §35 roundtrip fuzz
+   with fuel-bounded Wasmtime instantiation of both input and optimized,
+   filters to lifted `[] -> [void|i32|i64]` core exports, and asserts
+   observable-value parity (skips iterations where the input traps or
+   exhausts fuel).
 4. **Canonical ABI transformations** (§53). Per-pattern justification
    checklist lives at `docs/canonical-abi-transformations.md`: P1
    (`lift(lower(F))`) is actioned by `canonical-boundary-elision`
