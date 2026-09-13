@@ -400,12 +400,6 @@ pub struct InstanceType {
     /// callers that only need the shape check can grab it
     /// cheaply.
     pub exports: Vec<InstanceExportDecl>,
-    /// The full encoded body bytes of the instance-type entry
-    /// (starting at the `0x42` variant tag; running to the end
-    /// of the entry). The writer feeds this back through
-    /// wasmparser + `RoundtripReencoder` to re-emit — decls are
-    /// for fingerprinting only, not emission.
-    pub body: Vec<u8>,
     /// True iff any `alias outer` decl exists inside this
     /// instance-type body (including deep inside nested Type /
     /// CoreType decls, walked recursively at reader time).
@@ -589,9 +583,6 @@ pub struct NestedComponentType {
     /// Export). Fingerprints use this to compute scope-agnostic
     /// digests.
     pub decls: Vec<ComponentTypeDecl>,
-    /// Full encoded body bytes of the component-type entry —
-    /// used by the writer for verbatim round-trip.
-    pub body: Vec<u8>,
     /// See `InstanceType::has_outer_alias_refs`. Same guarantee:
     /// `true` iff any `alias outer` decl exists anywhere inside
     /// this component-type body (walked recursively); `true` on

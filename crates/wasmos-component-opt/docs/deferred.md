@@ -57,11 +57,14 @@ where the size delta would justify the byte-level rewrite
 work, or (b) full structural instance-body decomposition
 (below) which sidesteps the need for byte surgery entirely.
 
-## Full structural InstanceType body decomposition
+## Full structural InstanceType body decomposition — done 2026-09-12
 
 **Idea.** Remove `InstanceType::body: Vec<u8>` and have the
 writer build a `wasm_encoder::InstanceType` directly from
 IR-level decls. Symmetric change for `NestedComponentType`.
+Both fields removed 2026-09-12 after the writer-stats
+corpus sweep confirmed the raw-body fallback was
+unreachable.
 
 **Why it's partly-done.** The `decls` field is populated,
 `body_hash` values on inner Type / CoreType decls are real
@@ -78,12 +81,15 @@ by feeding the captured `raw` through
 `RoundtripReencoder::parse_component_{core,}_type`. Other
 decl variants (OuterAlias / InstanceExportAlias / Export /
 Import) emit structurally from their fields.
-`body: Vec<u8>` still lives on the IR entries as a safety
-fallback — if any decl fails structural re-emit, the writer
-falls back to whole-body reencoding. Test coverage:
-`tests/roundtrip.rs::instance_type_structural_writer_uses_decls_only`
-wipes `body` explicitly and asserts the structural path
-alone re-emits a valid component.
+`body: Vec<u8>` was removed 2026-09-12 after the corpus
+sweep (`writer_stats_corpus_survey`) confirmed the raw-body
+fallback was unreachable across 25 wasm files (fixtures +
+wasmos/dist + cognition/dist): 398 instance-structural emits
+with 0 raw fallbacks. The writer now takes the structural
+per-decl path as its only path; structural error propagates
+as an explicit failure rather than a silent byte-copy. Test
+`instance_type_structural_writer_uses_decls_only` remains as
+a decl-driven roundtrip pin.
 
 **Outer-alias tracking landed 2026-09-12** as the next
 substrate slice on this axis. `InstanceType` and

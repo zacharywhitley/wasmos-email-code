@@ -466,7 +466,6 @@ fn translate_root_payload(
                         ComponentType::Instance(InstanceType {
                             decls,
                             exports,
-                            body: bytes[offset..end].to_vec(),
                             has_outer_alias_refs,
                         })
                     }
@@ -602,7 +601,6 @@ fn translate_root_payload(
                             imports: imports_flat,
                             exports: exports_flat,
                             decls: ir_decls,
-                            body: bytes[offset..end].to_vec(),
                             has_outer_alias_refs,
                         })
                     }
@@ -1527,7 +1525,6 @@ fn build_nested_instance_type_from_wp_decls(
     Some(crate::ir::InstanceType {
         decls,
         exports,
-        body: Vec::new(),
         has_outer_alias_refs,
     })
 }
@@ -1638,7 +1635,6 @@ fn build_nested_component_type_from_wp_decls(
         imports: imports_flat,
         exports,
         decls,
-        body: Vec::new(),
         has_outer_alias_refs,
     })
 }

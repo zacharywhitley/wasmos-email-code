@@ -34,38 +34,32 @@ use crate::ir::{
 
 /// Diagnostic counters recording how the structural writer paths
 /// resolved each Instance-type / NestedComponent-type entry it
-/// emitted. Read via `take_writer_stats()` after `encode()` to
-/// see how many bodies took the structural per-decl path vs. the
-/// raw-body fallback. Per-thread; call `reset_writer_stats()`
-/// before an `encode()` whose counters you want to inspect.
+/// emitted. Read via `take_writer_stats()` after `encode()`.
+/// Per-thread; call `reset_writer_stats()` before an `encode()`
+/// whose counters you want to inspect.
+///
+/// The raw-body fallback was removed 2026-09-12 after the corpus
+/// sweep confirmed it was unreachable across every fixture and
+/// downstream artifact, so today's stats only report structural
+/// emit counts.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct WriterStats {
     pub instance_structural: u64,
-    pub instance_raw_fallback: u64,
     pub component_structural: u64,
-    pub component_raw_fallback: u64,
 }
 
 thread_local! {
     static WRITER_STATS: RefCell<WriterStats> = const { RefCell::new(WriterStats {
         instance_structural: 0,
-        instance_raw_fallback: 0,
         component_structural: 0,
-        component_raw_fallback: 0,
     }) };
 }
 
 fn bump_instance_structural() {
     WRITER_STATS.with(|s| s.borrow_mut().instance_structural += 1);
 }
-fn bump_instance_raw_fallback() {
-    WRITER_STATS.with(|s| s.borrow_mut().instance_raw_fallback += 1);
-}
 fn bump_component_structural() {
     WRITER_STATS.with(|s| s.borrow_mut().component_structural += 1);
-}
-fn bump_component_raw_fallback() {
-    WRITER_STATS.with(|s| s.borrow_mut().component_raw_fallback += 1);
 }
 
 /// Reset the per-thread writer stats to zero. Call before an
@@ -1437,74 +1431,30 @@ fn emit_core_instantiate_exports(
     b.core_instantiate_exports(None, mapped)
 }
 
-/// Re-emit a structural `ComponentType::Instance` from its captured
-/// body bytes. Wraps the body with a `count=1` LEB byte, feeds it
-/// through wasmparser as a single-entry type section, and drives
-/// wasm-encoder's `RoundtripReencoder` to reconstruct the instance
-/// type in the builder's type space.
-fn emit_instance_type(b: &mut wasm_encoder::ComponentBuilder, body: &[u8]) -> Result<u32> {
-    use wasm_encoder::reencode::{RoundtripReencoder, component_utils};
-    use wasmparser::{BinaryReader, ComponentTypeSectionReader};
-
-    let mut synth = Vec::with_capacity(body.len() + 1);
-    synth.push(0x01);
-    synth.extend_from_slice(body);
-    let reader = ComponentTypeSectionReader::new(BinaryReader::new(&synth, 0))
-        .map_err(|e| anyhow::anyhow!("re-reading structural instance type body: {e}"))?;
-    let mut iter = reader.into_iter();
-    let wp_ty = iter
-        .next()
-        .context("structural instance-type body produced no items on re-read")?
-        .map_err(|e| anyhow::anyhow!("re-reading structural instance type: {e}"))?;
-    let decls = match wp_ty {
-        wasmparser::ComponentType::Instance(d) => d,
-        other => bail!(
-            "structural instance type but wasmparser reparsed {:?}",
-            other_kind_label(&other)
-        ),
-    };
-    let mut reencoder = RoundtripReencoder;
-    let it = component_utils::component_instance_type(&mut reencoder, decls)
-        .map_err(|e| anyhow::anyhow!("reencode instance type: {e:?}"))?;
-    Ok(b.type_instance(None, &it))
-}
-
-/// Try to emit an `InstanceType` decl-by-decl from the structural
+/// Emit an `InstanceType` decl-by-decl from the structural
 /// `decls` field, using the raw byte ranges the reader captured on
-/// each `CoreType` / `Type` sub-decl. Falls back to the whole-body
-/// `emit_instance_type` path when any decl can't be re-encoded
-/// (missing raw, unrecognized decl variant, reencoder rejects).
+/// each `CoreType` / `Type` sub-decl. Structural error propagates
+/// as an explicit failure (the whole-body raw fallback was removed
+/// after the 2026-09-12 corpus sweep confirmed it was unreachable).
 ///
-/// This is the writer flip described in `docs/deferred.md` — it
-/// keeps output byte-identical for the corpus we already round-trip
-/// while unblocking passes that mutate individual decls (arena
-/// compaction on Instance/Component types, cross-nested promotion).
+/// See `docs/deferred.md` — this path unblocks passes that mutate
+/// individual decls (arena compaction on Instance/Component types,
+/// cross-nested promotion).
 fn emit_instance_type_structural_or_fallback(
     b: &mut wasm_encoder::ComponentBuilder,
     it: &crate::ir::InstanceType,
     outer_type_idx: &HashMap<ComponentTypeId, u32>,
 ) -> Result<u32> {
-    // Try the structural path first — the TypeBounds gap that
-    // used to make this unsafe (Eq vs SubResource on Type-kind
-    // Export decls) was closed by tracking
-    // `type_bounds_sub_resource` at reader time. If any decl
-    // still fails to re-encode (missing raw, unrecognized
-    // shape), fall back to the whole-body path when `body` is
-    // populated; if the caller cleared `body` on purpose,
-    // surface the structural error.
-    match try_emit_instance_type_from_decls(b, it, outer_type_idx) {
-        Ok(idx) => {
-            bump_instance_structural();
-            Ok(idx)
-        }
-        Err(structural_err) => {
-            if it.body.is_empty() {
-                return Err(structural_err);
-            }
-            bump_instance_raw_fallback();
-            emit_instance_type(b, &it.body)
-        }
-    }
+    // Structural per-decl emission is the only path. The
+    // whole-body raw-fallback was removed after the corpus
+    // sweep confirmed it was unreachable across every fixture
+    // and downstream artifact (2026-09-12). Any structural
+    // error propagates as an explicit failure rather than a
+    // silent byte-copy round-trip that could hide logic
+    // regressions.
+    let idx = try_emit_instance_type_from_decls(b, it, outer_type_idx)?;
+    bump_instance_structural();
+    Ok(idx)
 }
 
 fn try_emit_instance_type_from_decls(
@@ -1921,19 +1871,9 @@ fn emit_component_type_structural_or_fallback(
     // that can't route falls back to raw bytes on that decl (and
     // the whole helper still falls back to raw body on structural
     // error).
-    match try_emit_component_type_from_decls(b, ct, outer_type_idx) {
-        Ok(idx) => {
-            bump_component_structural();
-            Ok(idx)
-        }
-        Err(structural_err) => {
-            if ct.body.is_empty() {
-                return Err(structural_err);
-            }
-            bump_component_raw_fallback();
-            emit_component_type(b, &ct.body)
-        }
-    }
+    let idx = try_emit_component_type_from_decls(b, ct, outer_type_idx)?;
+    bump_component_structural();
+    Ok(idx)
 }
 
 fn try_emit_component_type_from_decls(
@@ -2105,36 +2045,6 @@ fn parse_single_component_inner_component_type(raw: &[u8]) -> Result<wasmparser:
         ComponentTypeDeclaration::Type(ct) => Ok(ct),
         _ => bail!("expected Type decl inside component-type body"),
     }
-}
-
-/// Symmetric to `emit_instance_type` for the component-type
-/// case. Feeds body bytes through `RoundtripReencoder::component_type`
-/// and emits via `ComponentBuilder::type_component`.
-fn emit_component_type(b: &mut wasm_encoder::ComponentBuilder, body: &[u8]) -> Result<u32> {
-    use wasm_encoder::reencode::{RoundtripReencoder, component_utils};
-    use wasmparser::{BinaryReader, ComponentTypeSectionReader};
-
-    let mut synth = Vec::with_capacity(body.len() + 1);
-    synth.push(0x01);
-    synth.extend_from_slice(body);
-    let reader = ComponentTypeSectionReader::new(BinaryReader::new(&synth, 0))
-        .map_err(|e| anyhow::anyhow!("re-reading structural component type body: {e}"))?;
-    let mut iter = reader.into_iter();
-    let wp_ty = iter
-        .next()
-        .context("structural component-type body produced no items on re-read")?
-        .map_err(|e| anyhow::anyhow!("re-reading structural component type: {e}"))?;
-    let decls = match wp_ty {
-        wasmparser::ComponentType::Component(d) => d,
-        other => bail!(
-            "structural component type but wasmparser reparsed {:?}",
-            other_kind_label(&other)
-        ),
-    };
-    let mut reencoder = RoundtripReencoder;
-    let ct = component_utils::component_type(&mut reencoder, decls)
-        .map_err(|e| anyhow::anyhow!("reencode component type: {e:?}"))?;
-    Ok(b.type_component(None, &ct))
 }
 
 /// Emit a structural `ComponentType::Defined` via

@@ -219,8 +219,7 @@ fn render_type(ty: &ComponentType) -> String {
             let (typed, opaque, none) = classify_instance_inner_coverage(&it.decls);
             let _ = write!(
                 s,
-                "; body={} bytes; inner=[decomposed={typed}, opaque={opaque}, unset={none}]; outer_alias_refs={})",
-                it.body.len(),
+                "; inner=[decomposed={typed}, opaque={opaque}, unset={none}]; outer_alias_refs={})",
                 it.has_outer_alias_refs,
             );
             s
@@ -234,10 +233,9 @@ fn render_type(ty: &ComponentType) -> String {
             let (typed, opaque, none) =
                 classify_component_inner_coverage(&ct.decls);
             format!(
-                "component(imports={}, exports={}, body={} bytes; inner=[decomposed={typed}, opaque={opaque}, unset={none}]; outer_alias_refs={})",
+                "component(imports={}, exports={}, inner=[decomposed={typed}, opaque={opaque}, unset={none}]; outer_alias_refs={})",
                 ct.imports.len(),
                 ct.exports.len(),
-                ct.body.len(),
                 ct.has_outer_alias_refs,
             )
         }
