@@ -977,6 +977,16 @@ pub struct HostState {
     /// ADR-0031 next-cap allocator. Monotonic. 0 is reserved as
     /// "no recipient"; first allocated cap is 1.
     pub next_callback_recipient_cap: u64,
+
+    /// ADR-0031 Revision 3 §Cancellation — in-flight callback tokens
+    /// keyed by callback-id. Populated when a callback dispatch
+    /// begins; removed when it completes. `cancel-inflight-callback`
+    /// looks up the AtomicBool and flips it; the recipient polls via
+    /// its `borrow<cancel-token>` handle.
+    ///
+    /// Arc<AtomicBool> so the same trigger reaches both the
+    /// registrar's cancel path and the recipient's poll path.
+    pub in_flight_cancel_tokens: std::collections::HashMap<u64, std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl HostState {
@@ -1033,6 +1043,7 @@ impl HostState {
             callback_recipients: std::collections::HashMap::new(),
             callback_recipient_uris: std::collections::HashMap::new(),
             next_callback_recipient_cap: 0,
+            in_flight_cancel_tokens: std::collections::HashMap::new(),
         }
     }
 

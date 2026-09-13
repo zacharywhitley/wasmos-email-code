@@ -223,6 +223,26 @@ impl w::linker::HostLinker for HostState {
 
 impl w::linker::Host for HostState {}
 
+/// ADR-0031 Revision 3 — cancel-token resource. Wraps an
+/// Arc<AtomicBool> that both the recipient's is_cancelled poll and
+/// the registrar's cancel-inflight-callback path can reach.
+pub struct HostCancelToken {
+    pub flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl w::linker_callback::HostCancelToken for HostState {
+    fn is_cancelled(&mut self, tok: Resource<HostCancelToken>) -> bool {
+        match self.table.get(&tok) {
+            Ok(t) => t.flag.load(std::sync::atomic::Ordering::Acquire),
+            Err(_) => false,
+        }
+    }
+
+    fn drop(&mut self, tok: Resource<HostCancelToken>) -> wasmtime::Result<()> {
+        self.table.delete(tok).map(|_| ()).map_err(Into::into)
+    }
+}
+
 /// ADR-0031 §Invocation slice — canonical-ABI codec + async dispatch.
 ///
 /// Async path: uses `wasmtime::component::Func::call_async` since wasmos's
@@ -308,7 +328,26 @@ async fn dispatch_to_recipient(
             }
         });
     }
-    let args = [Val::U64(callback_id), Val::List(cb_val_list)];
+    // ADR-0031 Revision 3 — allocate a cancel-token for this dispatch,
+    // register it in HostState.in_flight_cancel_tokens so
+    // cancel_inflight_callback can trip it, convert Resource ->
+    // ResourceAny, add as the 3rd arg.
+    let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancel_res = outer_store
+        .data_mut()
+        .table
+        .push(HostCancelToken {
+            flag: cancel_flag.clone(),
+        })
+        .map_err(|e| format!("cancel-token table push: {e}"))?;
+    outer_store
+        .data_mut()
+        .in_flight_cancel_tokens
+        .insert(callback_id, cancel_flag);
+    let cancel_any = wasmtime::component::ResourceAny::try_from_resource(cancel_res, &mut *outer_store)
+        .map_err(|e| format!("Resource -> ResourceAny: {e}"))?;
+
+    let args = [Val::U64(callback_id), Val::List(cb_val_list), Val::Resource(cancel_any)];
     let mut results: [Val; 1] = [Val::Bool(false)];
 
     // Look up the recipient's handle-linker-callback export.
@@ -345,13 +384,28 @@ async fn dispatch_to_recipient(
     // `*_async` functions are used instead". call_async performs the
     // canonical numeric-ABI invocation without introducing
     // futures/streams into the ABI itself.
-    func.call_async(&mut *outer_store, &args, &mut results)
-        .await
-        .map_err(|e| format!("handle-linker-callback call failed: {e}"))?;
-    // Async post-return cleanup required by wasmtime for call_async.
-    func.post_return_async(&mut *outer_store)
-        .await
-        .map_err(|e| format!("handle-linker-callback post_return failed: {e}"))?;
+    let call_res = func.call_async(&mut *outer_store, &args, &mut results).await;
+    // Async post-return cleanup required by wasmtime for call_async
+    // (even on error path).
+    let post_res = func.post_return_async(&mut *outer_store).await;
+
+    // Remove the in-flight cancel token registration regardless of
+    // success/failure so cancel_inflight_callback doesn't hit a
+    // stale entry.
+    outer_store
+        .data_mut()
+        .in_flight_cancel_tokens
+        .remove(&callback_id);
+    // Drop the ResourceAny for the cancel-token borrow that was
+    // handed to the recipient. Extract it from args by taking
+    // ownership out of args[2].
+    if let Val::Resource(any) = &args[2] {
+        let any = *any;
+        any.resource_drop_async(&mut *outer_store).await.ok();
+    }
+
+    call_res.map_err(|e| format!("handle-linker-callback call failed: {e}"))?;
+    post_res.map_err(|e| format!("handle-linker-callback post_return failed: {e}"))?;
 
     // Lift result: Val::Result(Ok(Some(Val::List(...)))) or Val::Result(Err(Some(Val::String(msg)))).
     let ret_list = match &results[0] {
@@ -599,6 +653,25 @@ impl w::linker_callback::Host for HostState {
     /// `HostState::with_callback_recipient`.
     fn resolve_callback_recipient(&mut self, component_uri: String) -> Option<u64> {
         self.callback_recipient_uris.get(&component_uri).copied()
+    }
+
+    /// ADR-0031 Revision 3 — trip an in-flight callback's cancel
+    /// token by callback_id. Idempotent; safe to call whether or
+    /// not a callback is currently in flight for that id.
+    ///
+    /// Owner-check (rejection with `callback-not-owned` for callers
+    /// other than the registrar) is deferred to a follow-up; the
+    /// prototype allows any caller.
+    fn cancel_inflight_callback(
+        &mut self,
+        _store: Resource<HostStore>,
+        callback_id: u64,
+    ) -> std::result::Result<(), Error> {
+        if let Some(flag) = self.in_flight_cancel_tokens.get(&callback_id) {
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        }
+        // Idempotent — no error if the callback isn't in flight.
+        Ok(())
     }
 }
 

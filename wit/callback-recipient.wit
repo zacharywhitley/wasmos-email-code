@@ -14,6 +14,8 @@ package host:wasmtime@0.10.0;
 ///
 /// See ADR-0031 (`docs/adr/ADR-0031-linker-host-callback.md`).
 interface callback-recipient {
+    use linker-callback.{cancel-token};
+
     /// Callback ABI value type. Same shape as `refs.val` numeric
     /// cases only — callbacks operate at core-wasm ABI, so reference
     /// types are not carried at v0.11.
@@ -36,6 +38,12 @@ interface callback-recipient {
     /// - `args`: the wasm-side call's arguments, in declaration order.
     ///   Type and count match the `param-types` declared at
     ///   registration.
+    /// - `cancel`: cooperative-cancellation token scoped to this
+    ///   dispatch (ADR-0031 Revision 3). Recipients doing bounded
+    ///   work may ignore it; recipients doing unbounded, IO-shaped,
+    ///   or nested-instantiation work MUST poll
+    ///   `cancel.is-cancelled()` at safe points and return
+    ///   `err("cancelled")` on trip.
     ///
     /// Return `ok(results)` with values matching the declared
     /// `result-types`. Returning a wrong count or wrong type traps
@@ -52,5 +60,6 @@ interface callback-recipient {
     handle-linker-callback: func(
         id: u64,
         args: list<callback-val>,
+        cancel: borrow<cancel-token>,
     ) -> result<list<callback-val>, string>;
 }

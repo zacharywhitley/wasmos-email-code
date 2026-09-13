@@ -118,4 +118,41 @@ interface linker-callback {
     resolve-callback-recipient: func(
         component-uri: string,
     ) -> option<u64>;
+
+    /// ADR-0031 Revision 3 — cancellation signal for an in-flight
+    /// callback. Handed to the recipient as `borrow<cancel-token>` on
+    /// each `handle-linker-callback` dispatch. Cooperative: the
+    /// recipient polls at safe points and returns
+    /// `err("cancelled")` on observing a trip.
+    ///
+    /// A token instance is scoped to one dispatch — not reused across
+    /// callbacks and does not outlive the dispatch.
+    resource cancel-token {
+        /// Returns true once the callback has been cancelled by any
+        /// of: registrar call to `cancel-inflight-callback`, caller's
+        /// execution-deadline expiry, or embedder-initiated store
+        /// shutdown. Idempotent; monotonic (never flips back to
+        /// false).
+        is-cancelled: func() -> bool;
+    }
+
+    /// ADR-0031 Revision 3 — signal cancellation to any in-flight
+    /// callback whose `callback-id` matches on this store. Idempotent
+    /// — cancelling an already-completed callback is a no-op, not an
+    /// error.
+    ///
+    /// Intended caller is the registrar (or a component the registrar
+    /// delegated the id to). Callers other than the registrar are
+    /// rejected with `error::callback-not-owned` in the accepted
+    /// form; the prototype impl allows any caller for now (registrar
+    /// ownership tracking is a follow-up).
+    ///
+    /// Does NOT wait for the callback to unwind. Returns as soon as
+    /// the token is tripped. The wasm caller's next resume observes
+    /// either the recipient's `err("cancelled")` trap or a completion
+    /// value if the callback finished before it polled the token.
+    cancel-inflight-callback: func(
+        store: borrow<store>,
+        callback-id: u64,
+    ) -> result<_, error>;
 }
