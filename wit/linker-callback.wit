@@ -63,7 +63,6 @@ package host:wasmtime@0.10.0;
 interface linker-callback {
     use linker.{linker};
     use store.{store};
-    use instance.{wasm-memory, wasm-table};
     use types.{val-type, error};
 
     /// Register `(module, name)` on `linker` as a host-callback import.
@@ -98,30 +97,6 @@ interface linker-callback {
     /// fails at `linker.instantiate` time with a standard linker
     /// type error, same as any other define-func mismatch.
     define-func-with-callback: func(
-        linker: borrow<linker>,
-        store: borrow<store>,
-        module: string,
-        name: string,
-        param-types: list<val-type>,
-        result-types: list<val-type>,
-        recipient-cap: u64,
-        callback-id: u64,
-    ) -> result<_, error>;
-
-    /// ADR-0031 Revision 4 (Path D) — extended registration that
-    /// marks the callback as dispatch-caller-shaped: recipient
-    /// receives a `borrow<caller>` (see `callback-recipient.wit`)
-    /// giving it engine + store + calling-instance's memory + table
-    /// access, mirroring `wasmtime::Caller<'_, T>` in native embedder
-    /// code.
-    ///
-    /// No cap parameters — the caller is materialized per-dispatch
-    /// from the current dispatch context. The recipient names the
-    /// substrate's own memory/table exports by their core-wasm export
-    /// names (e.g. `"memory"`, `"__indirect_function_table"`); the
-    /// caller resource deliberately cannot name arbitrary host
-    /// memories.
-    define-func-with-callback-ext: func(
         linker: borrow<linker>,
         store: borrow<store>,
         module: string,

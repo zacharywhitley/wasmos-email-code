@@ -64,26 +64,6 @@ interface instance {
     }
 
     resource wasm-global {
-        /// Construct a new global with the given content-type, mutability,
-        /// and initial value. Fails if `init`'s val-type doesn't match
-        /// `content-type` (e.g. constructing an i32 global with an f64
-        /// init value).
-        ///
-        /// Rev 4 (2026-09-13) — added for the fiji-jit-loader-host-
-        /// registrar's 3-way orchestration (see
-        /// `~/git/fijivm/doctrine/forks/jit-via-host-wasmtime-2026-09-11/
-        /// registrar-3way-orchestration-sketch.md`). Needed for PIC
-        /// dylink globals (`__memory_base`, `__table_base`,
-        /// `__stack_pointer`) + GOT.* placeholder set that a runtime
-        /// orchestrator wires between the substrate + fiji-jit-guest +
-        /// libc peer.
-        new: static func(
-            store: borrow<store>,
-            content-type: val-type,
-            %mutability: mutability,
-            init: val,
-        ) -> result<wasm-global, error>;
-
         content-type: func(store: borrow<store>) -> val-type;
         mutability: func(store: borrow<store>) -> mutability;
 
