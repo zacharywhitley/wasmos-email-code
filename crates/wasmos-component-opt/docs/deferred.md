@@ -299,11 +299,42 @@ shift under renumbering. Regression pin
 (passes.rs) proves DCE fires on a component whose only
 Instance type is self-contained.
 
+**Async-decorated Funcs landed 2026-09-12** —
+`ComponentFuncType.async_: bool` (serde-defaults false) plus
+reader/writer/canonical wiring: reader no longer bails on
+`async` at the top-level Func nor drops async inner Funcs to
+`RecursiveOpaque`; writer calls
+`ComponentFuncTypeEncoder::async_(bool)` before params/result
+at all three emit sites; `canonical::requirements::compute`
+flags `uses_async_values = true` for async funcs so CBE's
+existing `!uses_async_values` gate stays honored (CBE-9
+positive elision still gated on the pass side). Regression pin
+`async_component_func_type_roundtrips`; real-artifact impact:
+`dist/adapter-wasm-cm.component.wasm` (previously blocked)
+now parses + optimizes + validates.
+
 **What's still not built** (updated 2026-09-12 after
 multi-slice landing):
 
-- Async-decorated Funcs. Blocked on async ABI representation
-  in the IR (also blocks CBE-9 positive elision).
+- CBE-9 positive elision — treats async as a whole
+  subsystem (task lifecycle, callbacks, streams/futures,
+  borrowing, concurrency). Substrate is present (`async_`
+  reaches the proof rows via `uses_async_values`); the
+  elision pass itself must model the async ABI.
+- Deep outer-alias renumbering under compaction. Instance /
+  Component types with deep outer aliases (inside nested
+  Type sub-decls' raw bytes) still block compaction — the
+  refined gate uses `has_deep_outer_alias_refs` for exactly
+  this. Unlocking those needs structural per-decl emit for
+  `InnerComponentType::Instance` / `Component` (mirroring
+  the Func/Defined writer flip); the reader already
+  materializes the nested body, the writer still emits from
+  `raw`.
+- Non-Type-kind outer alias resolution. `resolved_type_id`
+  covers Type-kind only; CoreType/CoreModule/Component
+  aliases still block compaction on their bodies. Mirror
+  slice — per-kind `resolved_*_id` fields — with bounded
+  payoff on today's WIT-generated corpus.
 
 - Payoff on the remaining slices is bounded. Today's body-
   bytes round-trip is byte-identical on the whole corpus.
