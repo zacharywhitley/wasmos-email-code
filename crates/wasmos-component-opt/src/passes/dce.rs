@@ -95,6 +95,32 @@ impl Pass for DeadEntityElimination {
 /// the reachability walker cannot inspect? Used to gate every pass
 /// that compacts arenas — those refs would shift binary index spaces
 /// out from under the opaque entries.
+///
+/// **AliasSlot / aliases arena opacity — TDBA interaction (2026-09-14).**
+/// Un-opaquing `ComponentType::AliasSlot` + `Alias::InstanceExport` /
+/// `Alias::Outer` was investigated and blocks on a design conflict
+/// with `TypeDedupByAlias`. TDBA rewrites duplicate types (live or
+/// dead) into `AliasSlot(new_alias)` in place, preserving the binary
+/// type-space slot. In a fixed-point pipeline, a second DCE iteration
+/// then sees the TDBA-created AliasSlots whose duplicated ct_id had
+/// no live upstream reference, drops them, and shifts every downstream
+/// binary type-space position — invalidating export ascribed-type
+/// refs (`export ... references unknown component type` at emit
+/// time). Reproduced on `cognition/dist/dual-encoder-embedding.
+/// clip.mock.wasm` and 15 similar cognition artifacts.
+///
+/// Resolution requires ONE of:
+///   1. Make `TypeDedupByAlias` reachability-aware (only dedup live
+///      entities via ctx.reachability).
+///   2. Mark TDBA-created AliasSlots as "sticky" so DCE won't drop
+///      them.
+///   3. Reorder the pipeline so DCE never runs after TDBA (loses
+///      DCE's post-TDBA opportunities but avoids the interaction).
+///
+/// Empirical byte impact of unblocking DCE on alias-carrying artifacts
+/// is small (aggregate size delta at plain -O2 stays ~-0.01% because
+/// wasm-opt dominates), so this stays R&D-deferred until a workload
+/// makes the correctness-envelope widening worth the design work.
 pub fn has_opaque_entries(c: &Component) -> bool {
     // PassThrough (Component-type entries) and AliasSlot carry
     // binary refs / alias identity we can't safely renumber under

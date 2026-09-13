@@ -58,6 +58,51 @@ fn build_import_slot_shape() -> Vec<u8> {
     c.finish()
 }
 
+/// Bisect: run the FULL -O2 pipeline (Optimizer with
+/// recurse_nested(false)) on each nested subcomponent of an
+/// artifact and dump the failing ones. Requires ARTIFACT env var.
+#[test]
+#[ignore]
+fn bisect_pipeline_failure() {
+    let path = std::env::var("ARTIFACT").expect("ARTIFACT env var");
+    let bytes = std::fs::read(&path).expect("read");
+    let dump_dir = std::path::PathBuf::from("/tmp/dce_bisect");
+    let _ = std::fs::create_dir_all(&dump_dir);
+
+    fn walk(bytes: &[u8], name: &str, depth: usize, dump_dir: &std::path::Path) {
+        let opt = wasmos_component_opt::Optimizer::new()
+            .level(wasmos_component_opt::OptLevel::O2)
+            .explain(false)
+            .recurse_nested(false);
+        match opt.optimize_with_stats(bytes) {
+            Ok((out, _)) => {
+                if let Err(e) = validate_binary(&out) {
+                    eprintln!("  {name} (depth {depth}): validate err — {e}");
+                    let orig = dump_dir.join(format!("{name}.orig.wasm"));
+                    let post = dump_dir.join(format!("{name}.post.wasm"));
+                    let _ = std::fs::write(&orig, bytes);
+                    let _ = std::fs::write(&post, &out);
+                    eprintln!("    dumped: {}, {}", orig.display(), post.display());
+                }
+            }
+            Err(e) => {
+                eprintln!("  {name} (depth {depth}): opt err — {e}");
+                let orig = dump_dir.join(format!("{name}.opt-err.wasm"));
+                let _ = std::fs::write(&orig, bytes);
+                eprintln!("    dumped: {}", orig.display());
+            }
+        }
+        if let Ok(ir) = parse(bytes) {
+            for (i, (_, nested)) in ir.nested_components.iter().enumerate() {
+                if !nested.bytes.is_empty() {
+                    walk(&nested.bytes, &format!("{name}.n{i}"), depth + 1, dump_dir);
+                }
+            }
+        }
+    }
+    walk(&bytes, "root", 0, &dump_dir);
+}
+
 #[test]
 fn dce_roundtrip_with_import_slot_and_dead_types() {
     let bytes = build_import_slot_shape();
