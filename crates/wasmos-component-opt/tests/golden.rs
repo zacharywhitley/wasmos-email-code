@@ -4,9 +4,12 @@
 //! by wasmprinter for the surface form). If a snapshot changes, the
 //! diff explains why in reviewable terms.
 //!
-//! Snapshots live inline as `const` strings — golden-file infrastructure
-//! (writing to disk, updating with an env var) can be layered on later
-//! per §36, but for now the tests document expected shapes directly.
+//! From-disk snapshots live under `tests/golden/*.txt`. Refresh by
+//! setting `UPDATE_GOLDEN=1` — the helper writes the observed output
+//! back to disk instead of asserting, so a reviewer sees the diff in
+//! the resulting commit. Inline structural assertions (function/
+//! export counts) stay in place alongside as fast fingerprint checks;
+//! the .txt snapshot is the human-readable ground truth.
 
 use wasmos_component_opt::inspect::inspect;
 use wasmos_component_opt::passes::{
@@ -19,6 +22,67 @@ use wasm_encoder::{
     ComponentValType, ExportKind, ExportSection, Function, FunctionSection, Module, ModuleArg,
     TypeSection,
 };
+
+/// Assert `actual` matches `tests/golden/<name>.txt`. When
+/// `UPDATE_GOLDEN=1` is set, writes `actual` to that file instead
+/// of asserting so a reviewer can `git diff` the change. Panics
+/// with a compact diff on mismatch otherwise. Trailing whitespace
+/// is normalized so idle editors (which strip trailing spaces
+/// under some configs) don't cause spurious diffs.
+fn assert_golden(name: &str, actual: &str) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("golden")
+        .join(format!("{name}.txt"));
+    let actual_norm = normalize(actual);
+    let updating = std::env::var("UPDATE_GOLDEN")
+        .map(|v| v != "0" && !v.is_empty())
+        .unwrap_or(false);
+    if updating {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("mkdir goldens");
+        }
+        std::fs::write(&path, &actual_norm).expect("write golden");
+        eprintln!("[UPDATE_GOLDEN] wrote {}", path.display());
+        return;
+    }
+    let expected = match std::fs::read_to_string(&path) {
+        Ok(s) => normalize(&s),
+        Err(e) => panic!(
+            "golden `{}` missing ({e}). Run with `UPDATE_GOLDEN=1` to \
+             create it at {}.",
+            name,
+            path.display()
+        ),
+    };
+    if expected != actual_norm {
+        panic!(
+            "golden `{name}` mismatch.\n\
+             --- expected (from {}) ---\n{expected}\n\
+             --- actual ---\n{actual_norm}\n\
+             --- end ---\n\
+             Refresh with UPDATE_GOLDEN=1.",
+            path.display()
+        );
+    }
+}
+
+/// Trim trailing whitespace on each line + ensure single trailing
+/// newline. Keeps the comparison stable across editors.
+fn normalize(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for line in s.lines() {
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out
+}
+
+/// Print a component's WAT-form surface. wasmprinter's output is
+/// deterministic per input bytes.
+fn wat(bytes: &[u8]) -> String {
+    wasmprinter::print_bytes(bytes).expect("wasmprinter")
+}
 
 fn tiny_core_module_run() -> Vec<u8> {
     let mut m = Module::new();
@@ -80,6 +144,55 @@ fn type_dedup_merges_two_equal_func_types() {
     assert_eq!(after.sections.component_types, 1);
     assert_eq!(after.sections.component_exports, 2);
     assert_eq!(after.canonicals.lifts, 2);
+}
+
+#[test]
+fn type_dedup_wat_snapshot() {
+    // WAT-form snapshot of the type-dedup output — pins the
+    // canonical shape after the pass runs (single func-type, both
+    // exports still resolvable). Structural counts stay in the
+    // adjacent test; this catches WAT-level regressions (section
+    // ordering, custom sections, canonical option surfacing).
+    let bytes = duplicate_types_component();
+    let mut ir = parse(&bytes).unwrap();
+    let mut ctx = PassContext::default();
+    let _ = TypeDeduplication.run(&mut ir, &mut ctx).unwrap();
+    let out = encode(&ir).unwrap();
+    validate_binary(&out).unwrap();
+    assert_golden("type_dedup", &wat(&out));
+}
+
+#[test]
+fn module_dedup_wat_snapshot() {
+    // Complements the structural test below: after DCE +
+    // DuplicateModuleElimination, both exports still resolve
+    // through a single embedded core module. The WAT snapshot
+    // pins the section layout and the aliased-instance surface.
+    let core_bytes = tiny_core_module_run();
+    let mut c = ComponentBuilder::default();
+    let m1 = c.core_module_raw(None, &core_bytes);
+    let m2 = c.core_module_raw(None, &core_bytes);
+    let no_args: [(&str, ModuleArg); 0] = [];
+    let i1 = c.core_instantiate(None, m1, no_args);
+    let i2 = c.core_instantiate(None, m2, no_args);
+    let cf1 = c.core_alias_export(None, i1, "run", ExportKind::Func);
+    let cf2 = c.core_alias_export(None, i2, "run", ExportKind::Func);
+    let (ty, mut ty_enc) = c.type_function(None);
+    let np: [(&str, ComponentValType); 0] = [];
+    ty_enc.params(np).result(None);
+    let no_opts: [CanonicalOption; 0] = [];
+    let f1 = c.lift_func(None, cf1, ty, no_opts.clone());
+    let f2 = c.lift_func(None, cf2, ty, no_opts);
+    c.export("a", ComponentExportKind::Func, f1, None);
+    c.export("b", ComponentExportKind::Func, f2, None);
+    let bytes = c.finish();
+    let mut ir = parse(&bytes).unwrap();
+    let mut ctx = PassContext::default();
+    let _ = DeadEntityElimination.run(&mut ir, &mut ctx).unwrap();
+    let _ = DuplicateModuleElimination.run(&mut ir, &mut ctx).unwrap();
+    let out = encode(&ir).unwrap();
+    validate_binary(&out).unwrap();
+    assert_golden("module_dedup", &wat(&out));
 }
 
 #[test]
