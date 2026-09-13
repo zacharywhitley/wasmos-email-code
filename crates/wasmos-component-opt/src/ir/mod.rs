@@ -898,10 +898,23 @@ pub struct Export {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ComponentExportTarget {
     Func(ComponentFuncId),
-    /// Round-trip an export whose target index space the IR does not
-    /// yet track. Stores the wasmparser kind and binary index; the
+    /// Component-type-space export. `Type` exports project a fresh
+    /// nominal-identity slot into the current component-type space;
+    /// the reader stores that projected slot as
+    /// `ComponentType::ExportSlot(ExportId)` and this variant points
+    /// at the SOURCE type being exported.
+    Type(ComponentTypeId),
+    /// Core-module-space export.
+    Module(CoreModuleId),
+    /// Component-instance-space export.
+    Instance(InstanceId),
+    /// Nested-component-space export.
+    Component(NestedComponentId),
+    /// Fallback for exports whose target index space is not yet
+    /// modeled (Value kind today) or whose resolution failed. The
     /// writer emits directly through `b.export()`. Passes that need
-    /// structural reach-through skip these.
+    /// structural reach-through skip these; DCE-family passes bail
+    /// on Raw specifically. Every other kind is now structural above.
     Raw {
         kind: ComponentExternKind,
         index: u32,

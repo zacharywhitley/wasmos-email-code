@@ -125,8 +125,18 @@ pub fn has_opaque_entries(c: &Component) -> bool {
         ComponentType::Component(ct) => ct.blocks_compaction(),
         _ => false,
     });
+    // Exports are opaque only when the target isn't reachability-
+    // traceable. `Func` / `Type` / `Module` are fully structural;
+    // `Instance` / `Component` are structural but the reachability
+    // walker doesn't trace through them yet (see `compute_reachable`
+    // note); `Raw` covers the Value index space we haven't modeled.
     let opaque_export = c.exports.iter().any(|(_, e)| {
-        matches!(e.target, crate::ir::ComponentExportTarget::Raw { .. })
+        matches!(
+            e.target,
+            crate::ir::ComponentExportTarget::Raw { .. }
+                | crate::ir::ComponentExportTarget::Instance(_)
+                | crate::ir::ComponentExportTarget::Component(_)
+        )
     });
     let opaque_alias = c.aliases.iter().any(|(_, a)| {
         matches!(a, Alias::InstanceExport { .. } | Alias::Outer { .. })
@@ -168,8 +178,20 @@ pub fn opaque_entry_categories(c: &Component) -> std::collections::BTreeMap<&'st
         }
     }
     for (_, e) in c.exports.iter() {
-        if matches!(e.target, crate::ir::ComponentExportTarget::Raw { .. }) {
-            incr("export:Raw");
+        match e.target {
+            crate::ir::ComponentExportTarget::Raw { kind, .. } => {
+                match kind {
+                    crate::ir::ComponentExternKind::Value => incr("export:Raw(Value)"),
+                    _ => incr("export:Raw(unresolved)"),
+                }
+            }
+            // Instance / Component export targets are structural
+            // but the reachability walker doesn't trace through
+            // them yet — leave as an opacity signal so compaction
+            // stays safe. Type + Module are fully covered.
+            crate::ir::ComponentExportTarget::Instance(_) => incr("export:Instance"),
+            crate::ir::ComponentExportTarget::Component(_) => incr("export:Component"),
+            _ => {}
         }
     }
     for (_, a) in c.aliases.iter() {
@@ -219,9 +241,19 @@ pub fn compute_reachable(c: &Component) -> LiveSets {
     for (_id, e) in c.exports.iter() {
         match e.target {
             ComponentExportTarget::Func(cf) => queue.push(Ref::ComponentFunc(cf)),
+            ComponentExportTarget::Type(ct) => queue.push(Ref::ComponentType(ct)),
+            ComponentExportTarget::Module(m) => queue.push(Ref::CoreModule(m)),
+            // Instance / Component exports would need
+            // `Ref::ComponentInstance` / `Ref::NestedComponent`
+            // variants to walk transitively — the walker doesn't
+            // model those today. compact() doesn't touch
+            // `c.instances` / `c.nested_components` either, so
+            // nothing gets incorrectly dropped; downstream refs
+            // through the exported instance/component just aren't
+            // trace-marked here. Safe over-approximation for now.
+            ComponentExportTarget::Instance(_) | ComponentExportTarget::Component(_) => {}
             // Raw exports target index spaces outside the IR — no
-            // typed entity to enqueue. The export itself is kept
-            // live via the exports arena.
+            // typed entity to enqueue.
             ComponentExportTarget::Raw { .. } => {}
         }
         if let Some(ref t) = e.ascribed_type {
@@ -591,7 +623,24 @@ fn compact(c: &mut Component, live: &LiveSets, _explain: bool) -> RemovedCounts 
 
     // Exports.
     for (_id, e) in c.exports.iter_mut() {
-        e.target = remap_export_target(e.target, &compf_remap);
+        e.target = match e.target {
+            ComponentExportTarget::Func(cf) => {
+                ComponentExportTarget::Func(look_up(&compf_remap, cf))
+            }
+            ComponentExportTarget::Type(ct) => {
+                ComponentExportTarget::Type(look_up(&ct_remap, ct))
+            }
+            ComponentExportTarget::Module(m) => {
+                ComponentExportTarget::Module(look_up(&module_remap, m))
+            }
+            // instances + nested_components aren't compacted by
+            // DCE today, so their IDs stay valid across this pass.
+            other @ (ComponentExportTarget::Instance(_)
+            | ComponentExportTarget::Component(_)) => other,
+            ComponentExportTarget::Raw { kind, index } => {
+                ComponentExportTarget::Raw { kind, index }
+            }
+        };
         if let Some(t) = e.ascribed_type.take() {
             e.ascribed_type = Some(remap_type_ref(t, &ct_remap, &core_ty_remap));
         }
@@ -1141,16 +1190,3 @@ fn remap_options(
         .collect()
 }
 
-fn remap_export_target(
-    t: ComponentExportTarget,
-    compf_remap: &[Option<ComponentFuncId>],
-) -> ComponentExportTarget {
-    match t {
-        ComponentExportTarget::Func(cf) => ComponentExportTarget::Func(look_up(compf_remap, cf)),
-        // Raw exports carry a binary index outside the IR's remap
-        // scope — unchanged.
-        ComponentExportTarget::Raw { kind, index } => {
-            ComponentExportTarget::Raw { kind, index }
-        }
-    }
-}

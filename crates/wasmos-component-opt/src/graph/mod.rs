@@ -117,6 +117,18 @@ pub fn render_text(c: &Component) -> String {
                 true,
                 &mut HashSet::new(),
             ),
+            ComponentExportTarget::Type(ct_id) => {
+                let _ = writeln!(&mut out, "  → component type ct{}", ct_id.index());
+            }
+            ComponentExportTarget::Module(m_id) => {
+                let _ = writeln!(&mut out, "  → core module m{}", m_id.index());
+            }
+            ComponentExportTarget::Instance(i_id) => {
+                let _ = writeln!(&mut out, "  → component instance i{}", i_id.index());
+            }
+            ComponentExportTarget::Component(n_id) => {
+                let _ = writeln!(&mut out, "  → nested component n{}", n_id.index());
+            }
             ComponentExportTarget::Raw { kind, index } => {
                 let _ = writeln!(
                     &mut out,
@@ -603,9 +615,20 @@ pub fn render_dot(c: &Component) -> String {
                     cf_id.index()
                 );
             }
+            ComponentExportTarget::Type(ct_id) => {
+                let _ = writeln!(out, "  exp_{} -> ct_{};", id.index(), ct_id.index());
+            }
+            ComponentExportTarget::Module(m_id) => {
+                let _ = writeln!(out, "  exp_{} -> cmod_{};", id.index(), m_id.index());
+            }
+            ComponentExportTarget::Instance(i_id) => {
+                let _ = writeln!(out, "  exp_{} -> cinst_{};", id.index(), i_id.index());
+            }
+            ComponentExportTarget::Component(n_id) => {
+                let _ = writeln!(out, "  exp_{} -> nested_{};", id.index(), n_id.index());
+            }
             ComponentExportTarget::Raw { .. } => {
-                // Raw exports target index spaces the IR doesn't
-                // model; no graph edge to render.
+                // Raw remains for kinds without IR modeling (Value).
             }
         }
     }
@@ -750,8 +773,14 @@ pub fn render_json(c: &Component) -> GraphJson {
         chain.push(Node::Export { name: e.name.clone() });
         match e.target {
             ComponentExportTarget::Func(cf_id) => collect_chain(&mut chain, c, cf_id),
-            ComponentExportTarget::Raw { .. } => {
-                // No IR chain to collect for Raw exports.
+            ComponentExportTarget::Type(_)
+            | ComponentExportTarget::Module(_)
+            | ComponentExportTarget::Instance(_)
+            | ComponentExportTarget::Component(_)
+            | ComponentExportTarget::Raw { .. } => {
+                // Non-func exports don't have a lift/lower chain
+                // to walk. Their reachability is still tracked
+                // via the DCE reachability walker.
             }
         }
         exports.push(ExportChain {

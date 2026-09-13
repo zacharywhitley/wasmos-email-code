@@ -542,6 +542,42 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                 })?;
                 (ComponentExportKind::Func, idx)
             }
+            ComponentExportTarget::Type(ct_id) => {
+                let idx = *component_type_idx.get(&ct_id).with_context(|| {
+                    format!(
+                        "export {:?} references unknown component type {ct_id:?}",
+                        export.name
+                    )
+                })?;
+                (ComponentExportKind::Type, idx)
+            }
+            ComponentExportTarget::Module(m_id) => {
+                let idx = *core_module_idx.get(&m_id).with_context(|| {
+                    format!(
+                        "export {:?} references unknown core module {m_id:?}",
+                        export.name
+                    )
+                })?;
+                (ComponentExportKind::Module, idx)
+            }
+            ComponentExportTarget::Instance(i_id) => {
+                let idx = *instance_idx.get(&i_id).with_context(|| {
+                    format!(
+                        "export {:?} references unknown component instance {i_id:?}",
+                        export.name
+                    )
+                })?;
+                (ComponentExportKind::Instance, idx)
+            }
+            ComponentExportTarget::Component(n_id) => {
+                let idx = *nested_component_idx.get(&n_id).with_context(|| {
+                    format!(
+                        "export {:?} references unknown nested component {n_id:?}",
+                        export.name
+                    )
+                })?;
+                (ComponentExportKind::Component, idx)
+            }
             ComponentExportTarget::Raw { kind: irk, index } => {
                 let enc_kind = match irk {
                     ComponentExternKind::Module => ComponentExportKind::Module,
@@ -975,6 +1011,42 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                             )
                         })?;
                         (ComponentExportKind::Func, idx)
+                    }
+                    ComponentExportTarget::Type(ct_id) => {
+                        let idx = *component_type_idx.get(&ct_id).with_context(|| {
+                            format!(
+                                "export {:?} references unknown component type {ct_id:?}",
+                                export.name
+                            )
+                        })?;
+                        (ComponentExportKind::Type, idx)
+                    }
+                    ComponentExportTarget::Module(m_id) => {
+                        let idx = *core_module_idx.get(&m_id).with_context(|| {
+                            format!(
+                                "export {:?} references unknown core module {m_id:?}",
+                                export.name
+                            )
+                        })?;
+                        (ComponentExportKind::Module, idx)
+                    }
+                    ComponentExportTarget::Instance(i_id) => {
+                        let idx = *instance_idx.get(&i_id).with_context(|| {
+                            format!(
+                                "export {:?} references unknown component instance {i_id:?}",
+                                export.name
+                            )
+                        })?;
+                        (ComponentExportKind::Instance, idx)
+                    }
+                    ComponentExportTarget::Component(n_id) => {
+                        let idx = *nested_component_idx.get(&n_id).with_context(|| {
+                            format!(
+                                "export {:?} references unknown nested component {n_id:?}",
+                                export.name
+                            )
+                        })?;
+                        (ComponentExportKind::Component, idx)
                     }
                     ComponentExportTarget::Raw { kind: irk, index } => {
                         (translate_component_extern_kind_top(irk), index)

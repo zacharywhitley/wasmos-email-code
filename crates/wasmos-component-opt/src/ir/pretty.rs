@@ -145,6 +145,10 @@ pub fn render(c: &Component) -> String {
         for (id, e) in c.exports.iter() {
             let target = match e.target {
                 ComponentExportTarget::Func(cf) => format!("cf{}", cf.index()),
+                ComponentExportTarget::Type(ct) => format!("ct{}", ct.index()),
+                ComponentExportTarget::Module(m) => format!("cmod{}", m.index()),
+                ComponentExportTarget::Instance(i) => format!("cinst{}", i.index()),
+                ComponentExportTarget::Component(n) => format!("nested{}", n.index()),
                 ComponentExportTarget::Raw { kind, index } => {
                     format!("raw({kind:?}, idx={index})")
                 }

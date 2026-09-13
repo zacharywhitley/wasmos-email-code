@@ -61,6 +61,10 @@ struct ImportContext {
     /// to a nested component — imported / outer-aliased
     /// components stay as `PassThrough`).
     components: Vec<crate::ir::NestedComponentId>,
+    /// Component-instance space binary index → IR `InstanceId`.
+    /// Populated alongside `c.instances.push(…)` so structural
+    /// export/alias resolution can point at the correct IR entry.
+    instances: Vec<crate::ir::InstanceId>,
     #[allow(dead_code)]
     exports: Vec<ExportId>,
 }
@@ -770,23 +774,49 @@ fn translate_root_payload(
                         ComponentExportTarget::Func(id)
                     }
                     ComponentExternKind::Type => {
-                        // We need to attribute the export's
-                        // resulting component-type-space slot to a
-                        // NEW ComponentType entry (`ExportSlot`),
-                        // deferred until we have the ExportId.
-                        // Push a placeholder now — this branch
-                        // just picks the export target; the
-                        // ExportSlot lands right after we create
-                        // the Export.
-                        ComponentExportTarget::Raw {
-                            kind: ComponentExternKind::Type,
-                            index: e.index,
+                        // Resolve to the source ComponentTypeId in
+                        // the current component-type space. The
+                        // export ALSO projects a fresh nominal
+                        // slot; that goes into the outer as an
+                        // `ExportSlot` right after we create the
+                        // Export (below).
+                        match ctx.component_types.get(e.index as usize) {
+                            Some(&id) => ComponentExportTarget::Type(id),
+                            None => ComponentExportTarget::Raw {
+                                kind: ComponentExternKind::Type,
+                                index: e.index,
+                            },
                         }
                     }
-                    // Other non-Func exports round-trip by (kind,
-                    // binary index) — the IR does not yet track the
-                    // target index space, and the writer emits
-                    // verbatim through `b.export()`.
+                    ComponentExternKind::Module => {
+                        match ctx.core_modules.get(e.index as usize) {
+                            Some(&id) => ComponentExportTarget::Module(id),
+                            None => ComponentExportTarget::Raw {
+                                kind: ComponentExternKind::Module,
+                                index: e.index,
+                            },
+                        }
+                    }
+                    ComponentExternKind::Instance => {
+                        match ctx.instances.get(e.index as usize) {
+                            Some(&id) => ComponentExportTarget::Instance(id),
+                            None => ComponentExportTarget::Raw {
+                                kind: ComponentExternKind::Instance,
+                                index: e.index,
+                            },
+                        }
+                    }
+                    ComponentExternKind::Component => {
+                        match ctx.components.get(e.index as usize) {
+                            Some(&id) => ComponentExportTarget::Component(id),
+                            None => ComponentExportTarget::Raw {
+                                kind: ComponentExternKind::Component,
+                                index: e.index,
+                            },
+                        }
+                    }
+                    // Value kind stays Raw — the IR does not
+                    // model the value index space yet.
                     other => ComponentExportTarget::Raw {
                         kind: other,
                         index: e.index,
@@ -882,6 +912,7 @@ fn translate_root_payload(
                     ),
                 };
                 let id = c.instances.push(ir_inst);
+                ctx.instances.push(id);
                 c.section_order.push(SectionItem::ComponentInstance(id));
             }
         }

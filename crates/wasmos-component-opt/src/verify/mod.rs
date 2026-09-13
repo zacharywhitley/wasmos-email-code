@@ -293,9 +293,41 @@ pub fn verify_ir(c: &Component) -> Result<()> {
                     );
                 }
             }
+            ComponentExportTarget::Type(ct_id) => {
+                if c.component_types.get(ct_id).is_none() {
+                    bail!(
+                        "export {id:?} ({:?}) references unknown component type {ct_id:?}",
+                        e.name
+                    );
+                }
+            }
+            ComponentExportTarget::Module(m_id) => {
+                if c.core_modules.get(m_id).is_none() {
+                    bail!(
+                        "export {id:?} ({:?}) references unknown core module {m_id:?}",
+                        e.name
+                    );
+                }
+            }
+            ComponentExportTarget::Instance(i_id) => {
+                if c.instances.get(i_id).is_none() {
+                    bail!(
+                        "export {id:?} ({:?}) references unknown component instance {i_id:?}",
+                        e.name
+                    );
+                }
+            }
+            ComponentExportTarget::Component(n_id) => {
+                if c.nested_components.get(n_id).is_none() {
+                    bail!(
+                        "export {id:?} ({:?}) references unknown nested component {n_id:?}",
+                        e.name
+                    );
+                }
+            }
             // Raw exports resolve against index spaces the IR does
-            // not track; trust wasm-encoder + post-emit wasmparser
-            // validation.
+            // not track (Value); trust wasm-encoder + post-emit
+            // wasmparser validation.
             ComponentExportTarget::Raw { .. } => {}
         }
     }
