@@ -1,0 +1,65 @@
+package host:wasmtime@0.10.0;
+
+/// ADR-0031 Revision 4 (Path D-atomic) — the `caller` resource that
+/// wasmos hands to a callback-recipient on each `handle-linker-callback-ext`
+/// dispatch.
+///
+/// This interface is IMPORTED by the wasmos runtime (wasmos implements
+/// the resource + method) and IMPORTED by callback-recipient components
+/// (they receive `borrow<caller>` in their `handle-linker-callback-ext`
+/// export). Split from `callback-recipient.wit` because that interface
+/// mixes imported items (this caller resource) with items the recipient
+/// implements (`handle-linker-callback*`); wit-bindgen requires a single
+/// direction per interface.
+///
+/// See ADR-0031 Rev 4 §Path D-atomic for the security posture — the
+/// caller resource can only affect the calling instance through
+/// `install-jit-func`, not through arbitrary memory access or arbitrary
+/// module instantiation.
+interface caller {
+    use types.{error};
+
+    /// Shape mirrors `wasmtime::Caller<'_, T>` (a dispatch-scoped
+    /// context handle); surface is narrowed to the ADR-0031 use case
+    /// (JIT install into the substrate's memory + table) so the
+    /// recipient does not receive arbitrary memory-read/write or
+    /// arbitrary-module-instantiation capability against the substrate's
+    /// store.
+    ///
+    /// Scope: valid only for the current dispatch. wit-bindgen 0.44
+    /// `borrow<T>` lifetime rules prevent storing it. Every dispatch
+    /// receives a fresh caller.
+    resource caller {
+        /// Atomic JIT install.
+        ///
+        /// 1. Read `bytes-length` bytes from the calling instance's
+        ///    default memory export (name `"memory"`) starting at
+        ///    `bytes-offset`.
+        /// 2. Compile them as a wasm module in the calling instance's
+        ///    engine.
+        /// 3. Instantiate the module in the calling instance's store,
+        ///    binding `env.memory` to the calling instance's memory
+        ///    and `env.__indirect_function_table` to the calling
+        ///    instance's indirect table.
+        /// 4. Grow the calling instance's indirect table by one entry,
+        ///    whose funcref points at the emitted module's `func-name`
+        ///    export.
+        /// 5. Return the install index (new table slot number).
+        ///
+        /// Fails if:
+        /// - the calling instance does not export a memory named
+        ///   `"memory"`
+        /// - the calling instance does not export a table named
+        ///   `"__indirect_function_table"`
+        /// - the compiled module imports anything other than
+        ///   `env.memory` + `env.__indirect_function_table` (Fiji
+        ///   containment invariant violation)
+        /// - the module does not export a function named `func-name`
+        /// - any wasmtime step (compile, instantiate, table.grow) errors
+        install-jit-func: func(
+            bytes-offset: u64,
+            bytes-length: u64,
+            func-name: string,
+        ) -> result<u64, error>;
+    }
+}

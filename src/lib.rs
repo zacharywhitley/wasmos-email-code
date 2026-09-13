@@ -473,6 +473,7 @@ wasmtime::component::bindgen!({
         "host:wasmtime/instance.wasm-global": HostWasmGlobal,
         "host:wasmtime/linker.linker": HostLinker,
         "host:wasmtime/linker-callback.cancel-token": crate::host_wasmtime_component::HostCancelToken,
+        "host:wasmtime/caller.caller": crate::host_wasmtime_component::HostCaller,
         "host:wasmtime/wasi.wasi-ctx-builder": HostWasiCtxBuilder,
         "host:wasmtime/component.component": HostComponent,
         "host:wasmtime/component.component-linker": HostComponentLinker,

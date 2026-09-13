@@ -23,6 +23,13 @@ world runtime-host {
     // core-wasm imports with component-level callbacks. Guests that
     // import this MUST also export callback-recipient.
     import linker-callback;
+    // ADR-0031 Revision 4 (Path D-atomic) — the `caller` resource is
+    // a wasmos-side impl the recipient's guest code calls into on each
+    // handle-linker-callback-ext dispatch. Import ONLY the caller
+    // interface (wasmos implements the HostCaller trait). The
+    // callback-recipient interface stays recipient-exported — wasmos
+    // dispatches into it via raw wasmtime API, not through bindgen.
+    import caller;
     import wasi;
     import component;
     import cache;

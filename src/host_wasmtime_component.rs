@@ -276,6 +276,11 @@ async fn dispatch_to_recipient_async(
     callback_id: u64,
     wt_args: &[wasmtime::Val],
     wt_results: &mut [wasmtime::Val],
+    uses_ext: bool,
+    substrate_store_rep: Option<u32>,
+    sub_memory: Option<wasmtime::Memory>,
+    sub_table: Option<wasmtime::Table>,
+    sub_engine: wasmtime::Engine,
 ) -> Result<(), String> {
     // Acquire a raw pointer to the outer store via TLS. Held across
     // the .await below — SEE §Safety comment above the function.
@@ -294,7 +299,19 @@ async fn dispatch_to_recipient_async(
     // per-Instance; the recipient is a distinct Instance from the
     // registrar per ADR-0031 rev 2 two-component model.
     let outer_store: &mut wasmtime::Store<HostState> = unsafe { store_ptr.as_ptr().as_mut().unwrap() };
-    dispatch_to_recipient(outer_store, recipient, callback_id, wt_args, wt_results).await
+    dispatch_to_recipient(
+        outer_store,
+        recipient,
+        callback_id,
+        wt_args,
+        wt_results,
+        uses_ext,
+        substrate_store_rep,
+        sub_memory,
+        sub_table,
+        sub_engine,
+    )
+    .await
 }
 
 async fn dispatch_to_recipient(
@@ -303,6 +320,11 @@ async fn dispatch_to_recipient(
     callback_id: u64,
     wt_args: &[wasmtime::Val],
     wt_results: &mut [wasmtime::Val],
+    uses_ext: bool,
+    substrate_store_rep: Option<u32>,
+    sub_memory: Option<wasmtime::Memory>,
+    sub_table: Option<wasmtime::Table>,
+    sub_engine: wasmtime::Engine,
 ) -> Result<(), String> {
     use wasmtime::component::Val;
 
@@ -347,12 +369,38 @@ async fn dispatch_to_recipient(
     let cancel_any = wasmtime::component::ResourceAny::try_from_resource(cancel_res, &mut *outer_store)
         .map_err(|e| format!("Resource -> ResourceAny: {e}"))?;
 
-    let args = [Val::U64(callback_id), Val::List(cb_val_list), Val::Resource(cancel_any)];
+    // Build the args list. Plain: 3 args [id, list<val>, cancel].
+    // Ext (Rev 4 Path D-atomic): 4 args [id, list<val>, cancel, caller].
+    let mut args: Vec<Val> = vec![
+        Val::U64(callback_id),
+        Val::List(cb_val_list),
+        Val::Resource(cancel_any),
+    ];
+    let mut caller_any: Option<wasmtime::component::ResourceAny> = None;
+    if uses_ext {
+        let store_rep = substrate_store_rep.ok_or_else(|| {
+            "ext callback registered without substrate store rep (internal bug)".to_string()
+        })?;
+        let caller_res = outer_store
+            .data_mut()
+            .table
+            .push(HostCaller {
+                memory: sub_memory,
+                table: sub_table,
+                engine: sub_engine,
+                substrate_store_rep: store_rep,
+            })
+            .map_err(|e| format!("caller table push: {e}"))?;
+        let any = wasmtime::component::ResourceAny::try_from_resource(caller_res, &mut *outer_store)
+            .map_err(|e| format!("caller Resource -> ResourceAny: {e}"))?;
+        caller_any = Some(any);
+        args.push(Val::Resource(any));
+    }
     let mut results: [Val; 1] = [Val::Bool(false)];
 
-    // Look up the recipient's handle-linker-callback export.
+    // Look up the recipient's handle-linker-callback[-ext] export.
     // Path: host:wasmtime/callback-recipient@0.10.0 (interface) →
-    //       handle-linker-callback (method).
+    //       handle-linker-callback[-ext] (method).
     let iface_name = "host:wasmtime/callback-recipient@0.10.0";
     let (iface_item, iface_idx) = recipient
         .get_export(&mut *outer_store, None, iface_name)
@@ -362,7 +410,11 @@ async fn dispatch_to_recipient(
     if !matches!(iface_item, wasmtime::component::types::ComponentItem::ComponentInstance(_)) {
         return Err(format!("recipient's {iface_name:?} export is not an instance"));
     }
-    let method_name = "handle-linker-callback";
+    let method_name = if uses_ext {
+        "handle-linker-callback-ext"
+    } else {
+        "handle-linker-callback"
+    };
     let (method_item, method_idx) = recipient
         .get_export(&mut *outer_store, Some(&iface_idx), method_name)
         .ok_or_else(|| {
@@ -401,6 +453,10 @@ async fn dispatch_to_recipient(
     // ownership out of args[2].
     if let Val::Resource(any) = &args[2] {
         let any = *any;
+        any.resource_drop_async(&mut *outer_store).await.ok();
+    }
+    // Rev 4 — drop the caller ResourceAny (if any).
+    if let Some(any) = caller_any {
         any.resource_drop_async(&mut *outer_store).await.ok();
     }
 
@@ -616,18 +672,23 @@ impl w::linker_callback::Host for HostState {
                 &module,
                 &name,
                 ft,
-                move |_caller: wasmtime::Caller<'_, GuestStoreState>,
+                move |mut caller: wasmtime::Caller<'_, GuestStoreState>,
                       wt_args: &[wasmtime::Val],
                       wt_results: &mut [wasmtime::Val]| {
+                    // ADR-0031 Revision 4 (Path D-atomic) — extract caller-scoped
+                    // handles synchronously (they're not Send across the .await).
+                    // Substrate re-export convention: memory as "memory",
+                    // indirect table as "__indirect_function_table".
+                    let sub_memory = caller
+                        .get_export("memory")
+                        .and_then(|e| e.into_memory());
+                    let sub_table = caller
+                        .get_export("__indirect_function_table")
+                        .and_then(|e| e.into_table());
+                    let sub_engine = caller.engine().clone();
                     let mod_owned = mod_owned.clone();
                     let name_owned = name_owned.clone();
                     let wt_args: Vec<wasmtime::Val> = wt_args.to_vec();
-                    // Encode the slice pointer as `(usize, usize)` — Send by
-                    // default — and reconstruct the &mut slice at the far
-                    // side of the await. SAFETY: wasmtime invokes this
-                    // closure on the executor that owns the store; the
-                    // slice pointed at lives for the duration of the wasm
-                    // call.
                     let wt_results_slice = wt_results as *mut [wasmtime::Val];
                     let (ptr_addr, ptr_len) = (
                         wt_results_slice as *mut wasmtime::Val as usize,
@@ -640,7 +701,18 @@ impl w::linker_callback::Host for HostState {
                                 ptr_len,
                             )
                         };
-                        callback_body_async(&wt_args, wt_results, recipient_cap, callback_id, &mod_owned, &name_owned).await
+                        callback_body_async(
+                            &wt_args,
+                            wt_results,
+                            recipient_cap,
+                            callback_id,
+                            &mod_owned,
+                            &name_owned,
+                            sub_memory,
+                            sub_table,
+                            sub_engine,
+                        )
+                        .await
                     })
                 },
             )
@@ -673,6 +745,186 @@ impl w::linker_callback::Host for HostState {
         // Idempotent — no error if the callback isn't in flight.
         Ok(())
     }
+
+    /// ADR-0031 Revision 4 (Path D-atomic) — mark callback as
+    /// caller-shaped. Delegates the linker registration itself to
+    /// `define_func_with_callback`; adds `callback_id` to
+    /// `callback_uses_ext` so the dispatch closure routes through
+    /// `handle-linker-callback-ext` with a fresh caller resource.
+    /// Records the substrate store's rep so `install-jit-func` can
+    /// reach it from inside the caller's trait impl.
+    fn define_func_with_callback_ext(
+        &mut self,
+        linker: Resource<HostLinker>,
+        store: Resource<HostStore>,
+        module: String,
+        name: String,
+        param_types: Vec<w::types::ValType>,
+        result_types: Vec<w::types::ValType>,
+        recipient_cap: u64,
+        callback_id: u64,
+    ) -> std::result::Result<(), Error> {
+        self.callback_uses_ext.insert(callback_id);
+        self.callback_substrate_store_rep
+            .insert(callback_id, store.rep());
+        self.define_func_with_callback(
+            linker,
+            store,
+            module,
+            name,
+            param_types,
+            result_types,
+            recipient_cap,
+            callback_id,
+        )
+    }
+}
+
+/// ADR-0031 Revision 4 (Path D-atomic) — dispatch-scoped caller resource.
+/// Holds pre-extracted handles from `wasmtime::Caller<'_, GuestStoreState>`
+/// (Memory + Table by Fiji-convention names, Engine) plus the nested-store
+/// resource rep so `install-jit-func` can reach the substrate's store from
+/// inside the recipient's trait impl.
+///
+/// Lifetime: one per callback dispatch, dropped when the ResourceAny handed
+/// to the recipient is dropped after `handle-linker-callback-ext` returns.
+pub struct HostCaller {
+    /// The substrate's default memory export (name `"memory"`).
+    /// `None` if the calling instance doesn't export that name.
+    pub memory: Option<wasmtime::Memory>,
+    /// The substrate's indirect table export (name `"__indirect_function_table"`).
+    /// `None` if the calling instance doesn't export that name.
+    pub table: Option<wasmtime::Table>,
+    /// Engine the substrate runs in. Cheap-clone handle.
+    pub engine: wasmtime::Engine,
+    /// Resource rep of the substrate's nested `Store<GuestStoreState>`
+    /// in `HostState.stores`. Used to reach `&mut Store<GuestStoreState>`
+    /// at `install-jit-func` time via `stores.get_mut(&Resource::new_borrow(rep))`.
+    pub substrate_store_rep: u32,
+}
+
+impl w::caller::Host for HostState {}
+
+impl w::caller::HostCaller for HostState {
+    fn install_jit_func(
+        &mut self,
+        caller: Resource<HostCaller>,
+        bytes_offset: u64,
+        bytes_length: u64,
+        func_name: String,
+    ) -> std::result::Result<u64, Error> {
+        // Snapshot the caller's fields (they're Copy) so we can release
+        // the caller borrow before taking &mut on stores.
+        let (memory, table, engine, store_rep) = {
+            let c = self.table.get(&caller).map_err(err)?;
+            (c.memory, c.table, c.engine.clone(), c.substrate_store_rep)
+        };
+
+        let memory = memory.ok_or_else(|| Error {
+            message: "ADR-0031 install-jit-func: calling instance does not export a memory \
+                      named \"memory\" (Fiji containment invariant expects substrate memory \
+                      to be exported under that conventional name)".to_string(),
+            trap_code: None,
+            wasm_backtrace: None,
+        })?;
+        let table = table.ok_or_else(|| Error {
+            message: "ADR-0031 install-jit-func: calling instance does not export a table \
+                      named \"__indirect_function_table\"".to_string(),
+            trap_code: None,
+            wasm_backtrace: None,
+        })?;
+
+        let substrate_store_res: Resource<HostStore> = Resource::new_borrow(store_rep);
+        let store = self.stores.get_mut(&substrate_store_res).map_err(err)?;
+
+        // Step 1 — compile the JIT-emitted module.
+        let bytes_len = bytes_length as usize;
+        let mut bytes = vec![0u8; bytes_len];
+        memory
+            .read(&*store, bytes_offset as usize, &mut bytes)
+            .map_err(|e| Error {
+                message: format!(
+                    "ADR-0031 install-jit-func: memory.read({bytes_offset}, {bytes_len}) failed: {e}"
+                ),
+                trap_code: None,
+                wasm_backtrace: None,
+            })?;
+
+        let module = wasmtime::Module::new(&engine, &bytes).map_err(|e| Error {
+            message: format!("ADR-0031 install-jit-func: Module::new failed: {e}"),
+            trap_code: None,
+            wasm_backtrace: None,
+        })?;
+
+        // Step 2 — Fiji containment invariant check. Emitted module
+        // must import only (env.memory, env.__indirect_function_table).
+        // Anything else fails NOW rather than at instantiate time, so
+        // the trap message is diagnostic.
+        for imp in module.imports() {
+            match (imp.module(), imp.name()) {
+                ("env", "memory") | ("env", "__indirect_function_table") => {}
+                (m, n) => {
+                    return Err(Error {
+                        message: format!(
+                            "ADR-0031 install-jit-func: Fiji containment invariant violation — \
+                             emitted module imports ({m:?}, {n:?}); permitted imports are \
+                             (\"env\", \"memory\") and (\"env\", \"__indirect_function_table\") only"
+                        ),
+                        trap_code: None,
+                        wasm_backtrace: None,
+                    });
+                }
+            }
+        }
+
+        // Step 3 — instantiate the module with the substrate's memory + table.
+        let mut linker: wasmtime::Linker<GuestStoreState> = wasmtime::Linker::new(&engine);
+        linker
+            .define(&*store, "env", "memory", memory)
+            .map_err(|e| Error {
+                message: format!("ADR-0031 install-jit-func: linker.define(env.memory) failed: {e}"),
+                trap_code: None,
+                wasm_backtrace: None,
+            })?;
+        linker
+            .define(&*store, "env", "__indirect_function_table", table)
+            .map_err(|e| Error {
+                message: format!(
+                    "ADR-0031 install-jit-func: linker.define(env.__indirect_function_table) failed: {e}"
+                ),
+                trap_code: None,
+                wasm_backtrace: None,
+            })?;
+        let jit_instance = linker.instantiate(&mut *store, &module).map_err(|e| Error {
+            message: format!("ADR-0031 install-jit-func: instantiate failed: {e}"),
+            trap_code: None,
+            wasm_backtrace: None,
+        })?;
+
+        // Step 4 — grow the table by 1 with a funcref to func_name.
+        let jit_func = jit_instance
+            .get_func(&mut *store, &func_name)
+            .ok_or_else(|| Error {
+                message: format!(
+                    "ADR-0031 install-jit-func: emitted module does not export function {func_name:?}"
+                ),
+                trap_code: None,
+                wasm_backtrace: None,
+            })?;
+        let install_idx = table
+            .grow(&mut *store, 1, wasmtime::Ref::Func(Some(jit_func)))
+            .map_err(|e| Error {
+                message: format!("ADR-0031 install-jit-func: table.grow failed: {e}"),
+                trap_code: None,
+                wasm_backtrace: None,
+            })?;
+
+        Ok(install_idx)
+    }
+
+    fn drop(&mut self, rep: Resource<HostCaller>) -> wasmtime::Result<()> {
+        self.table.delete(rep).map(|_| ()).map_err(Into::into)
+    }
 }
 
 /// Send-marked pointer wrapper. Wasmtime's `func_new_async` requires
@@ -693,6 +945,9 @@ async fn callback_body_async(
     callback_id: u64,
     mod_owned: &str,
     name_owned: &str,
+    sub_memory: Option<wasmtime::Memory>,
+    sub_table: Option<wasmtime::Table>,
+    sub_engine: wasmtime::Engine,
 ) -> Result<(), wasmtime::Error> {
     // Validate arg types up front (numeric-only per ADR-0031 §ABI).
     for (i, v) in wt_args.iter().enumerate() {
@@ -723,12 +978,20 @@ async fn callback_body_async(
     let dispatch_outcome = crate::callback_dispatch_tls::try_get(|access| match access {
         crate::callback_dispatch_tls::TryGet::Some(outer_store) => {
             let host_state: &mut HostState = outer_store.data_mut();
-            match host_state.callback_recipients.get(&recipient_cap) {
-                Some(inst) => Ok(*inst),
-                None => Err(format!(
-                    "recipient cap {recipient_cap} disappeared from registry"
-                )),
-            }
+            let inst = match host_state.callback_recipients.get(&recipient_cap) {
+                Some(inst) => *inst,
+                None => {
+                    return Err(format!(
+                        "recipient cap {recipient_cap} disappeared from registry"
+                    ));
+                }
+            };
+            let uses_ext = host_state.callback_uses_ext.contains(&callback_id);
+            let substrate_store_rep = host_state
+                .callback_substrate_store_rep
+                .get(&callback_id)
+                .copied();
+            Ok((inst, uses_ext, substrate_store_rep))
         }
         crate::callback_dispatch_tls::TryGet::None => Err(format!(
             "ADR-0031 callback-dispatch TLS not set — embedder must wrap wasmtime call with \
@@ -741,17 +1004,28 @@ async fn callback_body_async(
         )),
     });
 
-    let recipient_instance = match dispatch_outcome {
-        Ok(inst) => inst,
+    let (recipient_instance, uses_ext, substrate_store_rep) = match dispatch_outcome {
+        Ok(t) => t,
         Err(msg) => return Err(wasmtime::Error::msg(msg)),
     };
 
     // Now do the actual codec + async dispatch. Reborrows TLS again
     // separately (the initial try_get scope has released), invokes
-    // handle-linker-callback via Func::call_async.
-    dispatch_to_recipient_async(recipient_instance, callback_id, wt_args, wt_results)
-        .await
-        .map_err(wasmtime::Error::msg)
+    // either handle-linker-callback or handle-linker-callback-ext
+    // depending on `uses_ext`.
+    dispatch_to_recipient_async(
+        recipient_instance,
+        callback_id,
+        wt_args,
+        wt_results,
+        uses_ext,
+        substrate_store_rep,
+        sub_memory,
+        sub_table,
+        sub_engine,
+    )
+    .await
+    .map_err(wasmtime::Error::msg)
 }
 
 impl w::wasi::HostWasiCtxBuilder for HostState {

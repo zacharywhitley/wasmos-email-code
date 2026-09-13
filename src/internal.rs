@@ -987,6 +987,20 @@ pub struct HostState {
     /// Arc<AtomicBool> so the same trigger reaches both the
     /// registrar's cancel path and the recipient's poll path.
     pub in_flight_cancel_tokens: std::collections::HashMap<u64, std::sync::Arc<std::sync::atomic::AtomicBool>>,
+
+    /// ADR-0031 Revision 4 (Path D-atomic) — callbacks registered via
+    /// `define-func-with-callback-ext` opt into the caller-shaped
+    /// dispatch. Set membership is looked up at dispatch time; the
+    /// callback closure routes such callbacks through
+    /// `handle-linker-callback-ext` with a fresh caller resource,
+    /// non-members through the plain `handle-linker-callback`.
+    pub callback_uses_ext: std::collections::HashSet<u64>,
+    /// ADR-0031 Revision 4 — the substrate store's HostStore rep u32
+    /// for each callback-id registered via
+    /// `define-func-with-callback-ext`. `install-jit-func` on the
+    /// caller resource uses this to reach `&mut Store<GuestStoreState>`
+    /// from `HostState.stores`.
+    pub callback_substrate_store_rep: std::collections::HashMap<u64, u32>,
 }
 
 impl HostState {
@@ -1044,6 +1058,8 @@ impl HostState {
             callback_recipient_uris: std::collections::HashMap::new(),
             next_callback_recipient_cap: 0,
             in_flight_cancel_tokens: std::collections::HashMap::new(),
+            callback_uses_ext: std::collections::HashSet::new(),
+            callback_substrate_store_rep: std::collections::HashMap::new(),
         }
     }
 

@@ -15,6 +15,7 @@ package host:wasmtime@0.10.0;
 /// See ADR-0031 (`docs/adr/ADR-0031-linker-host-callback.md`).
 interface callback-recipient {
     use linker-callback.{cancel-token};
+    use caller.{caller};
 
     /// Callback ABI value type. Same shape as `refs.val` numeric
     /// cases only — callbacks operate at core-wasm ABI, so reference
@@ -61,5 +62,15 @@ interface callback-recipient {
         id: u64,
         args: list<callback-val>,
         cancel: borrow<cancel-token>,
+    ) -> result<list<callback-val>, string>;
+
+    /// ADR-0031 Revision 4 — extended handler variant that receives
+    /// a `caller` dispatch-scoped context handle. Recipients doing
+    /// JIT-install work call this variant.
+    handle-linker-callback-ext: func(
+        id: u64,
+        args: list<callback-val>,
+        cancel: borrow<cancel-token>,
+        %caller: borrow<caller>,
     ) -> result<list<callback-val>, string>;
 }

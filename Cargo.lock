@@ -6300,6 +6300,7 @@ dependencies = [
  "wasm-encoder 0.253.0",
  "wasmparser 0.253.0",
  "wasmprinter 0.253.0",
+ "wasmtime 48.0.1",
 ]
 
 [[package]]
