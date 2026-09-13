@@ -377,17 +377,39 @@ fn prove_post_return_safety(
 }
 
 /// §16. Async / callback are hard barriers at V1.
+/// CBE-9 positive elision. Rules:
+///
+/// - **Mixed async/sync boundary** → `Fail(Async)`. The two sides
+///   speak different ABIs (sync returns via CoreType, async
+///   returns via `task.return` / callback), so the sandwich is
+///   not an identity — replacing it with F changes observable
+///   behavior.
+/// - **Both async, no callback on lift** → `Pass`. Async lift +
+///   async lower with matching options form a straight-through
+///   async F invocation. Elision replaces the sandwich with F
+///   directly; caller and callee both see the same async ABI.
+/// - **Lift has a callback** → `Fail(Callback)`. The lift's
+///   callback receives the return value on the caller side.
+///   Elision would bypass the callback, so an async lift with
+///   `callback` is not identity-shaped and cannot elide.
+/// - **Both sync** → `Pass`. The historic behavior; callback
+///   would never be set here in a spec-legal binary.
+///
+/// Note: post_return, memory, realloc, and string_encoding
+/// checks live in `prove_options_and_resources`; this proof
+/// only inspects the async-specific dimensions.
 fn prove_async(
     lower: &NormalizedCanonicalOptions,
     lift: &NormalizedCanonicalOptions,
 ) -> ProofResult {
-    if lower.async_ || lift.async_ {
-        ProofResult::Fail(ElisionBarrier::Async)
-    } else if lift.callback.is_some() {
-        ProofResult::Fail(ElisionBarrier::Callback)
-    } else {
-        ProofResult::Pass
+    if lower.async_ != lift.async_ {
+        // Mixed ABIs — one side wraps sync, the other async.
+        return ProofResult::Fail(ElisionBarrier::Async);
     }
+    if lift.callback.is_some() {
+        return ProofResult::Fail(ElisionBarrier::Callback);
+    }
+    ProofResult::Pass
 }
 
 /// §13 + §15 combined. Walk the function's parameter/result types
@@ -464,4 +486,83 @@ fn domain_requirements(
 ) -> Option<CanonicalRequirements> {
     let ty = resolve_func_type(candidate.lift_owner, c)?;
     Some(compute_requirements(ty, c))
+}
+
+#[cfg(test)]
+mod tests {
+    //! Unit tests for the CBE proof pieces. Focus for now:
+    //! CBE-9 positive elision at `prove_async`.
+    use super::*;
+    use crate::canonical::options::NormalizedCanonicalOptions;
+    use crate::ir::CoreFuncId;
+
+    fn sync() -> NormalizedCanonicalOptions {
+        NormalizedCanonicalOptions::default()
+    }
+    fn async_no_callback() -> NormalizedCanonicalOptions {
+        let mut o = NormalizedCanonicalOptions::default();
+        o.async_ = true;
+        o
+    }
+    fn async_with_callback() -> NormalizedCanonicalOptions {
+        let mut o = NormalizedCanonicalOptions::default();
+        o.async_ = true;
+        o.callback = Some(CoreFuncId(0));
+        o
+    }
+
+    #[test]
+    fn both_sync_passes() {
+        assert_eq!(prove_async(&sync(), &sync()), ProofResult::Pass);
+    }
+
+    #[test]
+    fn both_async_no_callback_passes() {
+        // CBE-9 positive elision. Pre-slice this returned
+        // Fail(Async); post-slice a symmetric-async boundary
+        // with no lift callback is identity-shaped.
+        assert_eq!(
+            prove_async(&async_no_callback(), &async_no_callback()),
+            ProofResult::Pass
+        );
+    }
+
+    #[test]
+    fn both_async_with_callback_fails() {
+        // Lift callback receives the return value on the caller
+        // side; elision would bypass it and change observable
+        // behavior.
+        assert_eq!(
+            prove_async(&async_no_callback(), &async_with_callback()),
+            ProofResult::Fail(ElisionBarrier::Callback)
+        );
+    }
+
+    #[test]
+    fn mixed_async_lift_sync_lower_fails() {
+        assert_eq!(
+            prove_async(&sync(), &async_no_callback()),
+            ProofResult::Fail(ElisionBarrier::Async)
+        );
+    }
+
+    #[test]
+    fn mixed_sync_lift_async_lower_fails() {
+        assert_eq!(
+            prove_async(&async_no_callback(), &sync()),
+            ProofResult::Fail(ElisionBarrier::Async)
+        );
+    }
+
+    #[test]
+    fn sync_with_callback_fails() {
+        // Not spec-legal (callback is async-only) but the guard
+        // stays in place as a defensive check.
+        let mut lift = sync();
+        lift.callback = Some(CoreFuncId(0));
+        assert_eq!(
+            prove_async(&sync(), &lift),
+            ProofResult::Fail(ElisionBarrier::Callback)
+        );
+    }
 }

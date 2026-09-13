@@ -1852,6 +1852,30 @@ semantics.
 
 No synchronous proof should silently generalize to async.
 
+**Positive elision (landed 2026-09-13, `prove_async`):**
+`lift(lower(F))` elides when both sides speak the same ABI:
+
+- `both sync` → pass (historic behavior).
+- `both async` **and** lift has no callback → pass. A
+  symmetric-async boundary is identity-shaped: elision replaces
+  the sandwich with F directly and caller + callee both continue
+  to see the async ABI (`task.return`, same options).
+- `mixed async/sync` → `Fail(ElisionBarrier::Async)`. The two
+  sides speak different ABIs; the sandwich is not identity.
+- `lift.callback.is_some()` → `Fail(ElisionBarrier::Callback)`
+  regardless of async_ symmetry. The callback receives the
+  return value on the caller side, so eliding the sandwich
+  bypasses it and changes observable behavior.
+
+`prove_options_and_resources` still enforces
+memory / realloc / string-encoding / post-return matching on
+both sides; `prove_async` narrowed its scope to async-specific
+identity checks.
+
+Streams, futures, task-return of resource types, and the wider
+async subsystem stay opaque until the corresponding CBE
+subsystems land.
+
 ## 41. Initial Rust Modules
 
 Recommended structure:

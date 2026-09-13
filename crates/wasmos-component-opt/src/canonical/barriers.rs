@@ -19,9 +19,15 @@ pub enum ElisionBarrier {
     ResourceSemantics,
     /// Lift declares `post-return` (§14). CBE-8 lifts this.
     PostReturn,
-    /// Either boundary is async (§16). CBE-9 lifts this.
+    /// Async-ABI mismatch across the boundary (§16). CBE-9
+    /// narrowed the scope: post-slice this fires only when one
+    /// side is async and the other sync. Symmetric-async
+    /// boundaries with no lift-side callback now pass.
     Async,
-    /// Lift declares a callback (§16).
+    /// Lift declares a callback (§16). Applies whether the
+    /// boundary is sync or async — the callback receives the
+    /// return value on the caller side, so elision would bypass
+    /// it and change observable behavior.
     Callback,
     /// Source and destination live in different effective component
     /// semantic domains (§18). CBE-6 lifts this.
