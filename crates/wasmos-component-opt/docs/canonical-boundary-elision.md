@@ -1964,15 +1964,31 @@ alias-and-ascribe recipe:
    `ElisionBarrier::ComponentDomainMismatch`. All-primitive
    cross-arena signatures skip this path entirely.
 
-Runtime warrant: `cbe4_enum_return_optimized_runs_correctly` in
-`tests/canonical_elision_differential.rs` — nested-component
-sandwich with an enum return, Wasmtime returns discriminant
-`2` (Green).
+Runtime warrants:
+- `cbe4_enum_return_optimized_runs_correctly` — nullary-in,
+  enum-out sandwich; Wasmtime returns discriminant `2` (Green).
+- `cbe4_enum_multi_ref_optimized_runs_correctly` — signature
+  `(traffic-light, traffic-light) -> traffic-light` with the
+  same outer ExportSlot referenced in all three positions.
+  Exercises the planner's dedup: three Refs collapse to ONE
+  alias-and-retarget. Inner core computes `min(a, b)`;
+  `run(amber, green)` → Amber (discriminant 1).
+
+**Multi-Ref dedup landed 2026-09-13.** `plan_reprojection`
+short-circuits when a candidate's second (or third, …) Ref
+resolves to an outer `ExportSlot` id already recorded in
+`aliases`. Signatures that name the same type in multiple
+positions therefore emit exactly one type alias + one retarget,
+not one per position. The applier iterates `plan.type_aliases`
+so its per-alias section_order + retarget logic stays correct.
 
 Follow-on slices (deferred):
 
-- Multi-Ref plans (the current apply is fine but only the
-  enum-return warrant exercises single-Ref shapes today).
+- Multi-type multi-Ref (distinct enums / records referenced
+  simultaneously) — the planner already loops over all refs but
+  the current warrant only exercises same-type dedup; a fixture
+  with two DIFFERENT named types would confirm cross-name
+  independence.
 - Refs whose inner side is `AliasSlot` / `ImportSlot`, not
   `ExportSlot` — e.g. types the inner instance itself aliased
   from a further-nested component.

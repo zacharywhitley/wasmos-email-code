@@ -513,7 +513,11 @@ fn plan_reprojection(
 
     // Zip param/result refs from both sides. For each Ref pair,
     // resolve the inner side to an `ExportSlot` and record the
-    // corresponding outer `ExportSlot`.
+    // corresponding outer `ExportSlot`. Dedup by outer export id
+    // so a signature that names the same type in multiple
+    // positions only emits ONE alias + retarget — otherwise the
+    // apply would install redundant aliases and retarget the
+    // same export multiple times.
     let mut aliases: Vec<TypeAliasSpec> = Vec::new();
     let mut visit_ref = |inner: &ComponentValType, outer: &ComponentValType| -> bool {
         let (ComponentValType::Ref(inner_id), ComponentValType::Ref(outer_id)) =
@@ -538,6 +542,14 @@ fn plan_reprojection(
         else {
             return false;
         };
+        // Dedup: multiple Refs to the same outer ExportSlot
+        // collapse to one alias. Different outer exports that
+        // resolve through the same inner name are kept as
+        // separate specs — each outer export retargets
+        // independently.
+        if aliases.iter().any(|a| a.outer_export_id == *outer_export_id) {
+            return true;
+        }
         aliases.push(TypeAliasSpec {
             instance_index,
             inner_export_name: inner_export.name,
