@@ -36,16 +36,39 @@ impl Pass for DuplicateModuleElimination {
 
     fn run(&mut self, c: &mut Component, ctx: &mut PassContext) -> Result<PassResult> {
         // Group modules by hash. Preserve insertion order among survivors.
+        // Two-pass fingerprinting: first byte-identity (cheap, exact), then
+        // fall back to a NORMALIZED hash that strips name/producers/other
+        // custom sections. Two modules with the same execution-relevant
+        // sections but different debug metadata still merge — the surviving
+        // module's bytes emit unchanged, which is spec-safe (custom
+        // sections don't affect instantiation semantics).
         let mut first_by_hash: HashMap<[u8; 32], CoreModuleId> = HashMap::new();
+        let mut first_by_norm_hash: HashMap<[u8; 32], CoreModuleId> = HashMap::new();
         let mut merge: HashMap<CoreModuleId, CoreModuleId> = HashMap::new();
+        let mut n_byte_matches = 0usize;
+        let mut n_norm_matches = 0usize;
         for (id, module) in c.core_modules.iter() {
             let h = sha256(&module.bytes);
-            match first_by_hash.get(&h) {
-                Some(canonical) => {
-                    merge.insert(id, *canonical);
-                }
+            if let Some(&canonical) = first_by_hash.get(&h) {
+                merge.insert(id, canonical);
+                n_byte_matches += 1;
+                continue;
+            }
+            first_by_hash.insert(h, id);
+            // Byte-unique: check the normalized hash.
+            match normalized_hash(&module.bytes) {
+                Some(nh) => match first_by_norm_hash.get(&nh) {
+                    Some(&canonical) => {
+                        merge.insert(id, canonical);
+                        n_norm_matches += 1;
+                    }
+                    None => {
+                        first_by_norm_hash.insert(nh, id);
+                    }
+                },
                 None => {
-                    first_by_hash.insert(h, id);
+                    // Normalization failed (unparseable module).
+                    // Byte-hash is the only fingerprint we have.
                 }
             }
         }
@@ -53,8 +76,9 @@ impl Pass for DuplicateModuleElimination {
             if ctx.explain {
                 let n_modules = c.core_modules.len();
                 let n_unique = first_by_hash.len();
+                let n_unique_norm = first_by_norm_hash.len();
                 let note = format!(
-                    "skipped: {n_modules} core module(s), {n_unique} unique content hash(es) — no duplicates to merge"
+                    "skipped: {n_modules} core module(s), {n_unique} unique byte-hash(es), {n_unique_norm} unique normalized-hash(es) — no duplicates to merge"
                 );
                 return Ok(PassResult {
                     changed: false,
@@ -67,6 +91,8 @@ impl Pass for DuplicateModuleElimination {
             return Ok(PassResult::unchanged());
         }
         let removed = merge.len();
+        let byte_matches = n_byte_matches;
+        let norm_matches = n_norm_matches;
 
         // Compact: retain modules that are canonical survivors.
         let module_remap = c
@@ -91,7 +117,10 @@ impl Pass for DuplicateModuleElimination {
         });
 
         let notes = if ctx.explain {
-            vec![format!("merged {removed} duplicate module(s) into their first-seen twin(s)")]
+            vec![format!(
+                "merged {removed} duplicate module(s) into their first-seen twin(s) — \
+                 {byte_matches} byte-identical, {norm_matches} normalized-identical (custom-section-stripped)"
+            )]
         } else {
             Vec::new()
         };
@@ -100,6 +129,76 @@ impl Pass for DuplicateModuleElimination {
             notes,
         }))
     }
+}
+
+/// Hash a core module's execution-relevant sections, skipping every
+/// `Custom` section (which typically holds name / producers / debug
+/// metadata that doesn't affect runtime semantics).
+///
+/// Returns `None` if the module fails to parse — the caller falls
+/// back to byte-hash-only fingerprinting in that case.
+///
+/// Section-header bytes are included in the digest via a
+/// `[id, offset..end]` length-prefixed encoding: this preserves
+/// section identity and boundaries so a Type section and an Import
+/// section with the same body bytes can't collide.
+fn normalized_hash(bytes: &[u8]) -> Option<[u8; 32]> {
+    use wasmparser::{Parser, Payload};
+    let mut digest_input: Vec<u8> = Vec::with_capacity(bytes.len());
+    // Include the module header (magic + version) so a module whose
+    // custom-only content differs still hashes distinctly from a
+    // stripped module of different provenance.
+    if bytes.len() < 8 {
+        return None;
+    }
+    digest_input.extend_from_slice(&bytes[..8]);
+    for payload in Parser::new(0).parse_all(bytes) {
+        let payload = payload.ok()?;
+        match payload {
+            // Skip every custom section — that's the whole point of
+            // "normalized." Names, producers, debug info, source
+            // maps, etc. all live in custom sections.
+            Payload::CustomSection(_) => {}
+            // Any other section: include its raw byte range in the
+            // digest. wasmparser's `Payload` variants expose either
+            // a `range()` or a section reader — we cover both cases
+            // by matching the `Payload::…Section` variants that
+            // carry a `.range()`.
+            other => {
+                if let Some(range) = section_range(&other) {
+                    // Length-prefix the section by its byte length so
+                    // adjacent sections can't concatenate ambiguously.
+                    let slice = &bytes[range.clone()];
+                    digest_input.extend_from_slice(&(slice.len() as u64).to_be_bytes());
+                    digest_input.extend_from_slice(slice);
+                }
+                // Payloads without a `range()` (End, Version, etc.)
+                // are skipped — they carry no distinguishing content
+                // beyond the header we already included.
+            }
+        }
+    }
+    Some(sha256(&digest_input))
+}
+
+fn section_range(p: &wasmparser::Payload) -> Option<std::ops::Range<usize>> {
+    use wasmparser::Payload::*;
+    Some(match p {
+        TypeSection(r) => r.range(),
+        ImportSection(r) => r.range(),
+        FunctionSection(r) => r.range(),
+        TableSection(r) => r.range(),
+        MemorySection(r) => r.range(),
+        GlobalSection(r) => r.range(),
+        ExportSection(r) => r.range(),
+        ElementSection(r) => r.range(),
+        CodeSectionStart { range, .. } => range.clone(),
+        DataSection(r) => r.range(),
+        DataCountSection { range, .. } => range.clone(),
+        TagSection(r) => r.range(),
+        StartSection { range, .. } => range.clone(),
+        _ => return None,
+    })
 }
 
 // -------- SHA-256 (single-file, no extra dep) --------

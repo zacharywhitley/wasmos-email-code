@@ -380,16 +380,25 @@ pub fn pipeline_boxes_for_level(level: OptLevel) -> Vec<Box<dyn Pass>> {
         }
         OptLevel::O2 | OptLevel::O3 | OptLevel::Os | OptLevel::Oz => {
             out.push(Box::new(alias_cleanup::AliasCleanup));
-            out.push(Box::new(canonical_fuse::FuseIdentityAdapters));
-            // Canonical Boundary Elision at CBE-5 (widest safe
-            // synchronous domain). §30 safety promoted 2026-09-13
-            // once `tests/canonical_elision_differential.rs`
-            // closed the runtime coverage gap. The pass emits
-            // `changed: true` on rewrite; subsequent DCE/dedup
-            // rounds reclaim the elided lift/lower/plumbing.
+            // `canonical_fuse::FuseIdentityAdapters` targets a
+            // strict subset of what CBE-3+ handles — its only
+            // domain is `lift(lower(F))` with EMPTY options on
+            // both sides, which is a subset of CBE-5's memory-
+            // based domain, which in turn is a subset of CBE-9's
+            // async-symmetric-or-transparent domain. Retired
+            // from -O2 (2026-09-14) — CBE-9 subsumes it. The pass
+            // stays available via `--passes canonical-fuse-identity`
+            // for callers that want the narrower, no-options-only
+            // rewrite in isolation.
+            //
+            // Canonical Boundary Elision at CBE-9 (widest safe
+            // domain — accepts any transparent signature under
+            // symmetric-async or fully-sync). §30 safety promoted
+            // 2026-09-13. `prove_async` still rejects mixed
+            // async/sync and callback-carrying async even at CBE-9.
             out.push(Box::new(
                 canonical_boundary_elision::CanonicalBoundaryElision::new(
-                    canonical_boundary_elision::Milestone::Cbe5,
+                    canonical_boundary_elision::Milestone::Cbe9,
                 ),
             ));
             out.push(Box::new(dce::DeadEntityElimination));
