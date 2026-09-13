@@ -399,13 +399,18 @@ fn per_pass_activity_survey() {
             .level(OptLevel::O2)
             .explain(true)
             .recurse_nested(false);
-        if let Ok((_out, stats)) = opt_no_recurse.optimize_with_stats(bytes) {
-            for entry in &stats.pass_log {
-                if let Some(n) = parse_removed(&entry.message) {
-                    let e = local.entry(entry.pass.clone()).or_default();
-                    e.0 += 1;
-                    e.1 += n;
+        match opt_no_recurse.optimize_with_stats(bytes) {
+            Ok((_out, stats)) => {
+                for entry in &stats.pass_log {
+                    if let Some(n) = parse_removed(&entry.message) {
+                        let e = local.entry(entry.pass.clone()).or_default();
+                        e.0 += 1;
+                        e.1 += n;
+                    }
                 }
+            }
+            Err(e) => {
+                eprintln!("    [{outer_name}] optimize err: {e}");
             }
         }
         // Recurse: parse the raw bytes just to enumerate nested

@@ -616,7 +616,7 @@ fn compact(c: &mut Component, live: &LiveSets, _explain: bool) -> RemovedCounts 
     // Now rewrite every surviving item's cross-references.
 
     c.component_types
-        .transform(|_, ty| remap_component_type(ty, &ct_remap, &imp_remap));
+        .transform(|_, ty| remap_component_type(ty, &ct_remap, &imp_remap, &alias_remap));
     c.imports.transform(|_, imp| crate::ir::Import {
         type_ref: remap_type_ref(imp.type_ref, &ct_remap, &core_ty_remap),
         ..imp
@@ -792,6 +792,7 @@ fn remap_component_type(
     ty: ComponentType,
     ct_remap: &[Option<ComponentTypeId>],
     imp_remap: &[Option<ImportId>],
+    alias_remap: &[Option<AliasId>],
 ) -> ComponentType {
     match ty {
         ComponentType::Func(mut ft) => {
@@ -811,9 +812,21 @@ fn remap_component_type(
         // pass-throughs' inner encoded indices remain valid.
         ComponentType::PassThrough(pt) => ComponentType::PassThrough(pt),
         // Alias-slot placeholders point at an alias arena id. The
-        // aliases arena isn't compacted by this pass beyond the
-        // dedicated alias remap, so the id stays valid.
-        ComponentType::AliasSlot(aid) => ComponentType::AliasSlot(aid),
+        // aliases arena IS compacted (`alias_remap`), so remap
+        // the aid defensively even though AliasSlot currently
+        // blocks compaction via `has_opaque_entries` — this arm
+        // is unreachable for surviving types today. Un-opaquing
+        // AliasSlot exposed real corpus regressions (writer emits
+        // `unknown component type` errors on cognition/dist);
+        // deferred until we understand the interaction with
+        // AliasSlot's binding into the component-type space.
+        ComponentType::AliasSlot(aid) => {
+            let new_aid = alias_remap
+                .get(aid.index() as usize)
+                .and_then(|x| *x)
+                .unwrap_or(aid);
+            ComponentType::AliasSlot(new_aid)
+        }
         // Import-slot placeholders reference an import id. The
         // imports arena IS compacted; if we ever un-opaque
         // ImportSlot in `has_opaque_entries`, this arm should
