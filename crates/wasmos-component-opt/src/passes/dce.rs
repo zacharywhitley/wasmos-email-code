@@ -111,8 +111,18 @@ pub fn has_opaque_entries(c: &Component) -> bool {
         ComponentType::PassThrough(_)
         | ComponentType::AliasSlot(_)
         | ComponentType::ImportSlot(_)
-        | ComponentType::ExportSlot(_)
         | ComponentType::Resource(_) => true,
+        // ExportSlot is safe to un-opaque: exports aren't
+        // compacted so its ExportId payload stays valid, and
+        // the walker treats every export as a root. ImportSlot
+        // is provisionally kept opaque: attempting to un-opaque
+        // it (with or without iid remapping in remap_component_
+        // type) produces `ascribed type of export is not
+        // compatible with item's type` wasmparser rejections on
+        // real corpus artifacts (encode-audio.ffmpeg,
+        // wasi_nn_executorch_component). Follow-up substrate
+        // work needed — see `docs/deferred.md`.
+        ComponentType::ExportSlot(_) => false,
         // Instance/Component types block compaction only when
         // their body has deep outer-alias refs or top-level
         // OuterAlias decls we can't renumber (non-Type-kind or
@@ -166,7 +176,8 @@ pub fn opaque_entry_categories(c: &Component) -> std::collections::BTreeMap<&'st
             ComponentType::PassThrough(_) => incr("type:PassThrough"),
             ComponentType::AliasSlot(_) => incr("type:AliasSlot"),
             ComponentType::ImportSlot(_) => incr("type:ImportSlot"),
-            ComponentType::ExportSlot(_) => incr("type:ExportSlot"),
+            // ExportSlot un-opaqued (safe: exports aren't
+            // compacted, so its eid stays valid).
             ComponentType::Resource(_) => incr("type:Resource"),
             ComponentType::Instance(it) if it.blocks_compaction() => {
                 incr("type:Instance(blocks)")
@@ -607,7 +618,8 @@ fn compact(c: &mut Component, live: &LiveSets, _explain: bool) -> RemovedCounts 
 
     // Now rewrite every surviving item's cross-references.
 
-    c.component_types.transform(|_, ty| remap_component_type(ty, &ct_remap));
+    c.component_types
+        .transform(|_, ty| remap_component_type(ty, &ct_remap, &imp_remap));
     c.imports.transform(|_, imp| crate::ir::Import {
         type_ref: remap_type_ref(imp.type_ref, &ct_remap, &core_ty_remap),
         ..imp
@@ -782,6 +794,7 @@ fn look_up<I: ArenaId>(remap: &[Option<I>], id: I) -> I {
 fn remap_component_type(
     ty: ComponentType,
     ct_remap: &[Option<ComponentTypeId>],
+    imp_remap: &[Option<ImportId>],
 ) -> ComponentType {
     match ty {
         ComponentType::Func(mut ft) => {
@@ -804,11 +817,21 @@ fn remap_component_type(
         // aliases arena isn't compacted by this pass beyond the
         // dedicated alias remap, so the id stays valid.
         ComponentType::AliasSlot(aid) => ComponentType::AliasSlot(aid),
-        // Import-slot placeholders reference an import id;
-        // similarly stable across compaction here.
-        ComponentType::ImportSlot(iid) => ComponentType::ImportSlot(iid),
+        // Import-slot placeholders reference an import id. The
+        // imports arena IS compacted; if we ever un-opaque
+        // ImportSlot in `has_opaque_entries`, this arm should
+        // remap iid through imp_remap. Today ImportSlot blocks
+        // compaction so this arm isn't reached for surviving
+        // types, but we still remap defensively.
+        ComponentType::ImportSlot(iid) => {
+            let new_iid = imp_remap
+                .get(iid.index() as usize)
+                .and_then(|x| *x)
+                .unwrap_or(iid);
+            ComponentType::ImportSlot(new_iid)
+        }
         // Export-slot placeholders reference an export id;
-        // similarly stable.
+        // exports aren't compacted so the eid stays valid.
         ComponentType::ExportSlot(eid) => ComponentType::ExportSlot(eid),
         // Resource has no IR-level refs to remap.
         other @ ComponentType::Resource(_) => other,
