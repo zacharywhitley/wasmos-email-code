@@ -806,7 +806,7 @@ pub struct HostCaller {
 impl w::caller::Host for HostState {}
 
 impl w::caller::HostCaller for HostState {
-    fn install_jit_func(
+    async fn install_jit_func(
         &mut self,
         caller: Resource<HostCaller>,
         bytes_offset: u64,
@@ -895,11 +895,14 @@ impl w::caller::HostCaller for HostState {
                 trap_code: None,
                 wasm_backtrace: None,
             })?;
-        let jit_instance = linker.instantiate(&mut *store, &module).map_err(|e| Error {
-            message: format!("ADR-0031 install-jit-func: instantiate failed: {e}"),
-            trap_code: None,
-            wasm_backtrace: None,
-        })?;
+        let jit_instance = linker
+            .instantiate_async(&mut *store, &module)
+            .await
+            .map_err(|e| Error {
+                message: format!("ADR-0031 install-jit-func: instantiate failed: {e}"),
+                trap_code: None,
+                wasm_backtrace: None,
+            })?;
 
         // Step 4 — grow the table by 1 with a funcref to func_name.
         let jit_func = jit_instance
@@ -922,7 +925,7 @@ impl w::caller::HostCaller for HostState {
         Ok(install_idx)
     }
 
-    fn drop(&mut self, rep: Resource<HostCaller>) -> wasmtime::Result<()> {
+    async fn drop(&mut self, rep: Resource<HostCaller>) -> wasmtime::Result<()> {
         self.table.delete(rep).map(|_| ()).map_err(Into::into)
     }
 }

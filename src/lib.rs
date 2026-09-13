@@ -454,6 +454,10 @@ wasmtime::component::bindgen!({
         "host:wasmtime/component": async,
         "host:wasmtime/linker": async,
         "host:wasmtime/instance": async,
+        // ADR-0031 Rev 4 — caller.install_jit_func drives
+        // linker.instantiate_async internally (wasmos's engine is
+        // async-configured so sync instantiate errors out).
+        "host:wasmtime/caller": async,
         "wasmos:host/timers@0.1.0": async,
         "wasmos:host/http@0.1.0": async,
         "wasmos:host/http-streaming@0.1.0": async,
