@@ -1951,19 +1951,7 @@ fn try_decompose_component_instance(
         wasmparser::ComponentInstance::FromExports(exports) => {
             let mut items = Vec::with_capacity(exports.len());
             for e in exports.iter() {
-                let target = match e.kind {
-                    ComponentExternalKind::Func => {
-                        let cf_id = *ctx
-                            .component_funcs
-                            .get(e.index as usize)?;
-                        crate::ir::ComponentInstanceItemRef::Func(cf_id)
-                    }
-                    // Non-Func items would need typed IR ID resolution
-                    // for Module / Type / Instance / Component / Value
-                    // — substrate we don't yet have. Bail so the
-                    // caller keeps the bytes verbatim.
-                    _ => return None,
-                };
+                let target = resolve_extern_kind_to_item_ref(e.kind, e.index, ctx)?;
                 items.push(crate::ir::ComponentInstanceItem {
                     name: e.name.name.to_string(),
                     target,
@@ -1981,23 +1969,9 @@ fn try_decompose_component_instance(
             // separate IR variant to model cleanly; bail so the
             // caller keeps bytes verbatim.
             let nested_id = *ctx.components.get(*component_index as usize)?;
-            // Resolve args — Func + Type covered. Other kinds
-            // (Module / Instance / Component / Value) would need
-            // dedicated IR-ID resolution that isn't wired yet;
-            // bail so the caller keeps bytes verbatim.
             let mut ir_args = Vec::with_capacity(args.len());
             for a in args.iter() {
-                let target = match a.kind {
-                    ComponentExternalKind::Func => {
-                        let cf = *ctx.component_funcs.get(a.index as usize)?;
-                        crate::ir::ComponentInstanceItemRef::Func(cf)
-                    }
-                    ComponentExternalKind::Type => {
-                        let ct = *ctx.component_types.get(a.index as usize)?;
-                        crate::ir::ComponentInstanceItemRef::Type(ct)
-                    }
-                    _ => return None,
-                };
+                let target = resolve_extern_kind_to_item_ref(a.kind, a.index, ctx)?;
                 ir_args.push(crate::ir::ComponentInstanceItem {
                     name: a.name.to_string(),
                     target,
@@ -2008,6 +1982,48 @@ fn try_decompose_component_instance(
                 args: ir_args,
             })
         }
+    }
+}
+
+/// Convert a wasmparser `(ComponentExternalKind, index)` pair to an
+/// IR `ComponentInstanceItemRef`. Handles every kind whose index
+/// space has an entry in `ImportContext` — Func / Type / Module /
+/// Component / Instance. Value-kind items would need a dedicated
+/// tracker (not modeled yet); returns `None` so the caller falls
+/// back to `PassThrough`.
+fn resolve_extern_kind_to_item_ref(
+    kind: ComponentExternalKind,
+    index: u32,
+    ctx: &ImportContext,
+) -> Option<crate::ir::ComponentInstanceItemRef> {
+    use crate::ir::ComponentInstanceItemRef;
+    match kind {
+        ComponentExternalKind::Func => {
+            Some(ComponentInstanceItemRef::Func(
+                *ctx.component_funcs.get(index as usize)?,
+            ))
+        }
+        ComponentExternalKind::Type => {
+            Some(ComponentInstanceItemRef::Type(
+                *ctx.component_types.get(index as usize)?,
+            ))
+        }
+        ComponentExternalKind::Module => {
+            Some(ComponentInstanceItemRef::Module(
+                *ctx.core_modules.get(index as usize)?,
+            ))
+        }
+        ComponentExternalKind::Component => {
+            Some(ComponentInstanceItemRef::Component(
+                *ctx.components.get(index as usize)?,
+            ))
+        }
+        ComponentExternalKind::Instance => {
+            Some(ComponentInstanceItemRef::Instance(
+                *ctx.instances.get(index as usize)?,
+            ))
+        }
+        ComponentExternalKind::Value => None,
     }
 }
 
