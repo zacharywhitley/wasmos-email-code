@@ -295,6 +295,29 @@ impl CoreOptimizer for BinaryenComponentOptimizer {
             .map_err(|_| anyhow!("binaryen-component mutex poisoned"))?;
         let (mut store, binaryen) = self.instantiate()?;
 
+        // Analyzer-gated skip: if the module has no functions AND no
+        // memory, Binaryen's optimizer has nothing to touch. Skip
+        // the full pipeline (which is otherwise ~20-30ms per module
+        // for the wasmtime + component-model round-trip) and return
+        // the input unchanged. A module with just imports / globals
+        // / tables and no functions is a rare shape in practice
+        // (mostly boilerplate wrappers) but the analyze call is
+        // cheap and the skip is measurable throughput win on
+        // trivial-module corpora. Explicit-passes callers opt out
+        // of the skip: they've said "run these passes, count me
+        // interested in the emission regardless of triviality."
+        if cfg.passes.is_empty() && cfg.extra_args.is_empty() {
+            if let Ok(a) = binaryen
+                .tegmentum_binaryen_analyzer()
+                .call_analyze(&mut store, module, FeatureSet::all())
+                .map_err(|e| anyhow!(e.to_string()))?
+            {
+                if a.num_functions == 0 && !a.has_memory {
+                    return Ok(module.to_vec());
+                }
+            }
+        }
+
         let opts = OptimizerOptions {
             optimize_level: level_to_optimize(cfg.level),
             shrink_level: level_to_shrink(cfg.level),

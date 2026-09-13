@@ -55,6 +55,30 @@ fn embedded_component_optimizes_trivial_core_module() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Empty module (no functions, no memory) — used to exercise the
+/// analyzer-gated skip fast-path.
+fn empty_module() -> Vec<u8> {
+    Module::new().finish()
+}
+
+#[test]
+fn embedded_component_skips_optimize_when_analyzer_finds_no_functions() -> anyhow::Result<()> {
+    let opt = BinaryenComponentOptimizer::from_bytes(BYTES)?;
+    let module = empty_module();
+    let cfg = CoreOptConfig {
+        level: CoreOptLevel::Oz,
+        ..CoreOptConfig::default()
+    };
+    // Skip path: the analyzer reports 0 functions + no memory, so
+    // `optimize` returns the input bytes unchanged.
+    let out = opt.optimize(&module, &cfg)?;
+    assert_eq!(
+        out, module,
+        "analyzer-gated skip should have returned the input unchanged"
+    );
+    Ok(())
+}
+
 #[test]
 fn embedded_component_analyzes_module() -> anyhow::Result<()> {
     let opt = BinaryenComponentOptimizer::from_bytes(BYTES)?;
