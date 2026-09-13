@@ -286,6 +286,56 @@ fn instantiate_and_call_run_enum(engine: &Engine, bytes: &[u8]) -> anyhow::Resul
     Ok(disc as u32)
 }
 
+/// Untyped call for `run: (<enum>) -> <enum>` where the two
+/// enums may DIFFER in shape. Encodes the single param as
+/// `Val::Enum` using the func's param type, decodes the result
+/// discriminant the same way as the nullary enum helper. The
+/// multi-type CBE-4 fixture uses this.
+fn instantiate_and_call_run_enum_1to1(
+    engine: &Engine,
+    bytes: &[u8],
+    arg: u32,
+) -> anyhow::Result<u32> {
+    use wasmtime::component::{Type, Val};
+    let component = Component::from_binary(engine, bytes)?;
+    let mut store: Store<()> = Store::new(engine, ());
+    let linker: CLinker<()> = CLinker::new(engine);
+    let instance = linker.instantiate(&mut store, &component)?;
+    let func = instance
+        .get_func(&mut store, "run")
+        .ok_or_else(|| anyhow::anyhow!("missing export `run`"))?;
+    let ty = func.ty(&store);
+    let param_tys: Vec<Type> = ty.params().map(|(_, t)| t).collect();
+    let result_tys: Vec<Type> = ty.results().collect();
+    if param_tys.len() != 1 {
+        anyhow::bail!("expected 1 param, got {}", param_tys.len());
+    }
+    let param_enum = match &param_tys[0] {
+        Type::Enum(e) => e.clone(),
+        other => anyhow::bail!("expected Type::Enum param, got {other:?}"),
+    };
+    let name = param_enum
+        .names()
+        .nth(arg as usize)
+        .ok_or_else(|| anyhow::anyhow!("disc {arg} out of range"))?;
+    let args = [Val::Enum(name.to_string())];
+    let mut results = vec![Val::Bool(false); result_tys.len()];
+    func.call(&mut store, &args, &mut results)?;
+    let name = match &results[0] {
+        Val::Enum(n) => n.clone(),
+        other => anyhow::bail!("expected Val::Enum result, got {other:?}"),
+    };
+    let enum_ty = match &result_tys[0] {
+        Type::Enum(e) => e.clone(),
+        other => anyhow::bail!("expected Type::Enum result, got {other:?}"),
+    };
+    let disc = enum_ty
+        .names()
+        .position(|n| n == name.as_str())
+        .map(|d| d as u32);
+    disc.ok_or_else(|| anyhow::anyhow!("case {name} not in enum"))
+}
+
 /// Untyped call for `run: (<enum>, <enum>) -> <enum>`. Encodes
 /// each param as `Val::Enum` using the func's param types, then
 /// decodes the result discriminant the same way as the nullary
@@ -653,6 +703,99 @@ fn nested_component_sandwich_enum_multi_ref() -> Vec<u8> {
     ty_enc
         .params(params)
         .result(Some(ComponentValType::Type(exported_enum)));
+    let no_opts: [CanonicalOption; 0] = [];
+    let cf0 = c.lower_func(None, f_aliased, no_opts.clone());
+    let bundle_items: [(&str, ExportKind, u32); 1] = [("run", ExportKind::Func, cf0)];
+    let bundle_inst = c.core_instantiate_exports(None, bundle_items);
+    let bundled_cf = c.core_alias_export(None, bundle_inst, "run", ExportKind::Func);
+    let f_outer = c.lift_func(None, bundled_cf, ty_idx, no_opts);
+    c.export("run", ComponentExportKind::Func, f_outer, None);
+    c.finish()
+}
+
+/// CBE-4 multi-type multi-Ref fixture: signature
+/// `(traffic-light) -> weather` with TWO DISTINCT named enum
+/// types.
+///
+/// Exercises the planner's cross-name independence — two Ref
+/// positions point at DIFFERENT outer ExportSlots (one per
+/// enum), so the planner records two separate `TypeAliasSpec`
+/// entries and the applier emits two aliases + two retargets.
+/// If dedup accidentally collapsed across names, the wrong
+/// type would flow through and wasmparser would reject.
+///
+/// Inner core body: passes the arg through unchanged. Test
+/// calls `run(amber)` (traffic-light discriminant 1) and
+/// expects `cloudy` (weather discriminant 1).
+fn nested_component_sandwich_two_enums() -> Vec<u8> {
+    let inner_core = {
+        let mut m = Module::new();
+        let mut types = TypeSection::new();
+        types.ty().function(
+            [wasm_encoder::ValType::I32],
+            [wasm_encoder::ValType::I32],
+        );
+        m.section(&types);
+        let mut funcs = FunctionSection::new();
+        funcs.function(0);
+        m.section(&funcs);
+        let mut exports = ExportSection::new();
+        exports.export("src", ExportKind::Func, 0);
+        m.section(&exports);
+        let mut code = CodeSection::new();
+        let mut f = Function::new([]);
+        // Pass through: weather discriminant = traffic-light
+        // discriminant. Different enum shapes, same integer
+        // repr — the runtime differential proves the pass
+        // preserves it.
+        f.instructions().local_get(0).end();
+        code.function(&f);
+        m.section(&code);
+        m.finish()
+    };
+
+    let nested_bytes = {
+        let mut n = ComponentBuilder::default();
+        let (tl_ty, tl_enc) = n.type_defined(None);
+        tl_enc.enum_type(["red", "amber", "green"]);
+        let tl_exp = n.export("traffic-light", ComponentExportKind::Type, tl_ty, None);
+        let (w_ty, w_enc) = n.type_defined(None);
+        w_enc.enum_type(["sunny", "cloudy", "rainy", "snowy"]);
+        let w_exp = n.export("weather", ComponentExportKind::Type, w_ty, None);
+        let (ty_idx, mut ty_enc) = n.type_function(None);
+        let params = [("light", ComponentValType::Type(tl_exp))];
+        ty_enc
+            .params(params)
+            .result(Some(ComponentValType::Type(w_exp)));
+        let mod_idx = n.core_module_raw(None, &inner_core);
+        let no_args: [(&str, ModuleArg); 0] = [];
+        let mod_inst = n.core_instantiate(None, mod_idx, no_args);
+        let src_cf = n.core_alias_export(None, mod_inst, "src", ExportKind::Func);
+        let no_opts: [CanonicalOption; 0] = [];
+        let f_inner = n.lift_func(None, src_cf, ty_idx, no_opts);
+        n.export("src", ComponentExportKind::Func, f_inner, None);
+        n.finish()
+    };
+
+    let mut c = ComponentBuilder::default();
+    let nested_idx = c.component_raw(None, &nested_bytes);
+    let no_inst_args: [(&str, ComponentExportKind, u32); 0] = [];
+    let nested_inst = c.instantiate(None, nested_idx, no_inst_args);
+    let f_aliased = c.alias_export(nested_inst, "src", ComponentExportKind::Func);
+    // Declare + export BOTH enums in the outer, in the same
+    // order + shape as the nested so wasmparser's structural
+    // checks pass.
+    let (tl_ty, tl_enc) = c.type_defined(None);
+    tl_enc.enum_type(["red", "amber", "green"]);
+    let tl_exp = c.export("traffic-light", ComponentExportKind::Type, tl_ty, None);
+    let (w_ty, w_enc) = c.type_defined(None);
+    w_enc.enum_type(["sunny", "cloudy", "rainy", "snowy"]);
+    let w_exp = c.export("weather", ComponentExportKind::Type, w_ty, None);
+    let (ty_idx, mut ty_enc) = c.type_function(None);
+    let params = [("light", ComponentValType::Type(tl_exp))];
+    ty_enc
+        .params(params)
+        .result(Some(ComponentValType::Type(w_exp)));
     let no_opts: [CanonicalOption; 0] = [];
     let cf0 = c.lower_func(None, f_aliased, no_opts.clone());
     let bundle_items: [(&str, ExportKind, u32); 1] = [("run", ExportKind::Func, cf0)];
@@ -1257,6 +1400,34 @@ fn cbe4_enum_multi_ref_optimized_runs_correctly() {
     let v = instantiate_and_call_run_enum_pair(&engine, &optimized, 1, 2)
         .expect("optimized runs");
     assert_eq!(v, 1, "expected Amber (1) — min(amber=1, green=2)");
+}
+
+/// CBE-4 multi-type runtime differential:
+/// `run: (traffic-light) -> weather` with TWO distinct named
+/// enums.
+///
+/// Two Ref positions each point at a different outer ExportSlot,
+/// so the planner records two `TypeAliasSpec` entries and the
+/// applier emits two aliases + two retargets. Inner core is a
+/// pass-through: weather discriminant equals the traffic-light
+/// discriminant. Test calls `run(amber)` (traffic-light 1) and
+/// expects `cloudy` (weather 1).
+#[test]
+fn cbe4_two_enums_optimized_runs_correctly() {
+    let original = nested_component_sandwich_two_enums();
+    validate_binary(&original).expect("two-enum input validates");
+
+    let opt = wasmos_component_opt::Optimizer::new()
+        .level(wasmos_component_opt::OptLevel::O2);
+    let optimized = opt.optimize(&original).expect("optimize");
+    validate_binary(&optimized).expect("optimized validates");
+
+    let mut cfg = Config::new();
+    cfg.wasm_component_model(true);
+    let engine = Engine::new(&cfg).expect("engine");
+    let v = instantiate_and_call_run_enum_1to1(&engine, &optimized, 1)
+        .expect("optimized runs");
+    assert_eq!(v, 1, "expected Cloudy (1) — pass-through from Amber (1)");
 }
 
 /// CBE-4 ImportSlot runtime differential: the mirror shape

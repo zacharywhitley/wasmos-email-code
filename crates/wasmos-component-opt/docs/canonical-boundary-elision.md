@@ -2027,13 +2027,22 @@ Type-kind Instantiate args (previously restricted to Func,
 which forced this shape into `ComponentInstance::PassThrough`
 and stranded the resolver at `CrossInstance`).
 
+**Multi-type multi-Ref runtime warrant landed 2026-09-13.**
+`cbe4_two_enums_optimized_runs_correctly` — signature
+`run: (traffic-light) -> weather` with two DISTINCT named
+enums (`traffic-light` = { red, amber, green },
+`weather` = { sunny, cloudy, rainy, snowy }). Each Ref
+position resolves to a different outer ExportSlot, so the
+planner records two `TypeAliasSpec` entries and the applier
+emits two aliases + two retargets. Inner core is a pass-
+through (weather discriminant equals traffic-light
+discriminant); the test calls `run(amber)` → `cloudy` (both
+discriminant 1). Confirms cross-name independence — the
+dedup key is `outer_export_id`, not name, so different
+outer type identities keep independent alias entries.
+
 Follow-on slices (deferred):
 
-- Multi-type multi-Ref (distinct enums / records referenced
-  simultaneously) — the planner already loops over all refs but
-  the current warrant only exercises same-type dedup; a fixture
-  with two DIFFERENT named types would confirm cross-name
-  independence.
 - Refs whose inner side is `AliasSlot` — types the inner
   instance itself aliased from a further-nested component's
   instance. Would require walking the inner arena's alias
