@@ -631,6 +631,73 @@ fn peel_export_slot<'a>(t: &'a ComponentType, c: &'a Component) -> &'a Component
     cur
 }
 
+/// Resolve an `AliasSlot` to the underlying type it ultimately
+/// references, potentially by parsing a further-nested
+/// component. Returns `Some((owned_type, owned_arena))` when the
+/// alias chain resolves to a `Defined`/`Instance`/`Component`
+/// type — the walker uses this to recurse cross-arena. Returns
+/// `None` when the alias points into opaque bytes, an unknown
+/// instance, or a shape not yet handled.
+///
+/// Handles the common wit-component-style shape: nested aliases
+/// a Type from a further-nested component instance
+/// (`Instantiate`), the further-nested exports the type. Parses
+/// the further-nested's bytes once and looks up the exported
+/// type by name.
+fn resolve_alias_slot_to_type(
+    alias_slot_id: crate::ir::ComponentTypeId,
+    arena: &Component,
+) -> Option<(ComponentType, Component)> {
+    use crate::ir::{Alias, ComponentExternKind, ComponentInstance};
+    let ComponentType::AliasSlot(alias_id) = arena.component_types.get(alias_slot_id)?
+    else {
+        return None;
+    };
+    let Alias::InstanceExport {
+        kind: ComponentExternKind::Type,
+        instance_index,
+        name,
+    } = arena.aliases.get(*alias_id)?
+    else {
+        return None;
+    };
+    // The alias's `instance_index` is a BINARY index into the
+    // component-instance-index space. That space is populated by
+    // Instance-kind imports + `ComponentInstance` entries. When no
+    // Instance imports precede, arena position matches binary
+    // index (the CBE-6 resolver relies on the same assumption).
+    let (_, inst) = arena.instances.iter().nth(*instance_index as usize)?;
+    let ComponentInstance::Instantiate {
+        component: nested_id,
+        ..
+    } = inst
+    else {
+        return None;
+    };
+    let nested = arena.nested_components.get(*nested_id)?;
+    if nested.bytes.is_empty() {
+        return None;
+    }
+    let nested_ir = crate::reader::parse(&nested.bytes).ok()?;
+    // Find the exported type by name.
+    let (_, export) = nested_ir
+        .exports
+        .iter()
+        .find(|(_, e)| e.name == *name)?;
+    if export.kind != ComponentExternKind::Type {
+        return None;
+    }
+    let ComponentExportTarget::Type(target_ct) = export.target else {
+        return None;
+    };
+    let ty = nested_ir.component_types.get(target_ct)?.clone();
+    // Peel export slot projections in the further-nested's arena
+    // so the returned type is the underlying definition.
+    let peeled = peel_export_slot(&ty, &nested_ir);
+    let owned = peeled.clone();
+    Some((owned, nested_ir))
+}
+
 fn cross_arena_component_types_equivalent(
     a: &ComponentType,
     a_c: &Component,
@@ -643,6 +710,53 @@ fn cross_arena_component_types_equivalent(
     }
     let a = peel_export_slot(a, a_c);
     let b = peel_export_slot(b, b_c);
+    // AliasSlot on either side: try to resolve through the alias
+    // chain into a further-nested component and recurse. The
+    // resolver returns an owned type + arena; the recursive call
+    // uses those as the new (side, arena) pair.
+    if let ComponentType::AliasSlot(_) = a {
+        // Find the ct id for `a` in a_c. Since `a` is a peeled
+        // reference into a_c, look it up by pointer identity in
+        // a_c.component_types. Fall through if not found.
+        if let Some(a_ct_id) = a_c
+            .component_types
+            .iter()
+            .find(|(_, t)| std::ptr::eq(*t as *const _, a as *const _))
+            .map(|(id, _)| id)
+        {
+            if let Some((resolved, resolved_arena)) =
+                resolve_alias_slot_to_type(a_ct_id, a_c)
+            {
+                return cross_arena_component_types_equivalent(
+                    &resolved,
+                    &resolved_arena,
+                    b,
+                    b_c,
+                    depth + 1,
+                );
+            }
+        }
+    }
+    if let ComponentType::AliasSlot(_) = b {
+        if let Some(b_ct_id) = b_c
+            .component_types
+            .iter()
+            .find(|(_, t)| std::ptr::eq(*t as *const _, b as *const _))
+            .map(|(id, _)| id)
+        {
+            if let Some((resolved, resolved_arena)) =
+                resolve_alias_slot_to_type(b_ct_id, b_c)
+            {
+                return cross_arena_component_types_equivalent(
+                    a,
+                    a_c,
+                    &resolved,
+                    &resolved_arena,
+                    depth + 1,
+                );
+            }
+        }
+    }
     match (a, b) {
         (ComponentType::Func(af), ComponentType::Func(bf)) => {
             // Nested func type — recurse.

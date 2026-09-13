@@ -2127,25 +2127,39 @@ be-exported rule for aliased types appearing in exported
 func signatures), so wit-component-style compositions
 already satisfy this precondition.
 
-The extension is currently defensive substrate — it activates
-only when the cross-arena walker peels `AliasSlot` on the
-inner side, which is not yet supported. Walker peel for
-AliasSlot requires resolving through `Alias::InstanceExport {
-kind: Type, instance_index, name }` — either same-arena
-(imported instance's exports) or cross-arena (further-nested
-component parsed from bytes). That resolution changes the
-peel's return type from `&ComponentType` to an owned type,
-which ripples through the walker; deferred as a separate
-substrate slice.
+**AliasSlot walker peel (defensive substrate) landed
+2026-09-13.** New helper `resolve_alias_slot_to_type` in
+`canonical/proof.rs`: given an `AliasSlot`'s ct id in some
+arena, if the alias is
+`Alias::InstanceExport { kind: Type, instance_index, name }`
+targeting an `Instantiate` of a further-nested component, parse
+the further-nested bytes, find the exported type by name, peel
+export projections in that arena, and return an owned
+`(ComponentType, Component)` pair. `cross_arena_component_
+types_equivalent` calls this before the shape match on either
+side; when resolved, recurses cross-arena with the resolved
+type + arena.
+
+Reachability caveat: this substrate is largely defensive. In
+practice, a nested component's exported func signature CANNOT
+reference an AliasSlot directly — wasmparser's named-types-
+must-be-exported rule forces the signature to reference the
+projected `ExportSlot` from a re-export or the `ImportSlot`
+from a Type-kind re-import (the wit-component-instance-style
+recipe). Both flow through the walker's `ExportSlot` /
+`ImportSlot` peels already. AliasSlot inner refs would arise
+only in hand-crafted fixtures that bypass the rule, or in
+future IR shapes not currently emitted; keeping the substrate
+means those don't regress silently.
 
 Follow-on slices (deferred):
 
-- Walker peel for AliasSlot — cross-arena resolution
-  through `Alias::InstanceExport { kind: Type, .. }`. Unlocks
-  the planner's already-landed `(_, AliasSlot)` arms.
 - Runtime warrants for the ImportSlot cases (paired-import,
   synthesize, rename) — pending Wasmtime host-side
   component-level Type-import wiring.
+- Unit tests for the walker's AliasSlot peel — requires
+  hand-built IR with an Instantiate + Alias + further-nested
+  bytes, which is fiddly enough to defer.
 
 ### CBE-7 — Resource-Aware Elision
 
