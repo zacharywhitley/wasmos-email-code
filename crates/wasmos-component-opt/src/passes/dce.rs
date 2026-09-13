@@ -167,18 +167,14 @@ pub fn has_opaque_entries(c: &Component) -> bool {
         _ => false,
     });
     // Exports are opaque only when the target isn't reachability-
-    // traceable. `Func` / `Type` / `Module` are fully structural;
-    // `Instance` / `Component` are structural but the reachability
-    // walker doesn't trace through them yet (see `compute_reachable`
-    // note); `Raw` covers the Value index space we haven't modeled.
-    let opaque_export = c.exports.iter().any(|(_, e)| {
-        matches!(
-            e.target,
-            crate::ir::ComponentExportTarget::Raw { .. }
-                | crate::ir::ComponentExportTarget::Instance(_)
-                | crate::ir::ComponentExportTarget::Component(_)
-        )
-    });
+    // traceable. `Func` / `Type` / `Module` / `Instance` /
+    // `Component` are fully structural and traced via
+    // `Ref::ComponentInstance` / `Ref::NestedComponent`. `Raw`
+    // covers the Value index space we haven't modeled.
+    let opaque_export = c
+        .exports
+        .iter()
+        .any(|(_, e)| matches!(e.target, crate::ir::ComponentExportTarget::Raw { .. }));
     // Alias entries are compaction-safe: `InstanceExport` and
     // `Outer` reference targets outside this component's IR-typed
     // spaces (component-instance space by binary index, and outer
@@ -225,20 +221,11 @@ pub fn opaque_entry_categories(c: &Component) -> std::collections::BTreeMap<&'st
         }
     }
     for (_, e) in c.exports.iter() {
-        match e.target {
-            crate::ir::ComponentExportTarget::Raw { kind, .. } => {
-                match kind {
-                    crate::ir::ComponentExternKind::Value => incr("export:Raw(Value)"),
-                    _ => incr("export:Raw(unresolved)"),
-                }
+        if let crate::ir::ComponentExportTarget::Raw { kind, .. } = e.target {
+            match kind {
+                crate::ir::ComponentExternKind::Value => incr("export:Raw(Value)"),
+                _ => incr("export:Raw(unresolved)"),
             }
-            // Instance / Component export targets are structural
-            // but the reachability walker doesn't trace through
-            // them yet — leave as an opacity signal so compaction
-            // stays safe. Type + Module are fully covered.
-            crate::ir::ComponentExportTarget::Instance(_) => incr("export:Instance"),
-            crate::ir::ComponentExportTarget::Component(_) => incr("export:Component"),
-            _ => {}
         }
     }
     // Aliases are no longer opacity-inducing.
@@ -269,6 +256,8 @@ pub struct LiveSets {
     pub core_instances: HashSet<CoreInstanceId>,
     pub aliases: HashSet<AliasId>,
     pub imports: HashSet<ImportId>,
+    pub instances: HashSet<crate::ir::InstanceId>,
+    pub nested_components: HashSet<crate::ir::NestedComponentId>,
 }
 
 /// Walk reachability from every export in `c` and mark every entity
@@ -305,15 +294,8 @@ pub fn compute_reachable(c: &Component) -> LiveSets {
             ComponentExportTarget::Func(cf) => queue.push(Ref::ComponentFunc(cf)),
             ComponentExportTarget::Type(ct) => queue.push(Ref::ComponentType(ct)),
             ComponentExportTarget::Module(m) => queue.push(Ref::CoreModule(m)),
-            // Instance / Component exports would need
-            // `Ref::ComponentInstance` / `Ref::NestedComponent`
-            // variants to walk transitively — the walker doesn't
-            // model those today. compact() doesn't touch
-            // `c.instances` / `c.nested_components` either, so
-            // nothing gets incorrectly dropped; downstream refs
-            // through the exported instance/component just aren't
-            // trace-marked here. Safe over-approximation for now.
-            ComponentExportTarget::Instance(_) | ComponentExportTarget::Component(_) => {}
+            ComponentExportTarget::Instance(i) => queue.push(Ref::ComponentInstance(i)),
+            ComponentExportTarget::Component(n) => queue.push(Ref::NestedComponent(n)),
             // Raw exports target index spaces outside the IR — no
             // typed entity to enqueue.
             ComponentExportTarget::Raw { .. } => {}
@@ -496,6 +478,51 @@ pub fn compute_reachable(c: &Component) -> LiveSets {
             Ref::CoreType(id) => {
                 live.core_types.insert(id);
             }
+            Ref::ComponentInstance(id) => {
+                if !live.instances.insert(id) {
+                    continue;
+                }
+                if let Some(inst) = c.instances.get(id) {
+                    match inst {
+                        crate::ir::ComponentInstance::Instantiate { component, args } => {
+                            queue.push(Ref::NestedComponent(*component));
+                            // FromExports-shaped args pass ComponentInstanceItems;
+                            // Instantiate's `args` are ComponentInstanceItems too.
+                            for item in args {
+                                match item.target {
+                                    crate::ir::ComponentInstanceItemRef::Func(f) => {
+                                        queue.push(Ref::ComponentFunc(f));
+                                    }
+                                    // Other item kinds reference component-instance-
+                                    // space slots we don't yet track structurally
+                                    // (types, values, instances-of-instances). Best-
+                                    // effort: leave them alone. compact() doesn't
+                                    // drop the arg-referenced entities beyond what
+                                    // we already trace.
+                                    _ => {}
+                                }
+                            }
+                        }
+                        crate::ir::ComponentInstance::FromExports(items) => {
+                            for item in items {
+                                if let crate::ir::ComponentInstanceItemRef::Func(f) =
+                                    item.target
+                                {
+                                    queue.push(Ref::ComponentFunc(f));
+                                }
+                            }
+                        }
+                        crate::ir::ComponentInstance::PassThrough(_) => {}
+                    }
+                }
+            }
+            Ref::NestedComponent(id) => {
+                // Nested components carry opaque bytes; the walker
+                // cannot inspect their inner refs. Marking the
+                // entry live is enough — compact() doesn't drop
+                // nested_components today.
+                live.nested_components.insert(id);
+            }
         }
     }
 
@@ -590,6 +617,18 @@ enum Ref {
     CoreInstance(CoreInstanceId),
     Alias(AliasId),
     Import(ImportId),
+    /// Component-instance-space reachability. Reached when an
+    /// export or alias targets this instance. Walking marks
+    /// the instance's transitive refs live — for
+    /// `ComponentInstance::Instantiate` that means the referenced
+    /// nested component; for `FromExports` it means each item's
+    /// component-space target.
+    ComponentInstance(crate::ir::InstanceId),
+    /// Nested-component-space reachability. Reached when an
+    /// export or alias targets this nested component. Nested
+    /// bodies are opaque bytes to the walker, so we just mark
+    /// the nested_component entry itself live and stop.
+    NestedComponent(crate::ir::NestedComponentId),
 }
 
 // ============================================================================
