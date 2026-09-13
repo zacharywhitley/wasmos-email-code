@@ -1981,15 +1981,20 @@ fn try_decompose_component_instance(
             // separate IR variant to model cleanly; bail so the
             // caller keeps bytes verbatim.
             let nested_id = *ctx.components.get(*component_index as usize)?;
-            // Resolve args — only Func kind is supported today
-            // (other kinds would need Module / Type / Instance /
-            // Component IR-ID resolution we don't have wired yet).
+            // Resolve args — Func + Type covered. Other kinds
+            // (Module / Instance / Component / Value) would need
+            // dedicated IR-ID resolution that isn't wired yet;
+            // bail so the caller keeps bytes verbatim.
             let mut ir_args = Vec::with_capacity(args.len());
             for a in args.iter() {
                 let target = match a.kind {
                     ComponentExternalKind::Func => {
                         let cf = *ctx.component_funcs.get(a.index as usize)?;
                         crate::ir::ComponentInstanceItemRef::Func(cf)
+                    }
+                    ComponentExternalKind::Type => {
+                        let ct = *ctx.component_types.get(a.index as usize)?;
+                        crate::ir::ComponentInstanceItemRef::Type(ct)
                     }
                     _ => return None,
                 };

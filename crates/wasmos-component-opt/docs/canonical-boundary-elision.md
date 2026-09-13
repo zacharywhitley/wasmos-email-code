@@ -2009,13 +2009,26 @@ Unit tests pin the walker's peel:
 `cross_arena_walker_does_not_peel_import_slot_subresource_bound`
 in `canonical::proof::tests`.
 
+**ImportSlot runtime warrant landed 2026-09-13.**
+`cbe4_enum_import_optimized_runs_correctly` (in
+`tests/canonical_elision_differential.rs`): outer declares
+`traffic-light`, exports it, and instantiates the nested WITH
+that enum bound as the type argument. The nested imports
+`traffic-light` (with `TypeBounds::Eq` to its own local enum),
+declares `src` with signature `() -> traffic-light` against
+the ImportSlot, and exports it. Outer aliases `src`, sandwiches
+(lift/lower), and exports as `run`. CBE elides the sandwich
+without emitting any type alias (per the ImportSlot skip in
+`plan_reprojection`), the ascription uses `lift.ty`
+(referencing the outer's own ExportSlot), and Wasmtime returns
+discriminant `2` (Green). Depends on the reader's
+`try_decompose_component_instance` also accepting
+Type-kind Instantiate args (previously restricted to Func,
+which forced this shape into `ComponentInstance::PassThrough`
+and stranded the resolver at `CrossInstance`).
+
 Follow-on slices (deferred):
 
-- Runtime warrant for a mixed ExportSlot+ImportSlot cross-arena
-  sandwich fixture (wit-component-style: outer declares the
-  enum, nested imports it, nested's src func-type uses the
-  imported type, outer sandwiches). Building the fixture with
-  wasm-encoder's builder is non-trivial; substrate is ready.
 - Multi-type multi-Ref (distinct enums / records referenced
   simultaneously) — the planner already loops over all refs but
   the current warrant only exercises same-type dedup; a fixture
