@@ -1801,8 +1801,32 @@ Gate with allocation/memory tracing.
 Investigate whether some same-component-domain instance boundaries
 can safely disappear.
 
-Do not implement until Component Model reentrancy and instance
-semantics are represented explicitly.
+Do not implement positive elision until Component Model
+reentrancy and instance semantics are represented explicitly.
+
+**Barrier-classification slice (landed 2026-09-13, `resolve_func_type`):**
+A new `FuncTypeResolution` enum distinguishes three outcomes:
+
+- `Resolved(&ComponentFuncType)` — type space item we can walk.
+- `CrossInstance` — the alias chain lands on a
+  `ComponentInstance::Instantiate` or `PassThrough` whose types
+  live in the nested's own arena or in opaque bytes. Callers
+  translate to
+  `ElisionBarrier::ComponentDomainMismatch`, firing the
+  previously-latent barrier variant.
+- `Unknown` — genuinely unresolvable (missing arena entry,
+  non-func kind, depth cap). Callers translate to
+  `ElisionBarrier::UnknownSemantics`.
+
+Pre-slice, both `CrossInstance` and `Unknown` collapsed to
+`UnknownSemantics` — accurate about "we don't know" but lost
+the specific "cross-component boundary" signal that
+downstream barrier-filter tooling wants. The classification
+prepares the substrate for future positive elision (which
+still needs cross-arena structural type equivalence).
+
+Test `cbe6_alias_through_instantiate_reports_domain_mismatch`
+pins the new classification against regression.
 
 ### CBE-7 — Resource-Aware Elision
 

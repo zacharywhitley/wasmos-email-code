@@ -979,6 +979,93 @@ fn cbe6_alias_sourced_sandwich_pending_type_substrate() {
     }
 }
 
+/// CBE-6 barrier classification: an alias whose target instance
+/// is `ComponentInstance::Instantiate` now fires the previously
+/// -latent `ComponentDomainMismatch` barrier (was
+/// `UnknownSemantics` pre-slice). Correct diagnostic for a
+/// cross-component-instance boundary; positive elision still
+/// needs cross-arena structural type equivalence — future
+/// substrate.
+#[test]
+fn cbe6_alias_through_instantiate_reports_domain_mismatch() {
+    use wasmos_component_opt::ir::{
+        Alias, AliasId, CanonicalLift, CanonicalLower, Component, ComponentExternKind,
+        ComponentFunc, ComponentFuncParam, ComponentFuncType, ComponentInstance,
+        ComponentType, ComponentValType, CoreExportItem, CoreExternKind, CoreFunc,
+        CoreInstance, NestedComponent, PrimitiveValType,
+    };
+
+    let mut c = Component::new();
+
+    // Outer func type — matches the shape the alias-target
+    // would resolve to under a full CBE-6 substrate.
+    let func_ty = c.component_types.push(ComponentType::Func(ComponentFuncType {
+        params: vec![ComponentFuncParam {
+            name: "x".into(),
+            ty: ComponentValType::Primitive(PrimitiveValType::U32),
+        }],
+        result: Some(ComponentValType::Primitive(PrimitiveValType::U32)),
+        async_: false,
+    }));
+
+    // A nested component + an Instantiate instance at slot 0.
+    let nested_id = c.nested_components.push(NestedComponent {
+        bytes: Vec::new(),
+    });
+    let _ = c.instances.push(ComponentInstance::Instantiate {
+        component: nested_id,
+        args: Vec::new(),
+    });
+
+    // Alias that traces to a func exported by the Instantiate
+    // instance. This is the classic cross-instance case.
+    let alias_id: AliasId = c.aliases.push(Alias::InstanceExport {
+        kind: ComponentExternKind::Func,
+        instance_index: 0,
+        name: "src".into(),
+    });
+    let f0 = c.component_funcs.push(ComponentFunc::Alias(alias_id));
+    let _cf_lower = c.core_funcs.push(CoreFunc::Lower(CanonicalLower {
+        func: f0,
+        options: vec![],
+    }));
+    let bundle = c.core_instances.push(CoreInstance::FromExports {
+        items: vec![CoreExportItem {
+            name: "run".into(),
+            kind: CoreExternKind::Func,
+            index: 0,
+        }],
+    });
+    let alias_bundled = c.aliases.push(Alias::CoreInstanceExport {
+        instance: bundle,
+        kind: CoreExternKind::Func,
+        name: "run".into(),
+    });
+    let bundled_cf = c.core_funcs.push(CoreFunc::Alias(alias_bundled));
+    let _f1 = c.component_funcs.push(ComponentFunc::Lift(CanonicalLift {
+        core_func: bundled_cf,
+        ty: func_ty,
+        options: vec![],
+    }));
+
+    let cands = find_boundary_candidates(&c);
+    assert_eq!(cands.len(), 1);
+    let proof = prove_elidable(&cands[0], &c);
+    match proof.verdict {
+        ElisionVerdict::Rejected(bs) => {
+            assert!(
+                bs.contains(&ElisionBarrier::ComponentDomainMismatch),
+                "expected ComponentDomainMismatch (alias through Instantiate); got {bs:?}"
+            );
+            assert!(
+                !bs.contains(&ElisionBarrier::UnknownSemantics),
+                "cross-instance case must not fire UnknownSemantics; got {bs:?}"
+            );
+        }
+        v => panic!("expected Rejected(ComponentDomainMismatch); got {v:?}"),
+    }
+}
+
 // ============================================================================
 // CBE-6 / 7 / 8 / 9 — negative pins
 // ============================================================================

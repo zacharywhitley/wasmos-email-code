@@ -195,8 +195,8 @@ fn prove_type_equivalence(
     c: &Component,
 ) -> ProofResult {
     let src_ty = match resolve_func_type(candidate.lower_source_func, c) {
-        Some(t) => t,
-        None => return ProofResult::Fail(ElisionBarrier::UnknownSemantics),
+        FuncTypeResolution::Resolved(t) => t,
+        other => return ProofResult::Fail(other.to_barrier()),
     };
     let lift = match c.component_funcs.get(candidate.lift_owner) {
         Some(ComponentFunc::Lift(l)) => l,
@@ -213,21 +213,53 @@ fn prove_type_equivalence(
     }
 }
 
+/// Result of `resolve_func_type`. CBE-6 substrate: distinguishes
+/// "genuinely unresolvable" (malformed alias, missing entry, non-
+/// func kind) from "alias crosses into a different component
+/// instance whose type space we can't inspect from the outer
+/// arena". Callers translate to the appropriate barrier — the
+/// latter fires the previously-latent
+/// `ElisionBarrier::ComponentDomainMismatch` so downstream tooling
+/// can filter cross-instance rejections without inspecting the
+/// full pass log.
+enum FuncTypeResolution<'a> {
+    Resolved(&'a ComponentFuncType),
+    /// Alias resolves through a `ComponentInstance::Instantiate`
+    /// (types live in the nested component's own arena) or
+    /// `PassThrough` (opaque bytes). CBE-6 positive elision needs
+    /// cross-component structural type equivalence which the
+    /// design doc gates on explicit reentrancy + instance
+    /// semantics — pending substrate.
+    CrossInstance,
+    Unknown,
+}
+
+impl FuncTypeResolution<'_> {
+    fn to_barrier(&self) -> ElisionBarrier {
+        match self {
+            FuncTypeResolution::Resolved(_) => ElisionBarrier::UnknownSemantics,
+            FuncTypeResolution::CrossInstance => ElisionBarrier::ComponentDomainMismatch,
+            FuncTypeResolution::Unknown => ElisionBarrier::UnknownSemantics,
+        }
+    }
+}
+
 /// Resolve `f`'s declared component function type. Handles
 /// `Lift` (carries its `ty` directly), `Import` (type from the
-/// imports arena), and — as of the CBE-6 substrate slice —
-/// `Alias` when the alias resolves through a
+/// imports arena), and `Alias` when the alias resolves through a
 /// `ComponentInstance::FromExports` instance whose matching
 /// item points at another `ComponentFuncId` we can recurse
 /// into. `Alias::InstanceExport` targeting a
-/// `ComponentInstance::Instantiate` remains unresolvable (the
-/// exported types live inside the instantiated component's
-/// opaque bytes); those cases still land at `UnknownSemantics`
-/// and wait for the full CBE-6 alias-type-tracking substrate.
+/// `ComponentInstance::Instantiate` / `PassThrough` returns
+/// `CrossInstance` so the caller emits
+/// `ElisionBarrier::ComponentDomainMismatch` — the correct
+/// diagnostic for a cross-component-instance boundary. Full
+/// CBE-6 positive elision (resolving through the nested's own
+/// arena) is a pending substrate slice.
 fn resolve_func_type<'a>(
     f: crate::ir::ComponentFuncId,
     c: &'a Component,
-) -> Option<&'a ComponentFuncType> {
+) -> FuncTypeResolution<'a> {
     resolve_func_type_inner(f, c, 0)
 }
 
@@ -237,24 +269,31 @@ fn resolve_func_type_inner<'a>(
     f: crate::ir::ComponentFuncId,
     c: &'a Component,
     depth: u32,
-) -> Option<&'a ComponentFuncType> {
+) -> FuncTypeResolution<'a> {
     if depth > MAX_ALIAS_RESOLUTION_DEPTH {
-        return None;
+        return FuncTypeResolution::Unknown;
     }
-    let entry = c.component_funcs.get(f)?;
+    let Some(entry) = c.component_funcs.get(f) else {
+        return FuncTypeResolution::Unknown;
+    };
     let ty_id = match entry {
         ComponentFunc::Lift(l) => l.ty,
-        ComponentFunc::Import(iid) => match c.imports.get(*iid)?.type_ref {
-            crate::ir::ComponentTypeRef::Func(t) => t,
-            _ => return None,
-        },
+        ComponentFunc::Import(iid) => {
+            let Some(imp) = c.imports.get(*iid) else {
+                return FuncTypeResolution::Unknown;
+            };
+            match imp.type_ref {
+                crate::ir::ComponentTypeRef::Func(t) => t,
+                _ => return FuncTypeResolution::Unknown,
+            }
+        }
         ComponentFunc::Alias(alias_id) => {
             return resolve_alias_func_type(*alias_id, c, depth);
         }
     };
-    match c.component_types.get(ty_id)? {
-        ComponentType::Func(ft) => Some(ft),
-        _ => None,
+    match c.component_types.get(ty_id) {
+        Some(ComponentType::Func(ft)) => FuncTypeResolution::Resolved(ft),
+        _ => FuncTypeResolution::Unknown,
     }
 }
 
@@ -262,43 +301,47 @@ fn resolve_alias_func_type<'a>(
     alias_id: crate::ir::AliasId,
     c: &'a Component,
     depth: u32,
-) -> Option<&'a ComponentFuncType> {
+) -> FuncTypeResolution<'a> {
     use crate::ir::{Alias, ComponentExternKind, ComponentInstance, ComponentInstanceItemRef};
-    let alias = c.aliases.get(alias_id)?;
+    let Some(alias) = c.aliases.get(alias_id) else {
+        return FuncTypeResolution::Unknown;
+    };
     match alias {
         Alias::InstanceExport {
             kind: ComponentExternKind::Func,
             instance_index,
             name,
         } => {
-            // Walk the outer's component-instance arena in
-            // insertion order (which equals binary-index order per
-            // the reader's invariant) and find the entry at
-            // `instance_index`.
-            let (_iid, inst) = c
-                .instances
-                .iter()
-                .nth(*instance_index as usize)?;
+            let Some((_iid, inst)) = c.instances.iter().nth(*instance_index as usize) else {
+                return FuncTypeResolution::Unknown;
+            };
             match inst {
                 ComponentInstance::FromExports(items) => {
-                    let item = items
-                        .iter()
-                        .find(|i| i.name == *name)?;
+                    let Some(item) = items.iter().find(|i| i.name == *name) else {
+                        return FuncTypeResolution::Unknown;
+                    };
                     match item.target {
                         ComponentInstanceItemRef::Func(cf_id) => {
                             resolve_func_type_inner(cf_id, c, depth + 1)
                         }
-                        _ => None,
+                        _ => FuncTypeResolution::Unknown,
                     }
                 }
-                // `Instantiate` and `PassThrough` variants keep
-                // their export types inside opaque bytes / other
-                // components; the substrate for those is CBE-6's
-                // full alias-type tracking.
-                _ => None,
+                // `Instantiate` and `PassThrough` variants: the
+                // exported types live in the nested component's
+                // arena (Instantiate) or inside opaque round-trip
+                // bytes (PassThrough). Either way, resolving the
+                // ComponentFuncType would require cross-component
+                // type-space bridging that CBE-6's full substrate
+                // hasn't landed yet. Classify as CrossInstance so
+                // the caller fires ComponentDomainMismatch — an
+                // accurate diagnostic that also unlocks downstream
+                // barrier-filter tooling.
+                ComponentInstance::Instantiate { .. }
+                | ComponentInstance::PassThrough(_) => FuncTypeResolution::CrossInstance,
             }
         }
-        _ => None,
+        _ => FuncTypeResolution::Unknown,
     }
 }
 
@@ -362,8 +405,11 @@ fn prove_post_return_safety(
     if lift.post_return.is_none() {
         return ProofResult::Pass;
     }
-    let Some(ty) = resolve_func_type(candidate.lift_owner, c) else {
-        return ProofResult::Fail(ElisionBarrier::PostReturn);
+    let ty = match resolve_func_type(candidate.lift_owner, c) {
+        FuncTypeResolution::Resolved(t) => t,
+        // If we can't inspect the func type we can't tell whether
+        // canonical memory participates — stay conservative.
+        _ => return ProofResult::Fail(ElisionBarrier::PostReturn),
     };
     let req = compute_requirements(ty, c);
     if !req.requires_memory {
@@ -422,11 +468,12 @@ fn prove_options_and_resources(
     lower: &NormalizedCanonicalOptions,
     lift: &NormalizedCanonicalOptions,
 ) -> (ProofResult, ProofResult) {
-    let Some(ty) = resolve_func_type(candidate.lift_owner, c) else {
-        return (
-            ProofResult::Fail(ElisionBarrier::UnknownSemantics),
-            ProofResult::Fail(ElisionBarrier::UnknownSemantics),
-        );
+    let ty = match resolve_func_type(candidate.lift_owner, c) {
+        FuncTypeResolution::Resolved(t) => t,
+        other => {
+            let barrier = other.to_barrier();
+            return (ProofResult::Fail(barrier.clone()), ProofResult::Fail(barrier));
+        }
     };
     let req = compute_requirements(ty, c);
 
@@ -492,8 +539,10 @@ fn domain_requirements(
     candidate: &BoundaryCandidate,
     c: &Component,
 ) -> Option<CanonicalRequirements> {
-    let ty = resolve_func_type(candidate.lift_owner, c)?;
-    Some(compute_requirements(ty, c))
+    match resolve_func_type(candidate.lift_owner, c) {
+        FuncTypeResolution::Resolved(ty) => Some(compute_requirements(ty, c)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
