@@ -1,7 +1,7 @@
 # ADR-0031 — Version Cleanup Plan
 
 **Companion to**: `ADR-0031-linker-host-callback.md` §Rollout
-**Status**: Prep for merge (blocked on review approval)
+**Status**: Ready to execute (ADR-0031 accepted 2026-09-13)
 
 ## Current state
 

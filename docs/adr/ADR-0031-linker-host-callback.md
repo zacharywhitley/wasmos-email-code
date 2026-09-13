@@ -1,6 +1,7 @@
 # ADR 0031 — Linker host-callback primitive for `host:wasmtime`
 
-- **Status:** Proposed (Revision 2 — 2026-09-12: two-component model
+- **Status:** Proposed (Revision 3 — 2026-09-12: cancellation for
+  in-flight callbacks; supersedes Revision 2 two-component model
   after reentrancy analysis)
 - **Date:** 2026-09-12
 - **Supersedes:** —
@@ -160,6 +161,81 @@ Either path produces a `u64` handle the registrar passes into
   trap-propagating)
 - ABI (still numeric val-types only)
 
+## Revision 3 — cancellation for in-flight callbacks (2026-09-12)
+
+A downstream consumer landed a requirement not present in the
+Revision 2 design: an in-flight callback dispatch must be
+cancellable while the recipient's `handle-linker-callback` is
+still executing.
+
+### Driving cases
+
+1. **Registrar-initiated abort.** The registrar's own outer
+   workload discovers, mid-callback, that the result is no longer
+   needed (user aborted, upstream produced a better answer, etc.)
+   and wants to stop the recipient promptly rather than pay the
+   full callback cost.
+2. **Deadline enforcement during long callbacks.** Today the
+   caller's execution-deadline only surfaces after the callback
+   returns (Semantics §Deadline budget). A callback that ignores
+   time can consume budget it should not — the DoS surface named
+   in §Security is real, not just theoretical.
+3. **Embedder-initiated store shutdown.** When wasmos tears down
+   a store (deployment stop, host shutdown, cascading failure),
+   any in-flight callback must unwind promptly so the store can
+   drop; otherwise shutdown blocks on the slowest recipient.
+
+### Shape
+
+Cooperative cancel-token, added as an extra `borrow` argument to
+`handle-linker-callback`. Three tripping signals populate the
+token: registrar call, deadline expiry, store shutdown. The
+recipient polls `is-cancelled` at safe points and returns
+`err("cancelled")` on observing a trip; per the existing sync
+semantics, that traps the calling wasm module with a
+linker-callback-error carrying the message.
+
+Non-cooperative recipients (recipients that never poll) still
+run to completion or to deadline trap. Cancellation narrows the
+DoS surface, it does not close it — matching wasmtime's own
+"execution is cooperatively interruptible via epochs" posture.
+
+### Why cooperative, not preemptive
+
+Preemptive termination of the callback body would require
+tearing down the recipient's component instance mid-call. That
+violates the component-model no-partial-state guarantee and
+loses any state the recipient held for other callers. Cooperative
+cancellation is the only shape that preserves ADR-0004's
+capability-semantics invariants across the boundary.
+
+### What this changes concretely
+
+- **WIT**: `handle-linker-callback` grows a
+  `cancel: borrow<cancel-token>` argument. New `cancel-token`
+  resource with `is-cancelled: func() -> bool`. New
+  `cancel-inflight-callback` on the linker interface.
+- **Recipient contract**: recipients that do bounded work
+  (< 1ms) may ignore the token; recipients that do unbounded or
+  IO-shaped work MUST poll at safe points. Conformance suite
+  gets a slow-recipient case that must observe cancellation.
+- **Fiji integration**: `fiji-jit-recipient`'s
+  `handle-linker-callback` (compile + install) polls between
+  compile phases; on trip, drops the partial module and returns
+  `err("cancelled")`. The substrate sees a trap on the JIT
+  install site; standard JIT-failure recovery applies.
+
+### What this doesn't change
+
+- Registrar/recipient split from Revision 2
+- Sync execution model (still no other-task-runs-meanwhile from
+  the wasm caller's perspective)
+- ABI (still numeric val-types for args and results; the
+  cancel-token is a component-model resource, not part of the
+  numeric ABI)
+- Capability model — cancellation is a signal on an in-flight
+  call, not a new grant
+
 ## Decision
 
 Add to `wit/linker.wit`:
@@ -219,6 +295,38 @@ define-func-with-callback: func(
 resolve-callback-recipient: func(
     component-uri: string,
 ) -> option<u64>;
+
+/// Cancellation signal for an in-flight callback dispatch.
+/// Handed to the recipient as `borrow<cancel-token>` on each
+/// `handle-linker-callback` invocation. Cooperative: the recipient
+/// polls at safe points and returns `err("cancelled")` on trip.
+///
+/// A single token instance is scoped to one dispatch — it is not
+/// reused across callbacks and does not outlive the dispatch.
+resource cancel-token {
+    /// Returns true once the callback has been cancelled by any
+    /// of: registrar call to `cancel-inflight-callback`, caller's
+    /// deadline expiry, or embedder-initiated store shutdown.
+    /// Idempotent; monotonic (never flips back to false).
+    is-cancelled: func() -> bool;
+}
+
+/// Signal cancellation to any in-flight callback whose
+/// `callback-id` matches on this store. Idempotent — cancelling
+/// an already-completed callback is a no-op, not an error.
+///
+/// Intended caller is the registrar (or a component the registrar
+/// delegated the id to). Callers other than the registrar are
+/// rejected with `error::callback-not-owned`.
+///
+/// Does NOT wait for the callback to unwind. Returns as soon as
+/// the token is tripped. The wasm caller's next resume observes
+/// either the recipient's `err("cancelled")` trap or a completion
+/// value if the callback finished before it polled the token.
+cancel-inflight-callback: func(
+    store: borrow<store>,
+    callback-id: u64,
+) -> result<_, error>;
 ```
 
 Add to a companion world file (`wit/callback-recipient.wit`):
@@ -230,16 +338,23 @@ package host:wasmtime@0.11.0;
 /// export this interface. Registration verifies the export exists;
 /// components without it get `error::callback-recipient-missing`.
 interface callback-recipient {
-    use linker.{callback-val};
+    use linker.{callback-val, cancel-token};
 
     /// Handle a linker-callback dispatch. `id` is whatever the
     /// component passed as `callback-id` at `define-func-with-callback`
     /// time. `args` matches the declared `param-types` in count and
     /// type; the returned list must match `result-types` or the host
     /// traps the caller.
+    ///
+    /// `cancel` is scoped to this dispatch. Recipients doing
+    /// bounded work (< ~1ms) may ignore it. Recipients doing
+    /// unbounded, IO-shaped, or nested-instantiation work MUST
+    /// poll `cancel.is-cancelled()` at safe points and return
+    /// `err("cancelled")` on trip. See §Semantics.Cancellation.
     handle-linker-callback: func(
         id: u64,
         args: list<callback-val>,
+        cancel: borrow<cancel-token>,
     ) -> result<list<callback-val>, string>;
 }
 ```
@@ -282,7 +397,62 @@ Callback execution consumes the **caller's** execution-deadline
 budget. There is no separate accounting. A callback that runs
 long delays the wasm module's next progress; if the deadline
 expires during the callback, the trap surfaces on wasm's next
-resume.
+resume — but see §Cancellation for the earlier signal path that
+lets the recipient bail before the deadline hits.
+
+### Cancellation
+
+An in-flight callback can be cancelled cooperatively while the
+recipient's `handle-linker-callback` is executing. Three signals
+trip the `cancel-token` handed to the recipient:
+
+1. **Registrar-initiated.** The registrar (or a component the
+   registrar delegated the id to) calls
+   `linker.cancel-inflight-callback(store, callback-id)`. The
+   token trips immediately; the registrar's call returns without
+   waiting for the recipient to observe.
+2. **Deadline expiry.** When the caller's execution-deadline
+   elapses while the callback is still running, wasmtime's
+   epoch-interruption trips the cancel-token BEFORE surfacing the
+   deadline trap. This gives the recipient a chance to unwind
+   cleanly rather than being cut off at an arbitrary point.
+3. **Store shutdown.** When the embedder initiates teardown of
+   the store, every in-flight cancel-token on that store trips.
+   Recipients unwind, and the store drop then completes.
+
+Cancellation is **cooperative**. The recipient's callback body
+polls `cancel.is-cancelled()` at safe points and returns
+`err("cancelled")` on observing a trip; the sync trap-propagation
+path (§Execution model step 4) surfaces that as a
+linker-callback-error trap on wasm's resume. A recipient that
+never polls the token runs to completion — at which point the
+deadline / shutdown path surfaces its own trap regardless. See
+§Security.Cancellation and DoS.
+
+Cancellation is **not preemptive**. Force-terminating a callback
+body mid-execution would tear the recipient component instance
+across a boundary that the component-model no-partial-state rule
+protects; the recipient would leak any locks, allocations, or
+handles it held for other callers. The cooperative shape is the
+only one that preserves ADR-0004's capability-semantics
+invariants across the callback boundary.
+
+**Safe-point cadence.** Recipients doing bounded work (< ~1ms)
+may ignore the token. Recipients doing unbounded, IO-shaped, or
+nested-instantiation work MUST poll at a cadence that keeps
+worst-case cancel-to-observe latency inside the caller's
+deadline budget. The conformance suite includes a slow-recipient
+case (§Verification) that a non-polling recipient fails.
+
+**Nested dispatch.** If the recipient's `handle-linker-callback`
+itself invokes `linker.instantiate` and the inner wasm triggers
+another registered callback, the inner callback receives its
+OWN cancel-token — one dispatch, one token. Cancellation of the
+outer dispatch trips the outer token; the outer recipient
+observes it after its inner call returns (or the inner recipient
+observes the deadline-driven trip and returns cancelled, which
+bubbles up). Open question §6 tracks whether propagation
+should also be automatic.
 
 ### Reentrancy
 
@@ -358,6 +528,21 @@ A compromised component's callback can decline to return,
 blocking the wasm thread. This is **the same DoS surface as any
 other component export**: bounded by wasmOS's normal
 execution-deadline enforcement.
+
+### Cancellation and DoS
+
+The Revision-3 cancel-token narrows this DoS surface: registrar,
+deadline, and shutdown paths can all signal a stuck recipient to
+unwind promptly, without waiting for the full deadline to
+elapse. It does not eliminate the surface — recipients that
+never poll `is-cancelled` still run to deadline trap, so the
+worst case is unchanged. But cooperative recipients (the
+conformance-tested majority) shorten cancel-to-drop latency to
+their polling cadence, which is the primary lever the embedder
+has for keeping shutdown bounded. `cancel-inflight-callback` is
+scoped to the registrar (or its delegate) to prevent hostile
+components from spuriously cancelling other components'
+callbacks.
 
 ### Wasmtime precedent
 
@@ -481,6 +666,91 @@ The prototype (WIT + registration + marshalling) is coherent
 enough for review against any of the three paths. The choice
 between them is the primary open question for reviewers.
 
+### Path (a) prototype landed (2026-09-12)
+
+A supplementary recon fork verified path (a)'s soundness against
+wasmtime v48 sources:
+
+- **Naive raw pointers = UB** by Rust's aliasing rules
+  (`StoreContextMut<'a, T>` is `#[repr(transparent)]` over
+  `&'a mut StoreInner<T>` with `pub(crate)` constructors —
+  `src/runtime/store/context.rs:12-21`).
+- **Wasmtime has the audited pattern in-tree**:
+  `src/runtime/component/concurrent/tls.rs` — scoped-borrow TLS
+  with a `Taken` flag preventing recursive access, RAII cleanup.
+  Wasmtime uses it to bridge `&mut Store` across `Future::poll`
+  boundaries where the future signature doesn't allow the store
+  as a parameter. Same structural problem as
+  nested-wasm-closure → outer-store dispatch.
+- **Reentrancy is per-Instance/VMContext, not per-Store**
+  (`src/runtime/vm/instance.rs:284-340`). The two-component
+  model in this ADR's Revision 2 is load-bearing: because the
+  recipient's Instance is not on the stack when the closure
+  fires, calling its export is a fresh entry, not a reentrant
+  call.
+- **No public wasmtime back-channels** (`Store::call_hook`,
+  `epoch_deadline_callback`, etc.) provide cross-store dispatch;
+  they're per-store observation/interruption only.
+
+Wasmos reimplements the pattern in `src/callback_dispatch_tls.rs`
+(~250 lines including safety commentary + tests) — same shape as
+wasmtime's `tls.rs` but keyed on `Store<HostState>`. 5 unit tests
+verify:
+- `TryGet::None` when `set` was never called
+- `TryGet::Some` inside a `set` scope
+- `TryGet::Taken` when a nested `get` on the stack holds the borrow
+- Panic on recursive `get`
+- Panic on `get` without prior `set`
+
+The linker-callback closure in `src/host_wasmtime_component.rs`
+now integrates the TLS: on invocation it calls `try_get`, which
+either dispatches into the outer store (Some branch) or traps
+with the appropriate `None` / `Taken` diagnostic.
+
+Three pieces remain to complete the invocation slice (third
+added by Revision 3):
+
+1. **Canonical-ABI codec** for `callback-val` ↔
+   `wasmtime::component::Val`. Once landed the Some branch calls
+   `recipient_instance.get_func(&mut outer_store,
+   "host:wasmtime/callback-recipient@0.11.0",
+   "handle-linker-callback").call(...)` and returns results.
+   Codec must also handle the new `borrow<cancel-token>`
+   argument — a resource handle, not a numeric val — so the codec
+   scope is wider than Revision 2 assumed.
+2. **Embedder wire-up**: the wasmos-runtime v48 adapter's
+   `Instance::call_wasi_command` (and equivalents in v46/edge)
+   must wrap its `&mut Store<HostState>` with
+   `callback_dispatch_tls::set(&mut store, || …)` around each
+   poll of the guest future. Wasmtime's async holds `&mut store`
+   inside the returned future, so the wrap needs to happen at
+   the outermost guest-invocation frame the embedder controls.
+3. **Cancel-token plumbing** (Revision 3). For each dispatch,
+   allocate a `CancelToken { flag: AtomicBool }` on the outer
+   store, expose it as a resource handle to the recipient, and
+   wire three trip sources:
+   - `linker.cancel-inflight-callback` sets the flag directly
+     (registrar-authority check gates the entry point).
+   - The v48 adapter's epoch-deadline callback trips every
+     in-flight token on the store before returning
+     `UpdateDeadline::Continue(0)` — so the recipient sees
+     `is-cancelled=true` on its next poll, ahead of the
+     `Trap::Interrupt` surfacing.
+   - `Store::drop` (shutdown) walks its `CallbackRegistry` and
+     trips every in-flight token; the drop itself blocks on
+     recipient unwind up to a bounded shutdown timeout, then
+     force-drops the store.
+   Registry keyed by `(component_id, callback_id, dispatch_seq)`;
+   the `dispatch_seq` distinguishes concurrent dispatches of the
+   same registered id.
+
+None are design questions anymore — all three are engineering
+work with known shape. Reviewer sign-off on the security posture
+of the TLS unsafe (see `src/callback_dispatch_tls.rs` safety
+commentary) and on the cancel-authority model (registrar-only
+by default; §Open questions 8 tracks delegation) unblocks landing
+them.
+
 ## Alternatives considered
 
 ### Alt 1 — Redesign guests to poll instead of use callbacks
@@ -582,6 +852,21 @@ Conformance suite additions in
   trap carrying msg
 - **deadline-consumption**: long callback consumes caller's
   budget
+- **cancel-registrar-initiated**: registrar calls
+  `cancel-inflight-callback` while recipient is polling; recipient
+  observes trip, returns `err("cancelled")`, wasm sees trap
+- **cancel-deadline-precedence**: deadline expires while
+  recipient is polling; token trips before deadline trap surfaces;
+  recipient's cancelled-return is what wasm sees, not a raw
+  deadline trap
+- **cancel-shutdown-unwind**: store shutdown while callback
+  in-flight; token trips, recipient unwinds, store drops within
+  bounded time
+- **cancel-non-polling-recipient**: recipient ignores token;
+  callback runs to deadline; deadline trap surfaces as before
+  (baseline behavior preserved)
+- **cancel-cross-component-rejection**: non-registrar calls
+  `cancel-inflight-callback`, gets `callback-not-owned`
 
 ### Fiji integration (informative, not part of this ADR)
 
@@ -635,6 +920,35 @@ forward" collapses to this route once the primitive lands.
    at v0.11. If a future use case demands `funcref` passing
    (e.g. a language runtime that wants to register callbacks
    receiving other funcref args), a follow-up ADR revisits.
+
+6. **Cancel-token propagation across nested dispatches**.
+   Revision 3 gives each dispatch its own token (Semantics
+   §Cancellation Nested dispatch). Should cancellation of the
+   outer dispatch also automatically trip the inner token, or is
+   the current "each dispatch owns its own; propagation happens
+   naturally via `err("cancelled")` bubbling" shape sufficient?
+   Automatic propagation is more responsive for deeply-nested
+   recipient chains (Fiji's JIT hitting a compile-during-compile
+   path); the current shape is simpler and matches the
+   one-dispatch-one-token invariant. Worked example needed
+   either way.
+
+7. **Cancel-token cadence expectations in the recipient
+   contract**. §Cancellation names "~1ms bounded work may
+   ignore" as the safe-point rule of thumb. Is that a MUST, a
+   SHOULD, or informative-only? Downstream deployments will
+   want a testable answer — recipients whose worst-case work
+   exceeds bounded should be catchable at conformance-suite
+   time, not at incident time.
+
+8. **`cancel-inflight-callback` delegation model**. The WIT
+   says non-registrars are rejected with `callback-not-owned`.
+   Should there be an explicit delegation call
+   (`grant-cancel-authority(callback-id, component-cap)`) so the
+   registrar can hand a specific id's cancel authority to a
+   supervisor component? Or does the registrar-only rule cover
+   every real use case? Fiji doesn't need delegation; other
+   language runtimes might.
 
 ## Rollout
 

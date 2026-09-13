@@ -1,6 +1,7 @@
 # ADR 0032 — Linker host-callback primitive for `host:wamr`
 
-- **Status:** Draft (blocked on ADR-0031 acceptance)
+- **Status:** Draft (ADR-0031 accepted 2026-09-13 — unblocked; awaiting
+  author to fill open questions)
 - **Date:** 2026-09-12
 - **Related:** `ADR-0031-linker-host-callback.md` (the wasmtime-side
   precedent this ADR mirrors)
