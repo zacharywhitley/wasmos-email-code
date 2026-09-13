@@ -206,7 +206,7 @@ fn prove_type_equivalence(
         Some(ComponentType::Func(ft)) => ft,
         _ => return ProofResult::Fail(ElisionBarrier::UnknownSemantics),
     };
-    if func_types_equivalent(src_ty, lift_ty, c) {
+    if func_types_equivalent(&src_ty, lift_ty, c) {
         ProofResult::Pass
     } else {
         ProofResult::Fail(ElisionBarrier::TypeMismatch)
@@ -222,19 +222,25 @@ fn prove_type_equivalence(
 /// `ElisionBarrier::ComponentDomainMismatch` so downstream tooling
 /// can filter cross-instance rejections without inspecting the
 /// full pass log.
-enum FuncTypeResolution<'a> {
-    Resolved(&'a ComponentFuncType),
+enum FuncTypeResolution {
+    /// Resolved to a concrete func type. Owned so the resolver
+    /// can return types cloned out of a NESTED component's arena
+    /// (via alias → `ComponentInstance::Instantiate` → nested's
+    /// exported func) without lifetime-tying to a single
+    /// `Component`. The clone is cheap — `ComponentFuncType` is
+    /// a small Vec-of-params + one Option.
+    Resolved(ComponentFuncType),
     /// Alias resolves through a `ComponentInstance::Instantiate`
-    /// (types live in the nested component's own arena) or
-    /// `PassThrough` (opaque bytes). CBE-6 positive elision needs
-    /// cross-component structural type equivalence which the
-    /// design doc gates on explicit reentrancy + instance
-    /// semantics — pending substrate.
+    /// or `PassThrough` and we can't currently bridge the type
+    /// into the outer's arena for structural equivalence. CBE-6
+    /// positive elision now handles primitive-only Instantiate
+    /// exports (no refs to bridge); everything else stays here
+    /// pending further substrate.
     CrossInstance,
     Unknown,
 }
 
-impl FuncTypeResolution<'_> {
+impl FuncTypeResolution {
     fn to_barrier(&self) -> ElisionBarrier {
         match self {
             FuncTypeResolution::Resolved(_) => ElisionBarrier::UnknownSemantics,
@@ -256,20 +262,20 @@ impl FuncTypeResolution<'_> {
 /// diagnostic for a cross-component-instance boundary. Full
 /// CBE-6 positive elision (resolving through the nested's own
 /// arena) is a pending substrate slice.
-fn resolve_func_type<'a>(
+fn resolve_func_type(
     f: crate::ir::ComponentFuncId,
-    c: &'a Component,
-) -> FuncTypeResolution<'a> {
+    c: &Component,
+) -> FuncTypeResolution {
     resolve_func_type_inner(f, c, 0)
 }
 
 const MAX_ALIAS_RESOLUTION_DEPTH: u32 = 16;
 
-fn resolve_func_type_inner<'a>(
+fn resolve_func_type_inner(
     f: crate::ir::ComponentFuncId,
-    c: &'a Component,
+    c: &Component,
     depth: u32,
-) -> FuncTypeResolution<'a> {
+) -> FuncTypeResolution {
     if depth > MAX_ALIAS_RESOLUTION_DEPTH {
         return FuncTypeResolution::Unknown;
     }
@@ -292,16 +298,16 @@ fn resolve_func_type_inner<'a>(
         }
     };
     match c.component_types.get(ty_id) {
-        Some(ComponentType::Func(ft)) => FuncTypeResolution::Resolved(ft),
+        Some(ComponentType::Func(ft)) => FuncTypeResolution::Resolved(ft.clone()),
         _ => FuncTypeResolution::Unknown,
     }
 }
 
-fn resolve_alias_func_type<'a>(
+fn resolve_alias_func_type(
     alias_id: crate::ir::AliasId,
-    c: &'a Component,
+    c: &Component,
     depth: u32,
-) -> FuncTypeResolution<'a> {
+) -> FuncTypeResolution {
     use crate::ir::{Alias, ComponentExternKind, ComponentInstance, ComponentInstanceItemRef};
     let Some(alias) = c.aliases.get(alias_id) else {
         return FuncTypeResolution::Unknown;
@@ -327,21 +333,94 @@ fn resolve_alias_func_type<'a>(
                         _ => FuncTypeResolution::Unknown,
                     }
                 }
-                // `Instantiate` and `PassThrough` variants: the
-                // exported types live in the nested component's
-                // arena (Instantiate) or inside opaque round-trip
-                // bytes (PassThrough). Either way, resolving the
-                // ComponentFuncType would require cross-component
-                // type-space bridging that CBE-6's full substrate
-                // hasn't landed yet. Classify as CrossInstance so
-                // the caller fires ComponentDomainMismatch — an
-                // accurate diagnostic that also unlocks downstream
-                // barrier-filter tooling.
-                ComponentInstance::Instantiate { .. }
-                | ComponentInstance::PassThrough(_) => FuncTypeResolution::CrossInstance,
+                // CBE-6 positive slice: `Instantiate` — parse
+                // the nested component, find the named export,
+                // and pull out its func type when the signature
+                // is PRIMITIVE-ONLY. Primitive-only types have
+                // no `ComponentValType::Ref(_)` refs that would
+                // need cross-arena bridging, so
+                // `val_types_equivalent` (compares primitives by
+                // enum equality) works verbatim.
+                ComponentInstance::Instantiate { component, args: _ } => {
+                    resolve_instantiate_export_func_type(*component, name, c)
+                }
+                // `PassThrough`: opaque round-trip bytes; the
+                // export types live inside them. Still opaque
+                // pending a bigger substrate.
+                ComponentInstance::PassThrough(_) => FuncTypeResolution::CrossInstance,
             }
         }
         _ => FuncTypeResolution::Unknown,
+    }
+}
+
+/// CBE-6 positive path. Given a nested `NestedComponentId` and
+/// the name of a func-kind export from an Instantiate of that
+/// nested, parse the nested's bytes, find the export, resolve
+/// its func type in the NESTED's arena, and — if the signature
+/// is primitive-only — return a clone the outer can compare
+/// structurally against. Anything else stays `CrossInstance`.
+///
+/// Instantiation args CAN substitute types on the nested's
+/// import boundary, but they only affect the nested's IMPORT
+/// side. The EXPORT side's types are fixed by the nested's own
+/// declarations. Primitive-only exports don't reference the
+/// nested's arena at all, so args-substitution is irrelevant.
+fn resolve_instantiate_export_func_type(
+    nested_id: crate::ir::NestedComponentId,
+    export_name: &str,
+    c: &Component,
+) -> FuncTypeResolution {
+    use crate::ir::ComponentExportTarget;
+    let Some(nested) = c.nested_components.get(nested_id) else {
+        return FuncTypeResolution::CrossInstance;
+    };
+    if nested.bytes.is_empty() {
+        // Nested carries no round-trippable bytes — inspection
+        // substrate only; can't inspect its exports.
+        return FuncTypeResolution::CrossInstance;
+    }
+    let nested_ir = match crate::reader::parse(&nested.bytes) {
+        Ok(ir) => ir,
+        Err(_) => return FuncTypeResolution::CrossInstance,
+    };
+    // Find the exported func by name.
+    let export = nested_ir
+        .exports
+        .iter()
+        .find(|(_, e)| e.name == export_name);
+    let Some((_, export)) = export else {
+        return FuncTypeResolution::CrossInstance;
+    };
+    let cf_id = match export.target {
+        ComponentExportTarget::Func(id) => id,
+        _ => return FuncTypeResolution::CrossInstance,
+    };
+    // Resolve the target's func type WITHIN the nested's arena.
+    let nested_ft = match resolve_func_type_inner(cf_id, &nested_ir, 0) {
+        FuncTypeResolution::Resolved(ft) => ft,
+        _ => return FuncTypeResolution::CrossInstance,
+    };
+    // Primitive-only signature — no arena-specific refs, safe
+    // to hand to the outer's structural equivalence check.
+    if is_primitive_only_func_type(&nested_ft) {
+        FuncTypeResolution::Resolved(nested_ft)
+    } else {
+        FuncTypeResolution::CrossInstance
+    }
+}
+
+fn is_primitive_only_func_type(ft: &ComponentFuncType) -> bool {
+    use crate::ir::ComponentValType;
+    for p in &ft.params {
+        if !matches!(p.ty, ComponentValType::Primitive(_)) {
+            return false;
+        }
+    }
+    match &ft.result {
+        None => true,
+        Some(ComponentValType::Primitive(_)) => true,
+        _ => false,
     }
 }
 
@@ -411,7 +490,7 @@ fn prove_post_return_safety(
         // canonical memory participates — stay conservative.
         _ => return ProofResult::Fail(ElisionBarrier::PostReturn),
     };
-    let req = compute_requirements(ty, c);
+    let req = compute_requirements(&ty, c);
     // CBE-8: post-return runs "after the return value has been
     // fully consumed by the caller" to release resources used to
     // represent the RETURN VALUE (component-model spec, §canon
@@ -482,7 +561,7 @@ fn prove_options_and_resources(
             return (ProofResult::Fail(barrier.clone()), ProofResult::Fail(barrier));
         }
     };
-    let req = compute_requirements(ty, c);
+    let req = compute_requirements(&ty, c);
 
     // CBE-7: `own<T>` and `borrow<T>` handles preserve resource-
     // table identity across the sandwich when both boundaries
@@ -547,7 +626,7 @@ fn domain_requirements(
     c: &Component,
 ) -> Option<CanonicalRequirements> {
     match resolve_func_type(candidate.lift_owner, c) {
-        FuncTypeResolution::Resolved(ty) => Some(compute_requirements(ty, c)),
+        FuncTypeResolution::Resolved(ty) => Some(compute_requirements(&ty, c)),
         _ => None,
     }
 }
@@ -766,5 +845,156 @@ mod tests {
         let r = compute_requirements(&ty, &c);
         assert!(r.uses_async_values);
         assert!(r.uses_non_transparent_resource);
+    }
+
+    // ------ CBE-6 positive path ------
+
+    /// CBE-6 positive: alias through Instantiate whose nested
+    /// exports a primitive-only Func resolves. Pre-slice this
+    /// was `CrossInstance` (→ ComponentDomainMismatch);
+    /// post-slice `resolve_instantiate_export_func_type` parses
+    /// the nested's bytes, finds the export, and returns the
+    /// primitive-only signature owned.
+    #[test]
+    fn cbe6_instantiate_export_primitive_only_resolves() {
+        use crate::ir::{
+            Alias, ComponentExternKind, ComponentFunc, ComponentInstance, Export,
+            ComponentExportTarget, Import, NestedComponent, ComponentTypeRef,
+        };
+
+        // Build a minimal nested component whose ONLY notable
+        // structure is a Func-typed import + Export.
+        let mut nested = Component::new();
+        let nested_ft = nested.component_types.push(ComponentType::Func(
+            ComponentFuncType {
+                params: vec![ComponentFuncParam {
+                    name: "n".into(),
+                    ty: ComponentValType::Primitive(crate::ir::PrimitiveValType::U32),
+                }],
+                result: Some(ComponentValType::Primitive(
+                    crate::ir::PrimitiveValType::U32,
+                )),
+                async_: false,
+            },
+        ));
+        let imp_id = nested.imports.push(Import {
+            name: "external".into(),
+            type_ref: ComponentTypeRef::Func(nested_ft),
+        });
+        let nested_cf = nested.component_funcs.push(ComponentFunc::Import(imp_id));
+        let _exp = nested.exports.push(Export {
+            name: "run".into(),
+            kind: ComponentExternKind::Func,
+            target: ComponentExportTarget::Func(nested_cf),
+            ascribed_type: None,
+        });
+
+        // Encode the nested to bytes.
+        let nested_bytes = crate::writer::encode(&nested).expect("encode nested");
+
+        // Outer: nest the component, instantiate it, alias into
+        // its `run` export.
+        let mut outer = Component::new();
+        let nested_id = outer.nested_components.push(NestedComponent {
+            bytes: nested_bytes,
+        });
+        let _inst = outer.instances.push(ComponentInstance::Instantiate {
+            component: nested_id,
+            args: Vec::new(),
+        });
+        let alias_id = outer.aliases.push(Alias::InstanceExport {
+            kind: ComponentExternKind::Func,
+            instance_index: 0,
+            name: "run".into(),
+        });
+        let cf_id = outer.component_funcs.push(ComponentFunc::Alias(alias_id));
+
+        // Resolver must now return `Resolved` with the nested's
+        // primitive-only signature.
+        let res = resolve_func_type(cf_id, &outer);
+        match res {
+            FuncTypeResolution::Resolved(ft) => {
+                assert_eq!(ft.params.len(), 1);
+                assert_eq!(ft.params[0].name, "n");
+                assert!(matches!(
+                    ft.params[0].ty,
+                    ComponentValType::Primitive(crate::ir::PrimitiveValType::U32)
+                ));
+                assert!(matches!(
+                    ft.result,
+                    Some(ComponentValType::Primitive(crate::ir::PrimitiveValType::U32))
+                ));
+            }
+            other => panic!(
+                "expected Resolved for primitive-only Instantiate export; got kind {}",
+                match other {
+                    FuncTypeResolution::CrossInstance => "CrossInstance",
+                    FuncTypeResolution::Unknown => "Unknown",
+                    FuncTypeResolution::Resolved(_) => unreachable!(),
+                }
+            ),
+        }
+    }
+
+    /// Negative pin: an Instantiate export whose func signature
+    /// carries a non-primitive `ComponentValType::Ref(_)` stays
+    /// at `CrossInstance` — cross-arena ref bridging isn't
+    /// implemented (would need the full substrate the design
+    /// doc gates on).
+    #[test]
+    fn cbe6_instantiate_export_with_ref_stays_cross_instance() {
+        use crate::ir::{
+            Alias, ComponentExternKind, ComponentFunc, ComponentInstance, Export,
+            ComponentExportTarget, Import, NestedComponent, ComponentTypeRef,
+            DefinedType,
+        };
+
+        let mut nested = Component::new();
+        // A DEFINED record type (has a ref shape).
+        let rec_id = nested.component_types.push(ComponentType::Defined(
+            Box::new(DefinedType::Enum(vec!["A".into(), "B".into()])),
+        ));
+        let ft_id = nested.component_types.push(ComponentType::Func(
+            ComponentFuncType {
+                params: vec![ComponentFuncParam {
+                    name: "e".into(),
+                    ty: ComponentValType::Ref(rec_id),
+                }],
+                result: None,
+                async_: false,
+            },
+        ));
+        let imp_id = nested.imports.push(Import {
+            name: "external".into(),
+            type_ref: ComponentTypeRef::Func(ft_id),
+        });
+        let nested_cf = nested.component_funcs.push(ComponentFunc::Import(imp_id));
+        let _ = nested.exports.push(Export {
+            name: "run".into(),
+            kind: ComponentExternKind::Func,
+            target: ComponentExportTarget::Func(nested_cf),
+            ascribed_type: None,
+        });
+        let nested_bytes = crate::writer::encode(&nested).expect("encode nested");
+
+        let mut outer = Component::new();
+        let nested_id = outer.nested_components.push(NestedComponent {
+            bytes: nested_bytes,
+        });
+        let _ = outer.instances.push(ComponentInstance::Instantiate {
+            component: nested_id,
+            args: Vec::new(),
+        });
+        let alias_id = outer.aliases.push(Alias::InstanceExport {
+            kind: ComponentExternKind::Func,
+            instance_index: 0,
+            name: "run".into(),
+        });
+        let cf_id = outer.component_funcs.push(ComponentFunc::Alias(alias_id));
+
+        assert!(matches!(
+            resolve_func_type(cf_id, &outer),
+            FuncTypeResolution::CrossInstance
+        ));
     }
 }

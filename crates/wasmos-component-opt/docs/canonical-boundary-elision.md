@@ -1807,11 +1807,14 @@ reentrancy and instance semantics are represented explicitly.
 **Barrier-classification slice (landed 2026-09-13, `resolve_func_type`):**
 A new `FuncTypeResolution` enum distinguishes three outcomes:
 
-- `Resolved(&ComponentFuncType)` — type space item we can walk.
+- `Resolved(ComponentFuncType)` — type space item we can walk.
+  Owned so cross-arena resolutions can hand back types cloned
+  out of a NESTED component's arena.
 - `CrossInstance` — the alias chain lands on a
   `ComponentInstance::Instantiate` or `PassThrough` whose types
-  live in the nested's own arena or in opaque bytes. Callers
-  translate to
+  live in the nested's own arena or in opaque bytes and can't
+  currently be bridged into the outer's arena for structural
+  equivalence. Callers translate to
   `ElisionBarrier::ComponentDomainMismatch`, firing the
   previously-latent barrier variant.
 - `Unknown` — genuinely unresolvable (missing arena entry,
@@ -1819,14 +1822,43 @@ A new `FuncTypeResolution` enum distinguishes three outcomes:
   `ElisionBarrier::UnknownSemantics`.
 
 Pre-slice, both `CrossInstance` and `Unknown` collapsed to
-`UnknownSemantics` — accurate about "we don't know" but lost
-the specific "cross-component boundary" signal that
-downstream barrier-filter tooling wants. The classification
-prepares the substrate for future positive elision (which
-still needs cross-arena structural type equivalence).
+`UnknownSemantics`. The classification prepares the substrate
+for cross-arena positive elision.
 
-Test `cbe6_alias_through_instantiate_reports_domain_mismatch`
-pins the new classification against regression.
+**Positive elision (landed 2026-09-13, `resolve_instantiate_export_func_type`):**
+An alias through `ComponentInstance::Instantiate` targeting a
+nested's exported func now resolves when the export has a
+**primitive-only signature** — no `ComponentValType::Ref(_)` in
+params or result. The resolver parses the nested's bytes,
+finds the export by name, resolves its func type in the
+nested's arena, and — if primitive-only — returns the cloned
+signature. Primitive-only types have no arena-specific refs,
+so `val_types_equivalent`'s structural equality on primitives
+works verbatim across arenas.
+
+Instantiation `args` can substitute types on the nested's
+IMPORT side, but the EXPORT side's types are fixed by the
+nested's own declarations, so args-substitution doesn't affect
+primitive-only exports.
+
+Non-primitive Instantiate exports (params/result containing
+records, variants, own/borrow, lists, streams, etc.) stay at
+`CrossInstance` pending the broader cross-arena ref-bridging
+substrate the design doc explicitly gates on.
+
+Tests:
+- `cbe6_instantiate_export_primitive_only_resolves` — unit
+  test constructs a synthetic nested with `(u32) -> u32`
+  export, wires the outer alias-through-Instantiate, asserts
+  the resolver returns `Resolved(...)` with the correct
+  primitive signature.
+- `cbe6_instantiate_export_with_ref_stays_cross_instance` —
+  negative pin ensures nested exports with `ComponentValType::Ref(_)`
+  stay at `CrossInstance` (would need cross-arena bridging).
+- `cbe6_alias_through_instantiate_reports_domain_mismatch`
+  (integration) — original barrier-classification pin still
+  fires when the nested's bytes are empty (test fixture) so
+  the negative diagnostic path also stays covered.
 
 ### CBE-7 — Resource-Aware Elision
 
