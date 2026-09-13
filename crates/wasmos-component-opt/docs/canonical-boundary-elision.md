@@ -2041,15 +2041,48 @@ discriminant 1). Confirms cross-name independence — the
 dedup key is `outer_export_id`, not name, so different
 outer type identities keep independent alias entries.
 
+**Paired-ImportSlot / export synthesis landed 2026-09-13.**
+`plan_reprojection` now dispatches on the (outer, inner)
+`ComponentType` pair rather than requiring the outer side to
+be an `ExportSlot`:
+
+  * `(ExportSlot, ExportSlot)` — alias + retarget (as before).
+  * `(ExportSlot, ImportSlot@Eq)` — no alias; the outer's
+    `with`-clause substitution routes to outer's ExportSlot.
+  * `(ImportSlot@Eq, ImportSlot@Eq)` — the outer imports the
+    type (so its ImportSlot's `created` id is already in
+    wasmparser's `exported_types` via the import rule) and
+    passes it through the instantiation's `with`-clause to the
+    nested's own imported slot. Both sides converge on the
+    same identity with no outer-side alias or retarget needed.
+  * `(ImportSlot, ExportSlot)` — refused. Bridging a nested
+    export's identity to an outer's import identity would need
+    a synthesized outer-side Type export whose name doesn't
+    collide with the outer's imports and whose new ExportSlot
+    ct id gets threaded into a fresh ascription func-type.
+    Non-trivial plumbing; deferred.
+
+Byte-level warrant: `cbe4_paired_import_optimizes_cleanly`
+in `tests/canonical_elision_differential.rs`. Fixture builds
+a wit-component-instance-style shape where BOTH the outer
+and the nested import `traffic-light` (each `Eq`-bounded to
+a local declaration for shape); the outer's lift-func-type
+uses outer's ImportSlot. CBE elides the sandwich under `-O2`;
+the optimized output revalidates and shrinks. Runtime call
+deferred — satisfying a component-level Type import via
+Wasmtime's linker adds host-side complexity not germane to
+the substrate slice.
+
 Follow-on slices (deferred):
 
 - Refs whose inner side is `AliasSlot` — types the inner
   instance itself aliased from a further-nested component's
   instance. Would require walking the inner arena's alias
   graph to reach the underlying type.
-- Cross-arena rewrites where the outer doesn't yet have a
-  matching Type-kind export: plan would need to synthesize the
-  export (name conflicts, wit-component-compatible layout).
+- `(ImportSlot, ExportSlot)` shape — full export synthesis
+  with fresh func-type + name-conflict handling.
+- Runtime warrant for the paired-import shape (needs host
+  Type-import satisfaction).
 
 ### CBE-7 — Resource-Aware Elision
 

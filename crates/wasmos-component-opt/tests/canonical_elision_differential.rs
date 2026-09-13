@@ -903,6 +903,98 @@ fn nested_component_sandwich_enum_import() -> Vec<u8> {
     c.finish()
 }
 
+/// CBE-4 paired-ImportSlot fixture (wit-component-instance-style):
+/// BOTH the outer AND the nested import `traffic-light` as a
+/// Type (Eq-bounded to their respective local enum declarations).
+/// Outer instantiates the nested WITH its own imported enum, so
+/// the identity flows through instantiation and both sides
+/// converge without any alias emission.
+///
+/// The outer's lift-func-type references outer's ImportSlot (not
+/// an ExportSlot) — this is the "export synthesis" gap the
+/// planner extension closes: accept outer-side ImportSlot when
+/// paired with inner-side ImportSlot, both Eq-bounded.
+///
+/// Runtime differential is deferred (satisfying a component-
+/// level Type import through Wasmtime's linker requires a host
+/// resource type binding that adds substantial fixture
+/// complexity). The byte-level warrant (input validates,
+/// optimized validates, CBE actually rewrote) covers the
+/// substrate slice; a broader integration test can follow.
+fn nested_component_sandwich_paired_import() -> Vec<u8> {
+    let inner_core = {
+        let mut m = Module::new();
+        let mut types = TypeSection::new();
+        types.ty().function([], [wasm_encoder::ValType::I32]);
+        m.section(&types);
+        let mut funcs = FunctionSection::new();
+        funcs.function(0);
+        m.section(&funcs);
+        let mut exports = ExportSection::new();
+        exports.export("src", ExportKind::Func, 0);
+        m.section(&exports);
+        let mut code = CodeSection::new();
+        let mut f = Function::new([]);
+        f.instructions().i32_const(2).end();
+        code.function(&f);
+        m.section(&code);
+        m.finish()
+    };
+
+    let nested_bytes = {
+        let mut n = ComponentBuilder::default();
+        let (enum_ty, e_enc) = n.type_defined(None);
+        e_enc.enum_type(["red", "amber", "green"]);
+        let imported_tl = n.import(
+            "traffic-light",
+            ComponentTypeRef::Type(TypeBounds::Eq(enum_ty)),
+        );
+        let (ty_idx, mut ty_enc) = n.type_function(None);
+        let np: [(&str, ComponentValType); 0] = [];
+        ty_enc
+            .params(np)
+            .result(Some(ComponentValType::Type(imported_tl)));
+        let mod_idx = n.core_module_raw(None, &inner_core);
+        let no_args: [(&str, ModuleArg); 0] = [];
+        let mod_inst = n.core_instantiate(None, mod_idx, no_args);
+        let src_cf = n.core_alias_export(None, mod_inst, "src", ExportKind::Func);
+        let no_opts: [CanonicalOption; 0] = [];
+        let f_inner = n.lift_func(None, src_cf, ty_idx, no_opts);
+        n.export("src", ComponentExportKind::Func, f_inner, None);
+        n.finish()
+    };
+
+    let mut c = ComponentBuilder::default();
+    // Outer ALSO imports (rather than declaring+exporting) the
+    // enum. Eq-bound to a local declaration for the shape.
+    let (enum_ty, e_enc) = c.type_defined(None);
+    e_enc.enum_type(["red", "amber", "green"]);
+    let imported_tl = c.import(
+        "traffic-light",
+        ComponentTypeRef::Type(TypeBounds::Eq(enum_ty)),
+    );
+    let nested_idx = c.component_raw(None, &nested_bytes);
+    // Instantiate the nested WITH the outer's imported enum.
+    let inst_args: [(&str, ComponentExportKind, u32); 1] =
+        [("traffic-light", ComponentExportKind::Type, imported_tl)];
+    let nested_inst = c.instantiate(None, nested_idx, inst_args);
+    let f_aliased = c.alias_export(nested_inst, "src", ComponentExportKind::Func);
+    let (ty_idx, mut ty_enc) = c.type_function(None);
+    let np: [(&str, ComponentValType); 0] = [];
+    // Outer's lift-func-type references outer's ImportSlot.
+    ty_enc
+        .params(np)
+        .result(Some(ComponentValType::Type(imported_tl)));
+    let no_opts: [CanonicalOption; 0] = [];
+    let cf0 = c.lower_func(None, f_aliased, no_opts.clone());
+    let bundle_items: [(&str, ExportKind, u32); 1] = [("run", ExportKind::Func, cf0)];
+    let bundle_inst = c.core_instantiate_exports(None, bundle_items);
+    let bundled_cf = c.core_alias_export(None, bundle_inst, "run", ExportKind::Func);
+    let f_outer = c.lift_func(None, bundled_cf, ty_idx, no_opts);
+    c.export("run", ComponentExportKind::Func, f_outer, None);
+    c.finish()
+}
+
 /// CBE-9 (symmetric-async) fixture: a nullary sandwich where
 /// both lift and lower carry `CanonicalOption::Async` and the
 /// func type's `async_` flag is set. Under CBE-9 the domain
@@ -1428,6 +1520,33 @@ fn cbe4_two_enums_optimized_runs_correctly() {
     let v = instantiate_and_call_run_enum_1to1(&engine, &optimized, 1)
         .expect("optimized runs");
     assert_eq!(v, 1, "expected Cloudy (1) — pass-through from Amber (1)");
+}
+
+/// CBE-4 paired-ImportSlot byte-level warrant: exercises the
+/// planner's outer-side ImportSlot path (both the outer and the
+/// nested import the enum type, and the outer's lift-func-type
+/// references outer's ImportSlot rather than an ExportSlot). CBE
+/// must rewrite (redirect + skip alias emission — no synthesis
+/// needed because the outer's ImportSlot is already in
+/// exported_types via wasmparser's import rule), and the output
+/// must revalidate.
+///
+/// Runtime differential deferred — satisfying a component-level
+/// Type import through Wasmtime's linker adds host-side complexity
+/// that isn't germane to the substrate slice.
+#[test]
+fn cbe4_paired_import_optimizes_cleanly() {
+    let original = nested_component_sandwich_paired_import();
+    validate_binary(&original).expect("paired-import input validates");
+
+    let opt = wasmos_component_opt::Optimizer::new()
+        .level(wasmos_component_opt::OptLevel::O2);
+    let optimized = opt.optimize(&original).expect("optimize");
+    validate_binary(&optimized).expect("optimized validates");
+    assert!(
+        optimized.len() != original.len(),
+        "paired-import sandwich must elide (byte size should differ post-rewrite)"
+    );
 }
 
 /// CBE-4 ImportSlot runtime differential: the mirror shape

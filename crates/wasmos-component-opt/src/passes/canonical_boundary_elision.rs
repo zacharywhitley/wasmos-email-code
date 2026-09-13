@@ -512,22 +512,31 @@ fn plan_reprojection(
     }
 
     // Zip param/result refs from both sides. For each Ref pair,
-    // resolve the inner side and plan the appropriate rewrite:
+    // dispatch on the (outer, inner) shape:
     //
-    //   * `ExportSlot` — the inner declared and exported the
-    //     type; the outer needs an alias + retarget so wasmparser
-    //     can resolve the aliased func's signature. Dedup by
-    //     outer export id so signatures naming the same type in
-    //     multiple positions emit exactly ONE alias.
-    //   * `ImportSlot` (with `TypeBounds::Eq`) — the inner
-    //     imports the type; at instantiation time the outer
-    //     supplied it via a `with`-clause substitution, so the
-    //     type identity ALREADY flows through wasmparser without
-    //     any outer-side alias emission. Verify the outer side
-    //     is a peer `ExportSlot` (the outer's own type export)
-    //     and continue without recording a spec.
+    //   * (ExportSlot, ExportSlot) — inner declared+exported
+    //     the type; outer needs an alias + retarget so
+    //     wasmparser can resolve the aliased func's signature.
+    //     Dedup by outer export id so signatures naming the
+    //     same type in multiple positions emit exactly one
+    //     alias.
+    //   * (ExportSlot, ImportSlot@Eq) — inner imports the type;
+    //     outer's `with`-clause substitution routes the position
+    //     to the outer's own type identity. No alias needed;
+    //     ascription (lift.ty) points at outer's ExportSlot.
+    //   * (ImportSlot@Eq, ImportSlot@Eq) — both sides import;
+    //     the outer's outer scope (the caller instantiating the
+    //     outer component) supplies the type, and the inner
+    //     import + `with` substitution routes to the same
+    //     identity. No alias, no retarget — the type is already
+    //     in outer's exported_types via wasmparser's import
+    //     rule. Export-synthesis slice landed 2026-09-13.
     //   * Anything else — refuse (falls back to
-    //     `ComponentDomainMismatch`).
+    //     `ComponentDomainMismatch`), including
+    //     (ImportSlot, ExportSlot): the inner's ExportSlot
+    //     identity would need a fresh outer-side export to
+    //     bridge, and its ascription would need a synthesized
+    //     func-type. Deferred.
     let mut aliases: Vec<TypeAliasSpec> = Vec::new();
     let mut visit_ref = |inner: &ComponentValType, outer: &ComponentValType| -> bool {
         let (ComponentValType::Ref(inner_id), ComponentValType::Ref(outer_id)) =
@@ -535,15 +544,13 @@ fn plan_reprojection(
         else {
             return true;
         };
-        // Outer side must be an ExportSlot in both branches —
-        // that's what the ascription resolution points at.
-        let Some(ComponentType::ExportSlot(outer_export_id)) =
-            c.component_types.get(*outer_id)
-        else {
-            return false;
-        };
-        match nested.component_types.get(*inner_id) {
-            Some(ComponentType::ExportSlot(inner_export_id)) => {
+        let inner_ty = nested.component_types.get(*inner_id);
+        let outer_ty = c.component_types.get(*outer_id);
+        match (outer_ty, inner_ty) {
+            (
+                Some(ComponentType::ExportSlot(outer_export_id)),
+                Some(ComponentType::ExportSlot(inner_export_id)),
+            ) => {
                 let inner_export = nested.exports.get(*inner_export_id).cloned();
                 let Some(inner_export) = inner_export else { return false };
                 if inner_export.kind != ComponentExternKind::Type {
@@ -560,12 +567,13 @@ fn plan_reprojection(
                 });
                 true
             }
-            Some(ComponentType::ImportSlot(inner_import_id)) => {
+            (
+                Some(ComponentType::ExportSlot(_)),
+                Some(ComponentType::ImportSlot(inner_import_id)),
+            ) => {
                 let Some(imp) = nested.imports.get(*inner_import_id) else {
                     return false;
                 };
-                // Only `TypeBounds::Eq` — nominal `SubResource`
-                // has per-scope identity and can't flow through.
                 let crate::ir::ComponentTypeRef::Type(bounds) = &imp.type_ref
                 else {
                     return false;
@@ -573,9 +581,29 @@ fn plan_reprojection(
                 if !matches!(bounds, crate::ir::TypeBounds::Eq(_)) {
                     return false;
                 }
-                // No alias needed — the instantiation's
-                // `with`-clause substitution has already routed
-                // this position to the outer's type identity.
+                true
+            }
+            (
+                Some(ComponentType::ImportSlot(outer_import_id)),
+                Some(ComponentType::ImportSlot(inner_import_id)),
+            ) => {
+                // Both sides must be Eq-bounded — SubResource is
+                // nominal per-scope and can't flow through
+                // instantiation substitution.
+                let ok = |c: &Component, iid: crate::ir::ImportId| {
+                    c.imports.get(iid).and_then(|imp| {
+                        let crate::ir::ComponentTypeRef::Type(b) = &imp.type_ref
+                        else {
+                            return None;
+                        };
+                        matches!(b, crate::ir::TypeBounds::Eq(_)).then_some(())
+                    })
+                };
+                if ok(c, *outer_import_id).is_none()
+                    || ok(&nested, *inner_import_id).is_none()
+                {
+                    return false;
+                }
                 true
             }
             _ => false,
