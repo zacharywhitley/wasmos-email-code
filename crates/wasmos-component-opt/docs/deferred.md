@@ -176,6 +176,22 @@ for synthetic IR mutations; see the comment near
 `ir_verify_catches_stale_inner_component_type_ref` in
 `tests/roundtrip.rs`.
 
+**Writer-stats diagnostic landed.**
+The writer now records structural-vs-raw-fallback events for
+Instance-type and NestedComponent-type emits in a thread-local
+counter. Public API: `wasmos_component_opt::{WriterStats,
+reset_writer_stats, writer_stats, take_writer_stats}`. Test
+`writer_stats_records_structural_emit_of_instance_type` pins
+the counter behavior on a synthetic Instance type; the ignored
+`writer_stats_corpus_survey` (run with `--ignored --nocapture`)
+walks `tests/e2e-fixtures/*.wasm` and reports per-fixture and
+total counts. Baseline on the 8-fixture corpus (2026-09-12):
+133 instance-structural emits, 0 raw fallbacks; 0 nested-
+component-structural emits (the corpus doesn't stress that
+side). So the `body: Vec<u8>` safety fallback is unreachable
+on today's corpus — a candidate for removal once we've swept
+downstream artifacts too.
+
 **Multi-scope outer aliases landed.**
 `build_instance_local_type_map` /
 `build_component_local_type_map` now take an

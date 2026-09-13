@@ -11,6 +11,7 @@
 //! calls; because IR insertion order was set by the reader in binary
 //! order, it already respects dependency order.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use anyhow::{Context, Result, bail};
@@ -30,6 +31,63 @@ use crate::ir::{
     NestedComponentId, PassThroughKind, PassThroughType, PrimitiveValType, ResourceType,
     TypeBounds,
 };
+
+/// Diagnostic counters recording how the structural writer paths
+/// resolved each Instance-type / NestedComponent-type entry it
+/// emitted. Read via `take_writer_stats()` after `encode()` to
+/// see how many bodies took the structural per-decl path vs. the
+/// raw-body fallback. Per-thread; call `reset_writer_stats()`
+/// before an `encode()` whose counters you want to inspect.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct WriterStats {
+    pub instance_structural: u64,
+    pub instance_raw_fallback: u64,
+    pub component_structural: u64,
+    pub component_raw_fallback: u64,
+}
+
+thread_local! {
+    static WRITER_STATS: RefCell<WriterStats> = const { RefCell::new(WriterStats {
+        instance_structural: 0,
+        instance_raw_fallback: 0,
+        component_structural: 0,
+        component_raw_fallback: 0,
+    }) };
+}
+
+fn bump_instance_structural() {
+    WRITER_STATS.with(|s| s.borrow_mut().instance_structural += 1);
+}
+fn bump_instance_raw_fallback() {
+    WRITER_STATS.with(|s| s.borrow_mut().instance_raw_fallback += 1);
+}
+fn bump_component_structural() {
+    WRITER_STATS.with(|s| s.borrow_mut().component_structural += 1);
+}
+fn bump_component_raw_fallback() {
+    WRITER_STATS.with(|s| s.borrow_mut().component_raw_fallback += 1);
+}
+
+/// Reset the per-thread writer stats to zero. Call before an
+/// `encode()` whose counters you want to inspect.
+pub fn reset_writer_stats() {
+    WRITER_STATS.with(|s| *s.borrow_mut() = WriterStats::default());
+}
+
+/// Snapshot the per-thread writer stats without resetting.
+pub fn writer_stats() -> WriterStats {
+    WRITER_STATS.with(|s| *s.borrow())
+}
+
+/// Reset and return the previous stats value — one-shot API for
+/// tests. Equivalent to `let s = writer_stats(); reset_writer_stats(); s`.
+pub fn take_writer_stats() -> WriterStats {
+    WRITER_STATS.with(|s| {
+        let prev = *s.borrow();
+        *s.borrow_mut() = WriterStats::default();
+        prev
+    })
+}
 
 pub fn encode(c: &Component) -> Result<Vec<u8>> {
     // Two modes:
@@ -1435,11 +1493,15 @@ fn emit_instance_type_structural_or_fallback(
     // populated; if the caller cleared `body` on purpose,
     // surface the structural error.
     match try_emit_instance_type_from_decls(b, it, outer_type_idx) {
-        Ok(idx) => Ok(idx),
+        Ok(idx) => {
+            bump_instance_structural();
+            Ok(idx)
+        }
         Err(structural_err) => {
             if it.body.is_empty() {
                 return Err(structural_err);
             }
+            bump_instance_raw_fallback();
             emit_instance_type(b, &it.body)
         }
     }
@@ -1860,11 +1922,15 @@ fn emit_component_type_structural_or_fallback(
     // the whole helper still falls back to raw body on structural
     // error).
     match try_emit_component_type_from_decls(b, ct, outer_type_idx) {
-        Ok(idx) => Ok(idx),
+        Ok(idx) => {
+            bump_component_structural();
+            Ok(idx)
+        }
         Err(structural_err) => {
             if ct.body.is_empty() {
                 return Err(structural_err);
             }
+            bump_component_raw_fallback();
             emit_component_type(b, &ct.body)
         }
     }

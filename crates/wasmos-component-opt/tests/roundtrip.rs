@@ -691,6 +691,110 @@ fn nested_instance_inner_resolves_alias_outer_count_2() {
 }
 
 #[test]
+#[ignore = "diagnostic; run explicitly with --ignored to survey the fixture corpus"]
+fn writer_stats_corpus_survey() {
+    use std::fs;
+    use std::path::PathBuf;
+    use wasmos_component_opt::{reset_writer_stats, take_writer_stats};
+
+    let fixture_root: PathBuf = env!("CARGO_MANIFEST_DIR").into();
+    let fixtures_dir = fixture_root
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .join("tests/e2e-fixtures");
+    let mut totals = (0u64, 0u64, 0u64, 0u64);
+    let mut fixtures_seen = 0u64;
+    let entries = match fs::read_dir(&fixtures_dir) {
+        Ok(e) => e,
+        Err(_) => return, // no fixtures on this checkout
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("wasm") {
+            continue;
+        }
+        let bytes = match fs::read(&path) {
+            Ok(b) => b,
+            Err(_) => continue,
+        };
+        let ir = match parse(&bytes) {
+            Ok(ir) => ir,
+            Err(_) => continue,
+        };
+        reset_writer_stats();
+        if encode(&ir).is_err() {
+            continue;
+        }
+        let s = take_writer_stats();
+        fixtures_seen += 1;
+        totals.0 += s.instance_structural;
+        totals.1 += s.instance_raw_fallback;
+        totals.2 += s.component_structural;
+        totals.3 += s.component_raw_fallback;
+        eprintln!(
+            "{}\tinst-s={} inst-r={} comp-s={} comp-r={}",
+            path.file_name().and_then(|s| s.to_str()).unwrap_or(""),
+            s.instance_structural,
+            s.instance_raw_fallback,
+            s.component_structural,
+            s.component_raw_fallback,
+        );
+    }
+    eprintln!(
+        "\n== corpus totals over {fixtures_seen} fixtures ==\n\
+         inst-structural={}  inst-raw-fallback={}\n\
+         comp-structural={}  comp-raw-fallback={}",
+        totals.0, totals.1, totals.2, totals.3
+    );
+}
+
+#[test]
+fn writer_stats_records_structural_emit_of_instance_type() {
+    // Diagnostic pin: an InstanceType round-tripped through the
+    // structural writer bumps `instance_structural`, not
+    // `instance_raw_fallback`. Any regression that pushes an
+    // Instance-type through the raw-bytes fallback shows up
+    // here.
+    use wasm_encoder::{
+        InstanceType as EncInstanceType, PrimitiveValType as EncPrimitiveValType,
+    };
+    use wasmos_component_opt::{reset_writer_stats, take_writer_stats};
+
+    let mut c = ComponentBuilder::default();
+    let mut it = EncInstanceType::new();
+    // Inner Func + Export makes the body non-trivial without
+    // pulling in outer aliases.
+    let np: [(&str, ComponentValType); 0] = [];
+    let mut fn_enc = it.ty().function();
+    fn_enc.params(np).result(Some(ComponentValType::Primitive(
+        EncPrimitiveValType::U32,
+    )));
+    it.export(
+        "run",
+        wasm_encoder::ComponentTypeRef::Func(0),
+    );
+    let _ = c.type_instance(None, &it);
+    let bytes = c.finish();
+    validate_binary(&bytes).expect("input validates");
+
+    let ir = parse(&bytes).expect("parse");
+    reset_writer_stats();
+    let re = encode(&ir).expect("encode");
+    let stats = take_writer_stats();
+    validate_binary(&re).expect("re-emit validates");
+
+    assert!(
+        stats.instance_structural >= 1,
+        "expected >= 1 instance_structural bump; got {stats:?}"
+    );
+    assert_eq!(
+        stats.instance_raw_fallback, 0,
+        "no raw fallback expected on a decl-populated Instance type; got {stats:?}"
+    );
+}
+
+#[test]
 fn instance_type_decls_capture_raw_bytes() {
     // Groundwork for the deferred body-decomposition item: the
     // reader now stashes each InstanceDecl::{CoreType,Type} decl's

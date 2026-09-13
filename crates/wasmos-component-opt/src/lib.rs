@@ -32,4 +32,6 @@ pub use passes::{
 pub use reader::parse;
 pub use survey::{CorpusReport, survey_dir};
 pub use verify::validate_binary;
-pub use writer::encode;
+pub use writer::{
+    WriterStats, encode, reset_writer_stats, take_writer_stats, writer_stats,
+};
