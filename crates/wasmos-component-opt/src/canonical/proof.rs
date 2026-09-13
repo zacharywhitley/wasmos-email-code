@@ -221,28 +221,24 @@ fn prove_type_equivalence(
     if !equivalent {
         return ProofResult::Fail(ElisionBarrier::TypeMismatch);
     }
-    // Cross-arena rewrite safety: even when the two signatures are
-    // structurally equivalent, retargeting the outer export at the
-    // inner alias leaks the INNER arena's nominal type identities
-    // into the outer's export. wasmparser rejects
-    // "func not valid to be used as export" whenever the func's
-    // declared signature references a named type (Defined /
-    // Instance / Component / Slot) that isn't itself re-projected
-    // into the outer's type space. Elision would need to alias the
-    // type alongside the func to stay valid; that plumbing is a
-    // future CBE-4 slice. Refuse rewrite conservatively.
-    if src_arena.is_some() && func_type_carries_named_ref(lift_ty) {
-        return ProofResult::Fail(ElisionBarrier::ComponentDomainMismatch);
-    }
+    // Cross-arena rewrite safety belongs at the pass proper, not
+    // here — retargeting the outer export at the inner alias
+    // leaks the INNER arena's nominal type identities into the
+    // outer's export, which needs a specific alias-and-ascribe
+    // rewrite pattern to stay wasmparser-valid. The pass plans
+    // that re-projection and falls back to
+    // `ComponentDomainMismatch` when the plan can't be built.
     ProofResult::Pass
 }
 
 /// Structural predicate: does a component function type reference
 /// any `Ref`-shaped param/result (Defined / Instance / Component /
 /// Slot / Resource)? All-primitive signatures return `false` and
-/// are safe to expose across arenas; anything with a Ref means the
-/// signature carries a nominal type identity.
-fn func_type_carries_named_ref(ty: &ComponentFuncType) -> bool {
+/// are safe to expose across arenas verbatim; anything with a
+/// Ref means the signature carries a nominal type identity that
+/// must be re-projected into the outer's type space before the
+/// rewrite is emitted. Exposed for the CBE pass.
+pub fn func_type_carries_named_ref(ty: &ComponentFuncType) -> bool {
     fn val_has_ref(v: &ComponentValType) -> bool {
         matches!(v, ComponentValType::Ref(_))
     }
@@ -259,7 +255,7 @@ fn func_type_carries_named_ref(ty: &ComponentFuncType) -> bool {
 /// `ElisionBarrier::ComponentDomainMismatch` so downstream tooling
 /// can filter cross-instance rejections without inspecting the
 /// full pass log.
-enum FuncTypeResolution {
+pub enum FuncTypeResolution {
     /// Resolved to a concrete func type. `arena` is `None` when
     /// `ty` came from the caller's outer `Component` (same-arena
     /// — the caller can compare refs directly by
@@ -303,7 +299,7 @@ impl FuncTypeResolution {
 /// diagnostic for a cross-component-instance boundary. Full
 /// CBE-6 positive elision (resolving through the nested's own
 /// arena) is a pending substrate slice.
-fn resolve_func_type(
+pub fn resolve_func_type(
     f: crate::ir::ComponentFuncId,
     c: &Component,
 ) -> FuncTypeResolution {

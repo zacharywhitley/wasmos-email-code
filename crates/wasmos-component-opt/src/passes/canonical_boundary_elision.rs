@@ -31,15 +31,16 @@ use super::{Pass, PassContext, PassResult, PassSafety, PassStats};
 use std::collections::BTreeMap;
 
 use crate::canonical::proof::{
-    is_async_symmetric_domain, is_flat_composite_domain, is_memory_based_domain,
-    is_resource_transparent_domain, is_scalar_domain,
+    func_type_carries_named_ref, is_async_symmetric_domain, is_flat_composite_domain,
+    is_memory_based_domain, is_resource_transparent_domain, is_scalar_domain,
+    resolve_func_type, FuncTypeResolution,
 };
 use crate::canonical::{
     ElisionBarrier, ElisionVerdict, find_boundary_candidates, prove_elidable,
 };
 use crate::ir::{
-    Component, ComponentExportTarget, ComponentFuncId, ComponentInstance,
-    ComponentInstanceItemRef, CoreFunc,
+    Component, ComponentExportTarget, ComponentFunc, ComponentFuncId, ComponentInstance,
+    ComponentInstanceItemRef, ComponentType, CoreFunc,
 };
 
 /// Which of the design's semantic-domain milestones the pass
@@ -118,6 +119,10 @@ impl Pass for CanonicalBoundaryElision {
             return Ok(PassResult::unchanged());
         }
         let mut redirects: Vec<(ComponentFuncId, ComponentFuncId)> = Vec::new();
+        // Cross-arena named-ref candidates get a planned re-projection
+        // applied AFTER the redirect table is built. See
+        // `plan_reprojection` + `apply_reprojection`.
+        let mut reprojections: Vec<ReprojectionPlan> = Vec::new();
         let mut in_domain_rejected = 0usize;
         let mut out_of_domain = 0usize;
         // §29 statistics rollup — how many candidates each barrier
@@ -153,6 +158,49 @@ impl Pass for CanonicalBoundaryElision {
                     ));
                 }
                 continue;
+            }
+            // Cross-arena named-ref rewrite: retargeting the outer
+            // export at an inner-arena-typed alias leaks the inner
+            // arena's nominal type identities. wasmparser rejects
+            // "func not valid to be used as export" unless the
+            // outer alias-and-ascribes the referenced type via the
+            // wit-component recipe (see
+            // `docs/canonical-boundary-elision.md` §CBE-4). The pass
+            // tries to plan that re-projection; when planning fails
+            // (unsupported shape) the candidate is refused with
+            // `ComponentDomainMismatch` — the safety fallback.
+            // All-primitive cross-arena signatures skip both.
+            let mut needs_reprojection = false;
+            if let Some(ComponentFunc::Lift(l)) = c.component_funcs.get(cand.lift_owner) {
+                if let Some(ComponentType::Func(lift_ty)) = c.component_types.get(l.ty) {
+                    let src_is_cross_arena = matches!(
+                        resolve_func_type(cand.lower_source_func, c),
+                        FuncTypeResolution::Resolved { arena: Some(_), .. },
+                    );
+                    if src_is_cross_arena && func_type_carries_named_ref(lift_ty) {
+                        needs_reprojection = true;
+                    }
+                }
+            }
+            if needs_reprojection {
+                match plan_reprojection(cand, c, idx) {
+                    Some(plan) => {
+                        reprojections.push(plan);
+                    }
+                    None => {
+                        *barrier_counts
+                            .entry(ElisionBarrier::ComponentDomainMismatch.to_string())
+                            .or_insert(0) += 1;
+                        in_domain_rejected += 1;
+                        if ctx.explain {
+                            reject_explanations.push(format!(
+                                "CB{idx}: cross-arena named-ref rewrite refused — no \
+                                 re-projection plan available for this shape"
+                            ));
+                        }
+                        continue;
+                    }
+                }
             }
             // No self-redirect (identity is meaningless).
             if cand.result_func == cand.lower_source_func {
@@ -299,12 +347,26 @@ impl Pass for CanonicalBoundaryElision {
             cf
         });
 
+        // Apply any planned type-alias re-projections. Each plan's
+        // redirect target is the survivor func (per the redirect
+        // table); apply_reprojection installs the sibling type
+        // aliases and sets the export's ascribed_type so the
+        // outer's declared surface stays wasmparser-valid.
+        let mut reprojection_count = 0usize;
+        for plan in &reprojections {
+            let cand = &candidates[plan.candidate_idx];
+            let survivor = map(cand.result_func);
+            apply_reprojection(c, plan, survivor);
+            reprojection_count += 1;
+        }
+
         let mut stats = PassStats::default();
         stats.notes.push(format!(
-            "canonical-boundary-elision: {} candidate(s) — {} elided ({} refs rewritten), {} rejected, {} out-of-domain",
+            "canonical-boundary-elision: {} candidate(s) — {} elided ({} refs rewritten, {} reprojected), {} rejected, {} out-of-domain",
             candidates.len(),
             n_before,
             rewrites,
+            reprojection_count,
             in_domain_rejected,
             out_of_domain,
         ));
@@ -358,4 +420,221 @@ fn render_barrier_table(counts: &BTreeMap<String, usize>) -> String {
         let _ = write!(s, "\n  {name}: {n}");
     }
     s
+}
+
+/// One reprojection step: alias an inner instance's Type export
+/// into the outer arena, then retarget the outer's matching Type
+/// export at the aliased slot. `alias_slot_ct` is filled in during
+/// apply — the applier allocates the alias + AliasSlot then
+/// records the fresh `ComponentTypeId` so section_order threading
+/// stays deterministic.
+#[derive(Debug)]
+struct TypeAliasSpec {
+    /// Binary index of the outer instance we're aliasing FROM.
+    instance_index: u32,
+    /// Name of the type export in the inner instance.
+    inner_export_name: String,
+    /// The existing outer Type-kind export we'll retarget.
+    outer_export_id: crate::ir::ExportId,
+    /// The outer's ExportSlot `ComponentTypeId` for this export —
+    /// unchanged by the retarget; recorded here so the ascription
+    /// walker can confirm the lift's ty already references it.
+    outer_export_slot_ct: crate::ir::ComponentTypeId,
+}
+
+/// A full reprojection plan for one candidate. Bundles all the
+/// per-named-type work plus the func-type ct id we'll ascribe
+/// the retargeted run export against.
+#[derive(Debug)]
+struct ReprojectionPlan {
+    /// The candidate we're rewriting.
+    candidate_idx: usize,
+    /// One entry per Ref in the lift's declared type.
+    type_aliases: Vec<TypeAliasSpec>,
+    /// The outer func-type ComponentTypeId to ascribe on the
+    /// redirected `run` export. In V1 this is the lift's own
+    /// `ty` — its refs already point at the outer's ExportSlot
+    /// ct_ids, and retargeting the exports' underlying targets
+    /// updates the resolution transparently.
+    ascribe_ty: crate::ir::ComponentTypeId,
+}
+
+/// Build a `ReprojectionPlan` for a cross-arena named-ref
+/// candidate, or return `None` when the shape doesn't match the
+/// wit-component alias-and-ascribe recipe this substrate slice
+/// supports (V1). Preconditions the caller must already have
+/// verified: proof passed, candidate is in the milestone's
+/// domain, `src_arena` is `Some(_)`, and lift's ty carries at
+/// least one Ref.
+fn plan_reprojection(
+    cand: &crate::canonical::BoundaryCandidate,
+    c: &Component,
+    candidate_idx: usize,
+) -> Option<ReprojectionPlan> {
+    use crate::ir::{Alias, ComponentExternKind, ComponentValType};
+    // Extract the outer alias driving the lower's source. Only
+    // `ComponentFunc::Alias -> Alias::InstanceExport` shapes are
+    // supported in V1 — other cross-arena chains are refused.
+    let ComponentFunc::Alias(alias_id) =
+        c.component_funcs.get(cand.lower_source_func)?
+    else {
+        return None;
+    };
+    let Alias::InstanceExport {
+        kind: ComponentExternKind::Func,
+        instance_index,
+        ..
+    } = c.aliases.get(*alias_id)?
+    else {
+        return None;
+    };
+    let instance_index = *instance_index;
+
+    // Resolve the src func type in the inner arena so we can name
+    // each Ref via the inner's export projections.
+    let (src_ty, nested) = match resolve_func_type(cand.lower_source_func, c) {
+        FuncTypeResolution::Resolved {
+            ty,
+            arena: Some(nested),
+        } => (ty, nested),
+        _ => return None,
+    };
+
+    // The outer's lift-func type — the ascription target.
+    let ComponentFunc::Lift(lift) = c.component_funcs.get(cand.lift_owner)? else {
+        return None;
+    };
+    let ComponentType::Func(lift_ty) = c.component_types.get(lift.ty)? else {
+        return None;
+    };
+    if src_ty.params.len() != lift_ty.params.len() {
+        return None;
+    }
+
+    // Zip param/result refs from both sides. For each Ref pair,
+    // resolve the inner side to an `ExportSlot` and record the
+    // corresponding outer `ExportSlot`.
+    let mut aliases: Vec<TypeAliasSpec> = Vec::new();
+    let mut visit_ref = |inner: &ComponentValType, outer: &ComponentValType| -> bool {
+        let (ComponentValType::Ref(inner_id), ComponentValType::Ref(outer_id)) =
+            (inner, outer)
+        else {
+            return true;
+        };
+        let Some(ComponentType::ExportSlot(inner_export_id)) =
+            nested.component_types.get(*inner_id)
+        else {
+            return false;
+        };
+        let inner_export = nested.exports.get(*inner_export_id).cloned();
+        let Some(inner_export) = inner_export else { return false };
+        if inner_export.kind != ComponentExternKind::Type {
+            return false;
+        }
+        // Outer side must be an ExportSlot too (peel model) —
+        // that's the type-space slot whose target we'll retarget.
+        let Some(ComponentType::ExportSlot(outer_export_id)) =
+            c.component_types.get(*outer_id)
+        else {
+            return false;
+        };
+        aliases.push(TypeAliasSpec {
+            instance_index,
+            inner_export_name: inner_export.name,
+            outer_export_id: *outer_export_id,
+            outer_export_slot_ct: *outer_id,
+        });
+        true
+    };
+    for (sp, lp) in src_ty.params.iter().zip(&lift_ty.params) {
+        if !visit_ref(&sp.ty, &lp.ty) {
+            return None;
+        }
+    }
+    match (src_ty.result.as_ref(), lift_ty.result.as_ref()) {
+        (None, None) => {}
+        (Some(sr), Some(lr)) => {
+            if !visit_ref(sr, lr) {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+
+    if aliases.is_empty() {
+        return None;
+    }
+
+    Some(ReprojectionPlan {
+        candidate_idx,
+        type_aliases: aliases,
+        ascribe_ty: lift.ty,
+    })
+}
+
+/// Apply a `ReprojectionPlan` to the outer `Component`: allocate
+/// the type aliases + AliasSlot ct entries, retarget the matching
+/// Type exports, mark the aliases sticky (so DCE won't drop
+/// position-preserving entries), and set the redirected run
+/// export's `ascribed_type`. Section-order threading places the
+/// new alias+AliasSlot entries immediately before their retargeted
+/// export so the type-space slot ordering stays coherent.
+fn apply_reprojection(
+    c: &mut Component,
+    plan: &ReprojectionPlan,
+    redirected_export_target: ComponentFuncId,
+) {
+    use crate::ir::{
+        Alias, ComponentExternKind, ComponentTypeRef, SectionItem,
+    };
+    // Walk aliases in-order so section_order stays consistent.
+    for spec in &plan.type_aliases {
+        // 1. Add the type-alias entry.
+        let alias_id = c.aliases.push(Alias::InstanceExport {
+            kind: ComponentExternKind::Type,
+            instance_index: spec.instance_index,
+            name: spec.inner_export_name.clone(),
+        });
+        c.sticky_aliases.insert(alias_id);
+        // 2. Add the AliasSlot ct entry — occupies a fresh
+        // type-space slot at the outer.
+        let alias_slot_ct = c
+            .component_types
+            .push(ComponentType::AliasSlot(alias_id));
+        // 3. Retarget the outer's existing Type-kind export at
+        // this alias slot.
+        c.exports.transform(|id, mut e| {
+            if id == spec.outer_export_id {
+                e.target = ComponentExportTarget::Type(alias_slot_ct);
+            }
+            e
+        });
+        // 4. section_order — insert Alias + AliasSlot immediately
+        // BEFORE the retargeted export. Find the export's position.
+        let export_pos = c.section_order.iter().position(|item| {
+            matches!(item, SectionItem::Export(eid) if *eid == spec.outer_export_id)
+        });
+        let insert_at = export_pos.unwrap_or(c.section_order.len());
+        c.section_order
+            .insert(insert_at, SectionItem::ComponentType(alias_slot_ct));
+        c.section_order
+            .insert(insert_at, SectionItem::Alias(alias_id));
+    }
+    // 5. Set the redirected run export's ascribed_type to the
+    // plan's ascribe_ty. Find the export whose target is the
+    // redirected func and update its ascription.
+    c.exports.transform(|_, mut e| {
+        if matches!(e.target, ComponentExportTarget::Func(f) if f == redirected_export_target)
+            && e.ascribed_type.is_none()
+        {
+            e.ascribed_type = Some(ComponentTypeRef::Func(plan.ascribe_ty));
+        }
+        e
+    });
+    // Silence unused-field warning at build; kept for future
+    // extensions that consume `candidate_idx`.
+    let _ = plan.candidate_idx;
+    for spec in &plan.type_aliases {
+        let _ = spec.outer_export_slot_ct;
+    }
 }

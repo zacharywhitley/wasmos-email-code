@@ -1931,24 +1931,54 @@ Tests:
    types keep the outer slot's handle-shape treatment so
    `uses_non_transparent_resource` stays correct.
 
-**Cross-arena named-ref safety gate landed 2026-09-13.**
-`func_type_carries_named_ref` in `canonical/proof.rs` (used at
-the end of `prove_type_equivalence`): even when the two
-signatures are structurally equivalent, retargeting the outer
-export at the inner alias leaks the INNER arena's nominal type
-identities into the outer's export. `wasmparser` rejects
-"func not valid to be used as export" whenever the func's
-declared signature references a named type not itself
-re-projected into the outer's type space. When `src_arena` is
-`Some(_)` (cross-arena) and any param/result is a `Ref`, the
-proof now returns `Fail(ComponentDomainMismatch)` — a soundness
-gate that prevents the pass from emitting a wasmparser-invalid
-binary. All-primitive cross-arena signatures continue to elide.
-The remaining CBE-4 slice is cross-arena type-alias re-projection
-during rewrite (aliasing the exported type into the outer's type
-space alongside the func); until that lands, the enum fixture in
-`tests/canonical_elision_differential.rs` is retained as
-scaffolding.
+**Cross-arena named-ref rewrite path landed 2026-09-13.**
+`func_type_carries_named_ref` (public, in `canonical/proof.rs`)
+plus the pass's per-candidate reprojection planner in
+`passes/canonical_boundary_elision.rs` deliver the wit-component
+alias-and-ascribe recipe:
+
+1. Detect: after proof passes and the candidate is in the
+   milestone's domain, check whether the src is cross-arena
+   (`src_arena: Some(_)`) and the lift's ty carries any `Ref`.
+2. Plan: `plan_reprojection` walks the src func-type (in the
+   inner arena) and the lift's func-type (in the outer arena)
+   in lockstep. For each Ref pair, the inner side must resolve
+   to a `ComponentType::ExportSlot`; the outer side must also
+   be an `ExportSlot` at the corresponding position. The plan
+   records the outer instance's binary index (from the alias
+   feeding the lower), the inner export's name, and the outer's
+   `ExportSlot` id whose target will be retargeted.
+3. Apply: `apply_reprojection` allocates
+   `Alias::InstanceExport { kind: Type, .. }` +
+   `ComponentType::AliasSlot(alias_id)`, marks the alias sticky,
+   retargets the outer's matching Type export at the new alias
+   slot, and threads `SectionItem::Alias` +
+   `SectionItem::ComponentType` immediately before the retargeted
+   export in `section_order`. Finally sets the redirected `run`
+   export's `ascribed_type` to the lift's own `ty` — its Refs
+   already point at the outer's `ExportSlot` ct ids, and the
+   retarget updates the underlying source transparently.
+4. Fallback: when planning fails (unsupported shape — e.g.
+   inner side isn't an `ExportSlot`, or the outer lacks a
+   matching Type-kind export), the pass refuses with
+   `ElisionBarrier::ComponentDomainMismatch`. All-primitive
+   cross-arena signatures skip this path entirely.
+
+Runtime warrant: `cbe4_enum_return_optimized_runs_correctly` in
+`tests/canonical_elision_differential.rs` — nested-component
+sandwich with an enum return, Wasmtime returns discriminant
+`2` (Green).
+
+Follow-on slices (deferred):
+
+- Multi-Ref plans (the current apply is fine but only the
+  enum-return warrant exercises single-Ref shapes today).
+- Refs whose inner side is `AliasSlot` / `ImportSlot`, not
+  `ExportSlot` — e.g. types the inner instance itself aliased
+  from a further-nested component.
+- Cross-arena rewrites where the outer doesn't yet have a
+  matching Type-kind export: plan would need to synthesize the
+  export (name conflicts, wit-component-compatible layout).
 
 ### CBE-7 — Resource-Aware Elision
 

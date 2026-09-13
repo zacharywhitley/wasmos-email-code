@@ -419,32 +419,30 @@ fn nested_component_sandwich_optimized_runs_correctly() {
 /// CBE-4 (flat composite) fixture: a nested-component sandwich
 /// with an enum return type.
 ///
-/// STATUS (2026-09-13):
-/// - `wasmparser`'s named-type-must-be-exported constraint is
-///   satisfied by declaring the enum, exporting it, then
-///   declaring the func-type against the exported slot's
-///   projected index (returned by `.export()`).
-/// - The CBE proof's cross-arena walker peels `ExportSlot`
-///   placeholders through their underlying `Defined` type so
-///   the outer's exported-enum slot and the inner alias's
-///   exported-enum slot compare as structurally equivalent.
-///   Similarly, `walk_ref` in the canonical-requirements
-///   analysis peels ExportSlot through plain typed values so
-///   they don't spuriously read as non-transparent resources.
-/// - With those two substrate fixes, CBE now correctly proves
-///   the sandwich elidable. The rewrite itself is then blocked
-///   by `ElisionBarrier::ComponentDomainMismatch`: the outer
-///   export cannot legally point at an inner-arena-typed func
-///   without also aliasing the inner's exported enum type into
-///   the outer's type space. That type-alias re-projection is
-///   the remaining CBE-4 slice; the safety gate lives in
-///   `prove_type_equivalence` and prevents the pass from
-///   emitting a wasmparser-invalid binary.
+/// Fixture layout: outer declares an enum, exports it as
+/// "traffic-light", declares a `(func (result <exported-slot>))`
+/// type against the projected export slot, sandwiches an inner
+/// instance's `src` alias, and exports the lifted result as
+/// "run". `wasmparser` accepts the input because the func-type
+/// references the projected export slot (not the raw enum).
 ///
-/// CBE-9's domain gate is a strict superset of CBE-4's — the
-/// existing `cbe9_symmetric_sandwich_optimized_runs_correctly`
-/// test exercises the same proof machinery for the flat-
-/// composite case whenever a workload happens to include one.
+/// After optimization, the pass:
+/// 1. Aliases the inner instance's "traffic-light" type into the
+///    outer's type space (via `Alias::InstanceExport { kind:
+///    Type, .. }` + `ComponentType::AliasSlot`).
+/// 2. Retargets the outer's existing "traffic-light" Type export
+///    at the new alias slot — DCE later sweeps the outer's own
+///    Defined enum.
+/// 3. Redirects the "run" export at the aliased inner `src`
+///    func, with `ascribed_type = Some(ComponentTypeRef::Func(
+///    lift.ty))` — the lift's ty is unchanged; its Refs still
+///    point at the outer's ExportSlot ct id whose underlying
+///    export target is now the alias, so wasmparser resolves
+///    the func-type transparently.
+///
+/// See `docs/canonical-boundary-elision.md` §CBE-4 for the full
+/// recipe and follow-on slices (multi-Ref plans, non-ExportSlot
+/// inner refs, and outer without matching Type export).
 fn nested_component_sandwich_enum_return() -> Vec<u8> {
     let inner_core = {
         let mut m = Module::new();
@@ -992,15 +990,14 @@ fn cbe7_resource_full_runtime_differential() {
     // Placeholder — see doc-comment above.
 }
 
-/// CBE-4 differential (kept as scaffolding; status documented
-/// on `nested_component_sandwich_enum_return`). The proof
-/// substrate now correctly classifies enum sandwiches as
-/// elidable; the remaining slice is cross-arena type-alias
-/// re-projection during rewrite. Until that lands, the pass
-/// refuses via `ComponentDomainMismatch` (soundness gate) and
-/// the fixture continues to hit Wasmtime's may-enter guard.
+/// CBE-4 runtime differential: nested-component sandwich with
+/// an enum return type. The pass plans and applies a type-alias
+/// re-projection during rewrite (alias-and-ascribe recipe per
+/// wit-component), so the retargeted `run` export stays
+/// wasmparser-valid and the enum crossings resolve to the inner
+/// instance's exported type identity. Ground truth: the inner
+/// core returns discriminant `2` (Green).
 #[test]
-#[ignore]
 fn cbe4_enum_return_optimized_runs_correctly() {
     let original = nested_component_sandwich_enum_return();
     validate_binary(&original).expect("enum-return input validates");
