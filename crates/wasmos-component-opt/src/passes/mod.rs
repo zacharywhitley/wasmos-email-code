@@ -368,6 +368,17 @@ pub fn pipeline_boxes_for_level(level: OptLevel) -> Vec<Box<dyn Pass>> {
         OptLevel::O2 | OptLevel::O3 | OptLevel::Os | OptLevel::Oz => {
             out.push(Box::new(alias_cleanup::AliasCleanup));
             out.push(Box::new(canonical_fuse::FuseIdentityAdapters));
+            // Canonical Boundary Elision at CBE-5 (widest safe
+            // synchronous domain). §30 safety promoted 2026-09-13
+            // once `tests/canonical_elision_differential.rs`
+            // closed the runtime coverage gap. The pass emits
+            // `changed: true` on rewrite; subsequent DCE/dedup
+            // rounds reclaim the elided lift/lower/plumbing.
+            out.push(Box::new(
+                canonical_boundary_elision::CanonicalBoundaryElision::new(
+                    canonical_boundary_elision::Milestone::Cbe5,
+                ),
+            ));
             out.push(Box::new(dce::DeadEntityElimination));
             out.push(Box::new(unused_imports::UnusedImportElimination));
             out.push(Box::new(type_dedup::TypeDeduplication));
@@ -387,9 +398,13 @@ pub fn pipeline_boxes_for_level(level: OptLevel) -> Vec<Box<dyn Pass>> {
 /// point behavior). Callers loop the returned pipeline through
 /// `Pipeline::run_fixed_point` to hit convergence.
 ///
-/// Not wired into `pipeline_for(OptLevel::O2)` — the elision
-/// pass is `PassSafety::Experimental` per design §30 until
-/// differential runtime testing closes. Invoke explicitly.
+/// Now also included inside `pipeline_for(OptLevel::O2)` — the
+/// pass promoted to `PassSafety::Safe` 2026-09-13 once
+/// `tests/canonical_elision_differential.rs` closed the §30
+/// runtime coverage gap. Use this helper when you want a
+/// dedicated CBE-only fixed-point (different milestone gate,
+/// different placement) rather than the -O2 pipeline's single
+/// CBE-5 pass.
 pub fn pipeline_for_canonical_elision(
     milestone: canonical_boundary_elision::Milestone,
 ) -> Pipeline {

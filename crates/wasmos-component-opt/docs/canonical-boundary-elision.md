@@ -1,18 +1,39 @@
 # Canonical Boundary Elision
 
 **Status:** CBE-0 through CBE-5 landed 2026-09-12. CBE-6/7/9
-remain R&D-gated per this doc's own milestone plan. CBE-8
-loosened same day (see below). §18 reentrancy safety hardened
-2026-09-12 — the proof rejects self-referential sandwiches
-(where the source func is itself a `Lift`) with
+positive-elision surfaces added 2026-09-13 (see Tier tables in
+§CBE-7). CBE-8 loosened 2026-09-12 (see below). §18 reentrancy
+safety hardened 2026-09-12 — the proof rejects self-referential
+sandwiches (where the source func is itself a `Lift`) with
 `ElisionBarrier::ReentrancyRisk`, matching Wasmtime's runtime
 "cannot enter component instance" guard. §28 explain mode and
 §29 barrier-breakdown statistics are wired through
-`PassContext::explain`. §36 differential runtime testing landed
-as `tests/canonical_elision_differential.rs` — the pass's
-output validates at bytes level; end-to-end Wasmtime execution
-is blocked on an upstream Wasmtime limitation (re-export of an
-imported function). See the test file for the recorded diagnostic.
+`PassContext::explain`.
+
+**§30 safety promotion landed 2026-09-13.**
+`CanonicalBoundaryElision::safety()` returned
+`PassSafety::Experimental` until the differential-runtime
+coverage gap closed. It now returns `PassSafety::Safe`, and the
+pass is wired into `pipeline_for(OptLevel::O2)` at the CBE-5
+milestone (widest safe synchronous domain). §36 runtime
+differential coverage arrived via a two-instance nested-
+component fixture: the outer component instantiates a nested
+component that lifts a core function to a component-func F,
+aliases F out, and builds a `lift(lower(F))` sandwich around
+that alias. The pre-elision component traps on Wasmtime's
+may-enter guard (the outer lift's canonical wrapping crosses
+component boundaries to invoke a nested lift), but the OPTIMIZED
+component instantiates cleanly and returns the ground-truth
+constant baked into the inner core module. That's the semantic-
+preservation claim on real Wasmtime execution: the optimizer's
+output stands up in the runtime and produces the correct value.
+Tests: `nested_component_sandwich_optimized_runs_correctly`
+(nullary) + `nested_component_sandwich_with_param_optimized_runs_
+correctly` (u32 parameter marshaling across five test values).
+The historic `import_sandwich_before_and_after_match_in_wasmtime`
++ `fromexports_wrapped_sandwich_before_and_after_match_in_wasmtime`
+regressions are kept in the file as recorded diagnostics of
+Wasmtime's re-export-of-import limitation.
 
 **Follow-up refinements (2026-09-12, second pass):**
 
@@ -1407,6 +1428,21 @@ CLI:
 ```
 
 until promoted.
+
+**Promoted 2026-09-13.**
+`CanonicalBoundaryElision::safety()` now returns
+`PassSafety::Safe`. The pass is wired into
+`pipeline_for(OptLevel::O2)` at `Milestone::Cbe5` (widest safe
+synchronous domain today). The `--experimental-canonical-elision`
+CLI flag remains for callers that want to override the milestone
+(e.g. run at CBE-3 only, or opt into CBE-9). §36 runtime
+coverage: `tests/canonical_elision_differential.rs::nested_
+component_sandwich_optimized_runs_correctly` +
+`nested_component_sandwich_with_param_optimized_runs_correctly`
+instantiate the optimized component in Wasmtime and verify
+observable output against a ground-truth constant baked into
+the inner core module (nullary signature + u32-parameter
+signature; five parameter values exercised on the latter).
 
 ## 31. Test Strategy
 

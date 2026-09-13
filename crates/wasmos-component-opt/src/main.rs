@@ -155,17 +155,23 @@ enum Command {
         #[arg(long)]
         no_recurse_nested: bool,
 
-        /// Enable canonical boundary elision (design §30). Runs
-        /// the §48 pipeline — elision → alias-cleanup → DCE →
-        /// unused-imports → elision → alias-cleanup → DCE — to
-        /// fixed point before the standard `-O` pipeline. The
-        /// pass is `PassSafety::Experimental` until differential
-        /// runtime testing closes; the flag name reflects that.
+        /// Run a dedicated canonical-boundary-elision fixed-point
+        /// pipeline (design §48 — elision → alias-cleanup → DCE →
+        /// unused-imports → elision → alias-cleanup → DCE) BEFORE
+        /// the standard `-O` pipeline. As of 2026-09-13 the CBE
+        /// pass is `PassSafety::Safe` and already runs inline at
+        /// `-O2` (Milestone::Cbe5), so this flag is only useful
+        /// when you want to (a) accept a wider milestone (e.g.
+        /// `cbe-7` / `cbe-9`) or (b) run CBE twice with a
+        /// dedicated fixed-point before -O2's dedup/DCE round.
+        /// The flag name is kept for backward compatibility.
         #[arg(long = "experimental-canonical-elision")]
         experimental_canonical_elision: bool,
 
-        /// Which CBE domain milestone to accept when the
-        /// canonical-elision flag is set (design §40).
+        /// Which CBE domain milestone to accept when the CBE-
+        /// dedicated pipeline flag is set (design §40). Defaults
+        /// to `cbe-3`; -O2's inline CBE pass uses `cbe-5`
+        /// independently of this flag.
         #[arg(long, value_enum, default_value_t = CliCbeMilestone::Cbe3)]
         canonical_elision_milestone: CliCbeMilestone,
 

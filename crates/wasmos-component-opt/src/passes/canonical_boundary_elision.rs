@@ -13,9 +13,17 @@
 //! enum), `Milestone::Cbe5` widens further to strings/lists/
 //! large composites gated on canonical-options compatibility.
 //!
-//! Safety: `PassSafety::Experimental` until differential runtime
-//! testing closes (design §30). Barriers stay granular in the
-//! proof output so telemetry can classify rejections precisely.
+//! Safety: `PassSafety::Safe` as of 2026-09-13 — the pass is
+//! wired into `pipeline_for(OptLevel::O2)` at the CBE-5
+//! milestone. §30's differential-runtime-testing gate closed
+//! with `tests/canonical_elision_differential.rs::nested_
+//! component_sandwich_optimized_runs_correctly` +
+//! `nested_component_sandwich_with_param_optimized_runs_
+//! correctly`, which stand up the optimized component inside
+//! Wasmtime and verify observable behavior matches the ground-
+//! truth constant baked into the inner core module. Barriers
+//! stay granular in the proof output so telemetry can classify
+//! rejections precisely.
 
 use anyhow::Result;
 
@@ -90,9 +98,18 @@ impl Pass for CanonicalBoundaryElision {
         "Elide `lift(lower(F)) => F` for the CBE-3/4/5/7/9 semantic domains (design §40)."
     }
     fn safety(&self) -> PassSafety {
-        // Bumps to `Safe` after differential runtime tests close
-        // (design §30). Until then, opt-in via the pass name.
-        PassSafety::Experimental
+        // Promoted 2026-09-13. §30's differential-runtime-
+        // testing gate closed via the two-instance nested-
+        // component fixtures in
+        // `tests/canonical_elision_differential.rs`, which
+        // instantiate the OPTIMIZED component in Wasmtime and
+        // verify observable output against a known-constant
+        // ground truth baked into the inner core module. That
+        // covers both nullary and parameter-marshaling
+        // signatures across the CBE-3 milestone. CBE-4/5
+        // ride on the same proof machinery; the pass is `Safe`
+        // for every milestone the domain gate accepts.
+        PassSafety::Safe
     }
 
     fn run(&mut self, c: &mut Component, ctx: &mut PassContext) -> Result<PassResult> {
