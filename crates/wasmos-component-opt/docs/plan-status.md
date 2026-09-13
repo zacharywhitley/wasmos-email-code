@@ -266,32 +266,28 @@ see at a glance what's done, what's partial, and what's deferred.
 If you're picking up work from here, the highest-value items still
 open are:
 
-1. **Component-level instances** (§60). ComponentInstanceSection support
-   and Alias::InstanceExport unblock composition-style components,
-   which are prevalent in wit-component output.
+1. **Component-level instances** (§60). ComponentInstanceSection
+   support and Alias::InstanceExport landed via commits 94e6acd0
+   (Instantiate arg decomposition widened to Module/Component/
+   Instance) and ea6a3840 (Value-kind gap documented as a
+   `TODO(§60-value)` — closing it needs a broader IR substrate
+   for the component-value index space).
 2. **Resource types** (§9, spec §17.4 nominal-identity caveat).
    `ComponentType::Resource { rep, dtor }` in the IR + reader/writer,
    plus resource-related canonical ops (ResourceNew/Drop/Rep) that
    the analysis walker already counts.
-3. **From-disk golden test infrastructure** (§36). Move
-   `tests/golden.rs`'s inline expectations to `tests/golden/*.txt`
-   with an `UPDATE_GOLDEN=1` env var to refresh.
-4. **wasm-smith based fuzz target** (§35). Feed generated valid
-   components through `parse → verify → encode → validate` to
-   surface reader/writer bugs the stress matrix doesn't cover.
-5. **Differential runtime testing** (§33). Instantiate the input and
+3. **Differential runtime testing** (§33). Instantiate the input and
    the optimized output in Wasmtime and compare observable behavior
-   for a bounded set of inputs.
-6. **Canonical ABI transformations** (§53). Per-pattern justification
+   for a bounded set of inputs. Complements the roundtrip-only
+   wasm-smith fuzz (§35, abfbc856) with observable-behavior parity.
+4. **Canonical ABI transformations** (§53). Per-pattern justification
    checklist lives at `docs/canonical-abi-transformations.md`: P1
    (`lift(lower(F))`) is actioned by `canonical-boundary-elision`
    and `canonical-fuse-identity`; P2 (`lower(lift(A))`) is
    un-actioned with a documented soundness sketch + negative /
    positive fixture requirements; P3 (`option_set_clusters`) is
    informational only.
-7. **Cost model** (§55). Simple size + import-count baseline with a
-   plugin trait so §56 can grow on top.
-8. **Canonical Boundary Elision.** Own design doc at
+5. **Canonical Boundary Elision.** Own design doc at
    `docs/canonical-boundary-elision.md`. Milestones landed
    2026-09-12 → 2026-09-13:
    * CBE-0 through CBE-5 substrate — canonical IR shape,
