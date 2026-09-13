@@ -213,15 +213,19 @@ impl Optimizer {
                 .context("IR verification failed before running any pass")?;
         }
 
-        let mut pipeline = self.build_pipeline();
-        let mut ctx = PassContext::new().with_explain(self.explain);
-        let iterations = pipeline.run_fixed_point(&mut component, &mut ctx, self.max_iterations)?;
-
-        // Recurse into nested-component subcomponents and run the
-        // same pipeline over each. This is where the real per-
-        // artifact size wins live for WIT-generated composed
-        // components — the outer shell is thin plumbing; the bulk
-        // is inside. Guarded by `recurse_nested` + `max_nested_depth`.
+        // Recurse into nested-component subcomponents FIRST — run
+        // the pipeline over each nested's bytes in isolation so
+        // deep optimization is folded in before the outer's
+        // pipeline sees them. Guarded by `recurse_nested` +
+        // `max_nested_depth`.
+        //
+        // Order matters: this MUST run before the outer pipeline
+        // fires. CrossComponentDedup mutates `nested.bytes` to
+        // reference the enclosing scope via `alias outer`, and
+        // those bytes are no longer parseable as a top-level
+        // component (there's no enclosing scope in isolation).
+        // Recursing after CCD would silently revert CCD's gains
+        // via the error-swallowing `Err(_)` arm below.
         if self.recurse_nested && depth < self.max_nested_depth {
             for (_id, nested) in component.nested_components.iter_mut() {
                 match self.optimize_with_stats_at_depth(&nested.bytes, depth + 1) {
@@ -239,6 +243,10 @@ impl Optimizer {
                 }
             }
         }
+
+        let mut pipeline = self.build_pipeline();
+        let mut ctx = PassContext::new().with_explain(self.explain);
+        let iterations = pipeline.run_fixed_point(&mut component, &mut ctx, self.max_iterations)?;
 
         let core_opt_stats = if let Some(opt) = self.core_optimizer.as_deref() {
             Some(crate::core_opt::optimize_all_modules(

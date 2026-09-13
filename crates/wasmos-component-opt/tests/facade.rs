@@ -91,6 +91,54 @@ fn optimizer_to_ir_skips_encode() {
 }
 
 #[test]
+fn optimizer_o2_wires_cross_component_dedup_on_composed_wasmtime() {
+    // Regression pin for the facade -> pipeline_for alignment
+    // landed 2026-09-13: `Optimizer::new().level(O2)` must
+    // include `CrossComponentDedup`. Pre-alignment the facade
+    // omitted it silently, so library consumers missed the
+    // cross-nested instance-type hoisting the CLI has always
+    // done at -O 2. Assert CCD fires with the standard
+    // corpus fixture rather than raw shrinkage bytes — real
+    // corpus-wide gains ride on top of `--core-opt` (Binaryen)
+    // which isn't guaranteed on CI, but CCD wiring is
+    // testable purely from the library.
+    use std::path::PathBuf;
+    let fixture: PathBuf = env!("CARGO_MANIFEST_DIR").into();
+    let path = fixture
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .join("tests/e2e-fixtures/composed_wasmtime.wasm");
+    let Ok(input) = std::fs::read(&path) else {
+        // If the fixture isn't in this checkout, skip — the
+        // test is corpus-driven, not synthetic.
+        return;
+    };
+    let (out, stats) = Optimizer::new()
+        .level(OptLevel::O2)
+        .recurse_nested(false)
+        .explain(true)
+        .optimize_with_stats(&input)
+        .expect("optimize");
+    validate_binary(&out).expect("output valid");
+    let ccd_fired = stats
+        .pass_log
+        .iter()
+        .any(|e| e.pass == "cross-component-dedup" && e.message.contains("hoisted"));
+    let pass_log_dump: String = stats
+        .pass_log
+        .iter()
+        .map(|e| format!("  {}: {}\n", e.pass, e.message))
+        .collect();
+    assert!(
+        ccd_fired,
+        "cross-component-dedup must fire on composed_wasmtime.wasm at -O2. \
+         Regression: facade -O2 pipeline is likely missing CrossComponentDedup. \
+         pass log:\n{pass_log_dump}"
+    );
+}
+
+#[test]
 fn optimizer_strip_names_is_a_noop_when_no_such_section() {
     let input = two_exports_with_unused_import();
     let out = Optimizer::new()
