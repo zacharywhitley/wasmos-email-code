@@ -209,6 +209,21 @@ impl Optimizer {
         self
     }
 
+    /// Run the explicit pass list to convergence: repeat until
+    /// serialized size stops shrinking or `max_iterations` runs
+    /// have elapsed. Requires an explicit pass list via
+    /// `.core_opt_passes(...)`; without it this is a no-op. Only
+    /// the `binaryen-component` backend implements true fixpoint
+    /// today; the `wasm-opt` subprocess backend still runs the
+    /// passes ONCE (equivalent to `optimize` with the same list —
+    /// there's no cheap way to measure post-pass byte size across
+    /// a subprocess boundary, so extending it would need a
+    /// different mechanism).
+    pub fn core_opt_fixpoint(mut self, max_iterations: u32) -> Self {
+        self.core_opt_config.fixpoint_iterations = Some(max_iterations);
+        self
+    }
+
     pub fn level(mut self, level: OptLevel) -> Self {
         self.level = Some(level);
         // At -O2 and above, auto-enable wasm-opt on embedded core

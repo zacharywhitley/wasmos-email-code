@@ -41,8 +41,11 @@ see at a glance what's done, what's partial, and what's deferred.
 - **§7 Entity references** — every reference is typed. DONE.
 - **§8 Component graph** — reachability engine + `graph` subcommand
   render (text/dot/json). DONE.
-- **§9 Type representation** — function types and value types today;
-  defined/instance/component/resource types not yet modeled. PART.
+- **§9 Type representation** — function, value, defined, instance,
+  component, and resource types all modeled structurally in
+  `ComponentType`; reader captures each variant; writer round-trips
+  through the appropriate emission path. Resource types use nominal
+  identity via allocation-pointer fingerprints in `type-dedup`. DONE.
 - **§10 Canonical ABI representation** — full option set modeled;
   Realloc/PostReturn/Callback reference typed core-func IDs; Memory
   and CoreType hold raw indices until the arenas that back them come
@@ -69,9 +72,10 @@ see at a glance what's done, what's partial, and what's deferred.
 - **§17.1 Dead export elim** — `retain-exports` pass. DONE.
 - **§17.2 Dead entity elim** — `dce` pass. DONE.
 - **§17.3 Unused import elim** — `unused-imports` pass. DONE.
-- **§17.4 Type dedup** — `type-dedup` pass (structural fingerprints).
-  DONE for function types; resource nominal identity not yet a case
-  since resource types aren't modeled.
+- **§17.4 Type dedup** — `type-dedup` pass (structural fingerprints
+  for Func / Defined; resource types use allocation-pointer
+  fingerprints so nominal identity is preserved and structurally-
+  identical resources never merge). DONE.
 - **§17.5 Alias simplification** — `alias-cleanup` pass removes
   unreferenced aliases. Chain collapsing is trivial (no chains
   exist yet in the IR — outer aliases aren't modeled). PART.
@@ -279,26 +283,14 @@ open are:
    Instance) and ea6a3840 (Value-kind gap documented as a
    `TODO(§60-value)` — closing it needs a broader IR substrate
    for the component-value index space).
-2. **Resource types** (§9, spec §17.4 nominal-identity caveat).
-   `ComponentType::Resource { rep, dtor }` in the IR + reader/writer,
-   plus resource-related canonical ops (ResourceNew/Drop/Rep) that
-   the analysis walker already counts.
-3. **Differential runtime testing** (§33). ~~Instantiate the input and
-   the optimized output in Wasmtime and compare observable behavior for
-   a bounded set of inputs.~~ DONE — `tests/wasm_smith_fuzz.rs::
-   wasm_smith_parity_bounded_wasmtime` extends the §35 roundtrip fuzz
-   with fuel-bounded Wasmtime instantiation of both input and optimized,
-   filters to lifted `[] -> [void|i32|i64]` core exports, and asserts
-   observable-value parity (skips iterations where the input traps or
-   exhausts fuel).
-4. **Canonical ABI transformations** (§53). Per-pattern justification
+2. **Canonical ABI transformations** (§53). Per-pattern justification
    checklist lives at `docs/canonical-abi-transformations.md`: P1
    (`lift(lower(F))`) is actioned by `canonical-boundary-elision`
    and `canonical-fuse-identity`; P2 (`lower(lift(A))`) is
    un-actioned with a documented soundness sketch + negative /
    positive fixture requirements; P3 (`option_set_clusters`) is
    informational only.
-5. **Canonical Boundary Elision.** Own design doc at
+3. **Canonical Boundary Elision.** Own design doc at
    `docs/canonical-boundary-elision.md`. Milestones landed
    2026-09-12 → 2026-09-13:
    * CBE-0 through CBE-5 substrate — canonical IR shape,

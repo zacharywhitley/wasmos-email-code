@@ -65,6 +65,16 @@ pub struct CoreOptConfig {
     /// for pass control — first-class field means both the
     /// subprocess and the component backend see the same list.
     pub passes: Vec<String>,
+    /// When `Some(N)`, route through the `optimize-until-fixpoint`
+    /// path: run `passes` repeatedly until byte size stabilizes or
+    /// N iterations elapse. Only meaningful when `passes` is
+    /// non-empty (the fixpoint path requires an explicit pass
+    /// list — Binaryen's default -O pipeline runs an opaque
+    /// internal composite whose sub-steps aren't observable).
+    /// Backends that don't support fixpoint (subprocess wasm-opt)
+    /// treat this as a hint and run the passes ONCE — the
+    /// facade's `.core_opt_fixpoint(...)` builder documents that.
+    pub fixpoint_iterations: Option<u32>,
 }
 
 impl Default for CoreOptConfig {
@@ -73,6 +83,7 @@ impl Default for CoreOptConfig {
             level: CoreOptLevel::O2,
             extra_args: Vec::new(),
             passes: Vec::new(),
+            fixpoint_iterations: None,
         }
     }
 }

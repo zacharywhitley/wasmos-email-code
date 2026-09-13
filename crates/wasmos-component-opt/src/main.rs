@@ -1206,6 +1206,7 @@ fn optimize_bytes(bytes: &[u8], args: &OptimizeArgs) -> Result<Vec<u8>> {
             level: parse_core_opt_level(args.core_opt_level.as_deref())?,
             extra_args: Vec::new(),
             passes: Vec::new(),
+            fixpoint_iterations: None,
         };
         let optimizer = ExternalCoreOptimizer {
             program: args.core_opt_cmd.clone(),
@@ -1288,6 +1289,7 @@ fn cmd_optimize(args: OptimizeArgs) -> Result<()> {
             level: parse_core_opt_level(args.core_opt_level.as_deref())?,
             extra_args: Vec::new(),
             passes: Vec::new(),
+            fixpoint_iterations: None,
         };
         let optimizer = ExternalCoreOptimizer {
             program: args.core_opt_cmd.clone(),

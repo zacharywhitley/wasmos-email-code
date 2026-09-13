@@ -396,6 +396,21 @@ impl CoreOptimizer for BinaryenComponentOptimizer {
             .map_err(|_| anyhow!("binaryen-component mutex poisoned"))?;
         let (mut store, binaryen) = self.instantiate()?;
 
+        // Fixpoint path: when the caller set `fixpoint_iterations`
+        // AND supplied an explicit pass list, route through
+        // `optimize-until-fixpoint` instead of the one-shot
+        // `optimize` (the fixpoint call requires an explicit pass
+        // list per the WIT contract). Falls through to the normal
+        // path when either precondition is missing.
+        if let (Some(max_iters), false) =
+            (cfg.fixpoint_iterations, cfg.passes.is_empty())
+        {
+            drop(_guard);
+            return self
+                .optimize_until_fixpoint(module, cfg, &cfg.passes, max_iters)
+                .map(|report| report.wasm);
+        }
+
         // Analyzer-gated skip: if the module has no functions AND no
         // memory, Binaryen's optimizer has nothing to touch. Skip
         // the full pipeline (which is otherwise ~20-30ms per module
