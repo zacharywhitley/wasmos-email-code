@@ -339,32 +339,44 @@ pub enum OptLevel {
 
 pub fn pipeline_for(level: OptLevel) -> Pipeline {
     let mut p = Pipeline::new();
+    for boxed in pipeline_boxes_for_level(level) {
+        p.add_boxed(boxed);
+    }
+    p
+}
+
+/// Single source of truth for the per-level component-pass list.
+/// Both `pipeline_for` (library) and
+/// `main::pipeline_boxes_for_level` (CLI) delegate here so the
+/// -O2 pipeline can't silently diverge between entry points.
+///
+/// -O2 and above: -O1 plus type/module dedup, the safe
+/// canonical-ABI identity-adapter fusion, and cross-component
+/// instance-type hoisting. Run to fixed point — the fuse pass
+/// leaves orphan Lift/Lower entries for the following DCE round
+/// to reclaim, and cross-component-dedup mutates nested-component
+/// bytes so downstream passes see the updated shape.
+pub fn pipeline_boxes_for_level(level: OptLevel) -> Vec<Box<dyn Pass>> {
+    let mut out: Vec<Box<dyn Pass>> = Vec::new();
     match level {
         OptLevel::O0 => {}
         OptLevel::O1 => {
-            p.add(alias_cleanup::AliasCleanup);
-            p.add(dce::DeadEntityElimination);
-            p.add(unused_imports::UnusedImportElimination);
+            out.push(Box::new(alias_cleanup::AliasCleanup));
+            out.push(Box::new(dce::DeadEntityElimination));
+            out.push(Box::new(unused_imports::UnusedImportElimination));
         }
-        // -O2 and above: -O1 plus type/module dedup, the safe
-        // canonical-ABI identity-adapter fusion, and cross-component
-        // instance-type hoisting. Run to fixed point — the fuse
-        // pass leaves orphan Lift/Lower entries for the following
-        // DCE round to reclaim, and cross-component-dedup mutates
-        // nested-component bytes so downstream passes see the
-        // updated shape.
         OptLevel::O2 | OptLevel::O3 | OptLevel::Os | OptLevel::Oz => {
-            p.add(alias_cleanup::AliasCleanup);
-            p.add(canonical_fuse::FuseIdentityAdapters);
-            p.add(dce::DeadEntityElimination);
-            p.add(unused_imports::UnusedImportElimination);
-            p.add(type_dedup::TypeDeduplication);
-            p.add(type_dedup_by_alias::TypeDedupByAlias);
-            p.add(module_dedup::DuplicateModuleElimination);
-            p.add(cross_component_dedup::CrossComponentDedup);
+            out.push(Box::new(alias_cleanup::AliasCleanup));
+            out.push(Box::new(canonical_fuse::FuseIdentityAdapters));
+            out.push(Box::new(dce::DeadEntityElimination));
+            out.push(Box::new(unused_imports::UnusedImportElimination));
+            out.push(Box::new(type_dedup::TypeDeduplication));
+            out.push(Box::new(type_dedup_by_alias::TypeDedupByAlias));
+            out.push(Box::new(module_dedup::DuplicateModuleElimination));
+            out.push(Box::new(cross_component_dedup::CrossComponentDedup));
         }
     }
-    p
+    out
 }
 
 /// The canonical-boundary-elision pipeline recommended by

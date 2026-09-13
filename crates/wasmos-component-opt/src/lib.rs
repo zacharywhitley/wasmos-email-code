@@ -27,7 +27,8 @@ pub use inspect::{UnitReport, inspect as inspect_bytes};
 pub use ir::Component;
 pub use passes::{
     OptLevel, Pass, PassContext, PassInfo, Pipeline, make_pass,
-    pipeline_for, pipeline_for_canonical_elision, registered_passes,
+    pipeline_boxes_for_level, pipeline_for, pipeline_for_canonical_elision,
+    registered_passes,
 };
 pub use reader::parse;
 pub use survey::{CorpusReport, survey_dir};

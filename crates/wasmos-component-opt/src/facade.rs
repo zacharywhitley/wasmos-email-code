@@ -23,9 +23,8 @@ use anyhow::{Context, Result};
 use crate::core_opt::{CoreOptConfig, CoreOptLevel, CoreOptimizer, ExternalCoreOptimizer};
 use crate::ir::Component;
 use crate::passes::{
-    AliasCleanup, CrossComponentDedup, DeadEntityElimination, DuplicateModuleElimination,
-    FuseIdentityAdapters, PassContext, Pipeline, RetainExports, StripCustom, StripCustomConfig,
-    TypeDedupByAlias, TypeDeduplication, UnusedImportElimination,
+    PassContext, Pipeline, RetainExports, StripCustom, StripCustomConfig,
+    pipeline_boxes_for_level,
 };
 use crate::{encode, parse, validate_binary};
 
@@ -307,27 +306,11 @@ impl Optimizer {
         {
             p.add(StripCustom(self.strip));
         }
-        match self.level.unwrap_or(OptLevel::O1) {
-            OptLevel::O0 => {}
-            OptLevel::O1 => {
-                p.add(AliasCleanup);
-                p.add(DeadEntityElimination);
-                p.add(UnusedImportElimination);
-            }
-            OptLevel::O2 | OptLevel::O3 | OptLevel::Os | OptLevel::Oz => {
-                // Keep in lockstep with `passes::pipeline_for(O2)`
-                // and `main::pipeline_boxes_for_level(O2)`. Every
-                // pass a CLI `-O 2` run gets, the library API
-                // must get too.
-                p.add(AliasCleanup);
-                p.add(FuseIdentityAdapters);
-                p.add(DeadEntityElimination);
-                p.add(UnusedImportElimination);
-                p.add(TypeDeduplication);
-                p.add(TypeDedupByAlias);
-                p.add(DuplicateModuleElimination);
-                p.add(CrossComponentDedup);
-            }
+        // Delegate to the library-side single source of truth
+        // (`passes::pipeline_boxes_for_level`) so the facade,
+        // the CLI, and `pipeline_for` can't silently diverge.
+        for boxed in pipeline_boxes_for_level(self.level.unwrap_or(OptLevel::O1)) {
+            p.add_boxed(boxed);
         }
         p
     }
