@@ -1983,6 +1983,61 @@ rewrite.
 - Post-return with result-side allocation → `PostReturn` (CBE-8).
 - Reentrant `Lift → Lower → Lift` → `ReentrancyRisk`.
 
+**Tier 5 item 15 — stream / future channel transparency (landed
+2026-09-13, `walk_defined` Stream/Future arm).**
+
+`DefinedType::Stream(inner)` / `DefinedType::Future(inner)` no
+longer unconditionally flip `uses_non_transparent_resource`.
+Stream and future values carry per-instance channel identity
+(a handle into the current instance's async-channel table)
+analogous to a resource handle. Under CBE-9's same-scope
+symmetric-async gate the channel table doesn't change across
+the sandwich, so transparency turns on the inner payload's
+classification:
+
+- Inner payload transparent (primitive, same-scope
+  handle, transparent composite) → `uses_own_or_borrow`. The
+  sandwich elides.
+- Inner payload non-transparent (cross-instance handle,
+  opaque ref, nested stream/future carrying non-transparent
+  content) → `uses_non_transparent_resource`. The sandwich
+  keeps its `ResourceSemantics` barrier.
+- `Stream<>` / `Future<>` (no inner payload) → transparent.
+  The channel handle itself has same-scope identity like any
+  local resource.
+
+`uses_async_values` still fires for every stream / future so
+downstream domain gates that only accept sync signatures
+(Cbe3/Cbe4/Cbe5/Cbe7) continue to reject; only Cbe9's
+`is_async_symmetric_domain` accepts these.
+
+Regression pins in `canonical::requirements::tests`:
+- `stream_of_primitive_is_transparent`
+- `future_of_primitive_is_transparent`
+- `stream_of_local_resource_is_transparent`
+- `stream_of_cross_instance_resource_is_non_transparent`
+- `stream_of_no_payload_is_transparent`
+
+Tier 5 items 14 and 16 stay R&D-deferred — see below.
+
+**Tier 5 items 14 & 16 — R&D-deferred.**
+
+Item 14 (cross-arena resource equivalence): identity comparison
+of resource types that live in *different* Component arenas (e.g.
+a nested-component handle exchanged with an outer-component
+handle over a matching WIT export) needs a full
+import-provenance substrate. `classify_resource_origin` already
+rejects `CrossInstance` conservatively, and no known artifact in
+the current corpus benefits from opening this envelope. Deferred
+until a corpus case actually demands it.
+
+Item 16 (reentrancy × resources): the interaction between
+`prove_reentrancy` and resource-carrying sandwiches. The current
+`prove_reentrancy` gate rejects any `Lift → Lower → Lift` chain
+uniformly, so the resource-flavored case is already covered by
+the stricter chain check — no additional analysis is required.
+Marked satisfied-by-superset.
+
 **Tier 4 formal safety invariants (landed 2026-09-13, docs +
 `canonical_boundary_elision::run` debug asserts).**
 
@@ -2108,11 +2163,12 @@ case from the opaque one:
 
 - `uses_own_or_borrow` — set on `DefinedType::Own` / `Borrow`.
   Transparent under identity elision.
-- `uses_non_transparent_resource` — set on first-class-func
-  values, direct `Resource(_)`-typed values,
-  `DefinedType::Stream` / `Future`, and every opaque or
-  unresolved ref. Any of these still fires
-  `ElisionBarrier::ResourceSemantics`.
+- `uses_non_transparent_resource` — set on direct
+  `Resource(_)`-typed values, cross-instance / opaque handles
+  (per Tier 2's `classify_resource_origin`), and
+  `DefinedType::Stream` / `Future` whose inner payload is itself
+  non-transparent (per Tier 5 item 15). Any of these still
+  fires `ElisionBarrier::ResourceSemantics`.
 
 `uses_resources` stays as the union so existing domain predicates
 (`is_scalar`, `is_flat_composite`, `is_memory_based`) keep their
@@ -2120,12 +2176,16 @@ rejection semantics.
 
 What still stays opaque:
 
-- First-class func values (per-instance identity that elision
-  can't preserve).
-- Streams / futures (ownership semantics beyond CBE-9's identity
-  slice).
 - Resource types used directly as value slots (unusual; opaque).
-- Any unresolved / instance / component / import-slot ref.
+- Any unresolved / instance / component / import-slot ref that
+  isn't handle-shaped (Tier 3 already promoted first-class func
+  handles to the transparent bucket when their target origin is
+  same-scope).
+- `Stream<T>` / `Future<T>` whose inner payload is itself
+  non-transparent (cross-instance handles, opaque refs). The
+  Tier 5 item 15 refinement recurses into the inner payload;
+  transparent inner content keeps the channel transparent, but
+  a non-transparent inner still blocks elision.
 
 ### CBE-8 — Post-Return Elision
 
@@ -2211,9 +2271,14 @@ memory / realloc / string-encoding / post-return matching on
 both sides; `prove_async` narrowed its scope to async-specific
 identity checks.
 
-Streams, futures, task-return of resource types, and the wider
-async subsystem stay opaque until the corresponding CBE
-subsystems land.
+Streams / futures whose inner payload is transparent (primitive,
+same-scope handle) now flow through the Cbe9 gate as of Tier 5
+item 15 — see §CBE-7 Tier 5 for the classification rule. The
+per-instance channel identity is preserved by the same
+same-scope argument as `own<T>` / `borrow<T>`. Streams / futures
+whose inner payload is non-transparent, task-return of resource
+types, and the wider async subsystem stay opaque until the
+corresponding CBE subsystems land.
 
 ## 41. Initial Rust Modules
 

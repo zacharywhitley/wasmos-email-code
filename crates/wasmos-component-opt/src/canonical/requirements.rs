@@ -289,10 +289,25 @@ fn walk_defined(d: &DefinedType, c: &Component, r: &mut CanonicalRequirements, i
                 }
             }
         }
-        DefinedType::Stream(_) | DefinedType::Future(_) => {
+        DefinedType::Stream(inner) | DefinedType::Future(inner) => {
+            // Stream / Future carry per-instance channel identity
+            // (analogous to resource handles). Under CBE-9's
+            // symmetric-async gate the channel table doesn't
+            // change across a lift(lower(F)) sandwich, so
+            // transparency turns on the inner payload's
+            // classification: same-scope handles stay transparent,
+            // cross-instance / opaque handles remain blocking.
             r.uses_async_values = true;
             r.uses_resources = true;
-            r.uses_non_transparent_resource = true;
+            let mut inner_reqs = CanonicalRequirements::default();
+            if let Some(inner_val) = inner {
+                walk_val(inner_val, c, &mut inner_reqs, is_result);
+            }
+            if inner_reqs.uses_non_transparent_resource {
+                r.uses_non_transparent_resource = true;
+            } else {
+                r.uses_own_or_borrow = true;
+            }
         }
     }
 }
@@ -632,5 +647,165 @@ mod tests {
             classify_resource_origin(res_slot, &c),
             ResourceOrigin::SameScopeAlias
         );
+    }
+
+    // ------ Tier 5 item 15: stream / future channel transparency ------
+
+    #[test]
+    fn stream_of_primitive_is_transparent() {
+        use crate::ir::{ComponentType, DefinedType};
+
+        let mut c = Component::new();
+        let stream_id = c.component_types.push(ComponentType::Defined(Box::new(
+            DefinedType::Stream(Some(ComponentValType::Primitive(
+                PrimitiveValType::U32,
+            ))),
+        )));
+        let ty = ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "s".into(),
+                ty: ComponentValType::Ref(stream_id),
+            }],
+            result: None,
+            async_: true,
+        };
+        let r = compute(&ty, &c);
+        assert!(r.uses_async_values);
+        assert!(r.uses_resources, "stream carries a channel handle");
+        assert!(
+            r.uses_own_or_borrow,
+            "stream<primitive> must land in the transparent bucket"
+        );
+        assert!(
+            !r.uses_non_transparent_resource,
+            "stream<primitive> must NOT trip non-transparent flag"
+        );
+    }
+
+    #[test]
+    fn future_of_primitive_is_transparent() {
+        use crate::ir::{ComponentType, DefinedType};
+
+        let mut c = Component::new();
+        let fut_id = c.component_types.push(ComponentType::Defined(Box::new(
+            DefinedType::Future(Some(ComponentValType::Primitive(
+                PrimitiveValType::U32,
+            ))),
+        )));
+        let ty = ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "f".into(),
+                ty: ComponentValType::Ref(fut_id),
+            }],
+            result: None,
+            async_: true,
+        };
+        let r = compute(&ty, &c);
+        assert!(r.uses_async_values);
+        assert!(r.uses_own_or_borrow);
+        assert!(!r.uses_non_transparent_resource);
+    }
+
+    #[test]
+    fn stream_of_local_resource_is_transparent() {
+        use crate::ir::{
+            ComponentType, CoreValType, DefinedType, ResourceType,
+        };
+
+        let mut c = Component::new();
+        let res_id = c.component_types.push(ComponentType::Resource(ResourceType {
+            rep: CoreValType::I32,
+            dtor: None,
+        }));
+        let own_id = c.component_types.push(ComponentType::Defined(Box::new(
+            DefinedType::Own(res_id),
+        )));
+        let stream_id = c.component_types.push(ComponentType::Defined(Box::new(
+            DefinedType::Stream(Some(ComponentValType::Ref(own_id))),
+        )));
+        let ty = ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "s".into(),
+                ty: ComponentValType::Ref(stream_id),
+            }],
+            result: None,
+            async_: true,
+        };
+        let r = compute(&ty, &c);
+        assert!(
+            r.uses_own_or_borrow,
+            "stream<own<local Resource>> must stay transparent"
+        );
+        assert!(
+            !r.uses_non_transparent_resource,
+            "stream inner uses same-scope handle only"
+        );
+    }
+
+    #[test]
+    fn stream_of_cross_instance_resource_is_non_transparent() {
+        use crate::ir::{
+            Alias, ComponentExternKind, ComponentInstance, ComponentType,
+            DefinedType, NestedComponent,
+        };
+
+        let mut c = Component::new();
+        let nested_id = c.nested_components.push(NestedComponent {
+            bytes: Vec::new(),
+        });
+        let _ = c.instances.push(ComponentInstance::Instantiate {
+            component: nested_id,
+            args: Vec::new(),
+        });
+        let alias_id = c.aliases.push(Alias::InstanceExport {
+            kind: ComponentExternKind::Type,
+            instance_index: 0,
+            name: "res".into(),
+        });
+        let res_slot = c.component_types.push(ComponentType::AliasSlot(alias_id));
+        let bor_id = c.component_types.push(ComponentType::Defined(Box::new(
+            DefinedType::Borrow(res_slot),
+        )));
+        let stream_id = c.component_types.push(ComponentType::Defined(Box::new(
+            DefinedType::Stream(Some(ComponentValType::Ref(bor_id))),
+        )));
+        let ty = ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "s".into(),
+                ty: ComponentValType::Ref(stream_id),
+            }],
+            result: None,
+            async_: true,
+        };
+        let r = compute(&ty, &c);
+        assert!(
+            r.uses_non_transparent_resource,
+            "cross-instance handle inside stream must propagate to non-transparent"
+        );
+    }
+
+    #[test]
+    fn stream_of_no_payload_is_transparent() {
+        use crate::ir::{ComponentType, DefinedType};
+
+        let mut c = Component::new();
+        let stream_id = c.component_types.push(ComponentType::Defined(Box::new(
+            DefinedType::Stream(None),
+        )));
+        let ty = ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "s".into(),
+                ty: ComponentValType::Ref(stream_id),
+            }],
+            result: None,
+            async_: true,
+        };
+        let r = compute(&ty, &c);
+        assert!(r.uses_async_values);
+        assert!(
+            r.uses_own_or_borrow,
+            "stream<> (no inner payload) still carries a channel handle in the transparent bucket"
+        );
+        assert!(!r.uses_non_transparent_resource);
     }
 }

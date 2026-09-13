@@ -902,9 +902,16 @@ fn cbe7_own_sandwich_elides_under_cbe7_milestone() {
 /// boundary.
 #[test]
 fn cbe7_stream_signature_rejected_by_cbe7_milestone() {
-    use wasmos_component_opt::canonical::{
-        find_boundary_candidates, prove_elidable, ElisionVerdict,
-    };
+    // Tier 5 item 15 changed the proof-level classification:
+    // `stream<primitive>` no longer flips
+    // `uses_non_transparent_resource`, so the proof itself is
+    // now `Elidable`. Cbe7 keeps this sandwich out of scope at
+    // the DOMAIN gate — `is_resource_transparent_domain`
+    // rejects on `uses_async_values`. The invariant this test
+    // guards is preserved: `Milestone::Cbe7` must not rewrite a
+    // stream-carrying sandwich. Cbe9 is the milestone that
+    // accepts symmetric-async streams (see
+    // `cbe9_stream_of_primitive_elides_under_cbe9_milestone`).
     use wasmos_component_opt::ir::{
         ComponentType, ComponentValType, DefinedType,
     };
@@ -932,27 +939,12 @@ fn cbe7_stream_signature_rejected_by_cbe7_milestone() {
         }
     }
 
-    let cands = find_boundary_candidates(&ir);
-    assert_eq!(cands.len(), 1);
-    let proof = prove_elidable(&cands[0], &ir);
-    match &proof.verdict {
-        ElisionVerdict::Rejected(bs) => {
-            assert!(
-                bs.contains(
-                    &wasmos_component_opt::canonical::ElisionBarrier::ResourceSemantics
-                ),
-                "expected ResourceSemantics (stream is non-transparent); got {bs:?}"
-            );
-        }
-        v => panic!("expected Rejected on stream<T> signature; got {v:?}"),
-    }
-
     let mut cbe7 = CanonicalBoundaryElision::new(Milestone::Cbe7);
     let mut ctx = PassContext::new();
     let r = cbe7.run(&mut ir, &mut ctx).unwrap();
     assert!(
         !r.changed,
-        "Cbe7 must NOT rewrite a stream-carrying sandwich (uses_non_transparent_resource blocks)"
+        "Cbe7 must NOT rewrite a stream-carrying sandwich (async-value domain gate blocks)"
     );
 }
 
@@ -1016,6 +1008,134 @@ fn cbe7_first_class_func_sandwich_elides_under_cbe7_milestone() {
     assert!(
         r.changed,
         "Cbe7 milestone must rewrite a first-class local func sandwich"
+    );
+}
+
+/// CBE-7 Tier 5 item 15: a symmetric-async `lift(lower(F))`
+/// sandwich whose param is a `stream<u32>` now elides under
+/// `Milestone::Cbe9`. Stream / future carry per-instance
+/// channel identity (analogous to a resource handle); under
+/// same-scope symmetric-async the channel table is preserved
+/// across the sandwich, so the transparency classification
+/// depends only on the inner payload. A `stream<u32>` inner is
+/// primitive → transparent → the sandwich elides.
+#[test]
+fn cbe9_stream_of_primitive_elides_under_cbe9_milestone() {
+    use wasmos_component_opt::canonical::{
+        find_boundary_candidates, prove_elidable, ElisionVerdict,
+    };
+    use wasmos_component_opt::ir::{
+        CanonicalLift, CanonicalOption, ComponentFunc, ComponentType, ComponentValType,
+        CoreFunc, DefinedType,
+    };
+    use wasmos_component_opt::passes::{
+        CanonicalBoundaryElision, Milestone, Pass, PassContext,
+    };
+
+    let mut ir = make_bare_ir_with_lift_lower(
+        ComponentValType::Primitive(wasmos_component_opt::ir::PrimitiveValType::U32),
+        Some(ComponentValType::Primitive(
+            wasmos_component_opt::ir::PrimitiveValType::U32,
+        )),
+    );
+
+    // Push stream<u32> and rewrite the sandwich param to
+    // reference it, and flip the func-type's async_ flag on.
+    let stream_id = ir.component_types.push(ComponentType::Defined(Box::new(
+        DefinedType::Stream(Some(ComponentValType::Primitive(
+            wasmos_component_opt::ir::PrimitiveValType::U32,
+        ))),
+    )));
+    for (_, ty) in ir.component_types.iter_mut() {
+        if let ComponentType::Func(ft) = ty {
+            for p in ft.params.iter_mut() {
+                p.ty = ComponentValType::Ref(stream_id);
+            }
+            ft.async_ = true;
+        }
+    }
+
+    // Flip Async on both lift and lower canonical options so
+    // `prove_async` sees a symmetric-async boundary.
+    for (_, cf) in ir.core_funcs.iter_mut() {
+        if let CoreFunc::Lower(l) = cf {
+            l.options.push(CanonicalOption::Async);
+        }
+    }
+    for (_, cf) in ir.component_funcs.iter_mut() {
+        if let ComponentFunc::Lift(CanonicalLift { options, .. }) = cf {
+            options.push(CanonicalOption::Async);
+        }
+    }
+    let cands = find_boundary_candidates(&ir);
+    assert_eq!(cands.len(), 1, "expected exactly one lift/lower sandwich");
+    let proof = prove_elidable(&cands[0], &ir);
+    assert_eq!(
+        proof.verdict,
+        ElisionVerdict::Elidable,
+        "stream<u32> symmetric-async sandwich must prove elidable; got {:?}",
+        proof.verdict
+    );
+
+    let mut cbe9 = CanonicalBoundaryElision::new(Milestone::Cbe9);
+    let mut ctx = PassContext::new();
+    let r = cbe9.run(&mut ir, &mut ctx).unwrap();
+    assert!(
+        r.changed,
+        "Cbe9 milestone must rewrite a symmetric-async stream<u32> sandwich"
+    );
+}
+
+/// CBE-7 Tier 5 item 15 negative pin: an async `stream<u32>`
+/// sandwich must still be REJECTED under `Milestone::Cbe7` —
+/// Cbe7 is the sync-only domain gate; async signatures need
+/// Cbe9. This keeps the milestone ladder honest.
+#[test]
+fn cbe9_stream_of_primitive_rejected_by_cbe7_milestone() {
+    use wasmos_component_opt::ir::{
+        CanonicalLift, CanonicalOption, ComponentFunc, ComponentType, ComponentValType,
+        CoreFunc, DefinedType,
+    };
+    use wasmos_component_opt::passes::{
+        CanonicalBoundaryElision, Milestone, Pass, PassContext,
+    };
+
+    let mut ir = make_bare_ir_with_lift_lower(
+        ComponentValType::Primitive(wasmos_component_opt::ir::PrimitiveValType::U32),
+        Some(ComponentValType::Primitive(
+            wasmos_component_opt::ir::PrimitiveValType::U32,
+        )),
+    );
+    let stream_id = ir.component_types.push(ComponentType::Defined(Box::new(
+        DefinedType::Stream(Some(ComponentValType::Primitive(
+            wasmos_component_opt::ir::PrimitiveValType::U32,
+        ))),
+    )));
+    for (_, ty) in ir.component_types.iter_mut() {
+        if let ComponentType::Func(ft) = ty {
+            for p in ft.params.iter_mut() {
+                p.ty = ComponentValType::Ref(stream_id);
+            }
+            ft.async_ = true;
+        }
+    }
+    for (_, cf) in ir.core_funcs.iter_mut() {
+        if let CoreFunc::Lower(l) = cf {
+            l.options.push(CanonicalOption::Async);
+        }
+    }
+    for (_, cf) in ir.component_funcs.iter_mut() {
+        if let ComponentFunc::Lift(CanonicalLift { options, .. }) = cf {
+            options.push(CanonicalOption::Async);
+        }
+    }
+
+    let mut cbe7 = CanonicalBoundaryElision::new(Milestone::Cbe7);
+    let mut ctx = PassContext::new();
+    let r = cbe7.run(&mut ir, &mut ctx).unwrap();
+    assert!(
+        !r.changed,
+        "Cbe7 milestone must NOT accept an async stream sandwich"
     );
 }
 

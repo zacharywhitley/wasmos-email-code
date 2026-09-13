@@ -1094,10 +1094,14 @@ mod tests {
     }
 
     #[test]
-    fn cbe7_stream_and_future_are_non_transparent() {
-        // Stream / Future carry async values AND aren't
-        // resource-table-transparent — the sandwich changes
-        // stream ownership semantics.
+    fn cbe7_stream_and_future_are_out_of_domain() {
+        // Post-Tier-5, `stream<>` / `future<>` no longer flip
+        // `uses_non_transparent_resource` — the channel's
+        // per-instance identity is preserved by the same
+        // same-scope argument as `own<T>` / `borrow<T>`. The
+        // gate that keeps Cbe7 out is the async-values flag
+        // (Cbe7 is the sync-only domain). Cbe9 is what accepts
+        // symmetric-async stream / future sandwiches.
         let mut c = Component::new();
         let stream_id = c.component_types.push(ComponentType::Defined(Box::new(
             DefinedType::Stream(None),
@@ -1112,7 +1116,18 @@ mod tests {
         };
         let r = compute_requirements(&ty, &c);
         assert!(r.uses_async_values);
-        assert!(r.uses_non_transparent_resource);
+        assert!(
+            !r.uses_non_transparent_resource,
+            "Tier 5 item 15: stream<> is channel-transparent"
+        );
+        assert!(
+            !r.is_resource_transparent(),
+            "async-values gate must still keep Cbe7 domain out"
+        );
+        assert!(
+            r.is_async_symmetric(),
+            "Cbe9's domain gate accepts transparent stream<>"
+        );
     }
 
     // ------ CBE-6 positive path ------
