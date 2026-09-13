@@ -33,6 +33,12 @@
 !examples/guest-demo-websocket-async/*.wasm
 # wasmos-component-opt build-integration example input fixture.
 !crates/wasmos-component-opt/examples/build-integration/input/*.wasm
+# Vendored Tegmentum binaryen-wasm component. Shipped as
+# `pub const BYTES` by the sidecar crate so downstream consumers of
+# wasmos-component-opt's `binaryen-component` feature get the
+# artifact via `add-dep` instead of `BINARYEN_COMPONENT` env-var-and-
+# locate.
+!crates/wasmos-binaryen-component-embed/vendor/*.wasm
 
 # IDE
 .vscode/

@@ -1,0 +1,20 @@
+[package]
+name = "wasmos-binaryen-component-embed"
+version = "0.1.0"
+edition = "2021"
+description = "Embedded Tegmentum binaryen-wasm component bytes for wasmos-component-opt's binaryen-component backend. Ship a single `pub const BYTES: &[u8]` so downstream tooling can opt into the in-process Binaryen backend with `add-dep`, not env-var-and-locate."
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+
+[lib]
+crate-type = ["rlib"]
+path = "src/lib.rs"
+
+# Integration tests exercise the pairing with wasmos-component-opt's
+# binaryen-component backend. Dev-only — the embed crate itself has
+# zero dependencies at runtime, so shipping it stays a pure
+# `include_bytes!` cost.
+[dev-dependencies]
+anyhow = { workspace = true }
+wasm-encoder = { version = "0.253", features = ["wasmparser"] }
+wasmos-component-opt = { path = "../wasmos-component-opt", features = ["binaryen-component"] }
