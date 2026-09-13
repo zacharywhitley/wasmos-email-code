@@ -1827,6 +1827,51 @@ borrow<T>
 
 through the optimizer.
 
+**Positive elision (landed 2026-09-13, `prove_options_and_resources`):**
+`own<T>` and `borrow<T>` handles now elide when the sandwich is
+identity-shaped, because same-component `lift(lower(F))` preserves
+resource-table identity — the handle briefly leaves and re-enters
+the same table with no observable effect.
+
+Safety envelope (each check must hold; the elision pass verifies
+all four):
+
+- `prove_type_equivalence` — the resource type refs on both sides
+  resolve to the SAME `ComponentTypeId`. Different resource types
+  never elide (different tables, different identity).
+- `find_boundary_candidates` — the candidate walk only follows
+  structural forwarding (aliases, `FromExports` core instances)
+  inside a single component, so the lift and the lower sit in the
+  same component instance and therefore share resource tables.
+- `prove_reentrancy` — rejects `Lift → Lower → Lift` chains that
+  would trip wasmtime's `may-enter` guard.
+- `prove_options_and_resources` — narrowed from `uses_resources`
+  to `uses_non_transparent_resource` (below).
+
+Two new `CanonicalRequirements` fields separate the transparent
+case from the opaque one:
+
+- `uses_own_or_borrow` — set on `DefinedType::Own` / `Borrow`.
+  Transparent under identity elision.
+- `uses_non_transparent_resource` — set on first-class-func
+  values, direct `Resource(_)`-typed values,
+  `DefinedType::Stream` / `Future`, and every opaque or
+  unresolved ref. Any of these still fires
+  `ElisionBarrier::ResourceSemantics`.
+
+`uses_resources` stays as the union so existing domain predicates
+(`is_scalar`, `is_flat_composite`, `is_memory_based`) keep their
+rejection semantics.
+
+What still stays opaque:
+
+- First-class func values (per-instance identity that elision
+  can't preserve).
+- Streams / futures (ownership semantics beyond CBE-9's identity
+  slice).
+- Resource types used directly as value slots (unusual; opaque).
+- Any unresolved / instance / component / import-slot ref.
+
 ### CBE-8 — Post-Return Elision
 
 Investigate whether removal of the entire canonical representation

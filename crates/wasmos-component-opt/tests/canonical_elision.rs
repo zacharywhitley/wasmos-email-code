@@ -1029,6 +1029,17 @@ fn cbe7_resource_classifier_marks_uses_resources() {
     };
     let r = compute_requirements(&ty, &c);
     assert!(r.uses_resources, "borrow<T> must flip uses_resources");
+    // CBE-7: borrow<T> is a TRANSPARENT resource use — it sets
+    // uses_own_or_borrow but NOT uses_non_transparent_resource.
+    // The elision gate consults the latter.
+    assert!(
+        r.uses_own_or_borrow,
+        "borrow<T> must flip uses_own_or_borrow"
+    );
+    assert!(
+        !r.uses_non_transparent_resource,
+        "borrow<T> alone must NOT flip uses_non_transparent_resource"
+    );
     assert!(!r.is_scalar());
     assert!(!r.is_flat_composite());
     assert!(!r.is_memory_based());

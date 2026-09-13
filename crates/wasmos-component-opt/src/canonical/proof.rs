@@ -430,7 +430,15 @@ fn prove_options_and_resources(
     };
     let req = compute_requirements(ty, c);
 
-    let resource = if req.uses_resources {
+    // CBE-7: `own<T>` and `borrow<T>` handles preserve resource-
+    // table identity across the sandwich when both boundaries
+    // operate on the same underlying `Resource(_)` — which
+    // `prove_type_equivalence` above already enforces via
+    // ComponentTypeId equality on refs. Any OTHER resource-shaped
+    // use (first-class func handle, direct `Resource(_)` value,
+    // Stream/Future, opaque/unresolved ref) has semantics the
+    // sandwich changes, so it still fires ResourceSemantics.
+    let resource = if req.uses_non_transparent_resource {
         ProofResult::Fail(ElisionBarrier::ResourceSemantics)
     } else {
         ProofResult::Pass
@@ -564,5 +572,96 @@ mod tests {
             prove_async(&sync(), &lift),
             ProofResult::Fail(ElisionBarrier::Callback)
         );
+    }
+
+    // ------ CBE-7 (resource-semantics) ------
+
+    use crate::ir::{
+        Component, ComponentFuncParam, ComponentFuncType, ComponentType, ComponentValType,
+        CoreValType, DefinedType, ResourceType,
+    };
+
+    fn borrow_of_new_resource_func() -> (Component, ComponentFuncType) {
+        // Build a component with a fresh resource type and a
+        // func signature: (borrow<res>) -> u32.
+        let mut c = Component::new();
+        let res_id = c.component_types.push(ComponentType::Resource(ResourceType {
+            rep: CoreValType::I32,
+            dtor: None,
+        }));
+        let borrow_id = c.component_types.push(ComponentType::Defined(Box::new(
+            DefinedType::Borrow(res_id),
+        )));
+        let ty = ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "h".into(),
+                ty: ComponentValType::Ref(borrow_id),
+            }],
+            result: Some(ComponentValType::Primitive(
+                crate::ir::PrimitiveValType::U32,
+            )),
+            async_: false,
+        };
+        (c, ty)
+    }
+
+    #[test]
+    fn cbe7_borrow_only_signature_is_transparent() {
+        let (c, ty) = borrow_of_new_resource_func();
+        let r = compute_requirements(&ty, &c);
+        assert!(r.uses_resources, "borrow<T> flips uses_resources");
+        assert!(r.uses_own_or_borrow, "borrow<T> flips uses_own_or_borrow");
+        assert!(
+            !r.uses_non_transparent_resource,
+            "pure borrow<T> must NOT flip uses_non_transparent_resource"
+        );
+    }
+
+    #[test]
+    fn cbe7_first_class_func_value_is_non_transparent() {
+        // A ComponentType::Func used directly as a value slot
+        // (via Ref) is opaque under CBE-7 — set the non-
+        // transparent flag so prove_options_and_resources
+        // rejects.
+        let mut c = Component::new();
+        let ft_id = c.component_types.push(ComponentType::Func(
+            ComponentFuncType {
+                params: vec![],
+                result: None,
+                async_: false,
+            },
+        ));
+        let ty = ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "callback".into(),
+                ty: ComponentValType::Ref(ft_id),
+            }],
+            result: None,
+            async_: false,
+        };
+        let r = compute_requirements(&ty, &c);
+        assert!(r.uses_non_transparent_resource);
+    }
+
+    #[test]
+    fn cbe7_stream_and_future_are_non_transparent() {
+        // Stream / Future carry async values AND aren't
+        // resource-table-transparent — the sandwich changes
+        // stream ownership semantics.
+        let mut c = Component::new();
+        let stream_id = c.component_types.push(ComponentType::Defined(Box::new(
+            DefinedType::Stream(None),
+        )));
+        let ty = ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "s".into(),
+                ty: ComponentValType::Ref(stream_id),
+            }],
+            result: None,
+            async_: false,
+        };
+        let r = compute_requirements(&ty, &c);
+        assert!(r.uses_async_values);
+        assert!(r.uses_non_transparent_resource);
     }
 }

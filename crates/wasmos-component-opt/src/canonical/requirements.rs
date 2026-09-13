@@ -24,7 +24,22 @@ pub struct CanonicalRequirements {
     pub requires_realloc_for_results: bool,
     pub uses_strings: bool,
     pub uses_lists: bool,
+    /// True if the signature carries ANY resource-shaped value.
+    /// Union of `uses_own_or_borrow` and
+    /// `uses_non_transparent_resource` — kept for backward
+    /// compatibility with domain predicates and callers.
     pub uses_resources: bool,
+    /// True if the ONLY resource use is a plain `own<T>` or
+    /// `borrow<T>` handle. Under same-scope elision the sandwich
+    /// preserves the resource-table identity (handle stays in the
+    /// same table) so CBE-7 accepts this dimension.
+    pub uses_own_or_borrow: bool,
+    /// True if the signature carries a resource-shaped value we
+    /// cannot prove transparent — first-class func handles,
+    /// direct `Resource(_)`-typed values, unresolved / opaque
+    /// refs, `Stream`/`Future`. Any of these blocks CBE-7 elision
+    /// even when own/borrow handles are also present.
+    pub uses_non_transparent_resource: bool,
     pub uses_async_values: bool,
     /// Records / variants / tuples / etc. that carry only scalar
     /// leaves — under the canonical ABI these flatten to register
@@ -130,17 +145,24 @@ fn walk_prim(p: PrimitiveValType, r: &mut CanonicalRequirements, is_result: bool
 
 fn walk_ref(id: ComponentTypeId, c: &Component, r: &mut CanonicalRequirements, is_result: bool) {
     let Some(ty) = c.component_types.get(id) else {
-        // Unresolved refs land as "resource" — the safest fallback
-        // that guarantees rejection.
+        // Unresolved refs — opaque, cannot prove transparent.
         r.uses_resources = true;
+        r.uses_non_transparent_resource = true;
         return;
     };
     match ty {
-        ComponentType::Resource(_) => r.uses_resources = true,
-        ComponentType::Func(_) => {
-            // A first-class func in a value slot is a handle-like
-            // construct; CBE-3/4/5 don't handle it.
+        // A `Resource(_)` used DIRECTLY as a value slot (not
+        // wrapped in own/borrow) is unusual and semantically
+        // opaque — treat as non-transparent.
+        ComponentType::Resource(_) => {
             r.uses_resources = true;
+            r.uses_non_transparent_resource = true;
+        }
+        // A first-class func handle in a value slot has its own
+        // per-instance identity that elision cannot preserve.
+        ComponentType::Func(_) => {
+            r.uses_resources = true;
+            r.uses_non_transparent_resource = true;
         }
         ComponentType::Defined(d) => walk_defined(d, c, r, is_result),
         ComponentType::Instance(_)
@@ -151,6 +173,7 @@ fn walk_ref(id: ComponentTypeId, c: &Component, r: &mut CanonicalRequirements, i
         | ComponentType::PassThrough(_) => {
             // Opaque or non-value-shaped; force rejection.
             r.uses_resources = true;
+            r.uses_non_transparent_resource = true;
         }
     }
 }
@@ -215,10 +238,14 @@ fn walk_defined(d: &DefinedType, c: &Component, r: &mut CanonicalRequirements, i
             walk_val(k, c, r, is_result);
             walk_val(v, c, r, is_result);
         }
-        DefinedType::Own(_) | DefinedType::Borrow(_) => r.uses_resources = true,
+        DefinedType::Own(_) | DefinedType::Borrow(_) => {
+            r.uses_resources = true;
+            r.uses_own_or_borrow = true;
+        }
         DefinedType::Stream(_) | DefinedType::Future(_) => {
             r.uses_async_values = true;
             r.uses_resources = true;
+            r.uses_non_transparent_resource = true;
         }
     }
 }
