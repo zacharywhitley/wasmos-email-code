@@ -262,15 +262,145 @@ fn walk_defined(d: &DefinedType, c: &Component, r: &mut CanonicalRequirements, i
             walk_val(k, c, r, is_result);
             walk_val(v, c, r, is_result);
         }
-        DefinedType::Own(_) | DefinedType::Borrow(_) => {
+        DefinedType::Own(id) | DefinedType::Borrow(id) => {
             r.uses_resources = true;
-            r.uses_own_or_borrow = true;
+            // CBE-7 Tier 2 same-instance guard: only flag
+            // uses_own_or_borrow (transparent for elision) when
+            // the handle's target is provably in the current
+            // instance's resource table. Cross-instance /
+            // opaque chains flip uses_non_transparent_resource
+            // and block CBE-7.
+            match classify_resource_origin(*id, c) {
+                ResourceOrigin::LocalDefinition
+                | ResourceOrigin::Imported
+                | ResourceOrigin::SameScopeAlias => {
+                    r.uses_own_or_borrow = true;
+                }
+                ResourceOrigin::CrossInstance | ResourceOrigin::Opaque => {
+                    r.uses_non_transparent_resource = true;
+                }
+            }
         }
         DefinedType::Stream(_) | DefinedType::Future(_) => {
             r.uses_async_values = true;
             r.uses_resources = true;
             r.uses_non_transparent_resource = true;
         }
+    }
+}
+
+/// CBE-7 Tier 2. Where does the resource-handle target live?
+/// The three transparent variants are safe to elide under a
+/// same-instance sandwich; `CrossInstance` and `Opaque` are
+/// not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResourceOrigin {
+    /// Directly defined `ComponentType::Resource(_)` in this
+    /// arena — the current instance holds its table.
+    LocalDefinition,
+    /// A Type-kind Import with SubResource bound — handles for
+    /// the external resource are tracked in this instance's
+    /// table via wasmtime's handle-mirroring.
+    Imported,
+    /// A same-scope alias — `Alias::Outer { count: 0 }` or
+    /// `Alias::InstanceExport` into a `FromExports` bundle
+    /// whose items come from this component's own arenas.
+    SameScopeAlias,
+    /// Alias reaches a `ComponentInstance::Instantiate` or
+    /// `PassThrough` — the resource lives in a different
+    /// component instance's table.
+    CrossInstance,
+    /// AliasSlot / ExportSlot / PassThrough that we can't
+    /// classify from the IR alone.
+    Opaque,
+}
+
+/// Classify where the resource type at `id` lives relative to
+/// the current component instance. See `ResourceOrigin`.
+///
+/// This is the substrate half of the CBE-7 Tier-2 same-instance
+/// guard. `walk_defined`'s `Own` / `Borrow` arms consult it to
+/// decide whether the handle is transparent under identity
+/// elision.
+pub fn classify_resource_origin(
+    id: crate::ir::ComponentTypeId,
+    c: &Component,
+) -> ResourceOrigin {
+    classify_resource_origin_inner(id, c, 0)
+}
+
+const RESOURCE_ORIGIN_CHAIN_CAP: u32 = 16;
+
+fn classify_resource_origin_inner(
+    id: crate::ir::ComponentTypeId,
+    c: &Component,
+    depth: u32,
+) -> ResourceOrigin {
+    use crate::ir::{Alias, ComponentInstance, ComponentType, ComponentTypeRef};
+    if depth > RESOURCE_ORIGIN_CHAIN_CAP {
+        return ResourceOrigin::Opaque;
+    }
+    let Some(ty) = c.component_types.get(id) else {
+        return ResourceOrigin::Opaque;
+    };
+    match ty {
+        ComponentType::Resource(_) => ResourceOrigin::LocalDefinition,
+        ComponentType::ImportSlot(iid) => {
+            match c.imports.get(*iid).map(|imp| &imp.type_ref) {
+                Some(ComponentTypeRef::Type(_)) => ResourceOrigin::Imported,
+                _ => ResourceOrigin::Opaque,
+            }
+        }
+        ComponentType::AliasSlot(aid) => {
+            let Some(alias) = c.aliases.get(*aid) else {
+                return ResourceOrigin::Opaque;
+            };
+            match alias {
+                // Same-scope outer alias — count == 0 stays in
+                // the current component.
+                Alias::Outer { count: 0, .. } => ResourceOrigin::SameScopeAlias,
+                // Higher counts leave this component — the
+                // target lives in an enclosing scope, so the
+                // "same instance" premise breaks.
+                Alias::Outer { .. } => ResourceOrigin::CrossInstance,
+                Alias::InstanceExport { instance_index, .. } => {
+                    let inst = c
+                        .instances
+                        .iter()
+                        .nth(*instance_index as usize)
+                        .map(|(_, i)| i);
+                    match inst {
+                        // Bundle that just re-exports items
+                        // from the current arena — stays
+                        // same-scope.
+                        Some(ComponentInstance::FromExports(_)) => {
+                            ResourceOrigin::SameScopeAlias
+                        }
+                        // Instantiation / PassThrough — the
+                        // handles live in a different instance's
+                        // table.
+                        Some(ComponentInstance::Instantiate { .. })
+                        | Some(ComponentInstance::PassThrough(_)) => {
+                            ResourceOrigin::CrossInstance
+                        }
+                        None => ResourceOrigin::Opaque,
+                    }
+                }
+                Alias::CoreInstanceExport { .. } => ResourceOrigin::Opaque,
+            }
+        }
+        // ExportSlot / PassThrough are opaque from the IR's
+        // perspective — they hold binary indices whose target
+        // classification we don't track structurally.
+        ComponentType::ExportSlot(_) | ComponentType::PassThrough(_) => {
+            ResourceOrigin::Opaque
+        }
+        // A `Defined` type used as a resource-handle target is a
+        // spec oddity — treat as opaque.
+        ComponentType::Defined(_)
+        | ComponentType::Func(_)
+        | ComponentType::Instance(_)
+        | ComponentType::Component(_) => ResourceOrigin::Opaque,
     }
 }
 
@@ -328,5 +458,166 @@ mod tests {
         let r = compute(&ty, &c);
         assert!(r.requires_realloc_for_results);
         assert!(!r.requires_realloc_for_params);
+    }
+
+    // ------ Tier 2 same-instance guard ------
+
+    #[test]
+    fn origin_local_resource_is_transparent() {
+        use crate::ir::{
+            ComponentType, ComponentValType, CoreValType, DefinedType, ResourceType,
+        };
+
+        let mut c = Component::new();
+        let res_id = c.component_types.push(ComponentType::Resource(ResourceType {
+            rep: CoreValType::I32,
+            dtor: None,
+        }));
+        let bor_id = c.component_types.push(ComponentType::Defined(Box::new(
+            DefinedType::Borrow(res_id),
+        )));
+        let ty = ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "h".into(),
+                ty: ComponentValType::Ref(bor_id),
+            }],
+            result: None,
+            async_: false,
+        };
+        let r = compute(&ty, &c);
+        assert!(r.uses_own_or_borrow, "local Resource must stay transparent");
+        assert!(
+            !r.uses_non_transparent_resource,
+            "local Resource must NOT trip non-transparent flag"
+        );
+        assert_eq!(
+            classify_resource_origin(res_id, &c),
+            ResourceOrigin::LocalDefinition
+        );
+    }
+
+    #[test]
+    fn origin_import_slot_is_transparent() {
+        use crate::ir::{
+            ComponentType, ComponentTypeRef, ComponentValType, DefinedType, Import,
+            TypeBounds,
+        };
+
+        let mut c = Component::new();
+        // A Type-kind import with SubResource bound.
+        let import_id = c.imports.push(Import {
+            name: "res".into(),
+            type_ref: ComponentTypeRef::Type(TypeBounds::SubResource),
+        });
+        let res_id = c
+            .component_types
+            .push(ComponentType::ImportSlot(import_id));
+        let bor_id = c.component_types.push(ComponentType::Defined(Box::new(
+            DefinedType::Borrow(res_id),
+        )));
+        let ty = ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "h".into(),
+                ty: ComponentValType::Ref(bor_id),
+            }],
+            result: None,
+            async_: false,
+        };
+        let r = compute(&ty, &c);
+        assert!(r.uses_own_or_borrow);
+        assert!(!r.uses_non_transparent_resource);
+        assert_eq!(
+            classify_resource_origin(res_id, &c),
+            ResourceOrigin::Imported
+        );
+    }
+
+    #[test]
+    fn origin_alias_into_instantiate_is_cross_instance() {
+        use crate::ir::{
+            Alias, ComponentExternKind, ComponentInstance, ComponentType,
+            ComponentValType, DefinedType, NestedComponent,
+        };
+
+        let mut c = Component::new();
+        // A nested component + Instantiate instance at slot 0.
+        let nested_id = c.nested_components.push(NestedComponent {
+            bytes: Vec::new(),
+        });
+        let _ = c.instances.push(ComponentInstance::Instantiate {
+            component: nested_id,
+            args: Vec::new(),
+        });
+        // Alias that lands on the Instantiate — cross-instance.
+        let alias_id = c.aliases.push(Alias::InstanceExport {
+            kind: ComponentExternKind::Type,
+            instance_index: 0,
+            name: "res".into(),
+        });
+        let res_slot = c.component_types.push(ComponentType::AliasSlot(alias_id));
+        let bor_id = c.component_types.push(ComponentType::Defined(Box::new(
+            DefinedType::Borrow(res_slot),
+        )));
+        let ty = ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "h".into(),
+                ty: ComponentValType::Ref(bor_id),
+            }],
+            result: None,
+            async_: false,
+        };
+        let r = compute(&ty, &c);
+        assert!(
+            r.uses_non_transparent_resource,
+            "cross-instance borrow<T> must flip uses_non_transparent_resource"
+        );
+        assert!(
+            !r.uses_own_or_borrow,
+            "cross-instance borrow<T> must NOT stay in the transparent bucket"
+        );
+        assert_eq!(
+            classify_resource_origin(res_slot, &c),
+            ResourceOrigin::CrossInstance
+        );
+    }
+
+    #[test]
+    fn origin_outer_alias_count_positive_is_cross_instance() {
+        use crate::ir::{Alias, ComponentType, OuterAliasKind};
+
+        let mut c = Component::new();
+        let alias_id = c.aliases.push(Alias::Outer {
+            kind: OuterAliasKind::Type,
+            count: 2,
+            index: 0,
+        });
+        let res_slot = c.component_types.push(ComponentType::AliasSlot(alias_id));
+        assert_eq!(
+            classify_resource_origin(res_slot, &c),
+            ResourceOrigin::CrossInstance
+        );
+    }
+
+    #[test]
+    fn origin_from_exports_alias_is_same_scope() {
+        use crate::ir::{
+            Alias, ComponentExternKind, ComponentInstance, ComponentType,
+        };
+
+        let mut c = Component::new();
+        // FromExports instance bundling (empty items list is fine
+        // for the origin classifier — it only inspects the
+        // variant tag).
+        let _ = c.instances.push(ComponentInstance::FromExports(Vec::new()));
+        let alias_id = c.aliases.push(Alias::InstanceExport {
+            kind: ComponentExternKind::Type,
+            instance_index: 0,
+            name: "res".into(),
+        });
+        let res_slot = c.component_types.push(ComponentType::AliasSlot(alias_id));
+        assert_eq!(
+            classify_resource_origin(res_slot, &c),
+            ResourceOrigin::SameScopeAlias
+        );
     }
 }

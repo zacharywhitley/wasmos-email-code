@@ -1983,6 +1983,36 @@ rewrite.
 - Post-return with result-side allocation → `PostReturn` (CBE-8).
 - Reentrant `Lift → Lower → Lift` → `ReentrancyRisk`.
 
+**Tier 2 same-instance guard (landed 2026-09-13, `classify_resource_origin`).**
+The `walk_defined` walker no longer flags `uses_own_or_borrow`
+unconditionally — it inspects the handle's target
+`ComponentTypeId` and classifies:
+
+| Origin | Transparent? |
+|---|---|
+| `Resource(_)` in the current arena | yes (LocalDefinition) |
+| `ImportSlot` for a `Type(SubResource)` import | yes (Imported — mirrored table) |
+| `AliasSlot` → `Alias::Outer { count: 0 }` | yes (SameScopeAlias) |
+| `AliasSlot` → `Alias::InstanceExport` into `FromExports` | yes (SameScopeAlias) |
+| `AliasSlot` → `Alias::InstanceExport` into `Instantiate` / `PassThrough` | **no (CrossInstance)** |
+| `AliasSlot` → `Alias::Outer { count: >0 }` | no (CrossInstance — leaves component) |
+| `ExportSlot` / `PassThrough` / anything else | no (Opaque) |
+
+Non-transparent origins flip `uses_non_transparent_resource`
+directly instead of `uses_own_or_borrow`, so
+`prove_options_and_resources` fires `ResourceSemantics`
+without the sandwich reaching Cbe7's domain gate. This closes
+the loophole where a `borrow<T>` whose target chained through
+a nested-component export could elide by accident even though
+the resource identity lives in a different instance.
+
+Regression pins in `canonical::requirements::tests`:
+- `origin_local_resource_is_transparent`
+- `origin_import_slot_is_transparent`
+- `origin_alias_into_instantiate_is_cross_instance`
+- `origin_outer_alias_count_positive_is_cross_instance`
+- `origin_from_exports_alias_is_same_scope`
+
 **Positive elision (landed 2026-09-13, `prove_options_and_resources`):**
 `own<T>` and `borrow<T>` handles elide when the sandwich is
 identity-shaped, because same-component `lift(lower(F))` preserves
