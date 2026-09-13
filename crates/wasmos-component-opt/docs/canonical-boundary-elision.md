@@ -2113,16 +2113,39 @@ Runtime calls for both are deferred — satisfying a component-
 level Type import via Wasmtime's linker adds host-side
 complexity not germane to the substrate slice.
 
+**AliasSlot inner refs (partial substrate) landed
+2026-09-13.** The planner's dispatch matrix now includes
+`(ExportSlot, AliasSlot)` and `(ImportSlot, AliasSlot)` arms.
+When the nested's src func-type references a
+`ComponentType::AliasSlot(alias_id)`, the planner calls
+`nested_reexport_name_for_alias_slot` to find a Type-kind
+re-export in the nested whose target IS that AliasSlot ct id
+— that name is what the outer must
+`alias_export(nested_inst, name, Type)` to bridge the type.
+The re-export must exist (per wasmparser's named-types-must-
+be-exported rule for aliased types appearing in exported
+func signatures), so wit-component-style compositions
+already satisfy this precondition.
+
+The extension is currently defensive substrate — it activates
+only when the cross-arena walker peels `AliasSlot` on the
+inner side, which is not yet supported. Walker peel for
+AliasSlot requires resolving through `Alias::InstanceExport {
+kind: Type, instance_index, name }` — either same-arena
+(imported instance's exports) or cross-arena (further-nested
+component parsed from bytes). That resolution changes the
+peel's return type from `&ComponentType` to an owned type,
+which ripples through the walker; deferred as a separate
+substrate slice.
+
 Follow-on slices (deferred):
 
-- Refs whose inner side is `AliasSlot` — types the inner
-  instance itself aliased from a further-nested component's
-  instance. Would require walking the inner arena's alias
-  graph to reach the underlying type.
-- `(ImportSlot, ExportSlot)` shape — full export synthesis
-  with fresh func-type + name-conflict handling.
-- Runtime warrant for the paired-import shape (needs host
-  Type-import satisfaction).
+- Walker peel for AliasSlot — cross-arena resolution
+  through `Alias::InstanceExport { kind: Type, .. }`. Unlocks
+  the planner's already-landed `(_, AliasSlot)` arms.
+- Runtime warrants for the ImportSlot cases (paired-import,
+  synthesize, rename) — pending Wasmtime host-side
+  component-level Type-import wiring.
 
 ### CBE-7 — Resource-Aware Elision
 

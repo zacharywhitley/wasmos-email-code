@@ -648,6 +648,61 @@ fn plan_reprojection(
                 true
             }
             (
+                Some(ComponentType::ExportSlot(outer_export_id)),
+                Some(ComponentType::AliasSlot(_)),
+            ) => {
+                // AliasSlot inner: the nested aliased the type
+                // from a further-nested instance. To bridge, we
+                // look up the nested's Type-kind re-export of the
+                // AliasSlot (required to appear anyway per
+                // wasmparser's named-types-must-be-exported rule).
+                // Using the re-export's name, treat this like the
+                // (ExportSlot, ExportSlot) case: alias + retarget.
+                let Some(name) =
+                    nested_reexport_name_for_alias_slot(&nested, *inner_id)
+                else {
+                    return false;
+                };
+                if aliases
+                    .iter()
+                    .any(|a| a.outer_export_id == Some(*outer_export_id))
+                {
+                    return true;
+                }
+                aliases.push(TypeAliasSpec {
+                    instance_index,
+                    inner_export_name: name,
+                    outer_export_id: Some(*outer_export_id),
+                    outer_ref_ct: *outer_id,
+                    synthesize_export_name: None,
+                });
+                true
+            }
+            (
+                Some(ComponentType::ImportSlot(_)),
+                Some(ComponentType::AliasSlot(_)),
+            ) => {
+                // Same as (ImportSlot, ExportSlot) but sourced via
+                // the nested's re-export of the aliased type.
+                let Some(name) =
+                    nested_reexport_name_for_alias_slot(&nested, *inner_id)
+                else {
+                    return false;
+                };
+                if aliases.iter().any(|a| a.outer_ref_ct == *outer_id) {
+                    return true;
+                }
+                let outer_name = pick_synthesize_export_name(&name, c, &aliases);
+                aliases.push(TypeAliasSpec {
+                    instance_index,
+                    inner_export_name: name,
+                    outer_export_id: None,
+                    outer_ref_ct: *outer_id,
+                    synthesize_export_name: Some(outer_name),
+                });
+                true
+            }
+            (
                 Some(ComponentType::ImportSlot(outer_import_id)),
                 Some(ComponentType::ImportSlot(inner_import_id)),
             ) => {
@@ -698,6 +753,36 @@ fn plan_reprojection(
         candidate_idx,
         type_aliases: aliases,
         ascribe_ty: lift.ty,
+    })
+}
+
+/// For an inner arena `AliasSlot` at `alias_slot_ct_id`, find
+/// a `Type`-kind re-export whose target is that same
+/// `ComponentTypeId`. Returns the re-export's name if found —
+/// that name is what the outer needs to `alias_export` from
+/// the nested's instance to bridge the aliased type into the
+/// outer's own type space.
+///
+/// This handles the common wit-component-style shape where a
+/// nested component aliases a Type from a further-nested
+/// instance AND re-exports it (needed anyway to satisfy
+/// wasmparser's named-types-must-be-exported rule when the
+/// aliased type appears in an exported func's signature).
+fn nested_reexport_name_for_alias_slot(
+    nested: &Component,
+    alias_slot_ct_id: crate::ir::ComponentTypeId,
+) -> Option<String> {
+    use crate::ir::ComponentExternKind;
+    nested.exports.iter().find_map(|(_, e)| {
+        if e.kind != ComponentExternKind::Type {
+            return None;
+        }
+        match e.target {
+            ComponentExportTarget::Type(id) if id == alias_slot_ct_id => {
+                Some(e.name.clone())
+            }
+            _ => None,
+        }
     })
 }
 
