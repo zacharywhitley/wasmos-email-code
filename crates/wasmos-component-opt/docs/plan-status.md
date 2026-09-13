@@ -285,11 +285,32 @@ open are:
 7. **Cost model** (§55). Simple size + import-count baseline with a
    plugin trait so §56 can grow on top.
 8. **Canonical Boundary Elision.** Own design doc at
-   `docs/canonical-boundary-elision.md`. CBE-0 through CBE-5
-   landed 2026-09-12 (canonical IR shape + normalized options +
-   candidate detection + proof framework + rewrite pass with
-   scalar / flat-composite / memory-based domain gates, plus
-   `canonical-boundaries` CLI subcommand + `CanonicalRequirements`
-   analysis). CBE-6 through CBE-9 remain R&D-gated per the
-   design doc; negative-fixture coverage pins the correct
-   barrier for each pending milestone.
+   `docs/canonical-boundary-elision.md`. Milestones landed
+   2026-09-12 → 2026-09-13:
+   * CBE-0 through CBE-5 substrate — canonical IR shape,
+     normalized options, candidate detection, proof framework,
+     rewrite pass with scalar / flat-composite / memory-based
+     domain gates, `canonical-boundaries` CLI subcommand,
+     `CanonicalRequirements` analysis.
+   * CBE-6 cross-arena bridging (`resolve_instantiate_export_
+     func_type`) + walker peels for ExportSlot / ImportSlot@Eq /
+     AliasSlot — the last defensive.
+   * CBE-7 same-scope resource-transparent elision (pipeline-
+     coverage warrant on borrow-of-local resource).
+   * CBE-9 symmetric-async elision (runtime warrant on nullary
+     async sandwich).
+   * CBE-4 full type-alias re-projection during rewrite —
+     planner dispatch matrix handles `(ExportSlot / ImportSlot,
+     ExportSlot / ImportSlot@Eq / AliasSlot)` shapes across all
+     four outer × inner combinations, including full export
+     synthesis for the `(ImportSlot, ExportSlot)` shape and a
+     rename heuristic for name collisions on synth-exports.
+     14 runtime differentials, ranging from scalar sandwiches
+     through the enum-return, multi-Ref same-type, multi-type
+     `(enum) -> weather`, ImportSlot / synthesize / rename /
+     paired-import variants.
+   * Remaining R&D-gated: CBE-5 memory-based runtime warrant
+     (canonical-ABI asymmetry), CBE-7 full runtime warrant
+     (Wasmtime may-enter guard), CBE-8 destructor / result-side
+     realloc, CBE-9 callback-carrying async. Negative-fixture
+     coverage pins the correct barrier for each.
