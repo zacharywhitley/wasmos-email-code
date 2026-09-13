@@ -57,7 +57,8 @@ fn instantiate_and_call_run(engine: &Engine, bytes: &[u8]) -> anyhow::Result<u32
         .ok_or_else(|| anyhow::anyhow!("missing export `run`"))?;
     let typed = func.typed::<(), (u32,)>(&store)?;
     let (v,) = typed.call(&mut store, ())?;
-    typed.post_return(&mut store)?;
+    // Wasmtime's `TypedFunc::post_return` was deprecated as a
+    // no-op — the runtime schedules post-return automatically.
     Ok(v)
 }
 
