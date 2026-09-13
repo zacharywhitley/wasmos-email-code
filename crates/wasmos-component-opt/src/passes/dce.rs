@@ -47,6 +47,31 @@ impl Pass for DeadEntityElimination {
         // Instance/Defined/Component/Resource types + typed exports
         // and aliases, this guard can loosen.
         if has_opaque_entries(c) {
+            // Diagnostic: report WHICH opaque categories blocked us
+            // so `--explain` reveals what substrate work would
+            // unlock DCE on this artifact. Without this note DCE
+            // fires zero times on almost every real corpus artifact
+            // with no visible reason.
+            if ctx.explain {
+                let cats = opaque_entry_categories(c);
+                let total: usize = cats.values().sum();
+                let mut note = format!(
+                    "skipped: {total} opaque entry(ies) block compaction —"
+                );
+                use std::fmt::Write as _;
+                for (name, count) in &cats {
+                    if *count > 0 {
+                        let _ = write!(note, " {name}={count}");
+                    }
+                }
+                return Ok(PassResult {
+                    changed: false,
+                    stats: PassStats {
+                        removed_entities: 0,
+                        notes: vec![note],
+                    },
+                });
+            }
             return Ok(PassResult::unchanged());
         }
         let live = ctx.reachability(c).clone();
@@ -115,6 +140,56 @@ pub fn has_opaque_entries(c: &Component) -> bool {
         .iter()
         .any(|(_, i)| matches!(i, crate::ir::CoreInstance::FromExports { .. }));
     opaque_type || opaque_export || opaque_alias || opaque_instance || opaque_core_instance
+}
+
+/// Diagnostic counterpart to `has_opaque_entries`. Returns per-
+/// category counts of the opaque entries that block compaction.
+/// Used by DCE's `--explain` path so corpus surveys can see which
+/// substrate gap blocks compaction on a given artifact.
+///
+/// Categories map 1:1 to the `has_opaque_entries` clauses.
+pub fn opaque_entry_categories(c: &Component) -> std::collections::BTreeMap<&'static str, usize> {
+    let mut out: std::collections::BTreeMap<&'static str, usize> = std::collections::BTreeMap::new();
+    let mut incr = |k: &'static str| *out.entry(k).or_default() += 1;
+    for (_, t) in c.component_types.iter() {
+        match t {
+            ComponentType::PassThrough(_) => incr("type:PassThrough"),
+            ComponentType::AliasSlot(_) => incr("type:AliasSlot"),
+            ComponentType::ImportSlot(_) => incr("type:ImportSlot"),
+            ComponentType::ExportSlot(_) => incr("type:ExportSlot"),
+            ComponentType::Resource(_) => incr("type:Resource"),
+            ComponentType::Instance(it) if it.blocks_compaction() => {
+                incr("type:Instance(blocks)")
+            }
+            ComponentType::Component(ct) if ct.blocks_compaction() => {
+                incr("type:Component(blocks)")
+            }
+            _ => {}
+        }
+    }
+    for (_, e) in c.exports.iter() {
+        if matches!(e.target, crate::ir::ComponentExportTarget::Raw { .. }) {
+            incr("export:Raw");
+        }
+    }
+    for (_, a) in c.aliases.iter() {
+        match a {
+            Alias::InstanceExport { .. } => incr("alias:InstanceExport"),
+            Alias::Outer { .. } => incr("alias:Outer"),
+            _ => {}
+        }
+    }
+    for (_, i) in c.instances.iter() {
+        if matches!(i, crate::ir::ComponentInstance::PassThrough(_)) {
+            incr("instance:PassThrough");
+        }
+    }
+    for (_, i) in c.core_instances.iter() {
+        if matches!(i, crate::ir::CoreInstance::FromExports { .. }) {
+            incr("core_instance:FromExports");
+        }
+    }
+    out
 }
 
 // ============================================================================

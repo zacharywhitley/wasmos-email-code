@@ -50,6 +50,20 @@ impl Pass for DuplicateModuleElimination {
             }
         }
         if merge.is_empty() {
+            if ctx.explain {
+                let n_modules = c.core_modules.len();
+                let n_unique = first_by_hash.len();
+                let note = format!(
+                    "skipped: {n_modules} core module(s), {n_unique} unique content hash(es) — no duplicates to merge"
+                );
+                return Ok(PassResult {
+                    changed: false,
+                    stats: PassStats {
+                        removed_entities: 0,
+                        notes: vec![note],
+                    },
+                });
+            }
             return Ok(PassResult::unchanged());
         }
         let removed = merge.len();

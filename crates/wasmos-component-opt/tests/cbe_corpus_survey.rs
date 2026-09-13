@@ -358,6 +358,10 @@ fn parse_removed(msg: &str) -> Option<usize> {
     rest[..n_end].parse::<usize>().ok()
 }
 
+fn is_skipped(msg: &str) -> bool {
+    msg.starts_with("skipped:")
+}
+
 #[test]
 #[ignore]
 fn per_pass_activity_survey() {
@@ -478,5 +482,99 @@ fn per_pass_activity_survey() {
     }
     if per_pass.is_empty() {
         eprintln!("  (no component-level passes fired on any artifact)");
+    }
+}
+
+// ============================================================================
+// Rejection-reason survey — surface each pass's `skipped: …` diagnostic
+// note per artifact and aggregate the categories. Distinguishes "the
+// detector is too conservative" from "the pattern doesn't exist" for
+// each zero-firing pass.
+// ============================================================================
+
+#[test]
+#[ignore]
+fn pass_rejection_reason_survey() {
+    let roots: Vec<PathBuf> = match std::env::var("CBE_SURVEY_ROOTS") {
+        Ok(v) => v.split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect(),
+        Err(_) => {
+            let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            vec![crate_dir.join("tests").join("e2e-fixtures")]
+        }
+    };
+
+    // Aggregate: pass name -> reason line -> artifact count
+    let mut agg: std::collections::BTreeMap<
+        String,
+        std::collections::BTreeMap<String, usize>,
+    > = std::collections::BTreeMap::new();
+
+    fn walk_and_collect(
+        bytes: &[u8],
+        agg: &mut std::collections::BTreeMap<
+            String,
+            std::collections::BTreeMap<String, usize>,
+        >,
+    ) {
+        let opt_no_recurse = Optimizer::new()
+            .level(OptLevel::O2)
+            .explain(true)
+            .recurse_nested(false);
+        if let Ok((_out, stats)) = opt_no_recurse.optimize_with_stats(bytes) {
+            for entry in &stats.pass_log {
+                if is_skipped(&entry.message) {
+                    let pass_map = agg.entry(entry.pass.clone()).or_default();
+                    *pass_map.entry(entry.message.clone()).or_default() += 1;
+                }
+            }
+        }
+        if let Ok(ir) = wasmos_component_opt::parse(bytes) {
+            for (_id, nested) in ir.nested_components.iter() {
+                if !nested.bytes.is_empty() {
+                    walk_and_collect(&nested.bytes, agg);
+                }
+            }
+        }
+    }
+
+    let mut artifacts = 0usize;
+    for root in &roots {
+        let entries = match std::fs::read_dir(root) {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        let mut paths: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().map_or(false, |x| x == "wasm"))
+            .collect();
+        paths.sort();
+        for p in paths {
+            let bytes = match std::fs::read(&p) {
+                Ok(b) => b,
+                Err(_) => continue,
+            };
+            walk_and_collect(&bytes, &mut agg);
+            artifacts += 1;
+        }
+    }
+
+    eprintln!();
+    eprintln!("=== pass rejection reasons ({} artifacts + all nested) ===", artifacts);
+    for (pass, reasons) in &agg {
+        let total: usize = reasons.values().sum();
+        eprintln!("  {pass}: {total} skip event(s)");
+        // Sort reasons by count descending
+        let mut rows: Vec<(&String, &usize)> = reasons.iter().collect();
+        rows.sort_by(|a, b| b.1.cmp(a.1));
+        for (reason, count) in rows.iter().take(10) {
+            eprintln!("    ×{count}: {reason}");
+        }
+        if reasons.len() > 10 {
+            eprintln!("    ({} additional distinct reason(s))", reasons.len() - 10);
+        }
+    }
+    if agg.is_empty() {
+        eprintln!("  (no skip diagnostics recorded — passes either fired or were silent)");
     }
 }

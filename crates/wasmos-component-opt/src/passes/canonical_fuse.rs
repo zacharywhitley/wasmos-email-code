@@ -54,28 +54,41 @@ impl Pass for FuseIdentityAdapters {
     fn run(&mut self, c: &mut Component, ctx: &mut PassContext) -> Result<PassResult> {
         // Identify candidate outer lifts.
         let mut redirect: HashMap<ComponentFuncId, ComponentFuncId> = HashMap::new();
+        // Diagnostic counters — reveal which rejection dominates so
+        // `--explain` shows whether the pass sees opportunities and
+        // rejects them, or sees nothing at all.
+        let mut n_lifts = 0usize;
+        let mut r_options_lift = 0usize;
+        let mut r_source_not_lower = 0usize;
+        let mut r_options_lower = 0usize;
+        let mut r_self_loop = 0usize;
+        let mut r_type_mismatch = 0usize;
         for (outer_id, outer_cf) in c.component_funcs.iter() {
             let ComponentFunc::Lift(outer_lift) = outer_cf else {
                 continue;
             };
+            n_lifts += 1;
             if !outer_lift.options.is_empty() {
+                r_options_lift += 1;
                 continue;
             }
             let Some(CoreFunc::Lower(inner_lower)) = c.core_funcs.get(outer_lift.core_func) else {
+                r_source_not_lower += 1;
                 continue;
             };
             if !inner_lower.options.is_empty() {
+                r_options_lower += 1;
                 continue;
             }
             let inner_func = inner_lower.func;
             if inner_func == outer_id {
-                continue; // self-loop protection
+                r_self_loop += 1;
+                continue;
             }
-            // Types must match structurally. Since Component Model
-            // function-type identity is structural, we compare directly.
             let outer_ty = c.component_types.get(outer_lift.ty);
             let inner_ty = inner_component_func_type(c, inner_func);
             if !type_matches(outer_ty, inner_ty) {
+                r_type_mismatch += 1;
                 continue;
             }
             redirect.insert(outer_id, inner_func);
@@ -96,6 +109,23 @@ impl Pass for FuseIdentityAdapters {
             resolved.insert(*from, cur);
         }
         if resolved.is_empty() {
+            if ctx.explain {
+                let note = format!(
+                    "skipped: {n_lifts} outer lift(s) scanned — \
+                     rejected: options-on-lift={r_options_lift} \
+                     source-not-lower={r_source_not_lower} \
+                     options-on-lower={r_options_lower} \
+                     self-loop={r_self_loop} \
+                     type-mismatch={r_type_mismatch}"
+                );
+                return Ok(PassResult {
+                    changed: false,
+                    stats: PassStats {
+                        removed_entities: 0,
+                        notes: vec![note],
+                    },
+                });
+            }
             return Ok(PassResult::unchanged());
         }
 

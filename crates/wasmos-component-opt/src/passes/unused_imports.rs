@@ -35,6 +35,26 @@ impl Pass for UnusedImportElimination {
 
     fn run(&mut self, c: &mut Component, ctx: &mut PassContext) -> Result<PassResult> {
         if super::dce::has_opaque_entries(c) {
+            if ctx.explain {
+                let cats = super::dce::opaque_entry_categories(c);
+                let total: usize = cats.values().sum();
+                let mut note = format!(
+                    "skipped: {total} opaque entry(ies) block compaction —"
+                );
+                use std::fmt::Write as _;
+                for (name, count) in &cats {
+                    if *count > 0 {
+                        let _ = write!(note, " {name}={count}");
+                    }
+                }
+                return Ok(PassResult {
+                    changed: false,
+                    stats: PassStats {
+                        removed_entities: 0,
+                        notes: vec![note],
+                    },
+                });
+            }
             return Ok(PassResult::unchanged());
         }
         let live = ctx.reachability(c).clone();
