@@ -223,25 +223,61 @@ impl w::linker::HostLinker for HostState {
 
 impl w::linker::Host for HostState {}
 
-/// ADR-0031 §Invocation slice — canonical-ABI codec + dispatch.
+/// ADR-0031 §Invocation slice — canonical-ABI codec + async dispatch.
 ///
-/// Called from the linker-callback closure's Some(outer_store) branch.
-/// Marshals numeric wasmtime::Val args to component::Val (encoded as
-/// `list<callback-val>` where each element is a `Val::Variant("v-*", …)`),
-/// invokes the recipient component's
-/// `host:wasmtime/callback-recipient@0.10.0#handle-linker-callback`
-/// export, and lifts the returned `result<list<callback-val>, string>`
-/// back to wasmtime::Val write-slots.
+/// Async path: uses `wasmtime::component::Func::call_async` since wasmos's
+/// wasmtime engine is configured with async support.
 ///
-/// Sync path: uses `wasmtime::component::Func::call` which is fine when
-/// the callback signature contains no futures/streams (numeric-only ABI
-/// per ADR-0031 §ABI guarantees this).
+/// Reaches the outer Store<HostState> via a fresh TLS reborrow — the
+/// caller (callback_body_async) has already validated cap presence but
+/// released its own reborrow before awaiting. This function re-acquires
+/// via install_raw's TLS entry for the sync portion of dispatch, then
+/// holds a raw pointer across the await inside `Func::call_async`.
+///
+/// # Safety of the raw-pointer-across-await
+///
+/// Wasmtime's per-Instance reentrancy check (see
+/// `src/runtime/vm/instance.rs:284-340`) prevents the recipient
+/// Instance from being called concurrently on the same store. The
+/// two-component-model ensures the recipient is a distinct instance
+/// from the registrar. Wasmtime's own async machinery handles the
+/// store's cross-poll borrow internally via its `component::
+/// concurrent::tls` module for the recipient's own execution. This
+/// function bridges only the outer edge — invoking Func::call_async
+/// with the store — then relies on wasmtime's internal machinery
+/// during the actual poll cycles.
 ///
 /// Runtime failure modes:
 /// - Recipient doesn't export the interface → Err("interface export missing")
 /// - Recipient's method returns `Err(msg)` → Err(msg) propagated as trap
 /// - Lift/lower type mismatch → Err with diagnostic
-fn dispatch_to_recipient(
+async fn dispatch_to_recipient_async(
+    recipient: wasmtime::component::Instance,
+    callback_id: u64,
+    wt_args: &[wasmtime::Val],
+    wt_results: &mut [wasmtime::Val],
+) -> Result<(), String> {
+    // Acquire a raw pointer to the outer store via TLS. Held across
+    // the .await below — SEE §Safety comment above the function.
+    let store_ptr: core::ptr::NonNull<wasmtime::Store<HostState>> =
+        crate::callback_dispatch_tls::try_get(|access| match access {
+            crate::callback_dispatch_tls::TryGet::Some(store) => Ok(core::ptr::NonNull::from(store)),
+            crate::callback_dispatch_tls::TryGet::None => {
+                Err("TLS not set at dispatch time".to_string())
+            }
+            crate::callback_dispatch_tls::TryGet::Taken => {
+                Err("TLS Taken at dispatch time".to_string())
+            }
+        })?;
+    // SAFETY: see §Safety on this function. store_ptr is valid for the
+    // outer invoke_with_scope's lifetime; wasmtime handles reentrancy
+    // per-Instance; the recipient is a distinct Instance from the
+    // registrar per ADR-0031 rev 2 two-component model.
+    let outer_store: &mut wasmtime::Store<HostState> = unsafe { store_ptr.as_ptr().as_mut().unwrap() };
+    dispatch_to_recipient(outer_store, recipient, callback_id, wt_args, wt_results).await
+}
+
+async fn dispatch_to_recipient(
     outer_store: &mut wasmtime::Store<HostState>,
     recipient: wasmtime::component::Instance,
     callback_id: u64,
@@ -304,10 +340,18 @@ fn dispatch_to_recipient(
             format!("recipient get_func for {iface_name:?}/{method_name:?} returned None")
         })?;
 
-    // Synchronous dispatch. Numeric ABI has no futures/streams to
-    // await, so sync call is legal even on an async engine.
-    func.call(&mut *outer_store, &args, &mut results)
+    // Async dispatch — wasmos's engine has async support enabled, so
+    // `Func::call` errors with "store configuration requires that
+    // `*_async` functions are used instead". call_async performs the
+    // canonical numeric-ABI invocation without introducing
+    // futures/streams into the ABI itself.
+    func.call_async(&mut *outer_store, &args, &mut results)
+        .await
         .map_err(|e| format!("handle-linker-callback call failed: {e}"))?;
+    // Async post-return cleanup required by wasmtime for call_async.
+    func.post_return_async(&mut *outer_store)
+        .await
+        .map_err(|e| format!("handle-linker-callback post_return failed: {e}"))?;
 
     // Lift result: Val::Result(Ok(Some(Val::List(...)))) or Val::Result(Err(Some(Val::String(msg)))).
     let ret_list = match &results[0] {
@@ -514,92 +558,36 @@ impl w::linker_callback::Host for HostState {
         let name_owned = name.clone();
         let linker_ref = self.linker_table.get_mut(&linker).map_err(err)?;
         linker_ref
-            .func_new(
+            .func_new_async(
                 &module,
                 &name,
                 ft,
                 move |_caller: wasmtime::Caller<'_, GuestStoreState>,
                       wt_args: &[wasmtime::Val],
-                      wt_results: &mut [wasmtime::Val]|
-                      -> Result<(), wasmtime::Error> {
-                    // Lift args: wasmtime::Val -> canonical repr.
-                    // Numeric-only per ADR-0031 §ABI.
-                    let mut lifted: Vec<String> = Vec::with_capacity(wt_args.len());
-                    for (i, v) in wt_args.iter().enumerate() {
-                        let repr = match v {
-                            wasmtime::Val::I32(x) => format!("v-i32({x})"),
-                            wasmtime::Val::I64(x) => format!("v-i64({x})"),
-                            wasmtime::Val::F32(bits) => format!(
-                                "v-f32({})",
-                                f32::from_bits(*bits)
-                            ),
-                            wasmtime::Val::F64(bits) => format!(
-                                "v-f64({})",
-                                f64::from_bits(*bits)
-                            ),
-                            other => {
-                                return Err(wasmtime::Error::msg(format!(
-                                    "ADR-0031 linker-callback: arg[{i}] is {other:?} but \
-                                     ABI is numeric-only (register-time check should have \
-                                     rejected this signature — internal bug)"
-                                )));
-                            }
+                      wt_results: &mut [wasmtime::Val]| {
+                    let mod_owned = mod_owned.clone();
+                    let name_owned = name_owned.clone();
+                    let wt_args: Vec<wasmtime::Val> = wt_args.to_vec();
+                    // Encode the slice pointer as `(usize, usize)` — Send by
+                    // default — and reconstruct the &mut slice at the far
+                    // side of the await. SAFETY: wasmtime invokes this
+                    // closure on the executor that owns the store; the
+                    // slice pointed at lives for the duration of the wasm
+                    // call.
+                    let wt_results_slice = wt_results as *mut [wasmtime::Val];
+                    let (ptr_addr, ptr_len) = (
+                        wt_results_slice as *mut wasmtime::Val as usize,
+                        wt_results.len(),
+                    );
+                    Box::new(async move {
+                        let wt_results: &mut [wasmtime::Val] = unsafe {
+                            core::slice::from_raw_parts_mut(
+                                ptr_addr as *mut wasmtime::Val,
+                                ptr_len,
+                            )
                         };
-                        lifted.push(repr);
-                    }
-
-                    // ADR-0031 §Invocation slice — scoped-TLS reborrow.
-                    // Reach the outer Store<HostState> that the embedder
-                    // placed into TLS via callback_dispatch_tls::set at
-                    // the guest-invocation frame.
-                    let dispatch_outcome =
-                        crate::callback_dispatch_tls::try_get(|access| match access {
-                            crate::callback_dispatch_tls::TryGet::Some(outer_store) => {
-                                let recipient_instance = {
-                                    let host_state: &mut HostState = outer_store.data_mut();
-                                    let Some(inst) =
-                                        host_state.callback_recipients.get(&recipient_cap)
-                                    else {
-                                        return Err(format!(
-                                            "recipient cap {recipient_cap} disappeared from \
-                                             registry between register-time and dispatch"
-                                        ));
-                                    };
-                                    *inst
-                                };
-                                dispatch_to_recipient(
-                                    outer_store,
-                                    recipient_instance,
-                                    callback_id,
-                                    wt_args,
-                                    wt_results,
-                                )
-                            }
-                            crate::callback_dispatch_tls::TryGet::None => Err(format!(
-                                "ADR-0031 callback-dispatch TLS not set — embedder must wrap \
-                                 wasmtime call with callback_dispatch_tls::set(&mut store, \
-                                 || …). See src/callback_dispatch_tls.rs module docs. \
-                                 recipient cap={recipient_cap} callback-id={callback_id} \
-                                 module={mod_owned:?} name={name_owned:?}"
-                            )),
-                            crate::callback_dispatch_tls::TryGet::Taken => Err(format!(
-                                "ADR-0031 callback-dispatch TLS Taken — a callback higher on \
-                                 the stack already holds the outer-store reborrow. \
-                                 recipient cap={recipient_cap} callback-id={callback_id}"
-                            )),
-                        });
-                    let _ = &lifted; // args repr retained for future diagnostic hooks
-
-                    match dispatch_outcome {
-                        Ok(()) => {
-                            // Once the codec lands, results are written
-                            // into wt_results here. For now, the Ok
-                            // branch is unreachable.
-                            let _ = wt_results;
-                            Ok(())
-                        }
-                        Err(msg) => Err(wasmtime::Error::msg(msg)),
-                    }
+                        callback_body_async(&wt_args, wt_results, recipient_cap, callback_id, &mod_owned, &name_owned).await
+                    })
                 },
             )
             .map_err(err)?;
@@ -612,6 +600,85 @@ impl w::linker_callback::Host for HostState {
     fn resolve_callback_recipient(&mut self, component_uri: String) -> Option<u64> {
         self.callback_recipient_uris.get(&component_uri).copied()
     }
+}
+
+/// Send-marked pointer wrapper. Wasmtime's `func_new_async` requires
+/// the returned future be Send + 'static; raw pointers aren't Send by
+/// default. This wrapper marks it Send under the invariant documented
+/// in the closure body: the pointer is only dereferenced while the
+/// wasmtime call that owns the storage is on the callstack.
+struct SendPtr<T: ?Sized>(*mut T);
+unsafe impl<T: ?Sized> Send for SendPtr<T> {}
+
+/// Async closure body for the ADR-0031 linker-callback. Split out from
+/// `define_func_with_callback` so the `func_new_async` closure can
+/// return a boxed future that captures only owned state.
+async fn callback_body_async(
+    wt_args: &[wasmtime::Val],
+    wt_results: &mut [wasmtime::Val],
+    recipient_cap: u64,
+    callback_id: u64,
+    mod_owned: &str,
+    name_owned: &str,
+) -> Result<(), wasmtime::Error> {
+    // Validate arg types up front (numeric-only per ADR-0031 §ABI).
+    for (i, v) in wt_args.iter().enumerate() {
+        match v {
+            wasmtime::Val::I32(_)
+            | wasmtime::Val::I64(_)
+            | wasmtime::Val::F32(_)
+            | wasmtime::Val::F64(_) => {}
+            other => {
+                return Err(wasmtime::Error::msg(format!(
+                    "ADR-0031 linker-callback: arg[{i}] is {other:?} but ABI is numeric-only \
+                     (register-time check should have rejected this signature — internal bug)"
+                )));
+            }
+        }
+    }
+
+    // ADR-0031 §Invocation slice — scoped-TLS reborrow. Reach the outer
+    // Store<HostState> that the embedder placed into TLS via
+    // `callback_dispatch_tls::install_raw` at the guest-invocation frame.
+    // Extract recipient + delegate to dispatch_to_recipient which performs
+    // the codec + Func::call_async work.
+    //
+    // We collect the recipient handle and the store pointer under the
+    // try_get closure, then release it (Drop of ResetStorage) BEFORE
+    // awaiting the async dispatch — the async dispatch needs to reborrow
+    // the store via a separate try_get inside `dispatch_to_recipient`.
+    let dispatch_outcome = crate::callback_dispatch_tls::try_get(|access| match access {
+        crate::callback_dispatch_tls::TryGet::Some(outer_store) => {
+            let host_state: &mut HostState = outer_store.data_mut();
+            match host_state.callback_recipients.get(&recipient_cap) {
+                Some(inst) => Ok(*inst),
+                None => Err(format!(
+                    "recipient cap {recipient_cap} disappeared from registry"
+                )),
+            }
+        }
+        crate::callback_dispatch_tls::TryGet::None => Err(format!(
+            "ADR-0031 callback-dispatch TLS not set — embedder must wrap wasmtime call with \
+             callback_dispatch_tls::install_raw. recipient cap={recipient_cap} \
+             callback-id={callback_id} module={mod_owned:?} name={name_owned:?}"
+        )),
+        crate::callback_dispatch_tls::TryGet::Taken => Err(format!(
+            "ADR-0031 callback-dispatch TLS Taken — nested dispatch not permitted. \
+             recipient cap={recipient_cap} callback-id={callback_id}"
+        )),
+    });
+
+    let recipient_instance = match dispatch_outcome {
+        Ok(inst) => inst,
+        Err(msg) => return Err(wasmtime::Error::msg(msg)),
+    };
+
+    // Now do the actual codec + async dispatch. Reborrows TLS again
+    // separately (the initial try_get scope has released), invokes
+    // handle-linker-callback via Func::call_async.
+    dispatch_to_recipient_async(recipient_instance, callback_id, wt_args, wt_results)
+        .await
+        .map_err(wasmtime::Error::msg)
 }
 
 impl w::wasi::HostWasiCtxBuilder for HostState {

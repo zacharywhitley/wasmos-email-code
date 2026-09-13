@@ -1,5 +1,11 @@
 //! ADR-0031 end-to-end prototype smoke.
 //!
+// Test invokes the ADR-0031 §Embedder wire-up which is `unsafe` by
+// design (raw-pointer install, matching wasmtime's own tls.rs
+// pattern). Opt out of the workspace's `unsafe_code=deny` for this
+// single call site.
+#![allow(unsafe_code)]
+
 //! Loads the fijivm-side `fiji-jit-composed.component.wasm` fixture
 //! (produced by `wac compose` from the registrar + recipient halves —
 //! see fijivm/scripts/build/fiji-jit-composed.wac), wires wasmos's
@@ -94,14 +100,27 @@ async fn e2e_adr_0031_register_time_slice() {
         host_state.next_callback_recipient_cap = 1;
     }
 
-    // Run the composed component's wasi:cli/run — this fires the
-    // registrar's main. The registrar drives through resolve ->
-    // define_func_with_callback -> outer-module compile -> instantiate
-    // -> get_memory/get_table -> recipient_init::initialize.
+    // ADR-0031 §Embedder wire-up — install the outer store's raw
+    // pointer in the callback-dispatch TLS BEFORE running the guest
+    // future. This is the ADR-0031 §Path (a) mechanic: linker-callback
+    // closures inside nested-wasm execution reborrow &mut Store<HostState>
+    // via `callback_dispatch_tls::try_get` to invoke the recipient's
+    // handle-linker-callback export.
     //
-    // Use wasmtime_wasi's typed Command binding — it resolves the
-    // wasi:cli/run@0.2.0 export tree correctly regardless of naming
-    // convention drift across component-model versions.
+    // In production this happens inside wasmos's `invoke_with_scope`;
+    // the test installs the same way manually so the second-stage
+    // smoke (guest imports + calls the registered callback) exercises
+    // the full dispatch path end-to-end.
+    let raw_ptr = std::ptr::NonNull::from(&mut store);
+    let _tls_guard =
+        unsafe { wasmos_runtime::callback_dispatch_tls::install_raw(raw_ptr) };
+
+    // Run the composed component's wasi:cli/run — this fires the
+    // registrar's main. Registrar drives through: resolve ->
+    // define_func_with_callback -> outer-module compile + instantiate
+    // -> get_memory/get_table -> recipient_init::initialize ->
+    // inner-module compile + instantiate + call, which invokes the
+    // registered callback and exercises the full dispatch chain.
     let cmd = wasmtime_wasi::p2::bindings::Command::new(&mut store, &instance)
         .expect("bind wasmtime_wasi Command against composed component");
 
