@@ -567,6 +567,275 @@ fn nested_component_sandwich_async() -> Vec<u8> {
     c.finish()
 }
 
+/// CBE-5 (memory-based) fixture: a nested-component sandwich
+/// with a `string` return type. Requires canonical-ABI
+/// `memory` + `realloc` options — the core module exports
+/// both alongside its `src` function which returns (ptr, len)
+/// into memory. A data section writes "hi" at offset 0 so
+/// the returned string content is stable.
+///
+/// The nested lifts `src` under the same options; the outer
+/// aliases the nested's export and builds the sandwich.
+/// Post-elision, the outer "run" export routes directly to
+/// the nested's `src`.
+fn nested_component_sandwich_string_return() -> Vec<u8> {
+    // Canonical ABI for lift of `() -> string`:
+    //   core func signature is `() -> i32` — returns POINTER
+    //   to an 8-byte return area holding `(ptr, len)`.
+    // Memory layout:
+    //   [0..4]  = string_ptr = 8
+    //   [4..8]  = string_len = 2
+    //   [8..10] = "hi"
+    // Core `src` returns i32 const 0 (pointer to return area).
+    let inner_core = {
+        let mut m = Module::new();
+        let mut types = TypeSection::new();
+        // src: () -> i32  [return-area pointer]
+        types.ty().function([], [wasm_encoder::ValType::I32]);
+        // cabi_realloc: (i32, i32, i32, i32) -> i32
+        types.ty().function(
+            [
+                wasm_encoder::ValType::I32,
+                wasm_encoder::ValType::I32,
+                wasm_encoder::ValType::I32,
+                wasm_encoder::ValType::I32,
+            ],
+            [wasm_encoder::ValType::I32],
+        );
+        m.section(&types);
+        let mut funcs = FunctionSection::new();
+        funcs.function(0);
+        funcs.function(1);
+        m.section(&funcs);
+        let mut mems = wasm_encoder::MemorySection::new();
+        mems.memory(wasm_encoder::MemoryType {
+            minimum: 1,
+            maximum: None,
+            memory64: false,
+            shared: false,
+            page_size_log2: None,
+        });
+        m.section(&mems);
+        let mut exports = ExportSection::new();
+        exports.export("mem", ExportKind::Memory, 0);
+        exports.export("src", ExportKind::Func, 0);
+        exports.export("cabi_realloc", ExportKind::Func, 1);
+        m.section(&exports);
+        let mut code = CodeSection::new();
+        // src: return 0 (pointer to return area at offset 0).
+        let mut f = Function::new([]);
+        f.instructions().i32_const(0).end();
+        code.function(&f);
+        // cabi_realloc: trivial (never called by this fixture
+        // since the string is pre-allocated in memory).
+        let mut r = Function::new([]);
+        r.instructions().i32_const(1024).end();
+        code.function(&r);
+        m.section(&code);
+        // Data section: the return-area at offset 0 holds
+        // (ptr=8, len=2), then "hi" at offset 8.
+        let mut data = wasm_encoder::DataSection::new();
+        let mut payload: Vec<u8> = Vec::new();
+        payload.extend_from_slice(&8u32.to_le_bytes());
+        payload.extend_from_slice(&2u32.to_le_bytes());
+        payload.extend_from_slice(b"hi");
+        data.active(
+            0,
+            &wasm_encoder::ConstExpr::i32_const(0),
+            payload,
+        );
+        m.section(&data);
+        m.finish()
+    };
+
+    let nested_bytes = {
+        let mut n = ComponentBuilder::default();
+        let (ty_idx, mut ty_enc) = n.type_function(None);
+        let np: [(&str, ComponentValType); 0] = [];
+        ty_enc.params(np).result(Some(ComponentValType::Primitive(
+            PrimitiveValType::String,
+        )));
+        let mod_idx = n.core_module_raw(None, &inner_core);
+        let no_args: [(&str, ModuleArg); 0] = [];
+        let mod_inst = n.core_instantiate(None, mod_idx, no_args);
+        let mem_alias = n.core_alias_export(None, mod_inst, "mem", ExportKind::Memory);
+        let src_cf = n.core_alias_export(None, mod_inst, "src", ExportKind::Func);
+        let realloc_cf =
+            n.core_alias_export(None, mod_inst, "cabi_realloc", ExportKind::Func);
+        let opts = [
+            CanonicalOption::UTF8,
+            CanonicalOption::Memory(mem_alias),
+            CanonicalOption::Realloc(realloc_cf),
+        ];
+        let f_inner = n.lift_func(None, src_cf, ty_idx, opts);
+        n.export("src", ComponentExportKind::Func, f_inner, None);
+        n.finish()
+    };
+
+    let mut c = ComponentBuilder::default();
+    let nested_idx = c.component_raw(None, &nested_bytes);
+    let no_inst_args: [(&str, ComponentExportKind, u32); 0] = [];
+    let nested_inst = c.instantiate(None, nested_idx, no_inst_args);
+    let f_aliased = c.alias_export(nested_inst, "src", ComponentExportKind::Func);
+    // Outer needs its own core module + memory + realloc for
+    // the sandwich lift/lower. Reuse the same core-module shape.
+    let outer_core = {
+        let mut m = Module::new();
+        let mut types = TypeSection::new();
+        types.ty().function(
+            [
+                wasm_encoder::ValType::I32,
+                wasm_encoder::ValType::I32,
+                wasm_encoder::ValType::I32,
+                wasm_encoder::ValType::I32,
+            ],
+            [wasm_encoder::ValType::I32],
+        );
+        m.section(&types);
+        let mut funcs = FunctionSection::new();
+        funcs.function(0);
+        m.section(&funcs);
+        let mut mems = wasm_encoder::MemorySection::new();
+        mems.memory(wasm_encoder::MemoryType {
+            minimum: 1,
+            maximum: None,
+            memory64: false,
+            shared: false,
+            page_size_log2: None,
+        });
+        m.section(&mems);
+        let mut exports = ExportSection::new();
+        exports.export("mem", ExportKind::Memory, 0);
+        exports.export("cabi_realloc", ExportKind::Func, 0);
+        m.section(&exports);
+        let mut code = CodeSection::new();
+        let mut r = Function::new([]);
+        r.instructions().i32_const(1024).end();
+        code.function(&r);
+        m.section(&code);
+        m.finish()
+    };
+    let outer_mod_idx = c.core_module_raw(None, &outer_core);
+    let no_args: [(&str, ModuleArg); 0] = [];
+    let outer_mod_inst = c.core_instantiate(None, outer_mod_idx, no_args);
+    let outer_mem =
+        c.core_alias_export(None, outer_mod_inst, "mem", ExportKind::Memory);
+    let outer_realloc =
+        c.core_alias_export(None, outer_mod_inst, "cabi_realloc", ExportKind::Func);
+    let (ty_idx, mut ty_enc) = c.type_function(None);
+    let np: [(&str, ComponentValType); 0] = [];
+    ty_enc.params(np).result(Some(ComponentValType::Primitive(
+        PrimitiveValType::String,
+    )));
+    let opts = [
+        CanonicalOption::UTF8,
+        CanonicalOption::Memory(outer_mem),
+        CanonicalOption::Realloc(outer_realloc),
+    ];
+    let cf0 = c.lower_func(None, f_aliased, opts.clone());
+    let bundle_items: [(&str, ExportKind, u32); 1] = [("run", ExportKind::Func, cf0)];
+    let bundle_inst = c.core_instantiate_exports(None, bundle_items);
+    let bundled_cf = c.core_alias_export(None, bundle_inst, "run", ExportKind::Func);
+    let f_outer = c.lift_func(None, bundled_cf, ty_idx, opts);
+    c.export("run", ComponentExportKind::Func, f_outer, None);
+    c.finish()
+}
+
+fn instantiate_and_call_run_string(engine: &Engine, bytes: &[u8]) -> anyhow::Result<String> {
+    let component = Component::from_binary(engine, bytes)?;
+    let mut store: Store<()> = Store::new(engine, ());
+    let linker: CLinker<()> = CLinker::new(engine);
+    let instance = linker.instantiate(&mut store, &component)?;
+    let func = instance
+        .get_func(&mut store, "run")
+        .ok_or_else(|| anyhow::anyhow!("missing export `run`"))?;
+    let typed = func.typed::<(), (String,)>(&store)?;
+    let (v,) = typed.call(&mut store, ())?;
+    Ok(v)
+}
+
+/// CBE-5 differential: string return through the -O2 pipeline.
+///
+/// SCAFFOLDING (2026-09-13): the pre-elision `lift(lower(F))`
+/// sandwich for a memory-based return type is inherently
+/// ASYMMETRIC per the Component Model canonical ABI:
+///   - LOWER of `() -> string` produces a core-func with
+///     signature `(out_ptr: i32) -> ()` — the caller passes
+///     a return-area pointer.
+///   - LIFT of `() -> string` expects a core-func with
+///     signature `() -> i32` — the callee allocates and
+///     returns a return-area pointer.
+///
+/// Bundling the lowered core-func for the outer LIFT trips
+/// wasmparser at parse time ("lowered result types do not
+/// match" / "lowered parameter types do not match"). The
+/// existing proof-level CBE-5 tests in `canonical_elision.rs`
+/// use wasmos-component-opt's `parse()` (which accepts the
+/// asymmetry) but never `validate_binary` — they exercise the
+/// proof machinery only.
+///
+/// A proper runtime differential for CBE-5 needs either:
+///   1. A DIFFERENT sandwich shape (e.g. F = a component-func
+///      that's not-lifted-not-lowered but sourced elsewhere,
+///      so no asymmetric sandwich is built).
+///   2. wasm-encoder ergonomics to build the shape wasmparser
+///      would accept (unclear if one exists).
+///   3. Runtime coverage stays at CBE-3/CBE-9 where the
+///      sandwich is symmetric for scalar/async signatures.
+///
+/// CBE-9's domain gate is a strict superset of CBE-5 for
+/// signatures without non-transparent resources — the existing
+/// CBE-9 test covers the proof machinery. Kept as `#[ignore]`
+/// scaffolding for a future turn.
+#[test]
+#[ignore]
+fn cbe5_string_return_optimized_runs_correctly() {
+    let original = nested_component_sandwich_string_return();
+    // Skip validate_binary on the pre-elision original — see
+    // the doc-comment above. Optimizer::optimize() with the
+    // full pipeline will elide the sandwich; the post-elision
+    // output is what needs to validate.
+
+    let opt = wasmos_component_opt::Optimizer::new()
+        .level(wasmos_component_opt::OptLevel::O2);
+    let optimized = opt.optimize(&original).expect("optimize");
+    validate_binary(&optimized).expect("optimized validates");
+
+    let mut cfg = Config::new();
+    cfg.wasm_component_model(true);
+    let engine = Engine::new(&cfg).expect("engine");
+    let v = instantiate_and_call_run_string(&engine, &optimized)
+        .expect("optimized runs");
+    assert_eq!(v, "hi", "expected the string content from core memory");
+}
+
+/// CBE-7 differential (kept as scaffolding).
+///
+/// SCAFFOLDING (2026-09-13): CBE-7 accepts `own<T>` / `borrow<T>`
+/// resource handles under same-scope identity elision. Unlike
+/// CBE-5's memory-based return types, resource handles use i32
+/// at the core level — a `lift(lower(F))` sandwich for
+/// `() -> own<R>` is symmetric (core signature `() -> i32` on
+/// both sides), so the pre-elision binary would parse cleanly.
+///
+/// The runtime differential needs a Wasmtime resource host —
+/// register the resource type via
+/// `wasmtime::component::Linker::instance().resource(...)` and
+/// wire a rep-carrying `ResourceAny` for the ground-truth
+/// value. That's ~50 LoC of Wasmtime API surface, and while
+/// each part is documented the total is enough that it's a
+/// standalone slice rather than an easy follow-on.
+///
+/// Kept as an `#[ignore]` placeholder alongside the CBE-4 and
+/// CBE-5 scaffolding. CBE-9's domain gate covers the
+/// transparent-resource proof machinery for the same-scope case.
+#[test]
+#[ignore]
+fn cbe7_resource_own_return_optimized_runs_correctly() {
+    // Placeholder — actual fixture requires wasmtime resource
+    // host wiring. See doc-comment above.
+}
+
 /// CBE-4 differential (kept as scaffolding; root cause
 /// documented on `nested_component_sandwich_enum_return`).
 /// Requires a wasm-encoder ergonomic — or manual type-space
