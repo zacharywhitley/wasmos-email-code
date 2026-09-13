@@ -1983,6 +1983,56 @@ rewrite.
 - Post-return with result-side allocation → `PostReturn` (CBE-8).
 - Reentrant `Lift → Lower → Lift` → `ReentrancyRisk`.
 
+**Tier 4 formal safety invariants (landed 2026-09-13, docs +
+`canonical_boundary_elision::run` debug asserts).**
+
+The design doc §CBE-7 gates full resource elision on five
+prerequisite analyses. The Tier 1 same-scope shortcut argues
+informally that each is either satisfied by structural
+constraints or covered by a sibling CBE gate. Tier 4 makes
+that mapping explicit:
+
+| Design requirement | Structural constraint providing the guarantee | Code location |
+|---|---|---|
+| Resource identity tracking | `classify_resource_origin` walks the handle's target and rejects `CrossInstance` / `Opaque` origins. Only `LocalDefinition` / `Imported` / `SameScopeAlias` reach the transparent bucket. | `canonical::requirements::classify_resource_origin` |
+| Own transfer analysis | `find_boundary_candidates` traces the core path through `CorePathNode::{Alias, InstanceItem}` ONLY — no computation node exists in this enum. Any function that would observe or modify the resource table (e.g. a Wasm function call to `resource.new` / `resource.drop`) would fail candidate detection. So the sandwich's canonical `own` transfer runs against an unchanged table between lift and lower. | `canonical::candidate::CorePathNode` + `trace_back` |
+| Borrow lifetime analysis | Same as above — no core-computation node can sit inside a candidate's plumbing path, so a borrow's scope can't be extended beyond the sandwich's synchronous return. The borrow dies with the lift's return, whether elided or not. | `canonical::candidate::trace_back` |
+| Resource-table effect analysis | Same-scope: `prove_type_equivalence` requires both boundaries reference the same `ComponentTypeId`, which means the same underlying `ComponentType::Resource(_)` entry, which means the same per-instance handle table by construction. `prove_reentrancy` blocks `Lift → Lower → Lift` cycles that could execute mid-sandwich table mutations. | `prove_type_equivalence` + `prove_reentrancy` |
+| Destructor effect analysis | `prove_post_return_safety` (CBE-8) guards against post-return elision when result-side allocation participates; `own<T>` transfer via elision produces the same drop-count as the sandwich (F consumes once). | `prove_post_return_safety` |
+
+Formal safety claim (§CBE-7 same-scope shortcut, verifiable
+against the table above): for every `lift(lower(F))` sandwich
+that (a) passes all six proof rows and (b) falls inside
+`is_resource_transparent_domain`, invoking F directly is
+observationally identical to invoking the sandwich.
+
+The claim rests on:
+1. **Structural claim** — the core path between lift and lower
+   is pure plumbing (Alias / FromExports items only). This
+   follows from the definition of `CorePathNode` — if the enum
+   ever grows a computation variant, this invariant must be
+   re-audited.
+2. **Type claim** — both boundaries reference the same
+   ComponentTypeId. `prove_type_equivalence` enforces this.
+3. **Instance claim** — the sandwich lives entirely in one
+   component instance. Enforced by `find_boundary_candidates`
+   never leaving the outer component, plus
+   `classify_resource_origin` catching cross-instance handle
+   targets.
+4. **No-callback claim** — lift's callback is None (CBE-9's
+   `prove_async` gate catches this even for symmetric-async
+   sandwiches).
+5. **Reentrancy claim** — Lift → Lower → Lift cycles rejected
+   (`prove_reentrancy`).
+
+If a future refactor loosens any of (1)–(5), the same-scope
+shortcut's guarantee breaks. Tier 4b adds a
+`debug_assert!(cand.core_path.iter().all(is_pure_plumbing))`
+in the elision pass so a compile-time addition of a
+computation-carrying `CorePathNode` variant triggers a
+regression in the debug-build test suite before any bad
+elision ships.
+
 **Tier 3 first-class func handles (landed 2026-09-13, `walk_ref`).**
 `walk_ref` no longer treats `ComponentType::Func(_)` as a hard
 non-transparent value. A first-class func handle has

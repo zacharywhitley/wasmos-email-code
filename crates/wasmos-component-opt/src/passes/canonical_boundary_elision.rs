@@ -141,6 +141,26 @@ impl Pass for CanonicalBoundaryElision {
             if cand.result_func == cand.lower_source_func {
                 continue;
             }
+            // CBE-7 Tier 4b: defensive invariant checks. Every
+            // accepted candidate's core path MUST be pure
+            // plumbing (only `CorePathNode::{Alias,InstanceItem}`
+            // variants) so the sandwich has no observable
+            // resource-table effect between lift and lower.
+            // `CorePathNode`'s enum shape already excludes
+            // computation variants; this assertion catches a
+            // future extension of the enum that would silently
+            // break CBE-7's resource-table-effect guarantee.
+            // Design doc §CBE-7 Tier 4 documents the mapping.
+            debug_assert!(
+                cand.core_path.iter().all(|n| matches!(
+                    n,
+                    crate::canonical::CorePathNode::Alias { .. }
+                        | crate::canonical::CorePathNode::InstanceItem { .. }
+                )),
+                "CBE-7 safety invariant: core path must be pure plumbing; \
+                 got {:?}",
+                cand.core_path
+            );
             if ctx.explain {
                 elide_explanations.push(format_elide_row(idx, cand));
             }
