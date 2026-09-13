@@ -48,3 +48,9 @@ wasmtime-wasi = { workspace = true, optional = true }
 # Dev-only — the library itself doesn't depend on wasmtime.
 [dev-dependencies]
 wasmtime = { workspace = true, features = ["component-model-bytes"] }
+# §35 wasm-smith fuzz target — generates random VALID core modules
+# that we wrap in trivial components for the parse→verify→encode→
+# validate roundtrip. Version tracks wasm-encoder for section-
+# format alignment.
+wasm-smith = "0.253"
+arbitrary = { version = "1", features = ["derive"] }

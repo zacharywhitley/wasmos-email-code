@@ -2034,6 +2034,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ce7134b9999ecaf8bcd65542e436736ef32ddca1b3e06094cb6ec5755203b80"
 
 [[package]]
+name = "flagset"
+version = "0.4.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7ac824320a75a52197e8f2d787f6a38b6718bb6897a35142d749af3c0e8f4fe"
+
+[[package]]
 name = "flate2"
 version = "1.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5931,6 +5937,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasm-smith"
+version = "0.253.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e7335822038378faf4d602be116692189ff5bd37b3b3353639c4e18450fa56ce"
+dependencies = [
+ "anyhow",
+ "arbitrary",
+ "flagset",
+ "wasm-encoder 0.253.0",
+]
+
+[[package]]
 name = "wasm-streams"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6178,6 +6196,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-binaryen-component-embed"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "wasm-encoder 0.253.0",
+ "wasmos-component-opt",
+]
+
+[[package]]
 name = "wasmos-bootstrap-log"
 version = "0.1.0"
 
@@ -6294,10 +6321,12 @@ name = "wasmos-component-opt"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arbitrary",
  "clap",
  "serde",
  "serde_json",
  "wasm-encoder 0.253.0",
+ "wasm-smith",
  "wasmparser 0.253.0",
  "wasmprinter 0.253.0",
  "wasmtime 48.0.1",
