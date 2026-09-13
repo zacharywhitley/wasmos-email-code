@@ -208,6 +208,13 @@ pub struct CoreOptStats {
     /// component's alias graph survived). Subset of
     /// `modules_touched`.
     pub modules_tree_shaken: usize,
+    /// Modules whose optimizer returned byte-identical output —
+    /// covers both the `binaryen-component` analyzer-gated skip
+    /// (input has no functions + no memory) AND organic
+    /// "optimizer had nothing to change." Corpus surveys use
+    /// this to answer "how many modules needed Binaryen at all?"
+    /// Subset of `modules_touched`.
+    pub modules_no_op: usize,
     /// Per-module tree-shake breakdown, in the same order the
     /// runner visited the core-modules arena. Each entry
     /// records the module id + how many exports the module had
@@ -230,6 +237,13 @@ pub struct PerModuleStats {
     /// `exports_before` when no stripping fired (every export
     /// was kept).
     pub exports_after: Option<usize>,
+    /// True when the optimizer returned bytes identical to its
+    /// input — either an analyzer-gated skip fired in the
+    /// backend (binaryen-component analyze -> num_functions == 0
+    /// + no memory), or the optimizer had nothing to change.
+    /// Corpus surveys aggregate this into
+    /// `CoreOptStats::modules_no_op`.
+    pub no_op: bool,
 }
 
 pub fn optimize_all_modules(
@@ -277,7 +291,18 @@ pub fn optimize_all_modules(
             format!("core-opt failed on core module {id:?}")
         })?;
         let after_bytes = optimized.len();
+        // Byte-identical output ≡ "optimizer chose not to change
+        // anything" (or the analyzer-gated skip fired in the
+        // backend). Compare against `input_bytes` (post-tree-
+        // shake) rather than `module.bytes` (pre-tree-shake) —
+        // when tree-shake fired, the optimizer's input already
+        // differs from the arena entry, so bytes-identical
+        // against `input_bytes` is the truthful signal.
+        let no_op = optimized.as_slice() == input_bytes.as_ref();
         stats.modules_touched += 1;
+        if no_op {
+            stats.modules_no_op += 1;
+        }
         stats.bytes_before += before;
         stats.bytes_after += after_bytes;
         stats.per_module.push(PerModuleStats {
@@ -286,6 +311,7 @@ pub fn optimize_all_modules(
             bytes_after: after_bytes,
             exports_before,
             exports_after,
+            no_op,
         });
         module.bytes = optimized;
     }
