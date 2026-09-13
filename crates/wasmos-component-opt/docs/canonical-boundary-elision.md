@@ -1897,8 +1897,94 @@ borrow<T>
 
 through the optimizer.
 
+**Positive elision — same-scope shortcut (landed 2026-09-13):**
+
+The safety argument for allowing `own<T>` / `borrow<T>` in the
+sandwich WITHOUT the five substrate items the design doc gates on
+(resource identity tracking, own transfer analysis, borrow
+lifetime analysis, resource table effect analysis, destructor
+effect analysis) is a **same-scope arena-identity shortcut**:
+
+1. **Same resource, same table.** `prove_type_equivalence` compares
+   the lift's and lower's resource refs by `ComponentTypeId`. When
+   the refs match, they resolve to the SAME `ComponentType::Resource(_)`
+   entry in the outer arena, which corresponds to a single
+   resource-table identity within the enclosing component
+   instance. Different resource-type IDs — even if structurally
+   identical — trip `TypeMismatch`, so elision is confined to
+   sandwiches whose two sides share table identity by
+   construction.
+
+2. **Same component instance.** `find_boundary_candidates` walks
+   backward through structural forwarding (aliases,
+   `FromExports`, core-instance-export aliases) that never leaves
+   the outer component. `resolve_alias_func_type`'s
+   `Instantiate` / `PassThrough` arms return `CrossInstance` so
+   any cross-instance chain lands at
+   `ComponentDomainMismatch` before the resource proof row runs.
+
+3. **Reentrancy blocked.** `prove_reentrancy` rejects
+   `Lift → Lower → Lift` chains, closing the wasmtime
+   `may-enter`-guard case where the sandwich's canonical
+   machinery would re-enter its own component during its
+   destructor pipeline.
+
+Together (1) + (2) + (3) mean the sandwich's canonical `own` /
+`borrow` conversion is a same-table no-op — the handle briefly
+leaves and re-enters the same table with no observable effect.
+Elision replaces the sandwich with F directly, which invokes the
+same host code with the same handle from the same table.
+
+**What this shortcut does NOT prove:**
+
+- **Formal own-transfer analysis.** The design expects a proof
+  that the lift's canonical `own` conversion is observationally
+  identical to a direct handoff. Under the shortcut we ARGUE this
+  via table-identity; a formal analysis would model the transfer
+  as an operation on the resource table and prove pre/post-state
+  equivalence.
+- **Formal borrow-lifetime analysis.** The shortcut leans on the
+  ABI's synchronous scope — borrows created by the lift die when
+  the lift returns. A formal analysis would prove no borrow
+  escapes the elided boundary.
+- **Resource-table effect analysis.** Design's item 4 wants a
+  proof that no side effect on the table survives elision — the
+  shortcut relies on the sandwich being a no-op WHEN
+  types-and-instances match, which items 1–3 above establish.
+- **Destructor-effect analysis.** Post-return callbacks and
+  destructor sequencing are covered by CBE-8's `post_return`
+  gate. When post-return is absent, no destructor plumbing
+  changes across the sandwich.
+
+**Runtime differential coverage:** Deferred to a future slice.
+A resource-typed sandwich needs a Wasmtime host that (a)
+declares the imported resource type via
+`wasmtime::component::ResourceType::host<T>()`, (b) constructs
+resource instances via `Resource::new()`, and (c) satisfies
+imported funcs whose signatures reference the resource. That's
+substantially more Wasmtime plumbing than the existing
+`canonical_elision_differential.rs` harness has. The IR-level
+tests (`cbe7_borrow_sandwich_elides_under_cbe7_milestone`,
+`cbe7_own_sandwich_elides_under_cbe7_milestone`,
+`cbe7_stream_signature_rejected_by_cbe7_milestone`) exercise
+the pass's decision surface end-to-end; a runtime differential
+test would additionally verify observable behavior across the
+rewrite.
+
+**Counterexamples the shortcut already blocks:**
+
+- Different resource types on the two sides → `TypeMismatch`.
+- Resource sourced from another component instance
+  (`Alias::InstanceExport` → `Instantiate`) → `CrossInstance` →
+  `ComponentDomainMismatch`.
+- First-class-func value slots, `Stream` / `Future`, opaque
+  refs, direct `Resource(_)` value slots → `uses_non_transparent_resource`
+  → `ResourceSemantics`.
+- Post-return with result-side allocation → `PostReturn` (CBE-8).
+- Reentrant `Lift → Lower → Lift` → `ReentrancyRisk`.
+
 **Positive elision (landed 2026-09-13, `prove_options_and_resources`):**
-`own<T>` and `borrow<T>` handles now elide when the sandwich is
+`own<T>` and `borrow<T>` handles elide when the sandwich is
 identity-shaped, because same-component `lift(lower(F))` preserves
 resource-table identity — the handle briefly leaves and re-enters
 the same table with no observable effect.

@@ -739,6 +739,224 @@ fn cbe5_string_encoding_mismatch_still_rejects() {
 }
 
 // ============================================================================
+// CBE-7 — own/borrow-transparent domain (positive + negative)
+// ============================================================================
+
+/// CBE-7 positive pin: a `lift(lower(F))` sandwich whose func
+/// signature carries `borrow<T>` (a transparent resource
+/// handle) elides under `Milestone::Cbe7`, and DOES NOT elide
+/// under the default `Milestone::Cbe3` (borrow<T> flips
+/// `uses_own_or_borrow` → `uses_resources` → out of scalar
+/// domain).
+///
+/// The safety envelope this test pins:
+/// 1. `prove_type_equivalence` accepts because both sides
+///    reference the SAME `ComponentTypeId` for the resource
+///    (arena-identity == same resource table).
+/// 2. `prove_options_and_resources` accepts because
+///    `uses_own_or_borrow` is transparent per CBE-7.
+/// 3. `prove_reentrancy` accepts (Import-sourced, not Lift).
+#[test]
+fn cbe7_borrow_sandwich_elides_under_cbe7_milestone() {
+    use wasmos_component_opt::canonical::proof::{
+        is_resource_transparent_domain, is_scalar_domain,
+    };
+    use wasmos_component_opt::canonical::{
+        find_boundary_candidates, prove_elidable, ElisionVerdict,
+    };
+    use wasmos_component_opt::ir::{
+        ComponentType, ComponentValType, CoreValType, DefinedType, ResourceType,
+    };
+    use wasmos_component_opt::passes::{
+        CanonicalBoundaryElision, Milestone, Pass, PassContext,
+    };
+
+    // Build the standard import-sourced lift(lower(F)) sandwich
+    // with scalar signature, then upgrade the param type to
+    // `borrow<resource>`.
+    let mut ir = make_bare_ir_with_lift_lower(
+        ComponentValType::Primitive(wasmos_component_opt::ir::PrimitiveValType::U32),
+        Some(ComponentValType::Primitive(
+            wasmos_component_opt::ir::PrimitiveValType::U32,
+        )),
+    );
+
+    // Push a Resource type + Borrow<Resource> defined type.
+    let res_id = ir.component_types.push(ComponentType::Resource(ResourceType {
+        rep: CoreValType::I32,
+        dtor: None,
+    }));
+    let borrow_id = ir.component_types.push(ComponentType::Defined(Box::new(
+        DefinedType::Borrow(res_id),
+    )));
+
+    // Rewrite the sandwich's func-type param to `borrow<res>`.
+    for (_, ty) in ir.component_types.iter_mut() {
+        if let ComponentType::Func(ft) = ty {
+            for p in ft.params.iter_mut() {
+                p.ty = ComponentValType::Ref(borrow_id);
+            }
+        }
+    }
+
+    let cands = find_boundary_candidates(&ir);
+    assert_eq!(cands.len(), 1, "one boundary candidate expected");
+
+    // Proof-level pins: verdict must be Elidable (CBE-7 loosening
+    // fires); Cbe3 domain rejects, Cbe7 accepts.
+    let proof = prove_elidable(&cands[0], &ir);
+    assert_eq!(
+        proof.verdict,
+        ElisionVerdict::Elidable,
+        "borrow<T> sandwich must prove elidable under CBE-7's proof-row loosening; got {:?}",
+        proof.verdict
+    );
+    assert!(
+        !is_scalar_domain(&cands[0], &ir),
+        "borrow<T> flips uses_resources so is_scalar_domain must reject"
+    );
+    assert!(
+        is_resource_transparent_domain(&cands[0], &ir),
+        "borrow<T> alone must fall inside CBE-7's resource-transparent domain"
+    );
+
+    // Pass-level pin: Cbe3 milestone REJECTS out-of-domain,
+    // Cbe7 milestone REWRITES.
+    let mut ir_cbe3 = ir.clone();
+    let mut cbe3 = CanonicalBoundaryElision::new(Milestone::Cbe3);
+    let mut ctx3 = PassContext::new();
+    let r3 = cbe3.run(&mut ir_cbe3, &mut ctx3).unwrap();
+    assert!(
+        !r3.changed,
+        "Cbe3 milestone must NOT rewrite a borrow<T> sandwich (out of domain)"
+    );
+
+    let mut ir_cbe7 = ir;
+    let mut cbe7 = CanonicalBoundaryElision::new(Milestone::Cbe7);
+    let mut ctx7 = PassContext::new();
+    let r7 = cbe7.run(&mut ir_cbe7, &mut ctx7).unwrap();
+    assert!(
+        r7.changed,
+        "Cbe7 milestone must rewrite a borrow<T> sandwich"
+    );
+    assert!(
+        r7.stats.removed_entities >= 1,
+        "expected at least one redirect; got stats {:?}",
+        r7.stats
+    );
+}
+
+/// CBE-7 own<T> variant — same shape but transferring
+/// ownership. Under same-scope elision the handle stays in
+/// the same resource table (arena identity is preserved by
+/// `prove_type_equivalence`), so the transfer is a no-op
+/// through the sandwich.
+#[test]
+fn cbe7_own_sandwich_elides_under_cbe7_milestone() {
+    use wasmos_component_opt::canonical::{
+        find_boundary_candidates, prove_elidable, ElisionVerdict,
+    };
+    use wasmos_component_opt::ir::{
+        ComponentType, ComponentValType, CoreValType, DefinedType, ResourceType,
+    };
+    use wasmos_component_opt::passes::{
+        CanonicalBoundaryElision, Milestone, Pass, PassContext,
+    };
+
+    let mut ir = make_bare_ir_with_lift_lower(
+        ComponentValType::Primitive(wasmos_component_opt::ir::PrimitiveValType::U32),
+        Some(ComponentValType::Primitive(
+            wasmos_component_opt::ir::PrimitiveValType::U32,
+        )),
+    );
+    let res_id = ir.component_types.push(ComponentType::Resource(ResourceType {
+        rep: CoreValType::I32,
+        dtor: None,
+    }));
+    let own_id = ir.component_types.push(ComponentType::Defined(Box::new(
+        DefinedType::Own(res_id),
+    )));
+    for (_, ty) in ir.component_types.iter_mut() {
+        if let ComponentType::Func(ft) = ty {
+            for p in ft.params.iter_mut() {
+                p.ty = ComponentValType::Ref(own_id);
+            }
+        }
+    }
+
+    let cands = find_boundary_candidates(&ir);
+    assert_eq!(cands.len(), 1);
+    let proof = prove_elidable(&cands[0], &ir);
+    assert_eq!(proof.verdict, ElisionVerdict::Elidable);
+
+    let mut cbe7 = CanonicalBoundaryElision::new(Milestone::Cbe7);
+    let mut ctx = PassContext::new();
+    let r = cbe7.run(&mut ir, &mut ctx).unwrap();
+    assert!(r.changed, "own<T> sandwich must rewrite under Cbe7");
+}
+
+/// CBE-7 negative pin: a signature carrying `stream<T>` (async
+/// value + non-transparent resource) must NOT elide even under
+/// Cbe7 — `uses_non_transparent_resource` and
+/// `uses_async_values` both block. This preserves CBE-9's
+/// boundary.
+#[test]
+fn cbe7_stream_signature_rejected_by_cbe7_milestone() {
+    use wasmos_component_opt::canonical::{
+        find_boundary_candidates, prove_elidable, ElisionVerdict,
+    };
+    use wasmos_component_opt::ir::{
+        ComponentType, ComponentValType, DefinedType,
+    };
+    use wasmos_component_opt::passes::{
+        CanonicalBoundaryElision, Milestone, Pass, PassContext,
+    };
+
+    let mut ir = make_bare_ir_with_lift_lower(
+        ComponentValType::Primitive(wasmos_component_opt::ir::PrimitiveValType::U32),
+        Some(ComponentValType::Primitive(
+            wasmos_component_opt::ir::PrimitiveValType::U32,
+        )),
+    );
+    // Add stream<u32>.
+    let stream_id = ir.component_types.push(ComponentType::Defined(Box::new(
+        DefinedType::Stream(Some(ComponentValType::Primitive(
+            wasmos_component_opt::ir::PrimitiveValType::U32,
+        ))),
+    )));
+    for (_, ty) in ir.component_types.iter_mut() {
+        if let ComponentType::Func(ft) = ty {
+            for p in ft.params.iter_mut() {
+                p.ty = ComponentValType::Ref(stream_id);
+            }
+        }
+    }
+
+    let cands = find_boundary_candidates(&ir);
+    assert_eq!(cands.len(), 1);
+    let proof = prove_elidable(&cands[0], &ir);
+    match &proof.verdict {
+        ElisionVerdict::Rejected(bs) => {
+            assert!(
+                bs.contains(
+                    &wasmos_component_opt::canonical::ElisionBarrier::ResourceSemantics
+                ),
+                "expected ResourceSemantics (stream is non-transparent); got {bs:?}"
+            );
+        }
+        v => panic!("expected Rejected on stream<T> signature; got {v:?}"),
+    }
+
+    let mut cbe7 = CanonicalBoundaryElision::new(Milestone::Cbe7);
+    let mut ctx = PassContext::new();
+    let r = cbe7.run(&mut ir, &mut ctx).unwrap();
+    assert!(
+        !r.changed,
+        "Cbe7 must NOT rewrite a stream-carrying sandwich (uses_non_transparent_resource blocks)"
+    );
+}
+
+// ============================================================================
 // §28 explain mode + §29 statistics rollup
 // ============================================================================
 
