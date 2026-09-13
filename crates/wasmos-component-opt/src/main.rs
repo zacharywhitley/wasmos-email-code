@@ -664,7 +664,7 @@ fn cmd_bench(input: &Path, level: OptLevel, iterations: usize) -> Result<()> {
         let mut ir = parse(&bytes)?;
         parse_total += t.elapsed();
         let mut pipeline = Pipeline::new();
-        for b in pipeline_boxes_for_level(level) {
+        for b in wasmos_component_opt::pipeline_boxes_for_level(level) {
             pipeline.add_boxed(b);
         }
         let mut ctx = PassContext::default();
@@ -1132,7 +1132,7 @@ fn optimize_bytes(bytes: &[u8], args: &OptimizeArgs) -> Result<Vec<u8>> {
         if has_strip {
             p.add(StripCustom(strip_cfg));
         }
-        for boxed in pipeline_boxes_for_level(args.level) {
+        for boxed in wasmos_component_opt::pipeline_boxes_for_level(args.level) {
             p.add_boxed(boxed);
         }
         p
@@ -1226,7 +1226,7 @@ fn cmd_optimize(args: OptimizeArgs) -> Result<()> {
         if has_strip {
             p.add(StripCustom(strip_cfg));
         }
-        for boxed in pipeline_boxes_for_level(args.level) {
+        for boxed in wasmos_component_opt::pipeline_boxes_for_level(args.level) {
             p.add_boxed(boxed);
         }
         p
@@ -1355,11 +1355,10 @@ fn parse_core_opt_level(s: Option<&str>) -> Result<wasmos_component_opt::core_op
     })
 }
 
-fn pipeline_boxes_for_level(level: OptLevel) -> Vec<Box<dyn wasmos_component_opt::Pass>> {
-    // Delegates to the library-side single source of truth so
-    // the CLI and Optimizer facade can't drift out of sync.
-    wasmos_component_opt::pipeline_boxes_for_level(level)
-}
+// CLI callers use `wasmos_component_opt::pipeline_boxes_for_level`
+// directly — see the three call sites in this file. The library-
+// side function is the single source of truth for the -O2 pass
+// list; adding a local shim would just be a place to drift.
 
 fn cmd_passes() -> Result<()> {
     for info in registered_passes() {
