@@ -195,12 +195,14 @@ fn pipeline_size_delta_survey() {
         }
     };
 
-    // Two pipelines: plain `-O2` (component-level passes only) and
-    // `-O2 --core-opt Oz` (adds Binaryen wasm-opt on every embedded
-    // core module). Deferred.md's landed-numbers reference the
-    // second; the first is a floor for what CBE + dedup + fusion
-    // alone can do.
-    let opt_plain = Optimizer::new().level(OptLevel::O2);
+    // Two pipelines: plain `-O2` (component-level passes only,
+    // wasm-opt auto-enable suppressed) and `-O2 --core-opt Oz`
+    // (adds Binaryen wasm-opt on every embedded core module).
+    // Deferred.md's landed-numbers reference the second; the
+    // first is a floor for what CBE + dedup + fusion alone can do.
+    let opt_plain = Optimizer::new()
+        .disable_auto_wasm_opt()
+        .level(OptLevel::O2);
     let with_wasm_opt = std::process::Command::new("wasm-opt")
         .arg("--version")
         .stdout(std::process::Stdio::null())
@@ -396,6 +398,7 @@ fn per_pass_activity_survey() {
         // pass_log. `.recurse_nested(false)` so we control the
         // recursion ourselves and don't lose sub_stats.
         let opt_no_recurse = Optimizer::new()
+            .disable_auto_wasm_opt()
             .level(OptLevel::O2)
             .explain(true)
             .recurse_nested(false);
@@ -522,6 +525,7 @@ fn pass_rejection_reason_survey() {
         >,
     ) {
         let opt_no_recurse = Optimizer::new()
+            .disable_auto_wasm_opt()
             .level(OptLevel::O2)
             .explain(true)
             .recurse_nested(false);

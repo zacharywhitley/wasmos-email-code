@@ -50,6 +50,11 @@ pub struct Optimizer {
     /// Depth limit for nested recursion. Defends against pathological
     /// inputs; typical WIT worlds nest 2-4 levels deep.
     max_nested_depth: usize,
+    /// Suppresses the -O2 auto-enable of `wasm-opt` in `.level()`.
+    /// Used for benchmarking (measure the component-level pipeline
+    /// in isolation) and by tests that don't want an external
+    /// subprocess. Default: false (auto-enable stays on).
+    disable_auto_wasm_opt: bool,
 }
 
 impl Optimizer {
@@ -87,7 +92,18 @@ impl Optimizer {
             explain: false,
             recurse_nested: true,
             max_nested_depth: 6,
+            disable_auto_wasm_opt: false,
         }
+    }
+
+    /// Suppress the -O2 auto-enable of `wasm-opt`. Callers can
+    /// still add a core optimizer explicitly via
+    /// `.core_optimizer(...)`. Useful for benchmarking the
+    /// component-level pipeline in isolation and for tests that
+    /// don't want an external subprocess.
+    pub fn disable_auto_wasm_opt(mut self) -> Self {
+        self.disable_auto_wasm_opt = true;
+        self
     }
 
     /// Enable/disable recursion into nested-component subcomponents.
@@ -104,8 +120,53 @@ impl Optimizer {
         self
     }
 
+    /// Auto-enable `wasm-opt` (Binaryen) on embedded core modules
+    /// if it's discoverable on the current `PATH`. Silent no-op
+    /// when `wasm-opt` isn't available — the plain component-level
+    /// pipeline still runs. Callers that want to opt out of the
+    /// wasm-opt round when the binary IS on PATH can either avoid
+    /// calling this (use `.new()` + `.level()` alone) or pass an
+    /// explicit `core_optimizer` afterward with a different setup.
+    ///
+    /// Detection uses `wasm-opt --version` (stdout/stderr silenced).
+    /// Sets `core_opt_level` to `Oz` by default; callers can override
+    /// with `.core_opt_level(…)` after.
+    pub fn wasm_opt_if_available(mut self) -> Self {
+        if self.core_optimizer.is_some() {
+            return self;
+        }
+        let ok = std::process::Command::new("wasm-opt")
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            self.core_optimizer = Some(Box::new(ExternalCoreOptimizer::wasm_opt()));
+            // Default to Oz — that's what the empirical -15.64%
+            // aggregate on the wasmos corpus came from.
+            self.core_opt_config.level = CoreOptLevel::Oz;
+        }
+        self
+    }
+
     pub fn level(mut self, level: OptLevel) -> Self {
         self.level = Some(level);
+        // At -O2 and above, auto-enable wasm-opt on embedded core
+        // modules when it's discoverable on PATH. Empirically this
+        // is where the byte savings live on real corpora (~-15.64%
+        // aggregate across 28 real Component Model artifacts vs
+        // ~-0.01% from plain -O2 pipeline). Silent no-op when
+        // wasm-opt isn't available — the pipeline still runs.
+        // Callers who don't want this can call `.core_optimizer(...)`
+        // after `.level()` to override, or pre-set the optimizer
+        // (this path skips auto-enable when one is already set).
+        if !self.disable_auto_wasm_opt
+            && matches!(level, OptLevel::O2 | OptLevel::O3 | OptLevel::Os | OptLevel::Oz)
+        {
+            self = self.wasm_opt_if_available();
+        }
         self
     }
 

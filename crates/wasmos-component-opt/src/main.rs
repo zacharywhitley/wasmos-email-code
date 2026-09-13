@@ -115,8 +115,20 @@ enum Command {
         /// Also run a core-Wasm optimizer over every embedded core
         /// module (§22, §50). Requires `wasm-opt` (Binaryen) on PATH
         /// unless `--core-opt-cmd` is set.
+        ///
+        /// Defaults to ON at `-O 2` and above (empirically the byte
+        /// savings live here — ~-15.6% aggregate on real Component
+        /// Model artifacts vs ~-0.01% from plain -O2). At -O 0/-O 1
+        /// the default is OFF. Opt out with `--no-core-opt` when
+        /// `wasm-opt` is unavailable or you deliberately want the
+        /// component-only pass surface.
         #[arg(long)]
         core_opt: bool,
+
+        /// Force `--core-opt` OFF even at `-O 2`+. Higher precedence
+        /// than `--core-opt`.
+        #[arg(long)]
+        no_core_opt: bool,
 
         /// Optimization level to pass through to the core optimizer
         /// (§22). One of 0, 1, 2, 3, 4, s, z. Default 2.
@@ -425,6 +437,7 @@ fn main() -> Result<()> {
             strip_debug,
             strip_custom,
             core_opt,
+            no_core_opt,
             core_opt_level,
             core_opt_cmd,
             explain,
@@ -436,7 +449,22 @@ fn main() -> Result<()> {
             experimental_canonical_elision,
             canonical_elision_milestone,
             output,
-        } => cmd_optimize(OptimizeArgs {
+        } => {
+            // At -O 2 and above, wasm-opt is on by default (matches
+            // where the empirical byte savings live). `--core-opt`
+            // is now redundant at -O 2 but still respected for -O 0
+            // and -O 1. `--no-core-opt` forces off.
+            let effective_core_opt = if no_core_opt {
+                false
+            } else if core_opt {
+                true
+            } else {
+                matches!(
+                    level,
+                    CliOptLevel::O2 | CliOptLevel::O3 | CliOptLevel::Os | CliOptLevel::Oz
+                )
+            };
+            cmd_optimize(OptimizeArgs {
             input: input.clone(),
             level: level.into(),
             passes: passes.clone(),
@@ -445,7 +473,7 @@ fn main() -> Result<()> {
             strip_producers,
             strip_debug,
             strip_custom,
-            core_opt,
+            core_opt: effective_core_opt,
             core_opt_level,
             core_opt_cmd,
             explain,
@@ -457,7 +485,8 @@ fn main() -> Result<()> {
             experimental_canonical_elision,
             canonical_elision_milestone: canonical_elision_milestone.into(),
             output,
-        }),
+        })
+        }
         Command::Passes => cmd_passes(),
         Command::Graph { input, format } => cmd_graph(&input, format),
         Command::Capabilities { input, format } => cmd_capabilities(&input, format),
