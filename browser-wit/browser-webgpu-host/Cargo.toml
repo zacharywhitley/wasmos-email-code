@@ -1,0 +1,52 @@
+[package]
+name = "browser-webgpu-host"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Standalone wasmtime host implementation of browser:webgpu@0.8.0 backed by wgpu"
+repository = "https://github.com/tegmentum/browser-wit"
+readme = "README.md"
+publish = false
+
+# Toolchain pins are documented in `TOOLCHAIN.md` — every bump is a
+# deliberate change, never a silent semver drift. The `=` equality
+# operator enforces the pin at Cargo resolve time.
+[dependencies]
+wasmtime = { version = "=47.0.2", default-features = false, features = [
+    "runtime",
+    "cranelift",
+    "component-model",
+    "std",
+    "async",
+    "cache",
+    "parallel-compilation",
+    # `anyhow` gates the `From<wasmtime::Error> for anyhow::Error`
+    # impl (wasmtime-internal-core exposes its own `Error` type
+    # instead of re-exporting `anyhow::Error` directly). Both
+    # `lib.rs` and the standalone binary lean on this conversion to
+    # attach `.context(...)` to wasmtime-typed failure paths.
+    "anyhow",
+] }
+wasmtime-wasi = { version = "=47.0.2", default-features = false, features = [
+    "p2",
+] }
+wgpu = { version = "=26.0.1", default-features = false, features = [
+    "std",
+    "wgsl",
+    "dx12",
+    "metal",
+    "vulkan",
+    "gles",
+] }
+pollster = "=0.4.0"
+anyhow = "=1.0.104"
+bytemuck = { version = "=1.24.0", features = ["derive"] }
+tokio = { version = "=1.53.1", features = ["rt-multi-thread", "macros"] }
+
+[[bin]]
+name = "browser-webgpu-host"
+path = "src/main.rs"
+
+[lib]
+name = "browser_webgpu_host"
+path = "src/lib.rs"

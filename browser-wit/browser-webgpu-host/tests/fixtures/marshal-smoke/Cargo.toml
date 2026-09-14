@@ -1,0 +1,30 @@
+# Standalone workspace: this fixture crate is not part of the
+# parent browser-webgpu-host workspace. It targets wasm32-wasip2
+# and gets built on-demand by the M18.8 WIT-marshalling unit test
+# (`browser-webgpu-host/tests/wit_marshalling.rs`), not as part of
+# the top-level `cargo build`.
+[workspace]
+
+[package]
+name = "marshal-smoke"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+description = "Guest fixture that imports browser:webgpu@0.8.0 and exports a `try-webgpu` free function; consumed by browser-webgpu-host's WIT-marshalling test (M18.8)."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# wit-bindgen 0.44 pairs with wasmtime 47's component-model runtime
+# (both track the same wasm-tools component-model version). The exact
+# version matches the wit-bindgen-rt embedded by wit-bindgen-cli 0.60
+# on the host, which keeps the ABI produced by the guest binding
+# generator aligned with what the host loads.
+wit-bindgen = "=0.44.0"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true

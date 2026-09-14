@@ -1,0 +1,28 @@
+package browser:console@0.1.0;
+
+/// The browser DevTools console. Every browser and every JS-shaped
+/// runtime provides a global `console` with these five methods; they
+/// differ only in styling and where the output lands.
+///
+/// Structured-log variants (`console.dir`, `console.table`, format
+/// specifiers) are deliberately excluded — components that need
+/// structured logging should use `wasi:logging` and let the host
+/// route it, not pipe styled objects through the browser console.
+interface console {
+    enum level {
+        debug,
+        info,
+        log,
+        warn,
+        error,
+    }
+
+    /// Emit one line at the given level. The host formats and routes
+    /// it — components have no control over layout, and MUST NOT
+    /// embed ANSI or terminal escape sequences.
+    write: func(level: level, message: string);
+}
+
+world console-host {
+    export console;
+}

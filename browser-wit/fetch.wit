@@ -1,0 +1,129 @@
+package browser:fetch@0.2.0;
+
+/// HTTP client via the Fetch API. Deliberately narrow: enough to
+/// call REST endpoints and stream response bodies, not enough to
+/// reach into every corner of `Request`/`Response`.
+///
+/// Servers (route handlers) belong in `wasi:http/incoming-handler`,
+/// not here — this interface is strictly client-side.
+///
+/// Streaming: response bodies are lazy (`body-stream` resource read in
+/// chunks). Request bodies may be either eager (`option<list<u8>>` in
+/// `request`) or lazy (`request-body-stream` resource, for Chrome
+/// duplex fetch). Hosts without duplex fetch fall back to buffering
+/// the stream before dispatch.
+interface fetch {
+    /// HTTP method. Widened from an `enum` in 0.1.0 to a `variant` in
+    /// 0.2.0 to admit `connect`, `trace`, and `other(string)` for
+    /// WebDAV / PROPFIND / custom methods — the wire model is a
+    /// `variant`, and hosts pass unknown arms through to `fetch()`
+    /// verbatim.
+    variant method {
+        get,
+        head,
+        post,
+        put,
+        %delete,
+        patch,
+        options,
+        connect,
+        trace,
+        /// Custom method (WebDAV verbs, non-standard extensions).
+        /// Case-sensitive; hosts uppercase per RFC 9110 before dispatch.
+        other(string),
+    }
+
+    /// One key/value header pair. Repeated headers are represented
+    /// as multiple entries with the same key, matching the Fetch API's
+    /// `Headers` iteration order.
+    record header {
+        name: string,
+        value: string,
+    }
+
+    /// Lazy request body — the outbound analogue of `body-stream`.
+    /// The host pulls chunks by calling `read` until the resource is
+    /// dropped or `read` returns `none` (end-of-stream). Available
+    /// only on hosts with Fetch duplex streams (Chrome 105+, workers).
+    /// Callers targeting broad host coverage SHOULD prefer eager
+    /// `body: option<list<u8>>` on `request`.
+    resource request-body-stream {
+        /// Return up to `max-bytes` of the next chunk. `none` = end
+        /// of stream. Errors surface at the `send` boundary as
+        /// `fetch-error::network`.
+        read: func(max-bytes: u32) -> option<list<u8>>;
+    }
+
+    record request {
+        method: method,
+        url: string,
+        headers: list<header>,
+        /// Eager body — buffered before dispatch. Mutually exclusive
+        /// with `body-stream`; if both are set the host uses
+        /// `body-stream` and ignores `body`.
+        body: option<list<u8>>,
+        /// Lazy body — streamed on demand. Requires host support for
+        /// Fetch duplex streams; hosts without it MUST fail with
+        /// `fetch-error::unsupported("duplex-body")` at `send` time
+        /// rather than silently buffering.
+        body-stream: option<request-body-stream>,
+    }
+
+    record response-head {
+        status: u16,
+        headers: list<header>,
+    }
+
+    /// Lazy response body. Read chunks until `read` returns
+    /// `none`, at which point the resource is complete and can be
+    /// dropped.
+    resource body-stream {
+        read: func(max-bytes: u32) -> option<list<u8>>;
+    }
+
+    /// Categorized fetch failure. Enriched in 0.2.0 to reduce
+    /// information loss when bridging to `wasi:http/error-code`; every
+    /// arm below maps to a distinct `wasi:http/error-code` bucket.
+    variant fetch-error {
+        /// Generic network-level failure. String is host-formatted and
+        /// NOT part of the stable ABI. Prefer a more specific arm
+        /// (`dns`, `tls`, `timeout`, `aborted`) when the host can tell.
+        network(string),
+        /// DNS resolution failed. String is the queried host name.
+        dns(string),
+        /// TLS handshake or certificate validation failed. String is
+        /// host-formatted (typically the OpenSSL/BoringSSL error) and
+        /// NOT part of the stable ABI.
+        tls(string),
+        /// The request exceeded the host's or the caller's timeout.
+        /// No string — the timeout value is not necessarily known at
+        /// the fetch layer.
+        timeout,
+        /// The request was aborted (AbortController fired, page
+        /// unloaded, worker terminated).
+        aborted,
+        /// Request body exceeded the host's size cap. The u64 is the
+        /// cap in bytes when the host reports one, `none` otherwise.
+        body-too-large(option<u64>),
+        /// Response headers exceeded browser cap. String is the same
+        /// caveat as `network`.
+        headers-too-large(string),
+        /// Malformed URL.
+        invalid-url,
+        /// The host cannot honour this request shape (e.g. duplex
+        /// body-stream on a non-duplex host, unsupported method).
+        /// String names the missing capability.
+        unsupported(string),
+    }
+
+    variant fetch-result {
+        ok(tuple<response-head, body-stream>),
+        err(fetch-error),
+    }
+
+    send: func(req: request) -> fetch-result;
+}
+
+world fetch-host {
+    export fetch;
+}
