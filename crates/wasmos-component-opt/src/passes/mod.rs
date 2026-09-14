@@ -23,6 +23,8 @@ pub mod canonical_boundary_elision;
 pub mod canonical_fuse;
 pub mod cross_component_dedup;
 pub mod dce;
+pub mod dead_instance_elim;
+pub mod dead_nested_component_elim;
 pub mod module_dedup;
 pub mod retain_exports;
 pub mod strip_custom;
@@ -35,6 +37,8 @@ pub use canonical_boundary_elision::{CanonicalBoundaryElision, Milestone};
 pub use canonical_fuse::FuseIdentityAdapters;
 pub use cross_component_dedup::CrossComponentDedup;
 pub use dce::DeadEntityElimination;
+pub use dead_instance_elim::DeadInstanceElimination;
+pub use dead_nested_component_elim::DeadNestedComponentElimination;
 pub use module_dedup::DuplicateModuleElimination;
 pub use retain_exports::RetainExports;
 pub use strip_custom::{StripCustom, StripCustomConfig};
@@ -184,6 +188,8 @@ pub fn registered_passes() -> Vec<PassInfo> {
         info(&alias_cleanup::AliasCleanup),
         info(&unused_imports::UnusedImportElimination),
         info(&dce::DeadEntityElimination),
+        info(&dead_nested_component_elim::DeadNestedComponentElimination),
+        info(&dead_instance_elim::DeadInstanceElimination),
         info(&module_dedup::DuplicateModuleElimination),
         info(&type_dedup::TypeDeduplication),
         info(&type_dedup_by_alias::TypeDedupByAlias),
@@ -214,6 +220,10 @@ pub fn make_pass(name: &str) -> Option<Box<dyn Pass>> {
         "alias-cleanup" | "aliases" => Some(Box::new(alias_cleanup::AliasCleanup)),
         "unused-imports" => Some(Box::new(unused_imports::UnusedImportElimination)),
         "dce" => Some(Box::new(dce::DeadEntityElimination)),
+        "dead-nested" | "dead-nested-component" => Some(Box::new(
+            dead_nested_component_elim::DeadNestedComponentElimination,
+        )),
+        "dead-instance" => Some(Box::new(dead_instance_elim::DeadInstanceElimination)),
         "module-dedup" => Some(Box::new(module_dedup::DuplicateModuleElimination)),
         "type-dedup" => Some(Box::new(type_dedup::TypeDeduplication)),
         "type-dedup-by-alias" => Some(Box::new(type_dedup_by_alias::TypeDedupByAlias)),

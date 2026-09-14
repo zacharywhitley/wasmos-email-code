@@ -83,9 +83,16 @@ see at a glance what's done, what's partial, and what's deferred.
   aliases, so alias-of-alias chains cannot form in the IR. PART.
 - **§17.6 Duplicate module elim** — `module-dedup` pass, SHA-256
   based. DONE.
-- **§17.7 Dead nested component elim** — subsumed by DCE's
-  reachability; no separate registered pass. PART.
-- **§17.8 Dead instance elim** — subsumed by DCE. PART.
+- **§17.7 Dead nested component elim** — `dead-nested` pass (in
+  `passes/dead_nested_component_elim.rs`). Reuses DCE's
+  reachability walker and compacts `c.nested_components`
+  independently — callers opt in via `--passes dead-nested`. The
+  default `-O2` pipeline still relies on `dce`, which subsumes
+  this case. DONE.
+- **§17.8 Dead instance elim** — `dead-instance` pass (in
+  `passes/dead_instance_elim.rs`). Same shape as `dead-nested`,
+  targeting `c.instances`. Opt-in via `--passes dead-instance`;
+  `dce` still covers the case in the default pipeline. DONE.
 
 ### Canonical ABI / Specialization / Capabilities (§18–§20)
 
