@@ -201,6 +201,59 @@ fn component_instance_from_exports() -> Vec<u8> {
     c.finish()
 }
 
+/// §60 value substrate roundtrip: build a component that imports a
+/// `u32` value and re-exposes it inside a `FromExports` instance,
+/// then round-trip it through the IR. The IR must carry a
+/// `ComponentValue::Import` entry and the FromExports instance
+/// must decompose to a structural `ItemRef::Value(vid)` — a
+/// PassThrough fallback would defeat the check.
+fn value_import_reexported() -> Vec<u8> {
+    use wasm_encoder::ComponentValType;
+    let mut c = ComponentBuilder::default();
+    let value_import_idx = c.import(
+        "answer",
+        ComponentTypeRef::Value(ComponentValType::Primitive(PrimitiveValType::U32)),
+    );
+    let bundle_items: [(&str, ComponentExportKind, u32); 1] = [(
+        "answer",
+        ComponentExportKind::Value,
+        value_import_idx,
+    )];
+    let _bundled_idx = c.instantiate_exports(None, bundle_items);
+    c.finish()
+}
+
+#[test]
+fn value_substrate_roundtrips_from_exports() {
+    let original = value_import_reexported();
+    validate_binary(&original).expect("input must validate");
+    let ir = parse(&original).expect("parse");
+    verify_ir(&ir).expect("verify");
+    // Substrate: the reader must have created one ComponentValue::
+    // Import backing the value import.
+    assert_eq!(ir.component_values.len(), 1);
+    assert!(matches!(
+        ir.component_values[wasmos_component_opt::ir::ValueId(0)],
+        wasmos_component_opt::ir::ComponentValue::Import(_)
+    ));
+    // The FromExports instance must have decomposed structurally
+    // (not landed as PassThrough) — its single item is a Value ref.
+    assert_eq!(ir.instances.len(), 1);
+    match &ir.instances[wasmos_component_opt::ir::InstanceId(0)] {
+        wasmos_component_opt::ir::ComponentInstance::FromExports(items) => {
+            assert_eq!(items.len(), 1);
+            assert!(matches!(
+                items[0].target,
+                wasmos_component_opt::ir::ComponentInstanceItemRef::Value(_),
+            ));
+        }
+        other => panic!("expected FromExports, got {other:?}"),
+    }
+    // Round-trip through the writer.
+    let re = encode(&ir).expect("encode");
+    validate_binary(&re).expect("re-encoded output must validate");
+}
+
 #[test]
 fn component_instance_from_exports_roundtrips() {
     let original = component_instance_from_exports();

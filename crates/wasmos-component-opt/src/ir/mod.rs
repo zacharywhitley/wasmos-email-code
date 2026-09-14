@@ -63,6 +63,7 @@ define_id!(CoreModuleId);
 define_id!(NestedComponentId);
 define_id!(AliasId);
 define_id!(ResourceId);
+define_id!(ValueId);
 
 /// Stable-ID arena backed by a `Vec`. Insertion order is preserved so
 /// deterministic emission (§14) is trivial.
@@ -197,6 +198,13 @@ pub struct Component {
     pub nested_components: Arena<NestedComponentId, NestedComponent>,
     pub aliases: Arena<AliasId, Alias>,
     pub resources: Arena<ResourceId, Resource>,
+    /// Component-value index-space entries (§60). Every Value-kind
+    /// import or Value-kind instance-export alias produces one entry
+    /// here; the writer consumes it to resolve a `ComponentInstance
+    /// ItemRef::Value(vid)` back to a binary value index during
+    /// emission.
+    #[serde(default)]
+    pub component_values: Arena<ValueId, ComponentValue>,
 
     /// Custom sections at component scope, preserved in insertion
     /// order per §41. Emitted after every other section by the writer.
@@ -1011,6 +1019,29 @@ pub enum ComponentInstanceItemRef {
     Type(ComponentTypeId),
     Component(NestedComponentId),
     Instance(InstanceId),
+    Value(ValueId),
+}
+
+/// Component-value index-space entry (§60). Component Model values
+/// are linearly consumed — every value has a single producer (import
+/// / instance-export alias) that populates the value index space,
+/// and every consumer (component-instance item ref, export) reads
+/// it exactly once. Two producers are modeled today:
+///
+/// * `Import(iid)`  — a `ComponentTypeRef::Value` import section
+///                    entry, backed by the corresponding
+///                    `imports` arena entry.
+/// * `Alias(aid)`   — an `Alias::InstanceExport` alias with
+///                    `ComponentExternKind::Value`, backed by the
+///                    corresponding `aliases` arena entry.
+///
+/// Other value-producing constructs (component start section,
+/// canonical `resource.new`-style value returns) are not yet
+/// modeled — the reader bails to `PassThrough` on those shapes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ComponentValue {
+    Import(ImportId),
+    Alias(AliasId),
 }
 
 // ============================================================================

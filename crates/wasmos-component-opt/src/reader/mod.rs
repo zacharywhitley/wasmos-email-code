@@ -65,6 +65,11 @@ struct ImportContext {
     /// Populated alongside `c.instances.push(…)` so structural
     /// export/alias resolution can point at the correct IR entry.
     instances: Vec<crate::ir::InstanceId>,
+    /// Component-value space binary index → IR `ValueId` (§60).
+    /// Populated by Value-kind imports and Value-kind instance-
+    /// export aliases so `ComponentInstance` decomposition can
+    /// resolve Value-kind args / items structurally.
+    values: Vec<crate::ir::ValueId>,
     #[allow(dead_code)]
     exports: Vec<ExportId>,
 }
@@ -280,6 +285,12 @@ fn translate_root_payload(
                                 let cf =
                                     c.component_funcs.push(ComponentFunc::Alias(alias_id));
                                 ctx.component_funcs.push(cf);
+                            }
+                            ComponentExternKind::Value => {
+                                let vid = c
+                                    .component_values
+                                    .push(crate::ir::ComponentValue::Alias(alias_id));
+                                ctx.values.push(vid);
                             }
                             _ => {}
                         }
@@ -868,14 +879,24 @@ fn translate_root_payload(
                         let ct = c.component_types.push(ComponentType::ImportSlot(import_id));
                         ctx.component_types.push(ct);
                     }
-                    // Instance / Module / Value / Component imports
+                    // Value imports populate the component-value
+                    // index space (§60). Register the produced
+                    // ValueId so subsequent structural refs
+                    // (ComponentInstance items, downstream passes)
+                    // resolve.
+                    ComponentTypeRef::Value(_) => {
+                        let vid = c
+                            .component_values
+                            .push(crate::ir::ComponentValue::Import(import_id));
+                        ctx.values.push(vid);
+                    }
+                    // Instance / Module / Component imports
                     // populate their own index spaces (not
                     // component-type), which we don't model
                     // structurally today; the writer re-emits them
                     // verbatim via b.import().
                     ComponentTypeRef::Instance(_)
                     | ComponentTypeRef::Module(_)
-                    | ComponentTypeRef::Value(_)
                     | ComponentTypeRef::Component(_) => {}
                 }
             }
@@ -1943,12 +1964,11 @@ fn component_type_has_outer_alias(t: &WpComponentType<'_>) -> bool {
 /// Both `FromExports` and `Instantiate` decompose today via
 /// `resolve_extern_kind_to_item_ref`, which handles every arg
 /// kind whose index space `ImportContext` tracks (Func / Type /
-/// Module / Component / Instance — see 94e6acd0). Value-kind
-/// items are the last remaining hole — see the
-/// `TODO(§60-value)` on that helper for what closing it needs.
-/// `Instantiate` additionally requires the target to be a
-/// nested component (imported / outer-aliased component
-/// targets would need a separate IR variant).
+/// Module / Component / Instance / Value — see 94e6acd0 and the
+/// §60-value substrate close). `Instantiate` additionally
+/// requires the target to be a nested component (imported /
+/// outer-aliased component targets would need a separate IR
+/// variant).
 fn try_decompose_component_instance(
     wp: &wasmparser::ComponentInstance<'_>,
     ctx: &ImportContext,
@@ -1994,9 +2014,9 @@ fn try_decompose_component_instance(
 /// Convert a wasmparser `(ComponentExternalKind, index)` pair to an
 /// IR `ComponentInstanceItemRef`. Handles every kind whose index
 /// space has an entry in `ImportContext` — Func / Type / Module /
-/// Component / Instance. Value-kind items still bail; see the
-/// `TODO(§60-value)` on the Value arm below. Returns `None` so
-/// the caller falls back to `PassThrough`.
+/// Component / Instance / Value (§60). Returns `None` for indices
+/// outside the tracked range so the caller falls back to
+/// `PassThrough`.
 fn resolve_extern_kind_to_item_ref(
     kind: ComponentExternalKind,
     index: u32,
@@ -2029,37 +2049,18 @@ fn resolve_extern_kind_to_item_ref(
                 *ctx.instances.get(index as usize)?,
             ))
         }
-        // TODO(§60-value): close the last remaining arg kind. The
-        // IR has no substrate for the component value index
-        // space today, so we can't produce a structural item
-        // ref here:
-        //
-        //   * no `ValueId` newtype
-        //   * no `component_values` arena on `Component`
-        //   * no `ComponentValue` enum (Import / Alias /
-        //     InstanceItem population variants)
-        //   * no `ComponentInstanceItemRef::Value` variant
-        //   * `ImportContext` has no `values` tracker; value
-        //     imports (line ~878, `ComponentTypeRef::Value`
-        //     branch) and value instance-export aliases
-        //     (line ~284, `_ => {}` in the InstanceExport arm)
-        //     currently push nothing
-        //
-        // Closing the hole means adding all of the above, plus
-        // arms in every ItemRef consumer:
-        //
-        //   * writer/mod.rs `resolve_instance_item`
-        //   * passes/dce.rs `enqueue_instance_item_target`
-        //   * canonical/proof.rs `resolve_alias_func_type`
-        //
-        // Component Model values are also single-use / linearly
-        // consumed, so the DCE walker will need value-specific
-        // liveness (a value that's read once and never referenced
-        // again is still live). Deferred until a corpus entry
-        // actually exercises the shape — every Phase-1 producer
-        // we've seen elides values entirely. Returning `None`
-        // keeps the caller safely on `PassThrough` bytes.
-        ComponentExternalKind::Value => None,
+        // §60 value substrate. Value imports and value instance-
+        // export aliases both push a `ComponentValue` onto
+        // `c.component_values` and populate `ctx.values`, so a
+        // structural item ref resolves here. Other value-producing
+        // constructs (component start section, canonical
+        // resource.new/etc. returns) are not yet modeled — the
+        // caller falls back to `PassThrough` in those cases.
+        ComponentExternalKind::Value => {
+            Some(ComponentInstanceItemRef::Value(
+                *ctx.values.get(index as usize)?,
+            ))
+        }
     }
 }
 

@@ -155,6 +155,7 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
     let mut component_func_idx: HashMap<ComponentFuncId, u32> = HashMap::new();
     let mut nested_component_idx: HashMap<NestedComponentId, u32> = HashMap::new();
     let mut instance_idx: HashMap<InstanceId, u32> = HashMap::new();
+    let mut value_idx: HashMap<crate::ir::ValueId, u32> = HashMap::new();
     let mut import_produced_func_idx: HashMap<ImportId, u32> = HashMap::new();
 
     // Component types come first — imports and canonical operations reference them.
@@ -276,12 +277,24 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                     }
                 }
             }
-            // Instance / Module / Value / Component imports
-            // produce entries in their own index spaces which
-            // aren't referenced structurally by the IR today.
+            // Value imports populate the value index space (§60).
+            // Wire the produced binary index into value_idx so
+            // downstream `ComponentInstanceItemRef::Value(vid)`
+            // consumers resolve.
+            ComponentTypeRef::Value(_) => {
+                for (vid, cv) in c.component_values.iter() {
+                    if let crate::ir::ComponentValue::Import(iid) = cv {
+                        if *iid == id {
+                            value_idx.insert(vid, produced);
+                        }
+                    }
+                }
+            }
+            // Instance / Module / Component imports produce
+            // entries in their own index spaces which aren't
+            // referenced structurally by the IR today.
             ComponentTypeRef::Instance(_)
             | ComponentTypeRef::Module(_)
-            | ComponentTypeRef::Value(_)
             | ComponentTypeRef::Component(_) => {}
         }
     }
@@ -338,6 +351,7 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
             &component_func_idx,
             &nested_component_idx,
             &instance_idx,
+            &value_idx,
         )?;
         if let Some(idx) = produced {
             instance_idx.insert(id, idx);
@@ -408,6 +422,15 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                             if let ComponentType::AliasSlot(aid_ref) = ty {
                                 if *aid_ref == aid {
                                     component_type_idx.insert(ct_id, created_idx);
+                                }
+                            }
+                        }
+                    }
+                    ComponentExternKind::Value => {
+                        for (vid, cv) in c.component_values.iter() {
+                            if let crate::ir::ComponentValue::Alias(aid_ref) = cv {
+                                if *aid_ref == aid {
+                                    value_idx.insert(vid, created_idx);
                                 }
                             }
                         }
@@ -691,6 +714,7 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
     let mut component_func_idx: HashMap<ComponentFuncId, u32> = HashMap::new();
     let mut nested_component_idx: HashMap<NestedComponentId, u32> = HashMap::new();
     let mut instance_idx: HashMap<InstanceId, u32> = HashMap::new();
+    let mut value_idx: HashMap<crate::ir::ValueId, u32> = HashMap::new();
     let mut import_produced_func_idx: HashMap<ImportId, u32> = HashMap::new();
 
     for item in &c.section_order {
@@ -848,6 +872,15 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                             }
                         }
                     }
+                    ComponentTypeRef::Value(_) => {
+                        for (vid, cv) in c.component_values.iter() {
+                            if let crate::ir::ComponentValue::Import(iid) = cv {
+                                if *iid == id {
+                                    value_idx.insert(vid, produced);
+                                }
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -910,6 +943,15 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                                     if let ComponentType::AliasSlot(aid_ref) = ty {
                                         if *aid_ref == id {
                                             component_type_idx.insert(ct_id, produced);
+                                        }
+                                    }
+                                }
+                            }
+                            ComponentExternKind::Value => {
+                                for (vid, cv) in c.component_values.iter() {
+                                    if let crate::ir::ComponentValue::Alias(aid_ref) = cv {
+                                        if *aid_ref == id {
+                                            value_idx.insert(vid, produced);
                                         }
                                     }
                                 }
@@ -1064,6 +1106,7 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                     &component_func_idx,
                     &nested_component_idx,
                     &instance_idx,
+                    &value_idx,
                 )?;
                 if let Some(idx) = produced {
                     instance_idx.insert(id, idx);
@@ -1341,6 +1384,7 @@ fn emit_component_instance(
     component_func_idx: &HashMap<ComponentFuncId, u32>,
     nested_component_idx: &HashMap<NestedComponentId, u32>,
     instance_idx: &HashMap<InstanceId, u32>,
+    value_idx: &HashMap<crate::ir::ValueId, u32>,
 ) -> Result<Option<u32>> {
     match inst {
         IrComponentInstance::PassThrough(encoded) => {
@@ -1364,6 +1408,7 @@ fn emit_component_instance(
                     component_func_idx,
                     nested_component_idx,
                     instance_idx,
+                    value_idx,
                 ))
                 .collect::<Result<_>>()?;
             let iter = mapped
@@ -1382,6 +1427,7 @@ fn emit_component_instance(
                     component_func_idx,
                     nested_component_idx,
                     instance_idx,
+                    value_idx,
                 ))
                 .collect::<Result<_>>()?;
             let iter = mapped
@@ -1400,6 +1446,7 @@ fn resolve_instance_item(
     component_func_idx: &HashMap<ComponentFuncId, u32>,
     nested_component_idx: &HashMap<NestedComponentId, u32>,
     instance_idx: &HashMap<InstanceId, u32>,
+    value_idx: &HashMap<crate::ir::ValueId, u32>,
 ) -> Result<(String, ComponentExportKind, u32)> {
     let (kind, idx) = match item.target {
         ComponentInstanceItemRef::Func(fid) => (
@@ -1448,6 +1495,16 @@ fn resolve_instance_item(
                 format!(
                     "component instance {inst_id:?} item {:?} references unknown \
                      component instance {iid:?}",
+                    item.name
+                )
+            })?,
+        ),
+        ComponentInstanceItemRef::Value(vid) => (
+            ComponentExportKind::Value,
+            *value_idx.get(&vid).with_context(|| {
+                format!(
+                    "component instance {inst_id:?} item {:?} references unknown \
+                     component value {vid:?}",
                     item.name
                 )
             })?,

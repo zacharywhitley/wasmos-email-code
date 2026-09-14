@@ -258,6 +258,7 @@ pub struct LiveSets {
     pub imports: HashSet<ImportId>,
     pub instances: HashSet<crate::ir::InstanceId>,
     pub nested_components: HashSet<crate::ir::NestedComponentId>,
+    pub component_values: HashSet<crate::ir::ValueId>,
 }
 
 /// Walk reachability from every export in `c` and mark every entity
@@ -506,6 +507,21 @@ pub fn compute_reachable(c: &Component) -> LiveSets {
                 // nested_components today.
                 live.nested_components.insert(id);
             }
+            Ref::ComponentValue(id) => {
+                if !live.component_values.insert(id) {
+                    continue;
+                }
+                if let Some(v) = c.component_values.get(id) {
+                    match v {
+                        crate::ir::ComponentValue::Import(iid) => {
+                            queue.push(Ref::Import(*iid));
+                        }
+                        crate::ir::ComponentValue::Alias(aid) => {
+                            queue.push(Ref::Alias(*aid));
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -545,6 +561,9 @@ fn enqueue_instance_item_target(
         }
         crate::ir::ComponentInstanceItemRef::Instance(i) => {
             queue.push(Ref::ComponentInstance(i))
+        }
+        crate::ir::ComponentInstanceItemRef::Value(v) => {
+            queue.push(Ref::ComponentValue(v))
         }
     }
 }
@@ -620,6 +639,13 @@ enum Ref {
     CoreInstance(CoreInstanceId),
     Alias(AliasId),
     Import(ImportId),
+    /// Component-value-space reachability (§60). Reached when a
+    /// ComponentInstance item, an export target, or a downstream
+    /// pass points at a value. `ComponentValue::Import(iid)` walks
+    /// to the backing `Ref::Import`; `ComponentValue::Alias(aid)`
+    /// walks to `Ref::Alias`. Values themselves are producer-only
+    /// in the IR today, so a live value keeps its producer live.
+    ComponentValue(crate::ir::ValueId),
     /// Component-instance-space reachability. Reached when an
     /// export or alias targets this instance. Walking marks
     /// the instance's transitive refs live — for
