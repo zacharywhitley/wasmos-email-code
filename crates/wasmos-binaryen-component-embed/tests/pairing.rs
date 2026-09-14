@@ -202,3 +202,68 @@ fn embedded_component_respects_explicit_passes_via_cfg() -> anyhow::Result<()> {
     assert!(!out.is_empty(), "empty output from explicit-passes optimize");
     Ok(())
 }
+
+#[test]
+fn embedded_component_fixpoint_knob_routes_and_falls_through() -> anyhow::Result<()> {
+    // Runtime warrant for the `.core_opt_fixpoint(N)` facade knob
+    // (commit e04deb4b) exercised at the `optimize()` layer that
+    // the CLI + facade both go through. Two assertions:
+    //
+    // 1. `fixpoint_iterations: Some(N)` + non-empty `passes` routes
+    //    through `optimize-until-fixpoint` and returns validated
+    //    output. On a module Binaryen has already folded flat
+    //    (single `i32.const`) iteration 2 stops on
+    //    byte-size stability — the fixpoint path is what fires
+    //    even so, the output just doesn't shrink further.
+    //
+    // 2. `fixpoint_iterations: Some(N)` + EMPTY `passes` MUST NOT
+    //    enter the fixpoint path. The WIT contract forbids an
+    //    empty pass list on `optimize-until-fixpoint`; the backend
+    //    would return an error. Verify the facade knob's
+    //    documented "no-op without an explicit pass list" behaviour
+    //    is honoured — falls through to the standard one-shot
+    //    `optimize` call and returns valid output.
+    let opt = BinaryenComponentOptimizer::from_bytes(BYTES)?;
+    let module = foldable_module();
+
+    // Case 1: fixpoint fires with a non-empty pass list.
+    let cfg_fp = CoreOptConfig {
+        level: CoreOptLevel::Oz,
+        passes: vec!["precompute".to_string(), "vacuum".to_string()],
+        fixpoint_iterations: Some(4),
+        ..CoreOptConfig::default()
+    };
+    let out_fp = opt.optimize(&module, &cfg_fp)?;
+    assert!(!out_fp.is_empty(), "fixpoint path returned empty bytes");
+    wasmos_component_opt::validate_binary(&out_fp)
+        .expect("fixpoint output validates");
+
+    // Case 2: fixpoint requested but no explicit passes → fall
+    // through to the standard one-shot path (analyzer-gated skip
+    // does NOT fire here — the fixture has one function).
+    let cfg_no_passes = CoreOptConfig {
+        level: CoreOptLevel::Oz,
+        passes: Vec::new(),
+        fixpoint_iterations: Some(4),
+        ..CoreOptConfig::default()
+    };
+    let out_fallthrough = opt.optimize(&module, &cfg_no_passes)?;
+    assert!(
+        !out_fallthrough.is_empty(),
+        "fall-through path returned empty bytes"
+    );
+    wasmos_component_opt::validate_binary(&out_fallthrough)
+        .expect("fall-through output validates");
+    // The default -O pipeline shrinks the folded add, matching
+    // `embedded_component_optimizes_trivial_core_module`. A regress
+    // where an empty pass list accidentally reached the fixpoint
+    // call would surface as a WIT-side error before we got here.
+    assert!(
+        out_fallthrough.len() < module.len(),
+        "fall-through path should still shrink under -Oz ({} → {})",
+        module.len(),
+        out_fallthrough.len()
+    );
+
+    Ok(())
+}

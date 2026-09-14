@@ -139,6 +139,30 @@ enum Command {
         #[arg(long, default_value = "wasm-opt")]
         core_opt_cmd: String,
 
+        /// Explicit Binaryen pass name to run on every embedded core
+        /// module. Repeatable — the order given here is preserved and
+        /// hands the list to both the `wasm-opt` subprocess (as
+        /// `-p <name>` per pass) and the in-process
+        /// `binaryen-component` backend (which sees `passes: Some([…])`
+        /// on the WIT call). When any `--core-opt-pass` is supplied,
+        /// the caller's list REPLACES Binaryen's default -O pipeline.
+        #[arg(long = "core-opt-pass")]
+        core_opt_pass: Vec<String>,
+
+        /// Repeat the `--core-opt-pass` list until the module's
+        /// serialized byte size stabilizes or N iterations elapse.
+        /// Requires at least one `--core-opt-pass NAME` — Binaryen's
+        /// WIT contract requires an explicit pass list on the
+        /// fixpoint path because the default -O pipeline runs an
+        /// opaque internal composite whose sub-steps aren't
+        /// observable. Without an explicit pass list the flag is a
+        /// no-op and the standard one-shot path runs. Only the
+        /// in-process `binaryen-component` backend implements true
+        /// fixpoint today; the `wasm-opt` subprocess backend treats
+        /// this as a hint and runs the passes once.
+        #[arg(long = "core-opt-fixpoint", value_name = "N")]
+        core_opt_fixpoint: Option<u32>,
+
         /// Print a per-pass account of what was removed (§29).
         #[arg(long)]
         explain: bool,
@@ -440,6 +464,8 @@ fn main() -> Result<()> {
             no_core_opt,
             core_opt_level,
             core_opt_cmd,
+            core_opt_pass,
+            core_opt_fixpoint,
             explain,
             stats,
             verify_each,
@@ -476,6 +502,8 @@ fn main() -> Result<()> {
             core_opt: effective_core_opt,
             core_opt_level,
             core_opt_cmd,
+            core_opt_pass,
+            core_opt_fixpoint,
             explain,
             stats,
             verify_each,
@@ -1124,6 +1152,8 @@ struct OptimizeArgs {
     core_opt: bool,
     core_opt_level: Option<String>,
     core_opt_cmd: String,
+    core_opt_pass: Vec<String>,
+    core_opt_fixpoint: Option<u32>,
     explain: bool,
     stats: bool,
     verify_each: bool,
@@ -1205,8 +1235,8 @@ fn optimize_bytes(bytes: &[u8], args: &OptimizeArgs) -> Result<Vec<u8>> {
         let cfg = CoreOptConfig {
             level: parse_core_opt_level(args.core_opt_level.as_deref())?,
             extra_args: Vec::new(),
-            passes: Vec::new(),
-            fixpoint_iterations: None,
+            passes: args.core_opt_pass.clone(),
+            fixpoint_iterations: args.core_opt_fixpoint,
         };
         let optimizer = ExternalCoreOptimizer {
             program: args.core_opt_cmd.clone(),
@@ -1288,8 +1318,8 @@ fn cmd_optimize(args: OptimizeArgs) -> Result<()> {
         let cfg = CoreOptConfig {
             level: parse_core_opt_level(args.core_opt_level.as_deref())?,
             extra_args: Vec::new(),
-            passes: Vec::new(),
-            fixpoint_iterations: None,
+            passes: args.core_opt_pass.clone(),
+            fixpoint_iterations: args.core_opt_fixpoint,
         };
         let optimizer = ExternalCoreOptimizer {
             program: args.core_opt_cmd.clone(),
