@@ -238,43 +238,43 @@ pub fn compose_native(
         package_kinds.insert(spec.id.clone(), kinds);
     }
 
-    // 3b.1 (Slice 2b + Slice 3) — outer-import + resource-identity
-    // detection.
+    // 3b.1 (Slice 2b + Slice 3 + Slice 6) — outer-import +
+    // resource-identity detection with auto-unplug.
     //
     // Slice 2b: enumerate each consumer's unsatisfied imports.
-    // An import is "satisfied" if a binding names it as the
-    // consumer's import_name (or after `rename`). Anything else
-    // stays open at the outer world.
-    //
-    // Slice 3: the resource-identity guard. If a consumer C
-    // imports X (which a binding satisfies) AND Y (which stays
-    // open) where Y `use`s X.T, the identity of X.T inside the
-    // aliased-in provider will NOT match the identity of X.T
-    // inside the outer Y import — wasmparser rejects the plug
-    // with "resource types are not the same". The preserve-open
-    // resolution: refuse to plug X. Report as `UnsafeToPlug`
-    // with the offending (consumer, X, Y) tuple.
-    //
-    // Full type-reconstruction (letting outer imports actually
-    // emit with real types via `ReencodeComponent`) is the next
-    // expansion point; today we surface the case to callers so
-    // plans can shift their bindings BEFORE hitting wasmparser.
+    // Slice 3: refuse plugs when a consumer's plugged X conflicts
+    //   with an open Y that `use`s X.T (resource-identity divergence).
+    // Slice 6: instead of refusing, auto-unplug the offending
+    //   bindings and recurse — matches v2's behavior so both
+    //   composers make the same "preserve open" choice.
     let plug_conflicts = detect_use_transitive_plug_conflicts(plan, &package_kinds);
     if !plug_conflicts.is_empty() {
-        let mut msg = String::from(
-            "native composer detected `use`-transitive plug conflicts \
-             (slice 3 preserve-open detection). Plugging these interfaces \
-             will cause wasmparser 'resource types are not the same' \
-             errors — unbind them and satisfy externally instead:",
-        );
-        for c in &plug_conflicts {
-            let _ = write!(
-                &mut msg,
-                "\n  * consumer={:?} plugged={:?} conflicts_with_open={:?}",
-                c.consumer, c.plugged_interface, c.open_interface_using_it,
+        let unplug: HashSet<(String, String)> = plug_conflicts
+            .iter()
+            .map(|c| (c.consumer.clone(), c.plugged_interface.clone()))
+            .collect();
+        let mut effective = plan.clone();
+        effective.bindings.retain(|b| {
+            let consumer = b.consumer_id.as_deref().unwrap_or(root_id).to_string();
+            let name = b.rename.as_deref().unwrap_or(&b.import_name).to_string();
+            !unplug.contains(&(consumer, name))
+        });
+        if effective.bindings.len() == plan.bindings.len() {
+            let mut msg = String::from(
+                "native composer slice-6 auto-unplug: conflict detection \
+                 reported bindings to filter but none matched — falling back \
+                 (slice 2b):",
             );
+            for c in &plug_conflicts {
+                let _ = write!(
+                    &mut msg,
+                    "\n  * consumer={:?} plugged={:?} conflicts_with_open={:?}",
+                    c.consumer, c.plugged_interface, c.open_interface_using_it,
+                );
+            }
+            return Err(Error::new(ErrorCode::EmitCompositionFailed, msg));
         }
-        return Err(Error::new(ErrorCode::EmitCompositionFailed, msg));
+        return compose_native(&effective, blobs, _options);
     }
 
     // 3b.2 Outer-import synthesis check. wac-graph handles the case
@@ -550,21 +550,55 @@ pub fn compose_native_v2(
         package_kinds.insert(spec.id.clone(), read_package_kinds(bytes)?);
     }
 
-    // 5. Slice-3 preserve-open detection — same rule set as v1.
+    // 5. Slice-3 preserve-open detection with auto-unplug (slice 6).
+    //
+    // When a consumer imports interface Y with `Y use X.T` AND a
+    // binding plugs X but leaves Y open, wasmparser rejects the
+    // composed component with "resource types are not the same"
+    // because X.T's identity in the outer world differs from X.T's
+    // identity inside the aliased-in plug. The preserve-open
+    // resolution: refuse to plug X, treat X as an outer import
+    // alongside Y, and let the caller supply both with aligned
+    // identities.
+    //
+    // Earlier slice-3 REFUSED the plan.  Slice-6 auto-unplugs
+    // instead: rebuilds the plan with the offending bindings
+    // removed (so the plugged imports lift to the outer world via
+    // pass-4's reencoder) and recurses into v2 with the fixed plan.
+    // A single recursion clears the conflict — the filter removes
+    // every offending (consumer, plugged) pair, so the next
+    // detection pass finds nothing.
     let plug_conflicts = detect_use_transitive_plug_conflicts(plan, &package_kinds);
     if !plug_conflicts.is_empty() {
-        let mut msg = String::from(
-            "native_v2 composer detected `use`-transitive plug conflicts \
-             (slice 3 preserve-open detection):",
-        );
-        for c in &plug_conflicts {
-            let _ = write!(
-                &mut msg,
-                "\n  * consumer={:?} plugged={:?} conflicts_with_open={:?}",
-                c.consumer, c.plugged_interface, c.open_interface_using_it,
+        let unplug: HashSet<(String, String)> = plug_conflicts
+            .iter()
+            .map(|c| (c.consumer.clone(), c.plugged_interface.clone()))
+            .collect();
+        let mut effective = plan.clone();
+        effective.bindings.retain(|b| {
+            let consumer = b.consumer_id.as_deref().unwrap_or(root_id).to_string();
+            let name = b.rename.as_deref().unwrap_or(&b.import_name).to_string();
+            !unplug.contains(&(consumer, name))
+        });
+        // Sanity guard: if the filter didn't drop any bindings the
+        // conflict wouldn't clear on a re-run — bail with the
+        // slice-2b marker so `compose()` routes to wac-graph
+        // instead of looping.
+        if effective.bindings.len() == plan.bindings.len() {
+            let mut msg = String::from(
+                "native_v2 slice-6 auto-unplug: conflict detection reported \
+                 bindings to filter but none matched — falling back (slice 2b):",
             );
+            for c in &plug_conflicts {
+                let _ = write!(
+                    &mut msg,
+                    "\n  * consumer={:?} plugged={:?} conflicts_with_open={:?}",
+                    c.consumer, c.plugged_interface, c.open_interface_using_it,
+                );
+            }
+            return Err(Error::new(ErrorCode::EmitCompositionFailed, msg));
         }
-        return Err(Error::new(ErrorCode::EmitCompositionFailed, msg));
+        return compose_native_v2(&effective, blobs);
     }
 
     // 5b. Pass-4 slices 1-3 outer-import lift + root bindings +
