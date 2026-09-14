@@ -934,10 +934,11 @@ fn translate_root_payload(
                 } else {
                     section_end
                 };
-                let ir_ct = match try_decompose_core_type(wp_ct) {
+                let entry_bytes = &bytes[*offset..end];
+                let ir_ct = match try_decompose_core_type(wp_ct, entry_bytes) {
                     Some(s) => s,
                     None => CoreType::PassThrough {
-                        encoded: bytes[*offset..end].to_vec(),
+                        encoded: entry_bytes.to_vec(),
                     },
                 };
                 let id = c.core_types.push(ir_ct);
@@ -2195,57 +2196,80 @@ fn translate_core_val_type(v: WpValType) -> Result<CoreValType> {
 }
 
 /// Attempt to decompose a wasmparser component-scope core-type
-/// entry into a structural `CoreType::Func` variant. Returns
-/// `None` for shapes we don't (yet) classify — the caller falls
-/// back to `PassThrough` in that case so the raw bytes survive
-/// round-trip verbatim.
+/// entry into a structural `CoreType` variant. Returns `None` for
+/// shapes we don't (yet) classify — the caller falls back to
+/// `PassThrough` in that case so the raw bytes survive round-trip
+/// verbatim.
 ///
-/// Handled today:
-///   * `CoreType::Rec` carrying a single implicit sub-type whose
-///     inner composite is a plain (non-shared, non-continuation,
-///     non-final-with-supertype) func type with scalar params
-///     and results.
+/// Handled today (structural):
+///   * Single-entry implicit rec group with a final / non-shared /
+///     no-supertype Func-composite sub-type → `CoreType::Func`.
+///   * Any rec group (implicit or explicit, single or multi-entry)
+///     whose every sub-type is a final / non-shared / no-supertype
+///     Func-composite → `CoreType::RecFuncs`. Widens `Func` to
+///     capture producers that wrap funcs in explicit `(rec ...)`
+///     blocks.
+///   * `CoreType::Module` — classified with raw bytes captured for
+///     round-trip. Any pass that only needs to know "this is a
+///     core module type, skip me" can dispatch without inspecting
+///     bytes.
 ///
 /// Deferred (falls through to `PassThrough`):
-///   * Explicit rec groups (`(rec ...)` with more than one entry).
 ///   * Sub-types with supertype indices or `is_final = false`.
 ///   * Shared composite types.
 ///   * Composite kinds other than `Func` (`Array`, `Struct`, `Cont`).
-///   * `CoreType::Module` (core module type declarations).
-///   * Ref-typed params or results (funcref / externref land in
-///     the structural `CoreValType` but not every ref shape does).
-fn try_decompose_core_type(wp: &wasmparser::CoreType<'_>) -> Option<CoreType> {
+///   * Ref-typed params or results outside `funcref` / `externref`.
+fn try_decompose_core_type(
+    wp: &wasmparser::CoreType<'_>,
+    encoded: &[u8],
+) -> Option<CoreType> {
     use wasmparser::{CompositeInnerType, CoreType as WpCoreType};
     match wp {
-        WpCoreType::Rec(rec) if !rec.is_explicit_rec_group() => {
-            let mut iter = rec.types();
-            let sub = iter.next()?;
-            if iter.next().is_some() {
+        WpCoreType::Rec(rec) => {
+            let mut sigs: Vec<crate::ir::CoreFuncSig> = Vec::new();
+            for sub in rec.types() {
+                if !sub.is_final || sub.supertype_idx.is_some() {
+                    return None;
+                }
+                let composite = &sub.composite_type;
+                if composite.shared {
+                    return None;
+                }
+                let CompositeInnerType::Func(ft) = &composite.inner else {
+                    return None;
+                };
+                let params: Vec<CoreValType> = ft
+                    .params()
+                    .iter()
+                    .map(|v| translate_core_val_type(*v).ok())
+                    .collect::<Option<_>>()?;
+                let results: Vec<CoreValType> = ft
+                    .results()
+                    .iter()
+                    .map(|v| translate_core_val_type(*v).ok())
+                    .collect::<Option<_>>()?;
+                sigs.push(crate::ir::CoreFuncSig { params, results });
+            }
+            if sigs.is_empty() {
                 return None;
             }
-            if !sub.is_final || sub.supertype_idx.is_some() {
-                return None;
+            // Preserve the historical shape: single-entry implicit
+            // rec groups collapse to `Func` (the shape most passes
+            // and tests expect); anything wider lands in
+            // `RecFuncs`. `is_explicit_rec_group()` distinguishes
+            // implicit from explicit even for singletons.
+            if sigs.len() == 1 && !rec.is_explicit_rec_group() {
+                let sig = sigs.into_iter().next().unwrap();
+                return Some(CoreType::Func {
+                    params: sig.params,
+                    results: sig.results,
+                });
             }
-            let composite = &sub.composite_type;
-            if composite.shared {
-                return None;
-            }
-            let CompositeInnerType::Func(ft) = &composite.inner else {
-                return None;
-            };
-            let params: Vec<CoreValType> = ft
-                .params()
-                .iter()
-                .map(|v| translate_core_val_type(*v).ok())
-                .collect::<Option<_>>()?;
-            let results: Vec<CoreValType> = ft
-                .results()
-                .iter()
-                .map(|v| translate_core_val_type(*v).ok())
-                .collect::<Option<_>>()?;
-            Some(CoreType::Func { params, results })
+            Some(CoreType::RecFuncs { funcs: sigs })
         }
-        WpCoreType::Rec(_) | WpCoreType::Module(_) => None,
+        WpCoreType::Module(_) => Some(CoreType::Module {
+            encoded: encoded.to_vec(),
+        }),
     }
 }
 

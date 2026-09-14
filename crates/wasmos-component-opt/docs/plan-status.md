@@ -54,21 +54,28 @@ see at a glance what's done, what's partial, and what's deferred.
   export alias that populated the core-memory index space);
   CoreType → `CoreTypeId`. Reader / writer / DCE walker /
   verify_ir / canonical-analysis all threaded through.
-  Reader-side close landed 2026-09-14: `Payload::CoreTypeSection`
-  now structurally decomposes each entry via
-  `try_decompose_core_type` — accepts the single-implicit-rec-
-  group / final / non-shared / non-continuation / Func-composite
-  slice as `CoreType::Func { params, results }`, and falls back
-  to `CoreType::PassThrough { encoded }` (with byte-range
-  capture) for wider shapes (explicit rec groups, GC types,
-  sub/supertype chains, core module types). Writer emits Func
-  structurally via `ComponentBuilder::core_type()` +
-  `ComponentCoreTypeEncoder::core().func_type(...)`; PassThrough
-  round-trips verbatim via
-  `RoundtripReencoder::parse_component_core_type`. Round-trip
-  fixture at
-  `tests/roundtrip.rs::component_scope_core_type_func_roundtrips`.
-  DONE.
+  Reader-side close landed 2026-09-14 with structural widening
+  on top the same day: `Payload::CoreTypeSection` decomposes
+  each entry via `try_decompose_core_type` into one of four
+  variants — `CoreType::Func { params, results }` for
+  single-entry implicit rec groups carrying a final / non-
+  shared / no-supertype Func-composite; `CoreType::RecFuncs
+  { funcs }` for explicit or multi-entry rec groups whose
+  every sub-type is a Func-composite under the same
+  restrictions; `CoreType::Module { encoded }` for core
+  module type declarations (raw bytes preserved but shape
+  CLASSIFIED so passes can dispatch without inspecting
+  bytes); `CoreType::PassThrough { encoded }` for wider
+  shapes (Struct / Array / Cont composites, GC types with
+  supertype chains, shared composites). Writer emits Func /
+  RecFuncs structurally via `ComponentBuilder::core_type()`
+  + `ComponentCoreTypeEncoder::core().func_type(...)` /
+  `.rec(...)`; Module and PassThrough share the raw-bytes
+  reencoder path
+  (`RoundtripReencoder::parse_component_core_type`). Round-
+  trip fixtures at
+  `tests/roundtrip.rs::component_scope_core_type_func_roundtrips`
+  and `component_scope_core_type_two_funcs_roundtrip`. DONE.
 - **§11 Core module representation** — opaque bytes plus metadata
   scaffold. DONE.
 - **§12 Import pipeline** — see §60 below. DONE for the modeled subset.
@@ -361,9 +368,14 @@ open are:
    `Ref::ComponentStart` walker arm that marks the target func +
    argument values live. Writer's `SectionItem::ComponentStart`
    arm `bail!`s pending upstream `ComponentBuilder::start()` —
-   see `docs/upstream-needs.md`. Canonical `resource.new`-style
-   value returns remain deferred (spec-level rare; would need a
-   fourth producer variant).
+   see `docs/upstream-needs.md`. No further producer variants
+   exist in the current Component Model spec: outer aliases bind
+   CoreType / CoreModule / Type / Component (see
+   `wasmparser::ComponentOuterAliasKind`), and canonical
+   intrinsics like `resource.new` return CORE i32 handles rather
+   than component values, so they populate `core_funcs` rather
+   than `component_values`. §60 value-kind is closed for the
+   spec's full producer surface.
 2. **Canonical ABI transformations** (§53). Per-pattern justification
    checklist lives at `docs/canonical-abi-transformations.md`: P1
    (`lift(lower(F))`) is actioned by `canonical-boundary-elision`

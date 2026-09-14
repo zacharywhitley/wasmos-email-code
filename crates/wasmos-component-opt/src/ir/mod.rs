@@ -353,18 +353,50 @@ pub enum ComponentExternKind {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CoreType {
-    /// Function type: (params) -> (results).
+    /// Function type: (params) -> (results). Corresponds to a
+    /// single-entry implicit rec group carrying a final / non-
+    /// shared / non-continuation / Func-composite sub-type — the
+    /// most common shape emitted by non-GC producers.
     Func {
         params: Vec<CoreValType>,
         results: Vec<CoreValType>,
     },
+    /// Explicit rec group containing one or more Func sub-types.
+    /// Each entry is final / non-shared / non-continuation / no
+    /// supertype. Structural widening step over `Func` so a wider
+    /// range of real-world artifacts (any that wrap even a single
+    /// func in a `(rec ...)` block) round-trips structurally
+    /// instead of falling back to `PassThrough`. Not yet extended
+    /// to non-Func composites — Struct / Array / Cont still land
+    /// in `PassThrough`.
+    RecFuncs {
+        funcs: Vec<CoreFuncSig>,
+    },
+    /// Core module type declaration. The reader captures the raw
+    /// module-type body bytes verbatim (starting after the 0x50
+    /// tag) and the writer feeds them back through wasm-encoder's
+    /// reencoder. Structural widening over `PassThrough` in that
+    /// the shape is CLASSIFIED — passes that only need to know
+    /// "this is a module type, skip me" no longer have to peek at
+    /// the raw bytes.
+    Module { encoded: Vec<u8> },
     /// Any core-type entry shape we don't yet model structurally
-    /// (multi-subtype rec groups, GC types, `sub`/supertype chains,
-    /// core module types). The reader captures the raw entry bytes
-    /// starting at the variant tag and the writer feeds them back
-    /// through `wasm-encoder`'s reencoder utility so round-trips are
-    /// byte-preserving pending a full structural close.
+    /// (multi-subtype rec groups with non-Func composites, GC
+    /// types, `sub`/supertype chains, continuation types). The
+    /// reader captures the raw entry bytes starting at the variant
+    /// tag and the writer feeds them back through wasm-encoder's
+    /// reencoder utility so round-trips are byte-preserving pending
+    /// a full structural close.
     PassThrough { encoded: Vec<u8> },
+}
+
+/// Core function signature — params + results, no rec-group / GC
+/// / subtype context. Used inside `CoreType::RecFuncs` to model
+/// explicit rec groups that contain only funcs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoreFuncSig {
+    pub params: Vec<CoreValType>,
+    pub results: Vec<CoreValType>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1068,8 +1100,15 @@ pub enum ComponentInstanceItemRef {
 ///                        `results` slots this value occupies (0-
 ///                        based).
 ///
-/// Canonical `resource.new`-style value returns are not yet modeled —
-/// the reader bails to `PassThrough` if it encounters one.
+/// This covers every producer the Component Model spec defines for
+/// the value index space today: Value-kind imports, Value-kind
+/// instance-export aliases, and component-start section results.
+/// (Outer aliases only bind CoreType / CoreModule / Type / Component —
+/// see `wasmparser::ComponentOuterAliasKind` — so there's no Value
+/// producer path through the outer-alias arm. Canonical intrinsics
+/// like `resource.new` return CORE i32 handles, not component
+/// values, so they populate the core-func index space rather than
+/// this arena.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ComponentValue {
     Import(ImportId),

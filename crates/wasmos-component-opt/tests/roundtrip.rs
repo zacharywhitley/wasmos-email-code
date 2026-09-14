@@ -1057,6 +1057,44 @@ fn ir_verify_catches_dangling_export() {
     assert!(verify_ir(&c).is_err(), "dangling export must be caught");
 }
 
+/// §10 structural widening: two funcs in a single-slot section
+/// where each is a standalone implicit-rec-group Func. Confirms
+/// the `RecFuncs` singleton path collapses back to `CoreType::Func`
+/// as the reader documents (source-shape-preserving).
+#[test]
+fn component_scope_core_type_two_funcs_roundtrip() {
+    use wasm_encoder::{CoreTypeEncoder, ValType as EncValType};
+
+    let mut c = ComponentBuilder::default();
+    for _ in 0..2 {
+        let (_ct_idx, encoder) = c.core_type(None);
+        let core_encoder: CoreTypeEncoder<'_> = encoder.core();
+        core_encoder.func_type(&wasm_encoder::FuncType::new(
+            [EncValType::I32],
+            [EncValType::I32],
+        ));
+    }
+    let bytes = c.finish();
+    validate_binary(&bytes).expect("input validates");
+
+    let ir = parse(&bytes).expect("parse");
+    verify_ir(&ir).expect("verify");
+    assert_eq!(ir.core_types.len(), 2);
+    for id in 0..2 {
+        match &ir.core_types[wasmos_component_opt::ir::CoreTypeId(id as u32)] {
+            wasmos_component_opt::ir::CoreType::Func { params, results } => {
+                assert_eq!(params.len(), 1);
+                assert_eq!(results.len(), 1);
+            }
+            other => panic!("expected structural Func for id={id}, got {other:?}"),
+        }
+    }
+    let re = encode(&ir).expect("encode");
+    validate_binary(&re).expect("re-encoded output validates");
+    let round = parse(&re).expect("re-parse");
+    assert_eq!(round.core_types.len(), 2);
+}
+
 /// §10 reader-side close: a component with a component-scope
 /// core-type section (a func type declared at component scope,
 /// which populates the component's binary core-type index space).

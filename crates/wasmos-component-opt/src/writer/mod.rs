@@ -255,23 +255,8 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
     // section-ordered path emits these via `SectionItem::CoreType`.
     let mut core_type_idx: HashMap<CoreTypeId, u32> = HashMap::new();
     for (id, ty) in c.core_types.iter() {
-        match ty {
-            CoreType::Func { params, results } => {
-                let enc_params: Vec<wasm_encoder::ValType> =
-                    params.iter().map(|v| translate_core_val_type_writer(*v)).collect();
-                let enc_results: Vec<wasm_encoder::ValType> =
-                    results.iter().map(|v| translate_core_val_type_writer(*v)).collect();
-                let (idx, encoder) = b.core_type(None);
-                encoder
-                    .core()
-                    .func_type(&wasm_encoder::FuncType::new(enc_params, enc_results));
-                core_type_idx.insert(id, idx);
-            }
-            CoreType::PassThrough { encoded } => {
-                let idx = emit_pass_through_core_type(&mut b, encoded)?;
-                core_type_idx.insert(id, idx);
-            }
-        }
+        let idx = emit_core_type(&mut b, ty)?;
+        core_type_idx.insert(id, idx);
     }
     let _ = &core_type_idx;
 
@@ -1248,23 +1233,8 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
             }
             SectionItem::CoreType(id) => {
                 let Some(ty) = c.core_types.get(id) else { continue };
-                match ty {
-                    CoreType::Func { params, results } => {
-                        let enc_params: Vec<wasm_encoder::ValType> =
-                            params.iter().map(|v| translate_core_val_type_writer(*v)).collect();
-                        let enc_results: Vec<wasm_encoder::ValType> =
-                            results.iter().map(|v| translate_core_val_type_writer(*v)).collect();
-                        let (idx, encoder) = b.core_type(None);
-                        encoder
-                            .core()
-                            .func_type(&wasm_encoder::FuncType::new(enc_params, enc_results));
-                        core_type_idx.insert(id, idx);
-                    }
-                    CoreType::PassThrough { encoded } => {
-                        let idx = emit_pass_through_core_type(&mut b, encoded)?;
-                        core_type_idx.insert(id, idx);
-                    }
-                }
+                let idx = emit_core_type(&mut b, ty)?;
+                core_type_idx.insert(id, idx);
             }
             SectionItem::ComponentStart(id) => {
                 // §60 extension writer: gated on upstream wasm-
@@ -1607,6 +1577,74 @@ fn resolve_instance_item(
         ),
     };
     Ok((item.name.clone(), kind, idx))
+}
+
+/// Emit one IR `CoreType` entry into the output component. Shared
+/// by the fixed-order and section-ordered writer paths.
+///
+/// `Func` and `RecFuncs` emit structurally through
+/// `ComponentCoreTypeEncoder::core()`; `Module` and `PassThrough`
+/// re-encode through the raw-byte reencoder helper (both classify
+/// as byte-level round-trip today).
+fn emit_core_type(
+    b: &mut wasm_encoder::ComponentBuilder,
+    ty: &CoreType,
+) -> Result<u32> {
+    match ty {
+        CoreType::Func { params, results } => {
+            let enc_params: Vec<wasm_encoder::ValType> =
+                params.iter().map(|v| translate_core_val_type_writer(*v)).collect();
+            let enc_results: Vec<wasm_encoder::ValType> =
+                results.iter().map(|v| translate_core_val_type_writer(*v)).collect();
+            let (idx, encoder) = b.core_type(None);
+            encoder
+                .core()
+                .func_type(&wasm_encoder::FuncType::new(enc_params, enc_results));
+            Ok(idx)
+        }
+        CoreType::RecFuncs { funcs } => {
+            // Explicit rec group of Func sub-types. wasm-encoder's
+            // `CoreTypeEncoder::rec` accepts an iterator of
+            // `SubType` items. Each entry: final, no supertype,
+            // Func composite.
+            use wasm_encoder::{FuncType as EncFuncType, SubType as EncSubType,
+                CompositeType as EncCompositeType, CompositeInnerType as EncCompositeInnerType};
+            let sub_types: Vec<EncSubType> = funcs
+                .iter()
+                .map(|sig| {
+                    let enc_params: Vec<wasm_encoder::ValType> = sig
+                        .params
+                        .iter()
+                        .map(|v| translate_core_val_type_writer(*v))
+                        .collect();
+                    let enc_results: Vec<wasm_encoder::ValType> = sig
+                        .results
+                        .iter()
+                        .map(|v| translate_core_val_type_writer(*v))
+                        .collect();
+                    EncSubType {
+                        is_final: true,
+                        supertype_idx: None,
+                        composite_type: EncCompositeType {
+                            inner: EncCompositeInnerType::Func(EncFuncType::new(
+                                enc_params,
+                                enc_results,
+                            )),
+                            shared: false,
+                            descriptor: None,
+                            describes: None,
+                        },
+                    }
+                })
+                .collect();
+            let (idx, encoder) = b.core_type(None);
+            encoder.core().rec(sub_types);
+            Ok(idx)
+        }
+        CoreType::Module { encoded } | CoreType::PassThrough { encoded } => {
+            emit_pass_through_core_type(b, encoded)
+        }
+    }
 }
 
 /// Reconstruct a pass-through component-scope core-type entry back
