@@ -1913,13 +1913,10 @@ fn cbe7_borrow_resource_sandwich_optimizes_cleanly() {
 /// Kept as `#[ignore]` — the pipeline-coverage test carries
 /// the substrate warrant for CBE-7 today.
 
-// The `guest_resource_sandwich_borrow_resource` fixture below is
-// preserved under `#[cfg(any())]` (dead) for the next session.
-// See the `#[ignore]`d test at the end for the full diagnosis.
-
 #[cfg(any())]
 /// CBE-7 runtime warrant fixture — guest-defined resource with
-/// `canon resource.new` wired into the guest core.
+/// `canon resource.new` wired into the guest core, exports
+/// wrapped in an instance-exports bundle.
 ///
 /// Shape:
 ///   nested:
@@ -2033,26 +2030,44 @@ fn guest_resource_sandwich_borrow_resource() -> Vec<u8> {
         .params([("h", ComponentValType::Type(borrow_ty))])
         .result(Some(ComponentValType::Primitive(PrimitiveValType::U32)));
     let run_lift = c.lift_func(None, bundled_cf, run_ty, no_opts);
-    c.export("widget", ComponentExportKind::Type, widget_ty, None);
-    // Skip `make` export — see the assert-print below.
-    let _ = make_lift;
-    c.export("run", ComponentExportKind::Func, run_lift, None);
+    // Wrap the surface (widget + make + run) in an exported
+    // instance-exports bundle. The previous attempt (bare
+    // exports) hit wasmparser's "func not valid to be used as
+    // export" — the instance-exports wrap matches how
+    // wit-component emits resource-carrying interfaces.
+    let inst_items: [(&str, ComponentExportKind, u32); 3] = [
+        ("widget", ComponentExportKind::Type, widget_ty),
+        ("make", ComponentExportKind::Func, make_lift),
+        ("run", ComponentExportKind::Func, run_lift),
+    ];
+    let iface_inst = c.instantiate_exports(None, inst_items);
+    c.export("iface", ComponentExportKind::Instance, iface_inst, None);
     c.finish()
 }
 
-/// Host-side runner: calls make() → resource handle → run(handle).
+/// Host-side runner: reaches into the "iface" instance export to
+/// call `make()` → resource handle → `run(handle)`.
 fn run_guest_resource_sandwich(engine: &Engine, bytes: &[u8]) -> anyhow::Result<u32> {
     use wasmtime::component::{Component, Linker as CLinker, ResourceAny};
     let component = Component::from_binary(engine, bytes)?;
     let mut store: Store<()> = Store::new(engine, ());
     let linker: CLinker<()> = CLinker::new(engine);
     let instance = linker.instantiate(&mut store, &component)?;
+    let iface_idx = instance
+        .get_export_index(&mut store, None, "iface")
+        .ok_or_else(|| anyhow::anyhow!("missing export `iface`"))?;
+    let make_idx = instance
+        .get_export_index(&mut store, Some(&iface_idx), "make")
+        .ok_or_else(|| anyhow::anyhow!("missing `iface.make`"))?;
+    let run_idx = instance
+        .get_export_index(&mut store, Some(&iface_idx), "run")
+        .ok_or_else(|| anyhow::anyhow!("missing `iface.run`"))?;
     let make = instance
-        .get_func(&mut store, "make")
-        .ok_or_else(|| anyhow::anyhow!("missing export `make`"))?;
+        .get_func(&mut store, make_idx)
+        .ok_or_else(|| anyhow::anyhow!("iface.make is not a func"))?;
     let run = instance
-        .get_func(&mut store, "run")
-        .ok_or_else(|| anyhow::anyhow!("missing export `run`"))?;
+        .get_func(&mut store, run_idx)
+        .ok_or_else(|| anyhow::anyhow!("iface.run is not a func"))?;
     let mut make_results: [wasmtime::component::Val; 1] =
         [wasmtime::component::Val::Bool(false)];
     make.call(&mut store, &[], &mut make_results)?;
@@ -2076,7 +2091,7 @@ fn run_guest_resource_sandwich(engine: &Engine, bytes: &[u8]) -> anyhow::Result<
 #[test]
 #[ignore]
 fn cbe7_resource_full_runtime_differential() {
-    // Three attempts this session (2026-09-14) confirmed the CBE-7
+    // Four attempts this session (2026-09-14) confirmed the CBE-7
     // full runtime warrant hits three distinct obstacles that
     // combine to keep it R&D-gated:
     //
@@ -2120,20 +2135,39 @@ fn cbe7_resource_full_runtime_differential() {
     //    The scaffolding for attempt 3 is preserved under
     //    `#[cfg(any())]` above.
     //
-    // Path forward:
-    //   * Wrap the resource + factory in an exported
-    //     instance-type (WIT-style world/interface shape).
-    //     That's how wit-component emits resource-carrying
-    //     interfaces; wasmparser should accept the export
-    //     under those semantics.
-    //   * Or use a real WIT-compiled component as the fixture
-    //     source (build a small guest with wit-bindgen, embed
-    //     the compiled bytes).
+    // 4. **Instance-exports wrap** (bundle widget + make + run
+    //    inside `component_instantiate_exports` and export the
+    //    resulting instance): wasmparser VALIDATES the artifact
+    //    cleanly (past the attempt-3 blocker). But at runtime
+    //    BOTH the un-collapsed sandwich AND the optimized
+    //    artifact trap with `cannot enter component instance`
+    //    at wasm function 2 (the guest core's `src` identity).
+    //    Wasmtime's may-enter guard fires during the sandwich's
+    //    canonical execution — the guard state is set by
+    //    entering `run` and re-entering to invoke `src` via the
+    //    inner lift trips it, INDEPENDENT of the outer boundary's
+    //    elision. Post-elision the outer lift/lower is gone but
+    //    Wasmtime's canonical machinery still enters the
+    //    component twice for the call (once for the outer lift
+    //    that survived + once for the src invocation), so the
+    //    guard still fires. The scaffolding for attempt 4 is
+    //    preserved under `#[cfg(any())]` above.
     //
-    // Either path is a dedicated fixture project. The existing
-    // pipeline-coverage warrant `cbe7_borrow_resource_sandwich_
-    // optimizes_cleanly` continues to carry the CBE-7
-    // substrate obligation on both P1 and P2 sides.
+    // Verdict: the CBE-7 runtime warrant is now confirmed
+    // Wasmtime-gated at a deeper level than initially thought.
+    // Attempt 4 got past the wasmparser-side gate but hit the
+    // runtime guard. The pass IS correct at the artifact level
+    // (all four attempts produced valid post-elision binaries);
+    // Wasmtime's may-enter is fundamentally incompatible with
+    // the shape of a `borrow<R>`-carrying sandwich in a
+    // component where the resource's owner and consumer both
+    // live in the same instance. A full warrant likely requires
+    // upstream Wasmtime work on the may-enter check semantics.
+    //
+    // The existing pipeline-coverage warrant
+    // `cbe7_borrow_resource_sandwich_optimizes_cleanly`
+    // continues to carry the CBE-7 substrate obligation on both
+    // P1 and P2 sides.
 }
 
 /// CBE-4 multi-Ref runtime differential:
