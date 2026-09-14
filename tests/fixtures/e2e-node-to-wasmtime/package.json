@@ -9,7 +9,7 @@
     "regen:witjs": "npm run regen:witjs:continuity"
   },
   "dependencies": {
-    "@tegmentum/wasmos-host-js": "file:../../../../wasmos-host-js"
+    "@tegmentum/wasmos-host-js": "file:../../../wasmos-host-js"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

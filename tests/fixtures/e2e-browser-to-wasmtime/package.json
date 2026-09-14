@@ -9,7 +9,7 @@
     "test": "playwright test"
   },
   "dependencies": {
-    "@tegmentum/wasmos-host-js": "file:../../../../wasmos-host-js"
+    "@tegmentum/wasmos-host-js": "file:../../../wasmos-host-js"
   },
   "devDependencies": {
     "@playwright/test": "^1.48.2",

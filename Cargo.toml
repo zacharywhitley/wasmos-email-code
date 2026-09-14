@@ -46,6 +46,13 @@ exclude = [
     # Girder path deps are back to 3-level "../../../girder/…" now
     # that girder is also nested inside wasmos.
     "wasm-continuity",
+    # Not a Rust workspace — wasmos-host-js/ is a JS/TS project
+    # (deno.json, package.json, tsconfig.json, src/, test/). No
+    # Cargo.toml, so wasmos's Rust workspace walk doesn't see it
+    # anyway. Listed here for documentation. Consumed by
+    # tests/fixtures/e2e-{node,browser}-to-wasmtime/package.json via
+    # `file:../../../wasmos-host-js`.
+    "wasmos-host-js",
     # Nested workspace — browser-wit/ has its own [workspace] block
     # (one member: browser-webgpu-host). Primarily a WIT-contract
     # repository — the .wit files at browser-wit/{fetch,fetch-async,
