@@ -1,0 +1,13 @@
+// wit-bindgen world for the wasi-p2-random componentization pass.
+//
+// Exports the real wasi:random/random@0.2.6 interface, implemented on
+// top of the wasip2:host/primitives leaf-op boundary. Produced by
+// `wasm-tools component new` from the core cdylib built here.
+
+package tegmentum:wasi-p2-random-cm;
+
+world adapter {
+    import wasip2:host/primitives@0.1.0;
+
+    export wasi:random/random@0.2.6;
+}

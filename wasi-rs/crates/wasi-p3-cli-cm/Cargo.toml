@@ -1,0 +1,37 @@
+[package]
+name = "wasi-p3-cli-cm"
+description = "Componentized wasi:cli@0.3.0 (environment/exit/stdio/terminal). Stream stdio via wit-bindgen 0.60's wit_stream::new pattern, pulling from wasip2:host/primitives sync chunks."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# Target-gated: `mod component` in src/lib.rs is `#[cfg(target_family
+# = "wasm")]`, so on native workspace builds these deps are
+# unreferenced. Suppresses the unused_dependencies false positive.
+[target.'cfg(target_family = "wasm")'.dependencies]
+wit-bindgen = { version = "0.60", features = ["async-spawn"] }
+wit-bindgen-rt = { version = "0.44", features = ["async"] }
+
+[package.metadata.component]
+package = "tegmentum:wasi-p3-cli-cm"
+
+[package.metadata.component.target]
+path = "wit"
+world = "adapter"
+
+[package.metadata.component.target.dependencies]
+"wasip2:host" = { path = "wit/deps/wasip2-host" }
+"wasi:cli" = { path = "wit/deps/wasi-cli" }
+"wasi:clocks" = { path = "wit/deps/wasi-clocks" }
+"wasi:filesystem" = { path = "wit/deps/wasi-filesystem" }
+"wasi:random" = { path = "wit/deps/wasi-random" }
+"wasi:sockets" = { path = "wit/deps/wasi-sockets" }
+
+[lints]
+workspace = true

@@ -1,0 +1,40 @@
+[package]
+name = "host-primitives-codegen"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.79"
+license = "Apache-2.0"
+description = "Generates Rust extern-C bindings and a Java interface from wit/host-primitives.wit."
+publish = false
+
+# Deliberately excluded from the wasi-rs workspace: this crate depends on
+# wit-parser, which pulls in a host-only tree that will not cross-compile to
+# wasm32-unknown-unknown. Keeping it outside the workspace lets
+# `cargo build --workspace --target wasm32-unknown-unknown` stay clean while
+# `just codegen` invokes this crate with its own cargo invocation from the
+# `tools/host-primitives-codegen` directory. The empty `[workspace]` table
+# below tells cargo not to hunt upward for a workspace root.
+
+[workspace]
+
+[[bin]]
+name = "host-primitives-codegen"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+wit-parser = "0.254"
+
+[lints.rust]
+missing_docs = "deny"
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+doc_markdown = "allow"
+module_name_repetitions = "allow"
+# A hand-written pattern-match on ~30 WIT ops is inherently long; the
+# 100-line default is not the right heuristic for the compile function.
+too_many_lines = "allow"

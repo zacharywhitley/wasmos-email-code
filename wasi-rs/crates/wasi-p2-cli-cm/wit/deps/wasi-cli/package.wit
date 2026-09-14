@@ -1,0 +1,8 @@
+// Package declaration for the wasi:cli WIT files vendored in this
+// crate's deps/wasi-cli/ dir. Includes environment, exit, and the
+// stdio triple (stdin / stdout / stderr) so downstream components
+// can import both the environment/exit surface and the stdio surface
+// from a single wasi-p2-cli-cm composition. Terminal-* interfaces
+// remain out of scope until the host primitives grow tty-shaped
+// leaves.
+package wasi:cli@0.2.6;

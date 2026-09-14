@@ -1,0 +1,20 @@
+// Dep copy of the tegmentum:wasi-p2-io-cm/stdio-factory interface —
+// mirrors crates/wasi-p2-io-cm/wit/world.wit. Kept as a standalone
+// package here so wit-bindgen can resolve wasi-p2-cli-cm's
+// `import tegmentum:wasi-p2-io-cm/stdio-factory` without pulling in
+// the sibling world's exports. Any change to the factory interface
+// must be mirrored in both files; a CI drift check would be nice
+// eventually.
+
+package tegmentum:wasi-p2-io-cm;
+
+interface stdio-factory {
+    use wasi:io/streams@0.2.6.{input-stream, output-stream};
+
+    /// Return an owned input-stream resource bound to host stdin.
+    stdio-input: func() -> input-stream;
+    /// Return an owned output-stream resource bound to host stdout.
+    stdio-output: func() -> output-stream;
+    /// Return an owned output-stream resource bound to host stderr.
+    stderr-output: func() -> output-stream;
+}

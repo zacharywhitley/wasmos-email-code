@@ -1,0 +1,61 @@
+package wasmos:runtime@0.2.0;
+
+/// HTTP client capability.
+///
+/// OPTIONAL — hosts without a real HTTP stack stub as `unsupported`
+/// and callers fall back or fail. Advertised via
+/// info.supports("http"). Grantable as a portable capability via the
+/// standard cap system.
+///
+/// Per ADR-0003 (docs/adr/ADR-0003-http-as-runtime-capability.md), HTTP
+/// semantics live at the wasmos:runtime capability layer rather than
+/// being pushed into wasip2:host/primitives (which stays WASI-agnostic
+/// per ADR-002 in wasm-cm). Same three-tier pattern as
+/// wasmos:runtime/timers: sync-shaped WIT, native impl per backend,
+/// guest-side async facade in wasi-p3-async.
+///
+/// Signatures are sync (blocking) at the WIT level; guest-side
+/// executors (wasi-p3-async and wasi-p3-http-cm's handler impl) wrap
+/// them in async facades matching pillar 2 (implementation in wasm).
+///
+/// TLS is delegated to the host — the host owns the socket, so the
+/// host owns whichever TLS stack it uses. This is what lets the
+/// capability ship today without waiting on the 6–12mo TLS-in-wasm
+/// project (see wasi-rs/docs/http-handler-impl.md).
+///
+/// MVP is buffered on both request and response bodies. Streaming
+/// (stream<u8> bodies, incremental header delivery) is a follow-up
+/// capability sibling once real large-body callers surface. See
+/// ADR-0003 §Streaming.
+interface http {
+    use types.{error};
+
+    /// A single outbound HTTP request. Both `url` (scheme + authority
+    /// + path + query) and `headers` are opaque to this layer; the
+    /// host may reject malformed URLs or forbidden headers with the
+    /// `invalid-argument` error category. `timeout-ns` is a best-effort
+    /// end-to-end ceiling; backend-specific slop (connect vs
+    /// end-to-end measurement) is acceptable.
+    record request {
+        method:     string,
+        url:        string,
+        headers:    list<tuple<string, list<u8>>>,
+        body:       list<u8>,
+        timeout-ns: u64,
+    }
+
+    /// The full response. Body is fully buffered on the host side
+    /// before being returned. Callers requiring streaming should wait
+    /// for the follow-up capability.
+    record response {
+        status:  u16,
+        headers: list<tuple<string, list<u8>>>,
+        body:    list<u8>,
+    }
+
+    /// Perform a single HTTP request-response transaction. Blocks
+    /// until the response is fully received or `timeout-ns` elapses.
+    /// Adapters without an HTTP client return an error with
+    /// `error-category::unsupported`.
+    fetch: func(req: request) -> result<response, error>;
+}

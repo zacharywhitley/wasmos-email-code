@@ -1,0 +1,18 @@
+[package]
+name = "wasi-p2-random-cm"
+description = "Componentized wasi:random/random@0.2 wrapper. Produces a real Component Model artifact via wit-bindgen + wasm-tools component new."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = "0.36"
+
+[lints]
+workspace = true

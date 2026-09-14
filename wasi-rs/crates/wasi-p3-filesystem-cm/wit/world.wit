@@ -1,0 +1,16 @@
+// wit-bindgen world for wasi-p3-filesystem componentization.
+//
+// Exports wasi:filesystem@0.3.1's types + preopens interfaces,
+// delegating fs-open/read/write/stat/close/preopens to
+// wasip2:host/primitives. Methods with no host analogue (advise,
+// sync-data, set-times, link-at, symlink-at, ...) return
+// error-code::unsupported.
+
+package tegmentum:wasi-p3-filesystem-cm;
+
+world adapter {
+    import wasip2:host/primitives@0.1.0;
+
+    export wasi:filesystem/types@0.3.1;
+    export wasi:filesystem/preopens@0.3.1;
+}

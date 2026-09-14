@@ -1,0 +1,34 @@
+// Dep copy of the tegmentum:wasi-p2-io-cm/file-stream-factory
+// interface — mirrors crates/wasi-p2-io-cm/wit/world.wit. Kept as a
+// standalone package here so wit-bindgen can resolve
+// wasi-p2-filesystem-cm's `import tegmentum:wasi-p2-io-cm/file-
+// stream-factory` without pulling in the sibling world's exports.
+// Any change to the factory interface must be mirrored in both files;
+// a CI drift check would be nice eventually.
+//
+// Wall 18: added so wasi-p2-filesystem-cm can construct fd-backed
+// input-streams / output-streams for `descriptor.read-via-stream` /
+// `.write-via-stream`. The io shim exports the concrete impl on top
+// of `host::fs-read` / `host::fs-write`.
+
+package tegmentum:wasi-p2-io-cm;
+
+interface file-stream-factory {
+    use wasi:io/streams@0.2.6.{input-stream, output-stream};
+
+    /// Return an owned input-stream resource that reads from `fd`
+    /// starting at `offset`.
+    ///
+    ///   * `offset == 0` — the stream reads from the fd's current
+    ///     host-side position via `fs-read`; each read advances the
+    ///     position (sequential-scan semantics).
+    ///   * `offset  > 0` — the stream reads via `fs-pread` starting
+    ///     at `offset` and advances an internal cursor; the fd's
+    ///     host-side position is NOT touched (POSIX pread
+    ///     semantics).
+    file-input: func(fd: u32, offset: u64) -> input-stream;
+    /// Return an owned output-stream resource that writes to `fd`
+    /// starting at `offset`. Semantics mirror `file-input` above,
+    /// with `fs-write` / `fs-pwrite` playing the same roles.
+    file-output: func(fd: u32, offset: u64) -> output-stream;
+}

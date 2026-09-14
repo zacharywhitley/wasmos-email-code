@@ -1,0 +1,68 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/wasi-p2-common",
+    "crates/wasi-p2-cli",
+    "crates/wasi-p2-clocks",
+    "crates/wasi-p2-random",
+    "crates/wasi-p2-random-cm",
+    "crates/wasi-p2-clocks-cm",
+    "crates/wasi-p2-cli-cm",
+    "crates/wasi-p2-io",
+    "crates/wasi-p2-io-cm",
+    "crates/wasi-p2-filesystem",
+    "crates/wasi-p2-filesystem-cm",
+    "crates/wasi-p2-sockets",
+    "crates/wasi-p3-clocks",
+    "crates/wasi-p3-random",
+    "crates/wasi-p3-cli",
+    "crates/wasi-p3-filesystem",
+    "crates/wasi-p3-sockets",
+    "crates/wasi-p3-http",
+    "crates/wasi-p3-async",
+    "crates/wasi-p3-random-cm",
+    "crates/wasi-p3-clocks-cm",
+    "crates/wasi-p3-cli-cm",
+    "crates/wasi-p3-filesystem-cm",
+    "crates/wasi-p3-sockets-cm",
+    "crates/wasi-p3-http-cm",
+    "examples/hello-wasi",
+    "examples/clock-reader",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.79"
+license = "Apache-2.0"
+repository = "https://github.com/tegmentum/wasi-rs"
+authors = ["Tegmentum <opensource@tegmentum.ai>"]
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# The extern-C bindings intentionally use raw types; that is the whole
+# point of the boundary. These allows keep the noise out of pedantic
+# clippy without weakening real-code checks elsewhere.
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_lossless = "allow"
+# WIT-style names ("wasip2_host", "wasi-p2-*", ...) trip the doc-markdown
+# lint on every mention; blanket-allow to keep the pedantic setting on
+# meaningful checks.
+doc_markdown = "allow"
+
+# Wasm-first release profile: small, aborts on panic, strips symbols.
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

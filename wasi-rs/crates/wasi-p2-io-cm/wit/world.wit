@@ -1,0 +1,76 @@
+// wit-bindgen world for the wasi-p2-io componentization pass.
+//
+// Exports the real wasi:io/streams@0.2.6, wasi:io/error@0.2.6, and
+// wasi:io/poll@0.2.6 interfaces on top of the wasip2:host/primitives
+// leaf-op boundary. Produced by `wasm-tools component new` from the
+// core cdylib built here.
+//
+// The stream read/write/skip/blocking-* exports lower straight into
+// the sync stream primitives (`stream-stdin-read`, `stream-stdout-write`,
+// `stream-stderr-write`). Because those primitives are synchronous, the
+// non-blocking and blocking forms currently share bodies — see
+// wasi-p2-io/src/lib.rs.
+//
+// subscribe / poll / pollable resource state is deferred. The
+// wasip2:host/primitives surface has no pollable primitive yet and the
+// JVM host chain has no async runtime, so subscribe / ready / block /
+// poll trap with a clear message. This mirrors the shape decision made
+// for wasi-p2-clocks-cm's subscribe-instant / subscribe-duration.
+//
+// stdio-factory is a tegmentum-scoped export that hands out the three
+// concrete input-stream / output-stream resources bound to stdin,
+// stdout, and stderr. wasi-p2-cli-cm imports it to satisfy
+// wasi:cli/{stdin,stdout,stderr}.get-*. Composition wires cli-cm's
+// factory import to this export via `wac plug`. See ADR-001 for the
+// design decision (option b — factory on io-cm, not a stdio leaf on
+// wasip2:host/primitives).
+
+package tegmentum:wasi-p2-io-cm;
+
+interface stdio-factory {
+    use wasi:io/streams@0.2.6.{input-stream, output-stream};
+
+    /// Return an owned input-stream resource bound to host stdin.
+    stdio-input: func() -> input-stream;
+    /// Return an owned output-stream resource bound to host stdout.
+    stdio-output: func() -> output-stream;
+    /// Return an owned output-stream resource bound to host stderr.
+    stderr-output: func() -> output-stream;
+}
+
+/// Wall 18 addition. Mints input-stream / output-stream resources
+/// bound to an already-open file descriptor (the u32 the host's
+/// `fs-open` primitive returned). wasi-p2-filesystem-cm imports this
+/// factory to satisfy `descriptor.read-via-stream` /
+/// `descriptor.write-via-stream` / `descriptor.append-via-stream`.
+///
+/// Offset handling:
+///   * `offset == 0` — the stream reads/writes via `fs-read` /
+///     `fs-write` at the fd's current host-side position; each
+///     transfer advances the position (sequential-scan semantics).
+///   * `offset  > 0` — the stream reads/writes via `fs-pread` /
+///     `fs-pwrite` starting at `offset` and tracks its own cursor;
+///     the fd's host-side position is NOT touched (POSIX pread /
+///     pwrite semantics).
+interface file-stream-factory {
+    use wasi:io/streams@0.2.6.{input-stream, output-stream};
+
+    /// Return an owned input-stream resource that reads from `fd`
+    /// starting at `offset`. See interface-level docs for offset
+    /// semantics.
+    file-input: func(fd: u32, offset: u64) -> input-stream;
+    /// Return an owned output-stream resource that writes to `fd`
+    /// starting at `offset`. See interface-level docs for offset
+    /// semantics.
+    file-output: func(fd: u32, offset: u64) -> output-stream;
+}
+
+world streams {
+    import wasip2:host/primitives@0.1.0;
+
+    export wasi:io/error@0.2.6;
+    export wasi:io/poll@0.2.6;
+    export wasi:io/streams@0.2.6;
+    export stdio-factory;
+    export file-stream-factory;
+}

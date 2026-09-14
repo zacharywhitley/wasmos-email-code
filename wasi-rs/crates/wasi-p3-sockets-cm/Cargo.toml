@@ -1,0 +1,33 @@
+[package]
+name = "wasi-p3-sockets-cm"
+description = "Componentized wasi:sockets@0.3.0 (tcp + udp + ip-name-lookup). wasip2:host/primitives has no socket leaves; every OS-touching op returns error-code::not-supported. Stream/future returns wrap wit_stream::new / wit_future::new stubs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# Target-gated: `mod component` in src/lib.rs is `#[cfg(target_family
+# = "wasm")]`, so on native workspace builds these deps are
+# unreferenced. Suppresses the unused_dependencies false positive.
+[target.'cfg(target_family = "wasm")'.dependencies]
+wit-bindgen = { version = "0.60", features = ["async-spawn"] }
+wit-bindgen-rt = { version = "0.44", features = ["async"] }
+
+[package.metadata.component]
+package = "tegmentum:wasi-p3-sockets-cm"
+
+[package.metadata.component.target]
+path = "wit"
+world = "adapter"
+
+[package.metadata.component.target.dependencies]
+"wasi:sockets" = { path = "wit/deps/wasi-sockets" }
+"wasi:clocks" = { path = "wit/deps/wasi-clocks" }
+
+[lints]
+workspace = true

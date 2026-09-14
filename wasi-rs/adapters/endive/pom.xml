@@ -1,0 +1,214 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>run.tegmentum.wasip2</groupId>
+    <artifactId>wasip2-endive-shim</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+    <packaging>jar</packaging>
+
+    <name>wasi-rs :: Endive Shim</name>
+    <description>
+        Java implementation of the wasip2:host/primitives WIT interface on top of
+        Endive. This module is standalone: it is not part of the wasi-rs
+        Cargo workspace and does not share a Maven parent with Endive itself.
+    </description>
+
+    <properties>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <maven.compiler.source>11</maven.compiler.source>
+        <maven.compiler.target>11</maven.compiler.target>
+
+        <endive.version>1.0.1</endive.version>
+        <junit.version>5.10.2</junit.version>
+        <!--
+            wasmos-embedder-generated ships the ADR-006 embedder-facing WIT
+            bindings (RuntimeInstance / HostProvider / EmbedderCallbacks /
+            ImportSatisfaction / Error / ErrorCode). Regenerate via bindgen
+            per the module's pom; publish to local Maven with
+                (cd ../../../webassembly4j && ./mvnw -pl wasmos-embedder-generated
+                    -am install -DskipTests -q)
+            before running tests here.
+        -->
+        <!--
+            2.5.2-SNAPSHOT picks up the regenerated `wasmos-embedder-generated`
+            SPI that surfaces `host-provider.attach-memory` (Holdout-3.5
+            memory-mode landing in wasm-cm@9c2d606 — `feat(runtime-guest):
+            wire Holdout-3.5 memory-mode via host-provider.attach-memory`).
+            Bootstrap the local install via
+                (cd ../../../webassembly4j && ./mvnw -pl wasmos-embedder-generated
+                    -am install -DskipTests -q)
+            after regenerating the SPI with the bindgen CLI recipe in
+            `../../../webassembly4j/wasmos-embedder-generated/pom.xml`.
+        -->
+        <webassembly4j.version>2.5.2-SNAPSHOT</webassembly4j.version>
+        <!--
+            wasmcm-endive-adapter is transitively pulled in by
+            endive4j-provider; the connector uses WasmcmRuntimeGuestLoader
+            and HostCallbackDispatcher directly to route the generated
+            EmbedderCallbacks.hostCall through the wasm-cm runtime guest.
+            Bootstrap with
+                (cd ../../../wasm-cm/adapters/endive && mvn install -DskipTests)
+        -->
+        <wasmcm-endive-adapter.version>0.1.0-SNAPSHOT</wasmcm-endive-adapter.version>
+    </properties>
+
+    <dependencies>
+        <!--
+             Endive runtime + core-Wasm module parser. Same coordinates the
+             wasm-cm adapter uses.
+        -->
+        <dependency>
+            <groupId>run.endive</groupId>
+            <artifactId>runtime</artifactId>
+            <version>${endive.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>run.endive</groupId>
+            <artifactId>wasm</artifactId>
+            <version>${endive.version}</version>
+        </dependency>
+
+        <!--
+             ADR-006 embedder-facing WIT bindings + carrier. Consumed by
+             WasmosEmbedderConnector (main) and WasmcmFullSandwichTest (test).
+        -->
+        <dependency>
+            <groupId>ai.tegmentum.webassembly4j</groupId>
+            <artifactId>wasmos-embedder-generated</artifactId>
+            <version>${webassembly4j.version}</version>
+        </dependency>
+
+        <!--
+             wasm-cm's Endive-side runtime-guest driver. The connector
+             delegates to WasmcmRuntimeGuestLoader for parse / instantiate
+             / call-export and to HostCallbackDispatcher for host-import
+             routing. Explicit dep so a fresh checkout is unambiguous
+             about the coupling; a transitive path also exists through
+             the wasm-cm ecosystem.
+        -->
+        <dependency>
+            <groupId>run.tegmentum.wasmcm</groupId>
+            <artifactId>wasmcm-endive-adapter</artifactId>
+            <version>${wasmcm-endive-adapter.version}</version>
+        </dependency>
+
+        <!--
+             ADR-008 WIT-native path. WasmtimeCmEmbedderRuntime backends
+             the componentized `wasmcm_runtime_guest.component.wasm` blob
+             through webassembly4j's Component surface. `wasmtime4j-provider`
+             is on the runtime classpath (was <optional>true</optional> at
+             the ADR-008 scaffold landing; promoted to runtime when the
+             WIT-native SPI wire landed and WIT_NATIVE_WIRE_READY flipped
+             true — the componentized-blob path is now a first-class
+             alternate to the raw-extern Endive lane, and the SPI backend's
+             typed WitValue marshalling depends on wasmtime4j's WitValue
+             tree being resolvable at compile + link time).
+        -->
+        <dependency>
+            <groupId>ai.tegmentum.webassembly4j</groupId>
+            <artifactId>webassembly4j-api</artifactId>
+            <version>${webassembly4j.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>ai.tegmentum.webassembly4j</groupId>
+            <artifactId>wasmtime4j-provider</artifactId>
+            <version>${webassembly4j.version}</version>
+        </dependency>
+
+        <!--
+             wasmtime4j's WitValue types carry @SuppressFBWarnings annotations from
+             `edu.umd.cs.findbugs.annotations`. Under -Xlint:all -Werror, javac emits
+             "Cannot find annotation method" warnings whenever a referenced class
+             carries an unresolved annotation — which promotes to error and breaks the
+             build. Bring spotbugs-annotations onto the compile classpath so the
+             annotations resolve cleanly. Provided-scope: nothing at runtime needs it.
+        -->
+        <dependency>
+            <groupId>com.github.spotbugs</groupId>
+            <artifactId>spotbugs-annotations</artifactId>
+            <version>4.10.3</version>
+            <scope>provided</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter-api</artifactId>
+            <version>${junit.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter-engine</artifactId>
+            <version>${junit.version}</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.13.0</version>
+                <configuration>
+                    <release>11</release>
+                    <compilerArgs>
+                        <arg>-Xlint:all</arg>
+                        <arg>-Werror</arg>
+                    </compilerArgs>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.2.5</version>
+            </plugin>
+            <!--
+                 Spotless: formats hand-written and generated Java through
+                 google-java-format. Bound to the `verify` phase so `mvn test`
+                 (fast inner loop) is NOT slowed down by a format check, but
+                 `mvn verify` (and CI) fails on drift.
+
+                 The `just codegen` recipe runs `mvn spotless:apply` after
+                 emitting the generated HostPrimitivesInterface.java, so the
+                 generator output lands already-formatted on disk.
+            -->
+            <plugin>
+                <groupId>com.diffplug.spotless</groupId>
+                <artifactId>spotless-maven-plugin</artifactId>
+                <version>2.44.0</version>
+                <configuration>
+                    <java>
+                        <includes>
+                            <include>src/main/java/**/*.java</include>
+                            <include>src/test/java/**/*.java</include>
+                        </includes>
+                        <!--
+                             google-java-format 1.27.0 supports JDK 21-25's
+                             internal javac API surface; older 1.22.x fails
+                             on JDK 25 with a NoSuchMethodError against
+                             Log$DeferredDiagnosticHandler#getDiagnostics.
+                             The formatter's OUTPUT is still Java 11-safe.
+                        -->
+                        <googleJavaFormat>
+                            <version>1.27.0</version>
+                            <style>GOOGLE</style>
+                        </googleJavaFormat>
+                    </java>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>spotless-check</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>check</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>

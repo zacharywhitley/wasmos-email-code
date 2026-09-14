@@ -1,0 +1,31 @@
+// Trimmed for wasi-p3-http-cm: only the `handler` and `client` interfaces
+// are kept from the upstream worlds.wit. The `service` and `middleware`
+// worlds pull in wasi:cli/wasi:random which are irrelevant to a
+// componentized types+handler MVP and would force us to vendor those
+// packages just to satisfy wit-bindgen `generate_all`.
+package wasi:http@0.3.1;
+
+/// This interface defines a handler of incoming HTTP Requests. It should be
+/// exported by components which can respond to HTTP requests.
+@since(version = 0.3.0)
+interface handler {
+  use types.{request, response, error-code};
+
+  /// This function may be called with either an incoming request read from the
+  /// network or a request synthesized or forwarded by another component.
+  handle: async func(
+    request: request,
+  ) -> result<response, error-code>;
+}
+
+/// This interface defines an HTTP client for sending "outgoing" requests.
+@since(version = 0.3.0)
+interface client {
+  use types.{request, response, error-code};
+
+  // This function may be used to either send an outgoing request over the
+  // network or to forward it to another component.
+  send: async func(
+    request: request,
+  ) -> result<response, error-code>;
+}

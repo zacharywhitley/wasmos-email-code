@@ -1,0 +1,551 @@
+// wasip2:host/primitives — v0 draft
+//
+// The tiny, WASI-agnostic leaf-operation boundary the `wasi-p2-*`
+// portable Rust crates ultimately call. Anything derivable in guest
+// Wasm from what is already here does NOT belong in this file; the
+// portable crates are responsible for deriving it.
+//
+// Design pattern is a direct mirror of `wasmcm:host/core-engine`
+// (see wasm-cm/wit/core-engine.wit and ADR-002).
+//
+// A host implementing this interface has no knowledge of WASI:
+//   - no wasi:cli, wasi:clocks, wasi:filesystem, wasi:random types
+//   - no descriptors, streams, poll, error resources
+//   - no cabi_realloc / lift / lower behaviour
+//
+// The Java (Endive) shim maps every operation here directly to
+// java.io / java.nio / java.time / java.security. Adapter authors
+// targeting other core-Wasm engines (Wasmtime, wasm3, JS engine,
+// Windmill, ...) reimplement this file's ~30 leaves and reuse the
+// wasi-p2-* Rust crates unchanged.
+//
+// HANDLE MODEL — DELIBERATE u32, NOT WIT `resource`.
+// Every host-side object (file descriptor, preopen slot) surfaces as
+// an opaque `u32` here rather than a WIT `resource`. This is
+// load-bearing for the bare-core imports mode: the runtime-guest
+// binds `wasip2_host.<name>` extern "C" imports, which cannot
+// consume resource-typed CM imports. When Endive gains resource
+// support and every downstream adapter follows, consider migration;
+// until then, u32 is the wire. See wasmos/docs/wit-alignment.md
+// Proposal 4 for the deferral rationale.
+
+package wasip2:host@0.1.0;
+
+interface primitives {
+    // -----------------------------------------------------------------
+    // Error surface.
+    //
+    // Kept flat and opaque. WASI-shaped error codes live in the
+    // wasi-p2-* crates that translate these into wasi:filesystem
+    // error-code etc.
+    // -----------------------------------------------------------------
+
+    /// Host error surface. Each arm maps to a `tegmentum:common/errors.
+    /// error-category`:
+    ///   not-found          → not-found
+    ///   permission-denied  → permission-denied
+    ///   invalid-argument   → invalid-argument
+    ///   io(string)         → io
+    ///   internal(string)   → internal
+    variant host-error {
+        /// No such entity (file, env var, fd, ...).
+        not-found,
+        /// Caller lacks the required capability.
+        permission-denied,
+        /// Argument was not accepted (bad path shape, closed fd, ...).
+        invalid-argument,
+        /// Underlying I/O failed. String is host-supplied; the caller
+        /// must not rely on any particular wording.
+        io(string),
+        /// Anything the adapter cannot classify; guest treats as a
+        /// generic failure.
+        internal(string),
+        /// The non-blocking operation is not ready yet. Callers should
+        /// poll (`net-poll` etc.) and retry. Only surfaces from ops
+        /// that are specified as non-blocking; blocking ops (fs-*,
+        /// stdio-*, dns-*) never return this arm.
+//         would-block,  // stripped for p2 wire-compat
+    }
+
+    // -----------------------------------------------------------------
+    // Environment + arguments.
+    //
+    // Env vars and arguments are captured once at process start on the
+    // host side. The guest reads them through indexed accessors so that
+    // it can construct wasi:cli/environment lists without needing the
+    // host to allocate strings on the guest heap directly.
+    // -----------------------------------------------------------------
+
+    /// Number of process arguments (argv[0] included).
+    args-count: func() -> u32;
+    /// Fetch argument at `index`. Traps if out of range.
+    args-get: func(index: u32) -> string;
+
+    /// Number of environment variables.
+    env-count: func() -> u32;
+    /// Return the (name, value) pair at `index`.
+    env-get-at: func(index: u32) -> tuple<string, string>;
+    /// Return the value for a given name, or none.
+    env-lookup: func(name: string) -> option<string>;
+
+    // -----------------------------------------------------------------
+    // Exit.
+    // -----------------------------------------------------------------
+
+    /// Terminate the guest process with the given status code. Must
+    /// not return.
+    proc-exit: func(status: u32);
+
+    // -----------------------------------------------------------------
+    // Clocks.
+    //
+    // Both return nanosecond-resolution unsigned 64-bit values. The
+    // wasi:clocks crates layer wasi:clocks/monotonic-clock and
+    // wasi:clocks/wall-clock on top; instant subtraction, resolution
+    // reporting, and pollable creation are guest concerns.
+    // -----------------------------------------------------------------
+
+    /// Nanoseconds since an unspecified but monotonically increasing
+    /// epoch. Guaranteed non-decreasing on the same host session.
+    clock-monotonic-now-ns: func() -> u64;
+    /// Nanoseconds since the Unix epoch (1970-01-01T00:00:00Z).
+    clock-wall-now-ns: func() -> u64;
+    /// Best-effort resolution of the monotonic clock, in nanoseconds.
+    clock-monotonic-resolution-ns: func() -> u64;
+
+    // -----------------------------------------------------------------
+    // Random.
+    //
+    // Cryptographic-strength bytes only. wasi:random/insecure and
+    // wasi:random/insecure-seed derive from this in-Wasm via a PRNG.
+    // -----------------------------------------------------------------
+
+    random-get-bytes: func(len: u64) -> list<u8>;
+
+    // -----------------------------------------------------------------
+    // Byte streams: stdin / stdout / stderr.
+    //
+    // These are the three baseline streams every wasi:cli host must
+    // provide. wasi:io/streams and wasi:cli/stdio are built on top of
+    // these leaves. Pollable / async behaviour is a guest-side
+    // decoration.
+    // -----------------------------------------------------------------
+
+    /// Read up to `max-len` bytes from stdin. Empty list = EOF.
+    stream-stdin-read: func(max-len: u32) -> result<list<u8>, host-error>;
+    /// Write bytes to stdout. Returns the number of bytes accepted.
+    stream-stdout-write: func(bytes: list<u8>) -> result<u32, host-error>;
+    /// Write bytes to stderr. Returns the number of bytes accepted.
+    stream-stderr-write: func(bytes: list<u8>) -> result<u32, host-error>;
+
+    // -----------------------------------------------------------------
+    // Filesystem.
+    //
+    // Descriptors are opaque u32 handles owned by the host. The guest
+    // never sees a file object; it holds only the id. All path
+    // resolution is host-side (the host has the preopened-directory
+    // policy).
+    // -----------------------------------------------------------------
+
+    /// Open a file at `path` under preopen-id `dir` with truthy open-flags:
+    ///   bit 0 = read
+    ///   bit 1 = write
+    ///   bit 2 = create
+    ///   bit 3 = truncate
+    /// Returns an opaque descriptor id. `open-flags` (not `flags`) so
+    /// the identifier is not the reserved WIT `flags` type keyword.
+    fs-open: func(dir: u32, path: string, open-flags: u32) -> result<u32, host-error>;
+    /// Read up to `max-len` bytes from the descriptor at its current
+    /// offset. Empty list = EOF.
+    fs-read: func(fd: u32, max-len: u32) -> result<list<u8>, host-error>;
+    /// Write bytes to the descriptor at its current offset. Returns
+    /// the number of bytes accepted.
+    fs-write: func(fd: u32, bytes: list<u8>) -> result<u32, host-error>;
+    /// Release the descriptor.
+    fs-close: func(fd: u32) -> result<_, host-error>;
+
+    /// File-kind discriminator for `fs-stat`. Kept minimal.
+    variant fs-kind {
+        regular-file,
+        directory,
+        symlink,
+        other,
+    }
+    record fs-stat-result {
+        kind: fs-kind,
+        size-bytes: u64,
+        mtime-ns: u64,
+    }
+    fs-stat: func(fd: u32) -> result<fs-stat-result, host-error>;
+
+    /// Number of preopened directories the host is willing to expose.
+    /// Each id in the range [0, count) is a valid `dir` argument to
+    /// `fs-open`.
+    fs-preopen-count: func() -> u32;
+    /// Human-readable name of the preopen at `index` (e.g. "/").
+    fs-preopen-name: func(index: u32) -> string;
+
+    // -----------------------------------------------------------------
+    // Filesystem — durability + path ops (step 1 of the extension in
+    // docs/host-primitives-fs-sockets.md §4).
+    //
+    // All new leaves match a shape the codegen already handles:
+    //   func(scalar / string ...) -> result<_, host-error>
+    //
+    // Positional pread/pwrite, set-times, richer stat, and readdir
+    // iteration ship in later steps once the codegen grows the
+    // required record-return + option-return support.
+    //
+    // NOTE ON THE dir HANDLE. As with `fs-open`, the `dir` argument
+    // accepts any preopen id in `[0, fs-preopen-count())` OR any
+    // descriptor id previously returned by `fs-open`. The preopen and
+    // descriptor id spaces are load-bearingly conflated at the wire.
+    // -----------------------------------------------------------------
+
+    /// Flush all pending writes (data + metadata) for the descriptor
+    /// to durable storage. no-op ok for engines without durable
+    /// storage (browser OPFS, in-memory fs).
+    fs-sync: func(fd: u32) -> result<_, host-error>;
+    /// Flush pending data writes (not necessarily metadata) for the
+    /// descriptor to durable storage. no-op ok for engines without
+    /// durable storage.
+    fs-sync-data: func(fd: u32) -> result<_, host-error>;
+
+    /// Set the file length to `size`. Extends with zero bytes if
+    /// `size` is greater than the current length; discards trailing
+    /// bytes if smaller. Backs wasi:filesystem/descriptor.set-size.
+    fs-truncate: func(fd: u32, size: u64) -> result<_, host-error>;
+
+    /// Create a directory at `path` under `dir`. Fails if the target
+    /// already exists. Backs
+    /// wasi:filesystem/descriptor.create-directory-at.
+    fs-mkdir-at: func(dir: u32, path: string) -> result<_, host-error>;
+    /// Remove a non-directory entry at `path` under `dir`. Backs
+    /// wasi:filesystem/descriptor.unlink-file-at.
+    fs-unlink-at: func(dir: u32, path: string) -> result<_, host-error>;
+    /// Remove an empty directory at `path` under `dir`. Backs
+    /// wasi:filesystem/descriptor.remove-directory-at.
+    fs-rmdir-at: func(dir: u32, path: string) -> result<_, host-error>;
+
+    /// Rename (or move) the entry at `from-path` under `from-dir` to
+    /// `to-path` under `to-dir`. Backs
+    /// wasi:filesystem/descriptor.rename-at.
+    fs-rename-at: func(from-dir: u32, from-path: string, to-dir: u32, to-path: string) -> result<_, host-error>;
+
+    // -----------------------------------------------------------------
+    // Filesystem — positional I/O + symlinks + hardlinks (step 2 tail
+    // of the extension in docs/host-primitives-fs-sockets.md §3.1).
+    //
+    // Semantics identical to the current-position `fs-read` / `fs-write`
+    // and to POSIX `symlinkat` / `linkat` (with `follow-symlinks` as
+    // an explicit bool arg on `fs-link-at`; codegen step-3 landed
+    // `Type::Bool` param support).
+    // -----------------------------------------------------------------
+
+    /// Positional read: read up to `max-len` bytes from `fd` starting
+    /// at `offset`, without moving the descriptor's current position.
+    /// Empty vec means EOF.  Mirrors POSIX `pread`.
+    fs-pread: func(fd: u32, offset: u64, max-len: u32) -> result<list<u8>, host-error>;
+
+    /// Positional write: write `bytes` to `fd` starting at `offset`,
+    /// without moving the descriptor's current position.  Returns
+    /// the number of bytes accepted (may be less than `bytes.len()`;
+    /// callers loop).  Mirrors POSIX `pwrite`.
+    fs-pwrite: func(fd: u32, offset: u64, bytes: list<u8>) -> result<u32, host-error>;
+
+    /// Create a symbolic link at `link-path` under `dir`, pointing at
+    /// `target-path` (which is stored verbatim — no resolution).
+    /// Mirrors POSIX `symlinkat`.  Fails on backends without symlink
+    /// support (browser OPFS, WAMR without extended filesystem
+    /// support) with `unsupported`.
+    fs-symlink-at: func(dir: u32, target-path: string, link-path: string) -> result<_, host-error>;
+
+    /// Create a hard link at `to-path` under `to-dir` referring to
+    /// the same inode as `from-path` under `from-dir`.  When
+    /// `follow-symlinks` is true and `from-path` is a symlink, the
+    /// link points at the symlink's target; when false it points at
+    /// the symlink itself (POSIX `linkat` `AT_SYMLINK_FOLLOW`).
+    fs-link-at: func(from-dir: u32, from-path: string, follow-symlinks: bool, to-dir: u32, to-path: string) -> result<_, host-error>;
+
+    // -----------------------------------------------------------------
+    // Filesystem — symlink readback + time metadata (step 3 of the
+    // extension in docs/host-primitives-fs-sockets.md §3.1).
+    //
+    // Step 3 relied on two codegen extensions (both landed):
+    //   - `Type::Bool` params (used for `follow-symlinks` on the
+    //     *-at variants), lowered to u32 (0/1) on the C ABI;
+    //   - `result<string, host-error>` returns (used for
+    //     `readlink-at`), split into `_len(i32) + _read(u32)` at
+    //     the wire — same convention as `stream-stdin-read`.
+    // -----------------------------------------------------------------
+
+    /// Read the target of the symbolic link at `path` under `dir`.
+    /// Returns the raw target string exactly as stored by the host —
+    /// no resolution, no canonicalization.  Fails on backends without
+    /// symlink support with `unsupported`.  Mirrors POSIX `readlinkat`.
+    fs-readlink-at: func(dir: u32, path: string) -> result<string, host-error>;
+
+    /// Set the access + modification times on `fd` in nanoseconds
+    /// since the Unix epoch. A value of `u64::MAX` on either field
+    /// preserves the current value on the host (matching the POSIX
+    /// `UTIME_OMIT` convention). Backs wasi:filesystem/descriptor
+    /// .set-times.
+    fs-set-times: func(fd: u32, atime-ns: u64, mtime-ns: u64) -> result<_, host-error>;
+
+    /// Same as `fs-set-times`, but resolves through the entry at
+    /// `path` under `dir`. When `follow-symlinks` is true the target
+    /// of any symlink is stamped; when false the symlink itself is
+    /// stamped where the backend supports it. Backs
+    /// wasi:filesystem/descriptor.set-times-at.
+    fs-set-times-at: func(dir: u32, path: string, atime-ns: u64, mtime-ns: u64, follow-symlinks: bool) -> result<_, host-error>;
+
+    /// Stat the entry at `path` under `dir`.  When `follow-symlinks`
+    /// is true the target of any symlink is stat'd; when false the
+    /// symlink itself is stat'd where the backend supports it.
+    /// Same 24-byte payload as `fs-stat`.  Backs
+    /// wasi:filesystem/descriptor.stat-at.
+    fs-stat-at: func(dir: u32, path: string, follow-symlinks: bool) -> result<fs-stat-result, host-error>;
+
+    // -----------------------------------------------------------------
+    // Sockets — subset that fits currently-supported codegen shapes
+    // (docs/host-primitives-fs-sockets.md §3.2 minus the record /
+    // list-of-record surface).
+    //
+    // Wire conventions:
+    //   * `family: u32` — 0 = IPv4, 1 = IPv6.
+    //   * `addr: list<u8>` — network-order bytes (4 for v4, 16 for v6).
+    //   * `port: u32` — 0..65535 (u32 to stay scalar in the ABI).
+    //   * Non-blocking send / recv / accept / connect surface
+    //     `host-error::would-block` when the operation cannot make
+    //     immediate progress; callers poll `net-poll` (bitmask
+    //     u32) and retry.
+    //   * `sockopt` uses a small opt-id enum documented alongside
+    //     each getter/setter.
+    //
+    // Primitives that need `net-endpoint` record returns
+    // (`net-tcp-local-addr`, `net-tcp-remote-addr`, UDP send/recv,
+    // DNS resolve) are deferred until record support lands in
+    // `tools/host-primitives-codegen`.
+    // -----------------------------------------------------------------
+
+    /// Create a TCP socket for the given family.  Non-blocking.
+    /// Returns an opaque socket id in the same namespace as fd
+    /// (`fs-close` also closes sockets; alternatively use
+    /// `net-tcp-close`).
+    net-tcp-create: func(family: u32) -> result<u32, host-error>;
+
+    /// Bind the socket to the given local endpoint.  `addr` is the
+    /// network-order byte sequence.  IPv6 scope-id / flow-info are
+    /// dropped at this leaf — the record-shaped variants land with
+    /// `net-endpoint` support.
+    net-tcp-bind: func(sock: u32, family: u32, port: u32, addr: list<u8>) -> result<_, host-error>;
+
+    /// Move the socket into passive-listen state with the given
+    /// pending-connection queue depth.
+    net-tcp-listen: func(sock: u32, backlog: u32) -> result<_, host-error>;
+
+    /// Start a non-blocking connect to the given remote endpoint.
+    /// Returns `Ok(())` on immediate completion (localhost path) or
+    /// `would-block`; on `would-block` the caller polls readable +
+    /// writable and calls `net-tcp-connect-finish` to reap.
+    net-tcp-connect: func(sock: u32, family: u32, port: u32, addr: list<u8>) -> result<_, host-error>;
+
+    /// Complete a previously-started non-blocking connect.  Returns
+    /// `Ok(())` when the socket is fully connected; `would-block` if
+    /// the OS still reports in-progress; other host-error arms on
+    /// hard failure.
+    net-tcp-connect-finish: func(sock: u32) -> result<_, host-error>;
+
+    /// Non-blocking accept.  `option::none` (encoded per
+    /// `result<option<u32>, host-error>`; bit 32 = 0) when there is
+    /// nothing pending; `option::some(fd)` on a fresh accepted
+    /// connection.
+    net-tcp-accept: func(sock: u32) -> result<option<u32>, host-error>;
+
+    /// Non-blocking send.  Returns bytes accepted; `would-block` when
+    /// the OS write buffer is full.
+    net-tcp-send: func(sock: u32, bytes: list<u8>) -> result<u32, host-error>;
+
+    /// Non-blocking recv.  Empty list = orderly peer-closed EOF;
+    /// `would-block` when no data is available yet.
+    net-tcp-recv: func(sock: u32, max-len: u32) -> result<list<u8>, host-error>;
+
+    /// Half-close the socket. `how`: 0=read, 1=write, 2=both.
+    net-tcp-shutdown: func(sock: u32, how: u32) -> result<_, host-error>;
+
+    /// Release the socket.
+    net-tcp-close: func(sock: u32) -> result<_, host-error>;
+
+    /// Unified TCP sockopt read.  `opt`:
+    ///   0 keepalive-enabled     (bool as 0/1)
+    ///   1 keepalive-idle-ns
+    ///   2 keepalive-interval-ns
+    ///   3 keepalive-count
+    ///   4 hop-limit             (0..255)
+    ///   5 recv-buffer-size
+    ///   6 send-buffer-size
+    ///   7 listen-backlog-size
+    net-tcp-getsockopt: func(sock: u32, opt: u32) -> result<u64, host-error>;
+    net-tcp-setsockopt: func(sock: u32, opt: u32, value: u64) -> result<_, host-error>;
+
+    /// Create a UDP socket for the given family.
+    net-udp-create: func(family: u32) -> result<u32, host-error>;
+    /// Bind the socket to a local endpoint.  See `net-tcp-bind` for
+    /// the wire shape.
+    net-udp-bind: func(sock: u32, family: u32, port: u32, addr: list<u8>) -> result<_, host-error>;
+    /// Set the default peer for `net-udp-send-connected` /
+    /// `net-udp-recv-connected`.
+    net-udp-connect: func(sock: u32, family: u32, port: u32, addr: list<u8>) -> result<_, host-error>;
+    /// Undo `net-udp-connect`.
+    net-udp-disconnect: func(sock: u32) -> result<_, host-error>;
+    /// Release the socket.
+    net-udp-close: func(sock: u32) -> result<_, host-error>;
+
+    /// Non-blocking send on a connected UDP socket (post
+    /// `net-udp-connect`).  Unconnected sendto needs `net-endpoint`
+    /// and lands with record support.
+    net-udp-send-connected: func(sock: u32, bytes: list<u8>) -> result<u32, host-error>;
+    /// Non-blocking recv on a connected UDP socket.  Datagrams from
+    /// unknown peers are silently dropped by the kernel on connected
+    /// UDP sockets, matching POSIX semantics.
+    net-udp-recv-connected: func(sock: u32, max-len: u32) -> result<list<u8>, host-error>;
+
+    /// Unified UDP sockopt read.  `opt` shares the TCP catalog where
+    /// meaningful (hop-limit, recv/send-buffer-size); udp-specific
+    /// extras start at opt-id 128.
+    net-udp-getsockopt: func(sock: u32, opt: u32) -> result<u64, host-error>;
+    net-udp-setsockopt: func(sock: u32, opt: u32, value: u64) -> result<_, host-error>;
+
+    /// Snapshot the current readiness of `sock`.  Never blocks.
+    /// Returned bitmask:
+    ///   bit 0 readable
+    ///   bit 1 writable
+    ///   bit 2 error (peer reset, hup, etc.)
+    /// The wasi:sockets guest executor calls this per socket per
+    /// tick; when `wasm-cm` grows a wasm-native poll surface it can
+    /// replace this bitmask read with an epoll-shaped one.
+    net-poll: func(sock: u32) -> result<u32, host-error>;
+
+    /// Register interest in the given readiness events for `sock`
+    /// and resolve when at least one of them is observed. Bitmask
+    /// follows `net-poll`'s convention:
+    ///   bit 0 readable
+    ///   bit 1 writable
+    ///   bit 2 error/hup
+    ///
+    /// The future resolves with the actual observed readiness
+    /// bitmask (may be a superset of the requested set; kernels
+    /// don't always report exactly the bit asked for). Dropping the
+    /// future without resolving it cancels the registration on the
+    /// host side.
+    ///
+    /// Multiple concurrent waits on the same socket are allowed;
+    /// each carries its own registration. Semantically equivalent
+    /// to `epoll_wait(EPOLLONESHOT)` per registration.
+    ///
+    /// Complements `net-poll` — poll is a snapshot, wait is a
+    /// subscribe. Guests that today busy-loop
+    /// (`net-poll` → sleep → retry) can switch to
+    /// `net-wait(fd, interest).await` for real event-driven wakes.
+    /// Backends that don't ship a native `net-wait` return
+    /// `host-error::internal("...")` on first use so the guest can
+    /// fall back to the poll+timer pattern.
+    ///
+    /// See wasi-rs/docs/wasm-native-poll-design.md for the full
+    /// migration plan.
+//     net-wait: func(sock: u32, interest: u32) -> future<result<u32, host-error>>;  // stripped: wit-bindgen 0.36 cannot lower future<T>
+
+    // -----------------------------------------------------------------
+    // Sockets — address introspection.
+    //
+    // net-endpoint is the first WIT record surfacing here; codegen
+    // handles the four `local-addr` / `remote-addr` variants with a
+    // bespoke `compile_net_endpoint_return` slot that writes a fixed
+    // 32-byte payload:
+    //     u32 family | u32 port | u32 addr_len | 16-byte addr
+    //     u32 scope_id | u32 flow_info
+    // The 16-byte addr field is sized for IPv6; IPv4 uses the first
+    // 4 bytes and reports addr_len=4.  Scope-id / flow-info default
+    // to 0 on IPv4 and on backends that don't surface them.
+    // -----------------------------------------------------------------
+
+    /// The endpoint the socket is bound / connected to locally.
+    record net-endpoint {
+        family: u32,
+        port: u32,
+        addr: list<u8>,
+        scope-id: u32,
+        flow-info: u32,
+    }
+
+    /// Local (bound) endpoint of a TCP socket.  Fails with
+    /// `invalid-argument` before the socket has been bound.
+    net-tcp-local-addr: func(sock: u32) -> result<net-endpoint, host-error>;
+
+    /// Remote (peer) endpoint of a connected TCP socket.  Fails with
+    /// `invalid-argument` before the socket has been connected /
+    /// accepted.
+    net-tcp-remote-addr: func(sock: u32) -> result<net-endpoint, host-error>;
+
+    /// Local (bound) endpoint of a UDP socket.
+    net-udp-local-addr: func(sock: u32) -> result<net-endpoint, host-error>;
+
+    /// Remote (peer) endpoint of a UDP socket connected via
+    /// `net-udp-connect`.
+    net-udp-remote-addr: func(sock: u32) -> result<net-endpoint, host-error>;
+
+    // -----------------------------------------------------------------
+    // Sockets — DNS + unconnected UDP.
+    //
+    // Bespoke codegen slots handle the list-of-record and
+    // record-in-param shapes needed here (see
+    // `tools/host-primitives-codegen/src/main.rs`).  Any future
+    // caller-visible surface that resembles `list<record>` /
+    // `record` params can adopt the same pattern.
+    // -----------------------------------------------------------------
+
+    /// Non-blocking unconnected UDP send.  `bytes` is written as a
+    /// single datagram to the remote endpoint described by the
+    /// flattened `remote-*` fields.  Returns bytes accepted (equal
+    /// to `bytes.len()` on success; UDP writes are atomic per
+    /// datagram); `would-block` when the send buffer is full.
+    ///
+    /// The endpoint fields are lowered as scalars + a `list<u8>`
+    /// address by the bespoke codegen slot; they mirror the layout
+    /// of `net-endpoint`.
+    net-udp-send-to: func(
+        sock: u32,
+        bytes: list<u8>,
+        remote: net-endpoint,
+    ) -> result<u32, host-error>;
+
+    /// Non-blocking unconnected UDP recv.  Returns `(bytes, sender-
+    /// endpoint)` on success; `would-block` error when no datagram
+    /// is available.  Empty datagrams surface as `(vec![], from)`.
+    ///
+    /// The bespoke codegen slot for `wasip2_host.*` lowers the
+    /// tuple return to two out-pointers (out_buf_ptr + out_ep_ptr)
+    /// instead of stuffing the compound value through a single
+    /// scalar; the wit-bindgen canonical-ABI path sees the tuple
+    /// directly.
+    net-udp-recv-from: func(sock: u32, max-len: u32) -> result<tuple<list<u8>, net-endpoint>, host-error>;
+
+    /// Resolve `name` to a list of endpoints.  Blocking-and-single-
+    /// call by design: the host may fan out to an async resolver
+    /// internally, but the primitive presents a synchronous face.
+    /// Returns at least one endpoint on success (matches
+    /// wasi:sockets/ip-name-lookup); literal IPv4/IPv6 addresses are
+    /// handled in the guest and never reach this primitive.
+    ///
+    /// The bespoke codegen slot splits the return into
+    /// `_len(name) -> i32` (count of endpoints, negative for error)
+    /// and `_get(name, index, out_ptr) -> i32` (fills 36-byte payload
+    /// at `out_ptr` for the endpoint at `index`).  Callers loop from
+    /// 0..count.
+    net-dns-resolve: func(name: string) -> result<list<net-endpoint>, host-error>;
+}
+
+/// The world every wasi-p2-* Rust crate imports.
+world wasip2-host {
+    import primitives;
+}

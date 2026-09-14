@@ -1,0 +1,36 @@
+[package]
+name = "wasi-p3-clocks-cm"
+description = "Componentized wasi:clocks/monotonic-clock@0.3 + wasi:clocks/system-clock@0.3 wrapper. Real async wait-until/wait-for via wasmos:runtime/timers cap. Uses wit-bindgen 0.42's async support."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# Target-gated: `mod component` in src/lib.rs is `#[cfg(target_family
+# = "wasm")]`, so on native workspace builds these deps are
+# unreferenced. Cargo's unused_dependencies lint flags that as a
+# false positive without the gate.
+[target.'cfg(target_family = "wasm")'.dependencies]
+wit-bindgen = "0.60"
+wit-bindgen-rt = { version = "0.44", features = ["async"] }
+
+[package.metadata.component]
+package = "tegmentum:wasi-p3-clocks-cm"
+
+[package.metadata.component.target]
+path = "wit"
+world = "adapter"
+
+[package.metadata.component.target.dependencies]
+"wasip2:host" = { path = "wit/deps/wasip2-host" }
+"wasi:clocks" = { path = "wit/deps/wasi-clocks" }
+"wasmos:runtime" = { path = "wit/deps/wasmos-runtime" }
+"tegmentum:common" = { path = "wit/deps/tegmentum-common" }
+
+[lints]
+workspace = true

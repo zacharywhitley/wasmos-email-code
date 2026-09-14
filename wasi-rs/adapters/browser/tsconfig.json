@@ -1,0 +1,20 @@
+{
+    "compilerOptions": {
+        "target": "es2022",
+        "module": "esnext",
+        "moduleResolution": "bundler",
+        "allowJs": true,
+        "checkJs": true,
+        "noEmit": true,
+        "strict": true,
+        "skipLibCheck": true,
+        "types": []
+    },
+    "include": [
+        "src/default-impls.mjs",
+        "src/shim.mjs",
+        "src/index.mjs",
+        "generated/index.d.ts",
+        "generated/**/*.d.ts"
+    ]
+}

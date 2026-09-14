@@ -1,0 +1,30 @@
+// wit-bindgen world for the wasi-p2-filesystem componentization pass.
+//
+// Exports the real wasi:filesystem/types@0.2.6 and
+// wasi:filesystem/preopens@0.2.6 interfaces, implemented on top of
+// the wasip2:host/primitives leaf-op boundary.
+//
+// wasi:filesystem/types transitively imports wasi:io/streams (its
+// read-via-stream / write-via-stream / append-via-stream / read-directory
+// return input-stream / output-stream / directory-entry-stream resources)
+// and wasi:clocks/wall-clock (for datetime in descriptor-stat). The JVM
+// sandwich cannot construct those imported resources yet, so those
+// specific descriptor methods trap with a clear message. Everything
+// naturally expressible over the present host-primitives set
+// (open, positional read/write, close, stat, preopen enumeration,
+// get-type) works end-to-end. When the host primitive surface grows
+// (mkdir, unlink, readdir, symlink, times, ...) the corresponding
+// bodies here are lifted from unimplemented!() into real bounces.
+
+package tegmentum:wasi-p2-filesystem-cm;
+
+world filesystem {
+    import wasip2:host/primitives@0.1.0;
+    // Wall 18: wasi-p2-io-cm exports `file-stream-factory` — see the
+    // interface-level docs in `../deps/wasi-p2-io-cm/world.wit`.
+    // `wac` composition wires this to the io shim's export.
+    import tegmentum:wasi-p2-io-cm/file-stream-factory;
+
+    export wasi:filesystem/types@0.2.6;
+    export wasi:filesystem/preopens@0.2.6;
+}

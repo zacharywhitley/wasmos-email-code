@@ -1,0 +1,21 @@
+[package]
+name = "wasi-p3-async"
+description = "Guest-side subtask scheduler for wasi-p3-* crates. Thin wrapper over wit-bindgen-rt's async_support, plus a sleep primitive that Phase 2 wires to the wasmos:runtime/timers capability."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+wit-bindgen-rt = { version = "0.39", features = ["async"] }
+
+[features]
+default = []

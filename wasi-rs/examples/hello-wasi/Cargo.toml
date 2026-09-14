@@ -1,0 +1,20 @@
+[package]
+name = "hello-wasi"
+description = "Smallest wasi-rs demo: read an env var, print it, exit cleanly, all through the sandwich."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wasi-p2-common = { path = "../../crates/wasi-p2-common" }
+wasi-p2-cli = { path = "../../crates/wasi-p2-cli" }
+wasi-p2-clocks = { path = "../../crates/wasi-p2-clocks" }
+
+[lints]
+workspace = true

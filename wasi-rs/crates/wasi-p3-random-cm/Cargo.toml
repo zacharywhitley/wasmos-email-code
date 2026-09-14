@@ -1,0 +1,33 @@
+[package]
+name = "wasi-p3-random-cm"
+description = "Componentized wasi:random@0.3 wrapper (random + insecure + insecure-seed). Produces a real Component Model artifact via wit-bindgen + wasm-tools component new."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# Target-gated: `mod component` in src/lib.rs is `#[cfg(target_family
+# = "wasm")]`, so on native workspace builds these deps are
+# unreferenced. Suppresses the unused_dependencies false positive.
+[target.'cfg(target_family = "wasm")'.dependencies]
+wit-bindgen = "0.42"
+wit-bindgen-rt = { version = "0.42", features = ["async"] }
+
+[package.metadata.component]
+package = "tegmentum:wasi-p3-random-cm"
+
+[package.metadata.component.target]
+path = "wit"
+world = "adapter"
+
+[package.metadata.component.target.dependencies]
+"wasip2:host" = { path = "wit/deps/wasip2-host" }
+"wasi:random" = { path = "wit/deps/wasi-random" }
+
+[lints]
+workspace = true

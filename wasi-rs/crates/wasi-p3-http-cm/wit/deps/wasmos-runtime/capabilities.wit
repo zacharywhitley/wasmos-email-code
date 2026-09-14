@@ -1,0 +1,137 @@
+package wasmos:runtime@0.2.0;
+
+/// CapabilitySet — the inert data structure Layer 1 (Bootstrap) emits
+/// and Layer 3 (Resolver) consumes. Encodes what the underlying
+/// engine, environment, and target actually offer, so the resolver
+/// can pick one provider per interface without any subsystem below
+/// the resolver ever inspecting the set directly.
+///
+/// This WIT interface is the PRIMARY wire shape per ADR 0001
+/// "Capability-resolved assembly of components" (Decided questions
+/// #2). Bootstrap-to-resolver traffic is in-process WIT records;
+/// external producers (`tegmentum/feature-creature`, `wasmosctl`,
+/// cross-language build tooling) emit and consume the CANONICAL JSON
+/// projection documented below.
+///
+/// See ADR 0001 sections "Layer 1 — Bootstrap", "Layer 2 —
+/// Feature/Capability Model", and "Decided questions" (#2 in
+/// particular) for the framing this type implements.
+///
+/// ## Canonical JSON projection
+///
+/// The WIT record is primary; JSON is a documented projection. The
+/// mapping is deliberately mechanical so that a round-trip WIT →
+/// JSON → WIT preserves every field bit-for-bit and a round-trip
+/// JSON → WIT → JSON preserves declaration order.
+///
+///   - Field names round-trip verbatim — `name`, `native`,
+///     `available`, `provider`, `entries`, `source`. No renaming, no
+///     camelCase transformation, no drop of hyphens: WIT
+///     `capability-entry` becomes a JSON object with those exact
+///     keys.
+///   - `option<string>` becomes `null` when absent and a JSON string
+///     when present. The key is ALWAYS emitted — a producer never
+///     drops the `provider` key just because it is `none`; that
+///     preserves the schema shape for consumers that key-check.
+///   - `list<capability-entry>` becomes a JSON array in DECLARATION
+///     ORDER. Order is not semantically significant to the resolver
+///     (the resolver treats entries as a set keyed by `name`), but
+///     preserving it makes diffs readable and lets external tooling
+///     assume stable output for a stable input.
+///   - `bool` becomes JSON `true` / `false`. Never `1` / `0`, never
+///     `"true"` / `"false"`.
+///   - `string` becomes JSON string. No trimming, no case folding.
+///
+/// Round-trip enforcement lives in the resolver crate (see ADR 0001
+/// "Decided questions" #2 — "enforced by a round-trip test in
+/// `crates/resolver/`").
+///
+/// ## Example
+///
+/// A Cloudflare Workers bootstrap on a workerd isolate with SIMD but
+/// no native component-model might emit:
+///
+/// ```json
+/// {
+///   "source": "wasmos-host-js/workerd-probe@0.1.0",
+///   "entries": [
+///     { "name": "wasm:mvp",             "native": true,  "available": true,  "provider": null },
+///     { "name": "wasm:simd",            "native": true,  "available": true,  "provider": null },
+///     { "name": "component-model",      "native": false, "available": true,  "provider": "adapter-wasm-cm" },
+///     { "name": "wasi:preview2",        "native": false, "available": true,  "provider": "wasi-polyfill" },
+///     { "name": "wasm:threads",         "native": false, "available": false, "provider": null }
+///   ]
+/// }
+/// ```
+///
+/// Reading the same bytes from a native wasmtime embedder would
+/// instead show `component-model` with `native: true` and
+/// `provider: "adapter-wasmtime"`.
+interface capabilities {
+    /// One entry per capability name in the CapabilitySet.
+    ///
+    /// The three-axis view (`native`, `available`, `provider`)
+    /// mirrors the three orthogonal accessors on `info` (see ADR
+    /// 0001 section "Layer 2 — Feature/Capability Model"). A caller
+    /// who wants the summary can iterate `entries` where
+    /// `available` is `true`; a caller who wants "is this actually
+    /// running on native silicon vs polyfilled?" reads `native`; a
+    /// caller who wants to know which chunk got bound reads
+    /// `provider`.
+    ///
+    /// Fields:
+    ///   - `name` — a capability label drawn from the taxonomy in
+    ///     `info.wit`'s standard-names table
+    ///     (`wasm:*`, `wasi:*`, `component-model[:*]`, `wasmos:*`,
+    ///     `resource-limits:*`, `<vendor>:*`). Adding a name adds a
+    ///     row to that table in the same PR — see ADR 0001 hard
+    ///     rule #4 ("One vocabulary").
+    ///
+    ///   - `native` — the underlying engine natively supports this
+    ///     capability. `true` means "no polyfill is required to
+    ///     satisfy it." A polyfill provider may still be selected
+    ///     for other reasons, but the native path exists.
+    ///
+    ///   - `available` — a resolver-bound provider CAN supply this
+    ///     capability, possibly via polyfill. `component-model` is
+    ///     available on workerd (via `adapter-wasm-cm`) even when
+    ///     `native` is `false`. `available` is the field the
+    ///     resolver's `requires` check reads.
+    ///
+    ///   - `provider` — if `available` is `true`, which specific
+    ///     chunk was bound to satisfy it, as a stable provider name
+    ///     (e.g. `"adapter-wasmtime"`, `"adapter-wasm-cm"`,
+    ///     `"wasmos-host-js"`). `none` when `available` is `false`,
+    ///     and permitted (though unusual) when `available` is
+    ///     `true` and the resolver has not yet run — this is the
+    ///     shape bootstrap emits before Layer 3 executes.
+    record capability-entry {
+        name: string,
+        native: bool,
+        available: bool,
+        provider: option<string>,
+    }
+
+    /// A complete CapabilitySet — the payload Layer 1 hands to
+    /// Layer 3.
+    ///
+    /// Fields:
+    ///   - `entries` — one row per capability the bootstrap knows
+    ///     about. Declaration order round-trips through the JSON
+    ///     projection (see the docstring on this interface). The
+    ///     resolver treats the collection as a set keyed by
+    ///     `name`; duplicates are a bootstrap bug.
+    ///
+    ///   - `source` — a free-form label identifying who produced
+    ///     this set. Convention: `"<producer-name>@<version>"`
+    ///     (e.g. `"wasmos-host-js/workerd-probe@0.1.0"`,
+    ///     `"feature-creature@0.3.1"`,
+    ///     `"adapter-wasmtime/bootstrap@0.2.0"`). Not
+    ///     machine-interpreted — it exists so a diagnostic can name
+    ///     the bootstrap that produced a surprising set without the
+    ///     resolver having to re-derive it.
+    record capability-set {
+        entries: list<capability-entry>,
+        source: string,
+    }
+}

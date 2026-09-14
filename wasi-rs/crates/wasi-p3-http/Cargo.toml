@@ -1,0 +1,17 @@
+[package]
+name = "wasi-p3-http"
+description = "Portable wasi:http@0.3.0 shape scaffold. Unlike the other wasi-p3-* siblings this crate has no host-primitive leaves to bounce through — wasip2:host/primitives ships no HTTP surface, per wasip3-plan.md §5.4 (host-primitives kept sync-only, HTTP handled by the -cm layer over wasmos:runtime/http). Kept as a roster placeholder + doc pointer to wasi-p3-http-cm."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+
+[lints]
+workspace = true

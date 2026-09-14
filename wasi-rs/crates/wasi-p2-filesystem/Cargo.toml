@@ -1,0 +1,18 @@
+[package]
+name = "wasi-p2-filesystem"
+description = "Portable wasi:filesystem/types + wasi:filesystem/preopens safe wrappers over wasip2:host/primitives (open/read/write/close/stat/preopens)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasi-p2-common = { path = "../wasi-p2-common" }
+
+[lints]
+workspace = true

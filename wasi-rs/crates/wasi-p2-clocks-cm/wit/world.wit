@@ -1,0 +1,24 @@
+// wit-bindgen world for the wasi-p2-clocks componentization pass.
+//
+// Exports the real wasi:clocks/monotonic-clock@0.2.6 and
+// wasi:clocks/wall-clock@0.2.6 interfaces, implemented on top of the
+// wasip2:host/primitives leaf-op boundary.
+//
+// Because monotonic-clock's subscribe-instant / subscribe-duration
+// return a wasi:io/poll.pollable, the interface transitively drags in
+// wasi:io/poll as an import. This crate does NOT implement pollable
+// creation — the JVM host chain has no async runtime — so the two
+// subscribe-* exports trap with a clear message. The now / resolution
+// exports (the operations any downstream user of this crate actually
+// wants on the JVM) work end-to-end. When a runtime with real
+// pollables lands on the JVM side, only the subscribe-* bodies here
+// have to change.
+
+package tegmentum:wasi-p2-clocks-cm;
+
+world adapter {
+    import wasip2:host/primitives@0.1.0;
+
+    export wasi:clocks/monotonic-clock@0.2.6;
+    export wasi:clocks/wall-clock@0.2.6;
+}

@@ -1,0 +1,18 @@
+[package]
+name = "wasi-p2-sockets"
+description = "Portable wasi:sockets safe wrappers over wasip2:host/primitives (tcp + udp + poll subset that fits currently-supported codegen shapes)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasi-p2-common = { path = "../wasi-p2-common" }
+
+[lints]
+workspace = true

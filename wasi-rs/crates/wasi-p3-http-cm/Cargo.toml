@@ -1,0 +1,35 @@
+[package]
+name = "wasi-p3-http-cm"
+description = "Componentized wasi:http@0.3.0 (types + handler). MVP: request/response/fields resources present as scaffolds; handler.handle stubbed to internal-error. Uses wit-bindgen 0.60 stream-return + wit_stream::new / wit_future::new pattern. wasip2:host/primitives has no HTTP or socket leaves; the two-route audit and design proposal (sockets vs fetch-host) is in docs/http-handler-impl.md."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# Target-gated: `mod component` in src/lib.rs is `#[cfg(target_family
+# = "wasm")]`, so on native workspace builds these deps are
+# unreferenced. Suppresses the unused_dependencies false positive.
+[target.'cfg(target_family = "wasm")'.dependencies]
+wit-bindgen = { version = "0.60", features = ["async-spawn"] }
+wit-bindgen-rt = { version = "0.44", features = ["async"] }
+
+[package.metadata.component]
+package = "tegmentum:wasi-p3-http-cm"
+
+[package.metadata.component.target]
+path = "wit"
+world = "adapter"
+
+[package.metadata.component.target.dependencies]
+"wasi:http" = { path = "wit/deps/wasi-http" }
+"wasi:clocks" = { path = "wit/deps/wasi-clocks" }
+"wasmos:runtime" = { path = "wit/deps/wasmos-runtime" }
+"tegmentum:common" = { path = "wit/deps/tegmentum-common" }
+
+[lints]
+workspace = true

@@ -1,0 +1,185 @@
+package wasmos:runtime@0.2.0;
+
+/// Runtime identity and capability advertisement.
+///
+/// Every `wasmos:runtime` adapter exports this interface. The
+/// frontend queries it BEFORE relying on features that not every
+/// backend supports — component model, WASI Preview 2, threads, GC,
+/// resource limits. If the backend doesn't advertise a required
+/// feature, the frontend can fall back, error early, or route the
+/// workload to a different adapter.
+///
+/// This is what makes the frontend genuinely portable: the same
+/// portable component asks the SAME question of every backend and
+/// gets an honest answer.
+///
+/// ## Naming
+///
+/// Feature names are lowercase, colon-separated for grouping.
+///
+/// Standard names (a backend claims support by including in
+/// `features`):
+///
+///   Core surface
+///     - `core`                           Always true — every adapter
+///                                        implements `interface core`.
+///                                        Included in `features` for
+///                                        symmetry with feature-driven
+///                                        discovery code.
+///
+///   Component surface (queried; adapters may omit `component-model`
+///   entirely — see `interface component-model` in
+///   `component-model.wit`)
+///     - `component-model`                Wasm Component Model
+///     - `component-model:resources`      Component resources
+///     - `component-model:async`          Async lowering of exports
+///
+///   WASI
+///     - `wasi:preview1`                  wasi_snapshot_preview1
+///     - `wasi:preview2`                  WASI 0.2 (cli/io/fs/...)
+///     - `wasi:preview3`                  WASI 0.3 (when ratified)
+///     - `wasi:http`                      wasi:http/*
+///     - `wasi:sockets`                   wasi:sockets/*
+///     - `wasi:filesystem`                wasi:filesystem/*
+///
+///   Wasm proposals
+///     - `wasm:threads`                   Threads proposal
+///     - `wasm:simd`                      SIMD
+///     - `wasm:relaxed-simd`              Relaxed SIMD
+///     - `wasm:gc`                        GC (structs, arrays, i31)
+///     - `wasm:tail-call`                 Tail-call proposal
+///     - `wasm:function-references`       Typed function references
+///     - `wasm:multi-memory`              Multiple linear memories
+///     - `wasm:memory64`                  64-bit memory indices
+///     - `wasm:exception-handling`        Exception handling
+///     - `wasm:stack-switching`           Stack switching / effects
+///
+///   Resource limits (wasmos:runtime/types.resource-limits fields
+///   the backend actually respects):
+///     - `resource-limits:memory`         `max-memory-bytes` is enforced
+///     - `resource-limits:cycle-budget`   `cycle-budget` is enforced
+///
+///   Vendor-specific extensions use a vendor prefix:
+///     - `wasmtime:fuel`                  fuel semantics
+///     - `wasmtime:cranelift`             Cranelift codegen selectable
+///     - `wamr:aot`                       AoT compilation available
+///     - `wamr:interp-fast`               Fast interpreter mode
+///
+/// A frontend querying an unknown name gets `false` — silence is
+/// "no." Backends that add new feature names must add them to this
+/// docstring for discoverability.
+///
+/// ## WIT package prefixes
+///
+/// The names above are what a backend advertises via
+/// `info.supports(...)`. A separate but overlapping vocabulary is the
+/// set of WIT package prefixes actually declared under `wit/deps/`
+/// in this repo. Both live under the same ADR 0001 Hard Rule #4 "one
+/// vocabulary" umbrella — a per-repo CI check
+/// (`scripts/check-prefixes.mjs`) scans WIT + Rust for undeclared
+/// prefixes across both categories.
+///
+/// Current WIT package prefixes in this repo (each corresponds to
+/// one or more `package <prefix>:<name>@<version>;` files under
+/// `wit/deps/`):
+///
+///   - `host:*`         host:bootstrap, host:caps, host:control-plane,
+///                      host:grants, host:js, host:wamr, host:wasmtime
+///   - `compose:*`      compose:dynlink
+///   - `sys:*`          sys:compose
+///   - `tegmentum:*`    tegmentum:common
+///   - `browser:*`      browser:console
+///   - `wasmcm:*`       wasmcm:host (vendored from the wasm-cm project)
+///   - `secure-log:*`   secure-log:log (external; referenced from drafts)
+///
+/// Adding a new WIT package requires adding its prefix here AND to
+/// `scripts/check-prefixes.mjs`'s `ALLOWED_PREFIXES` set in the same
+/// PR that introduces the package.
+interface info {
+    /// Identity and capability snapshot of the running backend.
+    record runtime-info {
+        /// Backend implementation name — `"wasmtime"`, `"wamr"`,
+        /// `"wasmedge"`, `"browser"`, `"jvm"`.
+        name: string,
+
+        /// Backend implementation version. Free-form, but
+        /// implementations SHOULD use semver.
+        version: string,
+
+        /// Every feature this backend supports. Names match the
+        /// standard-names table in this interface's docstring.
+        features: list<string>,
+    }
+
+    /// Return the backend's identity + advertised features.
+    ///
+    /// Callers typically call this once at load time and cache the
+    /// result. Backends MUST return the same value across calls
+    /// within a single process lifetime.
+    get-info: func() -> runtime-info;
+
+    /// Fast lookup for a single feature. Equivalent to
+    /// `get-info().features.contains(feature)` but avoids the
+    /// round-trip cost when the caller only cares about one flag.
+    ///
+    /// Under ADR 0001 "Capability-resolved assembly of components"
+    /// (section "Layer 2 — Feature/Capability Model" and
+    /// "Consequences"), this is now precisely shorthand for
+    /// `available(feature)` — the "can a resolver-bound provider
+    /// supply this?" axis. `get-info().features` is equivalent to
+    /// iterating every known feature and collecting the ones for
+    /// which `available` returns `true`. Kept unchanged for
+    /// backwards compatibility.
+    supports: func(feature: string) -> bool;
+
+    /// Does the underlying engine natively support `feature`?
+    ///
+    /// Answers ADR 0001's "native" axis (section "Layer 2 —
+    /// Feature/Capability Model"). `true` means no polyfill is
+    /// required to satisfy the capability — the raw engine offers
+    /// it directly. A polyfill provider may still be selected for
+    /// other reasons (e.g. `adapter-wasm-cm` layered over
+    /// `adapter-wasmtime` for consistency across a deployment), but
+    /// the native path exists.
+    ///
+    /// Names come from the same standard-names table above. Unknown
+    /// names return `false`. Backends MUST return the same value
+    /// across calls within a single process lifetime.
+    native: func(feature: string) -> bool;
+
+    /// Can a resolver-bound provider supply `feature`, possibly via
+    /// polyfill?
+    ///
+    /// Answers ADR 0001's "available" axis. `available` is a
+    /// superset of `native`: on a workerd isolate,
+    /// `native("component-model")` is `false` but
+    /// `available("component-model")` is `true` because
+    /// `adapter-wasm-cm` sits above `adapter-js` and satisfies the
+    /// interface portably.
+    ///
+    /// `supports(feature)` and `available(feature)` return the same
+    /// value for every `feature`. Unknown names return `false`.
+    /// Backends MUST return the same value across calls within a
+    /// single process lifetime.
+    available: func(feature: string) -> bool;
+
+    /// Which specific provider was bound to satisfy `feature`?
+    ///
+    /// Answers ADR 0001's "provider" axis. Returns a stable
+    /// provider name (e.g. `"adapter-wasmtime"`,
+    /// `"adapter-wasm-cm"`, `"wasmos-host-js"`,
+    /// `"wasi-polyfill"`) when the resolver has bound a provider
+    /// for `feature`. Returns `none` when `available(feature)` is
+    /// `false` OR when the resolver has not yet run (a legitimate
+    /// state during Layer 1 bootstrap output before Layer 3
+    /// executes).
+    ///
+    /// Diagnostic-facing accessor: subsystems above the resolver
+    /// MUST NOT branch on the returned provider name (hard rule
+    /// #1, "no `if capabilities.has(X)` in services or workloads"
+    /// — the same discipline applies to provider identity). This
+    /// exists so operators, `wasmosctl`, and error reports can
+    /// name what actually got wired without every layer probing
+    /// for it.
+    provider: func(feature: string) -> option<string>;
+}

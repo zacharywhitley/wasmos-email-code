@@ -1,0 +1,18 @@
+// wit-bindgen world for wasi-p3-clocks's timers cap import.
+//
+// The plain crate exposes extern-C bounces for wasi:clocks@0.3.1's
+// monotonic-clock methods (see src/lib.rs). Two of those — wait-until
+// and wait-for — need a host sleep primitive to be real. §5.4 of the
+// wasip3-plan keeps wasip2:host/primitives sync-only; sleep lives at
+// the wasmos:runtime layer via the timers capability.
+//
+// Importing timers here lets wit-bindgen generate the extern
+// declaration; the extern-C bodies of wasi_clocks_monotonic_wait_until
+// and _wait_for call through it. Real timing arrives when an adapter
+// backs wasmos:runtime/timers with a working sleep impl.
+
+package tegmentum:wasi-p3-clocks;
+
+world adapter {
+    import wasmos:runtime/timers@0.2.0;
+}

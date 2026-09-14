@@ -1,0 +1,21 @@
+// wit-bindgen world for wasi-p3-sockets componentization.
+//
+// Exports wasi:sockets@0.3.1's types (tcp-socket / udp-socket) +
+// ip-name-lookup. Delegates to the sockets subset of
+// wasip2:host/primitives (create/bind/listen/connect/accept/send/recv/
+// shutdown/close, get/setsockopt, local/remote-addr, unconnected UDP
+// send-to/recv-from, dns-resolve, poll).
+//
+// Async surfaces (tcp.connect, tcp.send stream drainer, tcp.receive
+// stream producer, tcp.listen accept-stream, udp.send/receive) yield
+// via wasmos:runtime/timers when the host reports would-block.
+
+package tegmentum:wasi-p3-sockets-cm;
+
+world adapter {
+    import wasip2:host/primitives@0.1.0;
+    import wasmos:runtime/timers@0.2.0;
+
+    export wasi:sockets/types@0.3.1;
+    export wasi:sockets/ip-name-lookup@0.3.1;
+}
