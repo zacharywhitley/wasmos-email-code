@@ -83,15 +83,15 @@
 )]
 
 use std::hint::black_box;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wasm_continuity_instrument::{
-    InstrumentConfig, YIELD_IMPORT_MODULE, YIELD_IMPORT_NAME, instrument,
+    instrument, InstrumentConfig, YIELD_IMPORT_MODULE, YIELD_IMPORT_NAME,
 };
-use wasm_encoder::Module as EncodedModule;
 use wasm_encoder::reencode::{Reencode, RoundtripReencoder};
+use wasm_encoder::Module as EncodedModule;
 use wasmparser::Parser;
 use wasmtime::{Caller, Config, Engine, Error, Linker, Module, Result as WasmtimeResult, Store};
 
@@ -270,7 +270,9 @@ impl Bench {
         let counter = Arc::new(AtomicUsize::new(0));
         bind_yield(&mut linker, style, &counter);
         let mut store = Store::new(&engine, ());
-        let instance = linker.instantiate(&mut store, &module).expect("instantiate");
+        let instance = linker
+            .instantiate(&mut store, &module)
+            .expect("instantiate");
         let run = instance
             .get_typed_func::<(i32, i32), i32>(&mut store, "run")
             .expect("get run");
@@ -279,9 +281,7 @@ impl Bench {
 
     #[inline]
     fn call(&mut self, n: i32, seed: i32) -> i32 {
-        self.run
-            .call(&mut self.store, (n, seed))
-            .expect("run call")
+        self.run.call(&mut self.store, (n, seed)).expect("run call")
     }
 }
 

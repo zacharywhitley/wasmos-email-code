@@ -313,8 +313,7 @@ where
 
     let source_audit_recorder = Arc::new(VecAuditSink::new());
     let source_sink: Arc<dyn AuditSink> = source_audit_recorder.clone();
-    let source_substrate =
-        Substrate::new(ProfileRegistry::new()).with_audit(source_sink);
+    let source_substrate = Substrate::new(ProfileRegistry::new()).with_audit(source_sink);
 
     let workload_id = WorkloadId::new();
     let source_fence = FenceGuard::new(workload_id, Generation::zero());
@@ -373,11 +372,10 @@ where
                 // >= envelope.source_generation.next()`. envelope was
                 // sealed at `Generation::zero()`, so a destination already
                 // at generation 1 has already activated a newer envelope.
-                destination_generation = envelope
-                    .body
-                    .source_generation
-                    .next()
-                    .expect("test envelope's source generation is zero — .next() cannot overflow");
+                destination_generation =
+                    envelope.body.source_generation.next().expect(
+                        "test envelope's source generation is zero — .next() cannot overflow",
+                    );
             }
             MigrationFailure::ProfileMismatch { missing } => {
                 // Recorded for the ProfileNotFound match below. The
@@ -394,8 +392,7 @@ where
 
     let dest_audit_recorder = Arc::new(VecAuditSink::new());
     let dest_sink: Arc<dyn AuditSink> = dest_audit_recorder.clone();
-    let dest_substrate =
-        Substrate::new(ProfileRegistry::new()).with_audit(dest_sink);
+    let dest_substrate = Substrate::new(ProfileRegistry::new()).with_audit(dest_sink);
 
     // Build a fresh Active fence at generation zero so `restore` may
     // optionally check it. We do NOT pass it into `restore` when the
@@ -409,10 +406,7 @@ where
         .source_generation
         .next()
         .expect("test envelope's source generation is zero — .next() cannot overflow");
-    let destination_fence = FenceGuard::new(
-        destination_fence_workload_id,
-        activated_generation,
-    );
+    let destination_fence = FenceGuard::new(destination_fence_workload_id, activated_generation);
 
     // Only pass the fence to `restore` when we deliberately want the
     // driver to check it — passing `None` is the standard shape the

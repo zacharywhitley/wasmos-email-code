@@ -19,8 +19,7 @@ fn committed_envelope_schema_matches_current_type() {
         .join("docs")
         .join("schemas")
         .join("envelope.schema.json");
-    let committed = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("read {path:?}: {e}"));
+    let committed = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
     let schema = schemars::schema_for!(ContinuityEnvelope);
     let generated = serde_json::to_string_pretty(&schema).unwrap();
     assert_eq!(

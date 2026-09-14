@@ -199,9 +199,10 @@ impl ResourceProfile for FileResourceProfile {
         }
         let payload: FileProfileState = serde_json::from_slice(&state.profile_state)
             .map_err(|e| ProfileError::Internal(format!("file profile_state deserialize: {e}")))?;
-        let bytes = self.store.read(&payload.path).ok_or_else(|| {
-            ProfileError::NotFound(payload.path.to_string_lossy().into_owned())
-        })?;
+        let bytes = self
+            .store
+            .read(&payload.path)
+            .ok_or_else(|| ProfileError::NotFound(payload.path.to_string_lossy().into_owned()))?;
         let actual_hex = blake3::hash(&bytes).to_hex().to_string();
         if actual_hex == payload.digest_hex {
             Ok(())
@@ -248,9 +249,7 @@ impl ResourceProfile for FileResourceProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wasm_continuity::{
-        EffectStatus, Generation, ReplayPolicy, WorkloadId,
-    };
+    use wasm_continuity::{EffectStatus, Generation, ReplayPolicy, WorkloadId};
 
     fn ctx() -> RestoreContext {
         RestoreContext::new(WorkloadId::new(), Generation::new(2))
@@ -407,7 +406,9 @@ mod tests {
         let payload: FileProfileState = serde_json::from_slice(&frozen.profile_state).unwrap();
         assert_eq!(
             payload.digest_hex,
-            blake3::hash(b"written after profile ctor").to_hex().to_string()
+            blake3::hash(b"written after profile ctor")
+                .to_hex()
+                .to_string()
         );
 
         store.remove(&PathBuf::from("/late.txt"));

@@ -92,13 +92,15 @@ use std::sync::Arc;
 use anyhow::Result as AnyhowResult;
 use wasm_continuity::{ContinuityEnvelope, WorkloadId};
 use wasm_continuity_driver::{
-    FreezeRequest, Substrate, SubstrateYieldHandler, YieldDecision,
-    YieldPreemptionContext, YieldPreemptionTrap,
+    FreezeRequest, Substrate, SubstrateYieldHandler, YieldDecision, YieldPreemptionContext,
+    YieldPreemptionTrap,
 };
 use wasm_continuity_fencing::FenceGuard;
 use wasm_continuity_instrument::{YIELD_IMPORT_MODULE, YIELD_IMPORT_NAME};
 use wasm_continuity_preemption::runner_shared::{drive_freeze_cycle, PostFreezeAction};
-use wasmtime::{Caller, Error as WasmtimeError, Func, Linker, Result as WasmtimeResult, Store, Val};
+use wasmtime::{
+    Caller, Error as WasmtimeError, Func, Linker, Result as WasmtimeResult, Store, Val,
+};
 
 // Re-exported for backwards compatibility — the stable string body of
 // the message a [`YieldPreemptionTrap`] carries in its `Display` impl.
@@ -132,10 +134,8 @@ pub type RunOutcome = wasm_continuity_preemption::runner_shared::RunOutcome<Val,
 /// [`wasm_continuity_preemption::runner_shared::RunOutcome`]
 /// with `V = wasmtime::component::Val`, `E = wasmtime::Error`.
 /// Backwards-compatible with pre-refactor callers.
-pub type ComponentRunOutcome = wasm_continuity_preemption::runner_shared::RunOutcome<
-    wasmtime::component::Val,
-    WasmtimeError,
->;
+pub type ComponentRunOutcome =
+    wasm_continuity_preemption::runner_shared::RunOutcome<wasmtime::component::Val, WasmtimeError>;
 
 /// Component-level instance import name the component-side linker binds
 /// against. A component that wants to be preempted by
@@ -178,7 +178,9 @@ pub fn link_yield_handler<T: 'static>(
             // Older callers that string-match on the message body still
             // succeed; new callers should downcast to
             // `YieldPreemptionTrap` instead.
-            YieldDecision::RequestFreeze => Err(WasmtimeError::new(YieldPreemptionTrap::anonymous())),
+            YieldDecision::RequestFreeze => {
+                Err(WasmtimeError::new(YieldPreemptionTrap::anonymous()))
+            }
         }
     };
     linker.func_wrap(YIELD_IMPORT_MODULE, YIELD_IMPORT_NAME, closure)?;
@@ -466,10 +468,8 @@ impl<'run, T: 'static> PreemptibleRunner<'run, T> {
 /// This is the "one workload per store" shape — the common MVP case.
 /// Embedders whose `T` mixes multiple workloads should supply a bespoke
 /// closure to [`link_yield_handler_with_context`] instead.
-pub fn context_from_store_data<T>() -> impl Fn(&mut Caller<'_, T>) -> Option<String>
-       + Send
-       + Sync
-       + 'static
+pub fn context_from_store_data<T>(
+) -> impl Fn(&mut Caller<'_, T>) -> Option<String> + Send + Sync + 'static
 where
     T: YieldPreemptionContext + 'static,
 {
@@ -480,8 +480,8 @@ where
 // Component-model surface
 // ---------------------------------------------------------------------------
 
-use wasmtime::StoreContextMut;
 use wasmtime::component::{Func as ComponentFunc, Linker as ComponentLinker, Val as ComponentVal};
+use wasmtime::StoreContextMut;
 
 /// Component-model counterpart to [`link_yield_handler`].
 ///
@@ -514,7 +514,9 @@ pub fn link_yield_handler_component<T: 'static>(
     let closure = move |_store: StoreContextMut<'_, T>, (): ()| -> WasmtimeResult<()> {
         match handler.on_yield() {
             YieldDecision::Continue => Ok(()),
-            YieldDecision::RequestFreeze => Err(WasmtimeError::new(YieldPreemptionTrap::anonymous())),
+            YieldDecision::RequestFreeze => {
+                Err(WasmtimeError::new(YieldPreemptionTrap::anonymous()))
+            }
         }
     };
     instance.func_wrap(YIELD_COMPONENT_IMPORT_NAME, closure)?;

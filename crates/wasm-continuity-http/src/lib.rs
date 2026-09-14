@@ -672,7 +672,8 @@ mod tests {
     fn snapshot_round_trip_preserves_journal() {
         let src = InMemoryHttpClient::new();
         src.stub(|_| true, ok_response(200, b"body-a"));
-        src.dispatch(op("op-1", HttpMethod::Get, "https://a")).unwrap();
+        src.dispatch(op("op-1", HttpMethod::Get, "https://a"))
+            .unwrap();
         src.dispatch(op("op-2", HttpMethod::Post, "https://b"))
             .unwrap();
 
@@ -714,7 +715,10 @@ mod tests {
     /// without an accompanying Completed), so the four-way
     /// [`reconcile_effect`] mapping can be exercised.
     fn install_journal_entry(profile: &HttpResourceProfile, id: &str, outcome: HttpOpOutcome) {
-        let guard = profile.client.write().expect("http profile client poisoned");
+        let guard = profile
+            .client
+            .write()
+            .expect("http profile client poisoned");
         let mut inner = guard.inner.lock().expect("http client mutex poisoned");
         inner.op_order.push(id.to_owned());
         inner.journal.insert(id.to_owned(), outcome);
@@ -811,7 +815,9 @@ mod tests {
             .dispatch(op("op-1", HttpMethod::Get, "https://known/one"))
             .unwrap();
 
-        let err = profile.freeze_resource("https://never/dispatched").unwrap_err();
+        let err = profile
+            .freeze_resource("https://never/dispatched")
+            .unwrap_err();
         match err {
             ProfileError::NotFound(id) => assert_eq!(id, "https://never/dispatched"),
             other => panic!("expected NotFound, got {other:?}"),
@@ -888,16 +894,12 @@ mod tests {
         let req = &reqs[0];
         assert_eq!(req.name, "http:payments-v2");
         assert_eq!(req.scope.as_deref(), Some("dispatch"));
-        assert_eq!(
-            req.claims,
-            serde_json::json!({ "endpoint": "payments-v2" })
-        );
+        assert_eq!(req.claims, serde_json::json!({ "endpoint": "payments-v2" }));
     }
 
     #[test]
     fn profile_is_object_safe_and_dispatches_via_trait() {
-        let profile: Box<dyn ResourceProfile + Send + Sync> =
-            Box::new(HttpResourceProfile::new());
+        let profile: Box<dyn ResourceProfile + Send + Sync> = Box::new(HttpResourceProfile::new());
         assert_eq!(profile.name(), PROFILE_NAME);
     }
 

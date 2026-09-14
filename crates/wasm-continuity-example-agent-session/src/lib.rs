@@ -301,7 +301,9 @@ impl AgentSession {
     /// tools.
     #[must_use]
     pub fn has_indeterminate_tools(&self) -> bool {
-        self.pending_tools.iter().any(|t| t.status.is_indeterminate())
+        self.pending_tools
+            .iter()
+            .any(|t| t.status.is_indeterminate())
     }
 
     /// Number of turns of each role. Useful for surfacing stats to
@@ -401,7 +403,9 @@ impl AgentSession {
         });
         for pending in &mut self.pending_tools {
             if pending.call_id == call_id {
-                pending.status = PendingToolStatus::Completed { result: result.clone() };
+                pending.status = PendingToolStatus::Completed {
+                    result: result.clone(),
+                };
                 break;
             }
         }
@@ -413,12 +417,10 @@ impl AgentSession {
     /// aren't known.
     #[wasm_continuity_macros::continuity_mutation]
     pub fn mark_tool_indeterminate(&mut self, call_id: &str, reason: String) {
-        if let Some(pending) = self
-            .pending_tools
-            .iter_mut()
-            .find(|p| p.call_id == call_id)
-        {
-            pending.status = PendingToolStatus::Indeterminate { reason: reason.clone() };
+        if let Some(pending) = self.pending_tools.iter_mut().find(|p| p.call_id == call_id) {
+            pending.status = PendingToolStatus::Indeterminate {
+                reason: reason.clone(),
+            };
         }
     }
 
@@ -428,12 +430,10 @@ impl AgentSession {
     /// failed", `Indeterminate` means "we don't know".
     #[wasm_continuity_macros::continuity_mutation]
     pub fn mark_tool_failed(&mut self, call_id: &str, error: String) {
-        if let Some(pending) = self
-            .pending_tools
-            .iter_mut()
-            .find(|p| p.call_id == call_id)
-        {
-            pending.status = PendingToolStatus::Failed { error: error.clone() };
+        if let Some(pending) = self.pending_tools.iter_mut().find(|p| p.call_id == call_id) {
+            pending.status = PendingToolStatus::Failed {
+                error: error.clone(),
+            };
         }
     }
 

@@ -438,7 +438,9 @@ mod tests {
     struct AlwaysDeclinePolicy;
     impl PlacementPolicy for AlwaysDeclinePolicy {
         fn decide(&self, _request: &PlacementRequest) -> Result<PlacementDecision, PlacementError> {
-            Err(PlacementError::Declined("test policy always declines".into()))
+            Err(PlacementError::Declined(
+                "test policy always declines".into(),
+            ))
         }
         #[allow(clippy::unnecessary_literal_bound)]
         fn name(&self) -> &str {

@@ -380,9 +380,8 @@ mod tests {
                 &self.id
             }
         }
-        let ctx: std::sync::Arc<dyn YieldPreemptionContext> = std::sync::Arc::new(Ctx {
-            id: "wl-B".into(),
-        });
+        let ctx: std::sync::Arc<dyn YieldPreemptionContext> =
+            std::sync::Arc::new(Ctx { id: "wl-B".into() });
         assert_eq!(ctx.workload_id(), "wl-B");
     }
 }

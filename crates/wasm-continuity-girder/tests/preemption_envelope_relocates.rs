@@ -57,15 +57,11 @@ use std::time::Duration;
 
 use girder_core::ActorName;
 
-use wasm_continuity::{
-    ContinuityEnvelope, ContinuityEvent, Generation, ProfileRegistry,
-};
+use wasm_continuity::{ContinuityEnvelope, ContinuityEvent, Generation, ProfileRegistry};
 use wasm_continuity_driver::{AuditSink, Substrate, VecAuditSink};
 use wasm_continuity_fencing::FenceState;
-use wasm_continuity_girder::{
-    workload_id_for_actor, ActorSpawnConfig, PreemptibleActorSupervisor,
-};
 use wasm_continuity_girder::preempt::ExtraLinkerFn;
+use wasm_continuity_girder::{workload_id_for_actor, ActorSpawnConfig, PreemptibleActorSupervisor};
 use wasm_continuity_preemption_wasmtime::{ResumePolicy, TerminationCause};
 
 // A long-running counter guest with an outbound `env::commit(i32)`
@@ -117,12 +113,10 @@ fn preemption_envelope_relocates_to_a_fresh_substrate() {
     // ---------------------------------------------------------------
     let source_audit: Arc<VecAuditSink> = Arc::new(VecAuditSink::new());
     let source_audit_dyn: Arc<dyn AuditSink> = source_audit.clone();
-    let source_substrate = Arc::new(
-        Substrate::new(ProfileRegistry::new()).with_audit(source_audit_dyn),
-    );
+    let source_substrate =
+        Arc::new(Substrate::new(ProfileRegistry::new()).with_audit(source_audit_dyn));
 
-    let supervisor =
-        PreemptibleActorSupervisor::new(source_substrate).expect("build supervisor");
+    let supervisor = PreemptibleActorSupervisor::new(source_substrate).expect("build supervisor");
 
     // Shared observability channel between the guest's `commit` import
     // and the snapshot closure — one bumps, the other reads.
@@ -149,14 +143,14 @@ fn preemption_envelope_relocates_to_a_fresh_substrate() {
             .expect("bind env::commit import");
     });
 
-    let snapshot = Box::new(move |_store: &mut wasmtime::Store<
-        wasm_continuity_girder::SupervisedActorData<()>,
-    >| {
-        // Read the last value the guest committed. Bounded to a u32 so
-        // the envelope stays a stable 4-byte payload.
-        let v = counter_for_snapshot.load(Ordering::Acquire);
-        encode_counter(v)
-    });
+    let snapshot = Box::new(
+        move |_store: &mut wasmtime::Store<wasm_continuity_girder::SupervisedActorData<()>>| {
+            // Read the last value the guest committed. Bounded to a u32 so
+            // the envelope stays a stable 4-byte payload.
+            let v = counter_for_snapshot.load(Ordering::Acquire);
+            encode_counter(v)
+        },
+    );
 
     let raw_wasm = wat::parse_str(COUNTER_WAT).expect("parse counter WAT");
 
@@ -227,12 +221,8 @@ fn preemption_envelope_relocates_to_a_fresh_substrate() {
     // encode-only size for parity with the baseline preemption test
     // (Task #85 reports ~202 B).
     let wire_bytes = serde_json::to_vec(&envelope).expect("json encode envelope");
-    let postcard_bytes =
-        postcard::to_stdvec(&envelope).expect("postcard encode envelope");
-    assert!(
-        !wire_bytes.is_empty(),
-        "encoded envelope must be non-empty"
-    );
+    let postcard_bytes = postcard::to_stdvec(&envelope).expect("postcard encode envelope");
+    assert!(!wire_bytes.is_empty(), "encoded envelope must be non-empty");
     eprintln!(
         "[preempt-relocate] source counter observed at freeze = {source_counter}; \
          envelope json wire size = {} bytes, postcard encode-only size = {} bytes",
@@ -331,24 +321,25 @@ fn preemption_envelope_relocates_to_a_fresh_substrate() {
     // ---------------------------------------------------------------
     // Audit trails — both source and destination sides.
     // ---------------------------------------------------------------
-    let source_events: Vec<&'static str> = source_audit
-        .events()
-        .iter()
-        .map(event_name)
-        .collect();
-    for expected in ["FreezeRequested", "SafePointReached", "SnapshotGenerated", "SourceFenced"] {
+    let source_events: Vec<&'static str> = source_audit.events().iter().map(event_name).collect();
+    for expected in [
+        "FreezeRequested",
+        "SafePointReached",
+        "SnapshotGenerated",
+        "SourceFenced",
+    ] {
         assert!(
             source_events.contains(&expected),
             "source audit trail missing '{expected}'; got {source_events:?}"
         );
     }
 
-    let dest_events: Vec<&'static str> = dest_audit
-        .events()
-        .iter()
-        .map(event_name)
-        .collect();
-    for expected in ["HandoffInitiated", "DestinationAccepted", "DestinationActivated"] {
+    let dest_events: Vec<&'static str> = dest_audit.events().iter().map(event_name).collect();
+    for expected in [
+        "HandoffInitiated",
+        "DestinationAccepted",
+        "DestinationActivated",
+    ] {
         assert!(
             dest_events.contains(&expected),
             "destination audit trail missing '{expected}'; got {dest_events:?}"
@@ -367,9 +358,9 @@ fn preemption_envelope_relocates_to_a_fresh_substrate() {
     // so the commit has definitely landed.)
     match slot.fence().state() {
         FenceState::Fenced { .. } => {}
-        other => panic!(
-            "expected source fence Fenced after ReturnEnvelope preemption, got {other:?}"
-        ),
+        other => {
+            panic!("expected source fence Fenced after ReturnEnvelope preemption, got {other:?}")
+        }
     }
 
     eprintln!(
@@ -390,8 +381,7 @@ fn preemption_envelope_relocates_to_a_fresh_substrate() {
 #[test]
 fn preemption_envelope_rejects_generation_regression_on_destination() {
     let source_substrate = Arc::new(Substrate::new(ProfileRegistry::new()));
-    let supervisor =
-        PreemptibleActorSupervisor::new(source_substrate).expect("build supervisor");
+    let supervisor = PreemptibleActorSupervisor::new(source_substrate).expect("build supervisor");
 
     // Trivial guest — default snapshot is fine here; we're testing
     // preflight rejection, not state fidelity.

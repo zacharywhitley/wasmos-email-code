@@ -102,7 +102,7 @@ use wasm_encoder::{
     Alias, CanonicalFunctionSection, CanonicalOption, CodeSection, Component,
     ComponentAliasSection, ComponentExportKind, ComponentImportSection, ComponentSectionId,
     ComponentTypeRef, ComponentTypeSection, EntityType, ExportKind, ImportSection, InstanceSection,
-    InstanceType, Instruction, ModuleArg, Module, PrimitiveValType, RawSection, SectionId,
+    InstanceType, Instruction, Module, ModuleArg, PrimitiveValType, RawSection, SectionId,
     TypeSection,
 };
 use wasmparser::{Encoding, Operator, Parser, Payload, TypeRef};
@@ -184,9 +184,7 @@ pub enum InstrumentError {
     /// The input already imports something at `(module, name)` but its
     /// entity type is not a function type of signature `() -> ()`. We
     /// refuse to rewrite rather than shadowing an unrelated import.
-    #[error(
-        "input already has an import named '{module}::{name}' with a mismatched signature"
-    )]
+    #[error("input already has an import named '{module}::{name}' with a mismatched signature")]
     ConflictingImport {
         /// The `module` field of the offending existing import (matches
         /// [`InstrumentConfig::yield_import_module`]).
@@ -342,7 +340,9 @@ struct Analysis {
 enum ExistingYieldImport {
     /// The yield import exists with `() -> ()` signature. Its funcidx
     /// (in the instrumented module) is embedded.
-    MatchingSignature { funcidx: u32 },
+    MatchingSignature {
+        funcidx: u32,
+    },
     MismatchedSignature,
 }
 
@@ -457,9 +457,10 @@ impl AnalyzeState {
                 if is_unit_func && self.existing_unit_type_index.is_none() {
                     self.existing_unit_type_index = Some(self.type_count);
                 }
-                self.type_count = self.type_count.checked_add(1).ok_or_else(|| {
-                    InstrumentError::Internal("type count overflow".into())
-                })?;
+                self.type_count = self
+                    .type_count
+                    .checked_add(1)
+                    .ok_or_else(|| InstrumentError::Internal("type count overflow".into()))?;
             }
         }
         Ok(())
@@ -490,14 +491,14 @@ impl AnalyzeState {
                             ExistingYieldImport::MismatchedSignature
                         });
                     }
-                    self.function_imports = self.function_imports.checked_add(1).ok_or_else(
-                        || InstrumentError::Internal("function-import count overflow".into()),
-                    )?;
+                    self.function_imports =
+                        self.function_imports.checked_add(1).ok_or_else(|| {
+                            InstrumentError::Internal("function-import count overflow".into())
+                        })?;
                 }
                 _ => {
                     if is_yield_import {
-                        self.existing_yield_import =
-                            Some(ExistingYieldImport::MismatchedSignature);
+                        self.existing_yield_import = Some(ExistingYieldImport::MismatchedSignature);
                     }
                 }
             }
@@ -526,7 +527,9 @@ fn analyze_body(
     let mut loop_backedge_branches_with_leading_yield: usize = 0;
 
     while !reader.eof() {
-        let op = reader.read().map_err(|e| InstrumentError::Parse(e.to_string()))?;
+        let op = reader
+            .read()
+            .map_err(|e| InstrumentError::Parse(e.to_string()))?;
 
         if first {
             starts_with_yield_call = matches!(
@@ -658,12 +661,10 @@ enum PlanAction {
 
 fn decide_plan(analysis: &Analysis, config: &InstrumentConfig) -> Result<Plan, InstrumentError> {
     match analysis.existing_yield_import {
-        Some(ExistingYieldImport::MismatchedSignature) => {
-            Err(InstrumentError::ConflictingImport {
-                module: config.yield_import_module.clone(),
-                name: config.yield_import_name.clone(),
-            })
-        }
+        Some(ExistingYieldImport::MismatchedSignature) => Err(InstrumentError::ConflictingImport {
+            module: config.yield_import_module.clone(),
+            name: config.yield_import_name.clone(),
+        }),
         Some(ExistingYieldImport::MatchingSignature { .. }) => decide_plan_reuse(analysis, config),
         None => Ok(decide_plan_fresh(analysis, config)),
     }
@@ -689,7 +690,11 @@ fn decide_plan_fresh(analysis: &Analysis, config: &InstrumentConfig) -> Plan {
     // populated `loop_backedge_branches`. Sum those up when the config
     // wants back-edge injection.
     let backedge = if config.inject_at_loop_backedge {
-        analysis.bodies.iter().map(|b| b.loop_backedge_branches).sum()
+        analysis
+            .bodies
+            .iter()
+            .map(|b| b.loop_backedge_branches)
+            .sum()
     } else {
         0
     };
@@ -700,7 +705,10 @@ fn decide_plan_fresh(analysis: &Analysis, config: &InstrumentConfig) -> Plan {
     }
 }
 
-fn decide_plan_reuse(analysis: &Analysis, config: &InstrumentConfig) -> Result<Plan, InstrumentError> {
+fn decide_plan_reuse(
+    analysis: &Analysis,
+    config: &InstrumentConfig,
+) -> Result<Plan, InstrumentError> {
     let total_funcs = analysis.defined_function_bodies;
     let instrumented_funcs = analysis
         .bodies
@@ -747,7 +755,11 @@ fn decide_plan_reuse(analysis: &Analysis, config: &InstrumentConfig) -> Result<P
         }
     };
 
-    let backedge_action = match (backedges_missing > 0, backedges_with_yield > 0, config.inject_at_loop_backedge) {
+    let backedge_action = match (
+        backedges_missing > 0,
+        backedges_with_yield > 0,
+        config.inject_at_loop_backedge,
+    ) {
         (_, _, true) => {
             if backedges_missing == 0 {
                 BackedgeAction::Nothing
@@ -851,9 +863,7 @@ fn instrument_core_module_inner(
 /// direct `call funcidx` edges. `call_indirect` targets are
 /// conservatively ignored (Rust-emitted ABI helpers only use direct
 /// calls, so the miss is fine in practice).
-fn compute_abi_skip_set(
-    bytes: &[u8],
-) -> Result<std::collections::HashSet<u32>, InstrumentError> {
+fn compute_abi_skip_set(bytes: &[u8]) -> Result<std::collections::HashSet<u32>, InstrumentError> {
     use std::collections::HashSet;
     let mut function_imports: u32 = 0;
     let mut initial: HashSet<u32> = HashSet::new();
@@ -874,7 +884,9 @@ fn compute_abi_skip_set(
             Payload::ExportSection(reader) => {
                 for exp in reader {
                     let exp = exp.map_err(|e| InstrumentError::Parse(e.to_string()))?;
-                    if matches!(exp.kind, wasmparser::ExternalKind::Func) && is_cabi_abi_name(exp.name) {
+                    if matches!(exp.kind, wasmparser::ExternalKind::Func)
+                        && is_cabi_abi_name(exp.name)
+                    {
                         initial.insert(exp.index);
                     }
                 }
@@ -895,7 +907,9 @@ fn compute_abi_skip_set(
             continue;
         }
         let body_i = (idx - function_imports) as usize;
-        let Some(body) = bodies.get(body_i) else { continue };
+        let Some(body) = bodies.get(body_i) else {
+            continue;
+        };
         let mut reader = body
             .get_operators_reader()
             .map_err(|e| InstrumentError::Parse(e.to_string()))?;
@@ -988,8 +1002,9 @@ fn instrument_reuse(
     config: &InstrumentConfig,
     abi_skip_set: &std::collections::HashSet<u32>,
 ) -> Result<Vec<u8>, InstrumentError> {
-    let Some(ExistingYieldImport::MatchingSignature { funcidx: yield_funcidx }) =
-        analysis.existing_yield_import
+    let Some(ExistingYieldImport::MatchingSignature {
+        funcidx: yield_funcidx,
+    }) = analysis.existing_yield_import
     else {
         return Err(InstrumentError::Internal(
             "instrument_reuse called without matching-signature yield import".into(),
@@ -1142,9 +1157,7 @@ impl Reencode for YieldInjector {
         // `body_funcidx_base` is the analysis's `function_imports` in
         // both Fresh and Reuse modes — matches how `abi_skip_set` was
         // computed against the input bytes.
-        let original_funcidx = self
-            .body_funcidx_base
-            .saturating_add(self.code_body_cursor);
+        let original_funcidx = self.body_funcidx_base.saturating_add(self.code_body_cursor);
         self.code_body_cursor = self.code_body_cursor.saturating_add(1);
         let inject_here = !self.abi_skip_set.contains(&original_funcidx);
 
@@ -1314,14 +1327,14 @@ fn prepare_component(
     for payload in Parser::new(0).parse_all(bytes) {
         let payload = payload.map_err(|e| InstrumentError::Parse(e.to_string()))?;
         match &payload {
-            Payload::ModuleSection { unchecked_range, .. } => {
+            Payload::ModuleSection {
+                unchecked_range, ..
+            } => {
                 if depth == 0 {
                     let sub = bytes
                         .get(unchecked_range.start..unchecked_range.end)
                         .ok_or_else(|| {
-                            InstrumentError::Parse(
-                                "nested module range out of input bounds".into(),
-                            )
+                            InstrumentError::Parse("nested module range out of input bounds".into())
                         })?;
                     // Inside a component, `cabi_realloc` /
                     // `cabi_post_*` (and everything transitively
@@ -1340,7 +1353,9 @@ fn prepare_component(
                     .checked_add(1)
                     .ok_or_else(|| InstrumentError::Internal("depth overflow".into()))?;
             }
-            Payload::ComponentSection { unchecked_range, .. } => {
+            Payload::ComponentSection {
+                unchecked_range, ..
+            } => {
                 if depth == 0 {
                     let sub = bytes
                         .get(unchecked_range.start..unchecked_range.end)
@@ -1358,8 +1373,7 @@ fn prepare_component(
                     let already_promoted = component_already_promoted(sub)?;
                     let now_promoted = component_already_promoted(&processed)?;
                     if !already_promoted && now_promoted {
-                        prep.promotions_emitted =
-                            prep.promotions_emitted.saturating_add(1);
+                        prep.promotions_emitted = prep.promotions_emitted.saturating_add(1);
                     }
                     prep.processed_subcomponents.push(processed);
                 }
@@ -1721,16 +1735,11 @@ impl ReencodeComponent for PromotionReencoder<'_> {
                     // instrumented module's core-side yield import
                     // (`YIELD_IMPORT_MODULE`) is bound from that
                     // shared instance.
-                    collected.push((
-                        YIELD_IMPORT_MODULE.to_string(),
-                        ModuleArg::Instance(0),
-                    ));
+                    collected.push((YIELD_IMPORT_MODULE.to_string(), ModuleArg::Instance(0)));
                 }
                 instances.instantiate(
                     self.module_index(module_index),
-                    collected
-                        .iter()
-                        .map(|(name, arg)| (name.as_str(), *arg)),
+                    collected.iter().map(|(name, arg)| (name.as_str(), *arg)),
                 );
             }
             wasmparser::Instance::FromExports(exports) => {
@@ -1783,14 +1792,14 @@ fn aggregate_component_dry_run(
     for payload in Parser::new(0).parse_all(bytes) {
         let payload = payload.map_err(|e| InstrumentError::Parse(e.to_string()))?;
         let delta = match &payload {
-            Payload::ModuleSection { unchecked_range, .. } => {
+            Payload::ModuleSection {
+                unchecked_range, ..
+            } => {
                 if depth == 0 {
                     let sub = bytes
                         .get(unchecked_range.start..unchecked_range.end)
                         .ok_or_else(|| {
-                            InstrumentError::Parse(
-                                "nested module range out of input bounds".into(),
-                            )
+                            InstrumentError::Parse("nested module range out of input bounds".into())
                         })?;
                     let sub_report = dry_run(sub, config)?;
                     // A module contributes a `with` clause requirement
@@ -1811,7 +1820,9 @@ fn aggregate_component_dry_run(
                 }
                 DepthDelta::Push
             }
-            Payload::ComponentSection { unchecked_range, .. } => {
+            Payload::ComponentSection {
+                unchecked_range, ..
+            } => {
                 if depth == 0 {
                     let sub = bytes
                         .get(unchecked_range.start..unchecked_range.end)
@@ -2364,8 +2375,7 @@ mod tests {
             "#,
         )
         .expect("wat");
-        let instrumented =
-            instrument(&bytes, &InstrumentConfig::default()).expect("first");
+        let instrumented = instrument(&bytes, &InstrumentConfig::default()).expect("first");
         let cfg = InstrumentConfig {
             inject_at_function_entry: false,
             ..InstrumentConfig::default()
@@ -2382,7 +2392,10 @@ mod tests {
             ..cfg
         };
         let out = instrument(&instrumented, &cfg2).expect("silent no-op");
-        assert_eq!(out, instrumented, "allow_reinstrument returns input unchanged");
+        assert_eq!(
+            out, instrumented,
+            "allow_reinstrument returns input unchanged"
+        );
     }
 
     // ============================================================
@@ -2408,7 +2421,11 @@ mod tests {
         // The nested core module gained one yield import + two entry
         // yield calls. count_calls_to walks *all* code entries via
         // parse_all — which recurses into nested modules.
-        assert_eq!(count_calls_to(&out, 0), 2, "two entry yields in the nested module");
+        assert_eq!(
+            count_calls_to(&out, 0),
+            2,
+            "two entry yields in the nested module"
+        );
         assert_eq!(
             count_imports_named(&out, YIELD_IMPORT_MODULE, YIELD_IMPORT_NAME),
             1,

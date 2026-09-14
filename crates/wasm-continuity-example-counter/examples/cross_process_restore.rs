@@ -40,8 +40,8 @@ fn main() {
     println!("== continuity demo — restore process ==");
     println!("  reading envelope from {}", in_path.display());
 
-    let bytes = std::fs::read(&in_path)
-        .unwrap_or_else(|e| panic!("read {}: {e}", in_path.display()));
+    let bytes =
+        std::fs::read(&in_path).unwrap_or_else(|e| panic!("read {}: {e}", in_path.display()));
     let received: ContinuityEnvelope =
         serde_json::from_slice(&bytes).expect("deserialise envelope");
 

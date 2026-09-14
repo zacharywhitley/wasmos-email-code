@@ -114,12 +114,8 @@ struct WireRequest {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "ack", rename_all = "lowercase")]
 enum WireAck {
-    Activated {
-        activated_generation: Generation,
-    },
-    Rejected {
-        reason: String,
-    },
+    Activated { activated_generation: Generation },
+    Rejected { reason: String },
 }
 
 impl From<WireAck> for HandoffAck {
@@ -270,27 +266,36 @@ impl TlsConfig {
     }
 }
 
-fn build_rustls_config(tls: &TlsConfig) -> Result<Arc<tokio_rustls::rustls::ServerConfig>, HttpTransportError> {
-    let cert_file = std::fs::File::open(&tls.cert_path)
-        .map_err(|e| HttpTransportError::Server(format!("open cert {}: {e}", tls.cert_path.display())))?;
+fn build_rustls_config(
+    tls: &TlsConfig,
+) -> Result<Arc<tokio_rustls::rustls::ServerConfig>, HttpTransportError> {
+    let cert_file = std::fs::File::open(&tls.cert_path).map_err(|e| {
+        HttpTransportError::Server(format!("open cert {}: {e}", tls.cert_path.display()))
+    })?;
     let mut cert_reader = BufReader::new(cert_file);
     let certs: Vec<_> = rustls_pemfile::certs(&mut cert_reader)
         .collect::<Result<_, _>>()
-        .map_err(|e| HttpTransportError::Server(format!("parse cert {}: {e}", tls.cert_path.display())))?;
+        .map_err(|e| {
+            HttpTransportError::Server(format!("parse cert {}: {e}", tls.cert_path.display()))
+        })?;
     if certs.is_empty() {
         return Err(HttpTransportError::Server(format!(
-            "no certificates in {}", tls.cert_path.display()
+            "no certificates in {}",
+            tls.cert_path.display()
         )));
     }
 
-    let key_file = std::fs::File::open(&tls.key_path)
-        .map_err(|e| HttpTransportError::Server(format!("open key {}: {e}", tls.key_path.display())))?;
+    let key_file = std::fs::File::open(&tls.key_path).map_err(|e| {
+        HttpTransportError::Server(format!("open key {}: {e}", tls.key_path.display()))
+    })?;
     let mut key_reader = BufReader::new(key_file);
     let key = rustls_pemfile::private_key(&mut key_reader)
-        .map_err(|e| HttpTransportError::Server(format!("parse key {}: {e}", tls.key_path.display())))?
-        .ok_or_else(|| HttpTransportError::Server(format!(
-            "no private key in {}", tls.key_path.display()
-        )))?;
+        .map_err(|e| {
+            HttpTransportError::Server(format!("parse key {}: {e}", tls.key_path.display()))
+        })?
+        .ok_or_else(|| {
+            HttpTransportError::Server(format!("no private key in {}", tls.key_path.display()))
+        })?;
 
     // Install a default crypto provider once per process. Ring is the
     // default `tokio-rustls` feature so this rarely does anything, but
@@ -653,7 +658,9 @@ where
             return (
                 StatusCode::BAD_REQUEST,
                 ack_body(&reject),
-                Some(Err(HttpTransportError::Wire(format!("bad request body: {e}")))),
+                Some(Err(HttpTransportError::Wire(format!(
+                    "bad request body: {e}"
+                )))),
             );
         }
     };

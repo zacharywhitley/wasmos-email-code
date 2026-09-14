@@ -418,8 +418,7 @@ impl GraphSubstrate {
             source: DriverError::GenerationOverflow(source_generation),
         })?;
 
-        let payload: GraphPayload =
-            serde_json::from_slice(&envelope.body.logical_state.bytes)?;
+        let payload: GraphPayload = serde_json::from_slice(&envelope.body.logical_state.bytes)?;
 
         // --- Phase 1: rebind every member's resources in order. ---
         let mut rebind_summaries: Vec<MemberRebindSummary> =
@@ -522,12 +521,14 @@ impl GraphSubstrate {
                 });
         }
 
-        let profile = self.substrate.profiles().get(&effect.profile).ok_or_else(|| {
-            GraphError::Member {
+        let profile = self
+            .substrate
+            .profiles()
+            .get(&effect.profile)
+            .ok_or_else(|| GraphError::Member {
                 workload_id: member_workload_id,
                 source: DriverError::UnknownProfile(effect.profile.clone()),
-            }
-        })?;
+            })?;
         profile
             .reconcile_effect(effect)
             .map_err(|source| GraphError::Member {
@@ -844,10 +845,7 @@ mod tests {
         assert!(envelope.body.resource_state.is_empty());
         assert!(envelope.body.effect_state.is_empty());
         driver.commit_fence(handle, &graph).unwrap();
-        assert!(matches!(
-            graph.fence().state(),
-            FenceState::Fenced { .. }
-        ));
+        assert!(matches!(graph.fence().state(), FenceState::Fenced { .. }));
     }
 
     #[test]
@@ -870,10 +868,7 @@ mod tests {
         driver
             .abort_freeze(handle, &graph, "test".into())
             .expect("abort");
-        assert!(matches!(
-            graph.fence().state(),
-            FenceState::Active { .. }
-        ));
+        assert!(matches!(graph.fence().state(), FenceState::Active { .. }));
     }
 
     #[test]

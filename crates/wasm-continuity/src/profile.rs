@@ -53,10 +53,8 @@ pub trait ResourceProfile {
     /// [`Indeterminate`](crate::state::EffectStatus::Indeterminate). The
     /// profile decides whether the effect actually succeeded, failed, needs
     /// compensation, etc.
-    fn reconcile_effect(
-        &self,
-        effect: &EffectState,
-    ) -> Result<ReconciliationOutcome, ProfileError>;
+    fn reconcile_effect(&self, effect: &EffectState)
+        -> Result<ReconciliationOutcome, ProfileError>;
 
     /// Portable requirements the destination must satisfy before this
     /// resource is allowed to bind. Typically translated into a call to
@@ -139,9 +137,7 @@ impl ProfileRegistry {
     /// Iterate over `(name, profile)` pairs. Ordering is unspecified —
     /// `HashMap` insertion order is not stable across runs.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &(dyn ResourceProfile + Send + Sync))> {
-        self.profiles
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.as_ref()))
+        self.profiles.iter().map(|(k, v)| (k.as_str(), v.as_ref()))
     }
 }
 
@@ -286,7 +282,9 @@ mod tests {
     #[test]
     fn trait_is_object_safe_and_registry_dispatches() {
         let mut reg = ProfileRegistry::new();
-        assert!(reg.register(Box::new(RejectAllProfile::new("reject-all"))).is_none());
+        assert!(reg
+            .register(Box::new(RejectAllProfile::new("reject-all")))
+            .is_none());
 
         let looked_up = reg.get("reject-all").expect("profile should be registered");
         assert_eq!(looked_up.name(), "reject-all");

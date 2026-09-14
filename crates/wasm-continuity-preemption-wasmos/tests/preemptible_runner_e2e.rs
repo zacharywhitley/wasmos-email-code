@@ -116,13 +116,19 @@ struct FreezeAtCall {
 
 impl FreezeAtCall {
     fn new(freeze_at: usize) -> Self {
-        Self { count: std::sync::atomic::AtomicUsize::new(0), freeze_at }
+        Self {
+            count: std::sync::atomic::AtomicUsize::new(0),
+            freeze_at,
+        }
     }
 }
 
 impl SubstrateYieldHandler for FreezeAtCall {
     fn on_yield(&self) -> YieldDecision {
-        let n = self.count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let n = self
+            .count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
         if n >= self.freeze_at {
             YieldDecision::RequestFreeze
         } else {
@@ -155,10 +161,7 @@ async fn compile_yield_instance(
     (rt, instance)
 }
 
-fn make_snapshot_fn(
-    workload_id: WorkloadId,
-    observed: Arc<Mutex<Vec<usize>>>,
-) -> SnapshotFn {
+fn make_snapshot_fn(workload_id: WorkloadId, observed: Arc<Mutex<Vec<usize>>>) -> SnapshotFn {
     let cid = component_identity();
     Box::new(move |_instance| {
         // The wasmos primitive doesn't expose linear memory
@@ -208,15 +211,26 @@ async fn no_op_handler_yields_normal_return_with_guest_result() {
         workload_id,
         snapshot,
     );
-    let outcome = runner.run(ResumePolicy::ReturnEnvelope).await.expect("run ok");
+    let outcome = runner
+        .run(ResumePolicy::ReturnEnvelope)
+        .await
+        .expect("run ok");
 
     match outcome.cause {
         TerminationCause::NormalReturn => {}
         other => panic!("expected NormalReturn, got {other:?}"),
     }
     assert_eq!(outcome.value.as_deref(), Some(&[Value::U32(5)][..]));
-    assert_eq!(outcome.envelopes.len(), 0, "no preemption should produce no envelopes");
-    assert_eq!(observed.lock().unwrap().len(), 0, "snapshot must not fire on NormalReturn");
+    assert_eq!(
+        outcome.envelopes.len(),
+        0,
+        "no preemption should produce no envelopes"
+    );
+    assert_eq!(
+        observed.lock().unwrap().len(),
+        0,
+        "snapshot must not fire on NormalReturn"
+    );
     // Fence stays Active — no freeze happened.
     assert!(matches!(fence.state(), FenceState::Active { .. }));
 }
@@ -248,15 +262,29 @@ async fn freeze_at_4th_yield_return_envelope_produces_one_envelope() {
         workload_id,
         snapshot,
     );
-    let outcome = runner.run(ResumePolicy::ReturnEnvelope).await.expect("run ok");
+    let outcome = runner
+        .run(ResumePolicy::ReturnEnvelope)
+        .await
+        .expect("run ok");
 
     match outcome.cause {
         TerminationCause::Preempted => {}
         other => panic!("expected Preempted, got {other:?}"),
     }
-    assert_eq!(outcome.value, None, "Preempted carries no guest return value");
-    assert_eq!(outcome.envelopes.len(), 1, "one envelope per preemption on ReturnEnvelope");
-    assert_eq!(observed.lock().unwrap().len(), 1, "snapshot fired once per preemption");
+    assert_eq!(
+        outcome.value, None,
+        "Preempted carries no guest return value"
+    );
+    assert_eq!(
+        outcome.envelopes.len(),
+        1,
+        "one envelope per preemption on ReturnEnvelope"
+    );
+    assert_eq!(
+        observed.lock().unwrap().len(),
+        1,
+        "snapshot fired once per preemption"
+    );
 
     let env = &outcome.envelopes[0];
     env.verify_integrity().expect("envelope integrity");
@@ -307,7 +335,9 @@ async fn non_preemption_trap_terminates_with_trap_cause() {
     let mut instance = rt.instantiate(&compiled, ctx).await.expect("instantiate");
 
     let handler_dyn: Arc<dyn SubstrateYieldHandler> = Arc::new(NoOpYieldHandler);
-    install_yield_handler(&mut instance, handler_dyn).await.expect("install");
+    install_yield_handler(&mut instance, handler_dyn)
+        .await
+        .expect("install");
 
     let (substrate, _audit) = make_substrate();
     let workload_id = WorkloadId::new();
@@ -324,16 +354,30 @@ async fn non_preemption_trap_terminates_with_trap_cause() {
         workload_id,
         snapshot,
     );
-    let outcome = runner.run(ResumePolicy::ReturnEnvelope).await.expect("run ok");
+    let outcome = runner
+        .run(ResumePolicy::ReturnEnvelope)
+        .await
+        .expect("run ok");
 
     match outcome.cause {
         TerminationCause::Trap(err) => {
-            assert!(!err.to_string().is_empty(), "trap message must be non-empty");
+            assert!(
+                !err.to_string().is_empty(),
+                "trap message must be non-empty"
+            );
         }
         other => panic!("expected Trap(err), got {other:?}"),
     }
-    assert_eq!(outcome.envelopes.len(), 0, "no envelopes on non-preemption trap");
-    assert_eq!(observed.lock().unwrap().len(), 0, "snapshot must not fire on Trap");
+    assert_eq!(
+        outcome.envelopes.len(),
+        0,
+        "no envelopes on non-preemption trap"
+    );
+    assert_eq!(
+        observed.lock().unwrap().len(),
+        0,
+        "snapshot must not fire on Trap"
+    );
 }
 
 // ---------------------------------------------------------------------------

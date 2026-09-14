@@ -197,7 +197,10 @@ async fn preemption_envelope_from_supervisor_boots_cooperative_actor_on_fresh_ru
     // before we spin up anything else. If the build fails we want to
     // fail cleanly, not mid-freeze.
     let wasm_path = counter_wasm_path().clone();
-    eprintln!("[cross-runtime] destination guest wasm: {}", wasm_path.display());
+    eprintln!(
+        "[cross-runtime] destination guest wasm: {}",
+        wasm_path.display()
+    );
 
     // ---------------------------------------------------------------
     // Node 1 — preempt-supervised source. Runs synchronously on the
@@ -284,17 +287,18 @@ async fn preemption_envelope_from_supervisor_boots_cooperative_actor_on_fresh_ru
             let mut events: Vec<String> = Vec::new();
             for _ in 0..20 {
                 match tokio::time::timeout(Duration::from_millis(100), mon.recv()).await {
-                    Ok(Ok(MonitorEvent::Down { reason, incarnation, .. })) => {
+                    Ok(Ok(MonitorEvent::Down {
+                        reason,
+                        incarnation,
+                        ..
+                    })) => {
                         events.push(format!(
                             "Down(inc={:032x}, reason={reason:?})",
                             incarnation.0
                         ));
                     }
                     Ok(Ok(MonitorEvent::Restarted { old, new, .. })) => {
-                        events.push(format!(
-                            "Restarted(old={:032x}, new={:032x})",
-                            old.0, new.0
-                        ));
+                        events.push(format!("Restarted(old={:032x}, new={:032x})", old.0, new.0));
                     }
                     Ok(Err(_)) | Err(_) => break,
                 }
@@ -403,8 +407,7 @@ fn source_freeze() -> SourceOutput {
     // we're testing consumability of the envelope's *bytes* by a
     // separate Girder runtime.
     let source_substrate = Arc::new(Substrate::new(ProfileRegistry::new()));
-    let supervisor =
-        PreemptibleActorSupervisor::new(source_substrate).expect("build supervisor");
+    let supervisor = PreemptibleActorSupervisor::new(source_substrate).expect("build supervisor");
 
     // Host-side observability channel: `env::commit(i32)` writes to
     // this atomic on every guest bump; the snapshot closure reads it
@@ -439,15 +442,15 @@ fn source_freeze() -> SourceOutput {
     // reference-guest crate for the type) keeps this test independent
     // of the guest crate's Rust API and matches the wire-shape
     // discipline everywhere else in the workspace.
-    let snapshot = Box::new(move |_store: &mut wasmtime::Store<
-        wasm_continuity_girder::SupervisedActorData<()>,
-    >| {
-        let v = u64::from(counter_for_snapshot.load(Ordering::Acquire));
-        // Deliberately hand-format so the shape is explicit and the
-        // test breaks loudly if it drifts from what the destination
-        // decoder expects.
-        format!(r#"{{"value":{v}}}"#).into_bytes()
-    });
+    let snapshot = Box::new(
+        move |_store: &mut wasmtime::Store<wasm_continuity_girder::SupervisedActorData<()>>| {
+            let v = u64::from(counter_for_snapshot.load(Ordering::Acquire));
+            // Deliberately hand-format so the shape is explicit and the
+            // test breaks loudly if it drifts from what the destination
+            // decoder expects.
+            format!(r#"{{"value":{v}}}"#).into_bytes()
+        },
+    );
 
     let raw_wasm = wat::parse_str(COUNTER_WAT).expect("parse source counter WAT");
 
@@ -518,7 +521,10 @@ fn source_freeze() -> SourceOutput {
     let envelope_json = serde_json::to_vec(&envelope).expect("json encode envelope");
     let received: wasm_continuity::ContinuityEnvelope =
         serde_json::from_slice(&envelope_json).expect("json decode envelope");
-    assert_eq!(received, envelope, "envelope must survive a json round-trip");
+    assert_eq!(
+        received, envelope,
+        "envelope must survive a json round-trip"
+    );
     received
         .verify_integrity()
         .expect("received envelope integrity must still verify after json round-trip");

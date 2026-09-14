@@ -119,8 +119,8 @@ mod component {
         }
 
         fn restore(bytes: Vec<u8>) -> Result<(), String> {
-            let restored = CounterState::from_bytes(&bytes)
-                .map_err(|e| format!("counter restore: {e}"))?;
+            let restored =
+                CounterState::from_bytes(&bytes).map_err(|e| format!("counter restore: {e}"))?;
             with_state(|s| *s = restored);
             Ok(())
         }

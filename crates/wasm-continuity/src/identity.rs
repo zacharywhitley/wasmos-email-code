@@ -15,7 +15,19 @@ use uuid::Uuid;
 /// Independent of the runtime, host, or physical machine currently executing
 /// the workload. Assigned once at first activation and preserved across every
 /// freeze/restore cycle.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
 #[serde(transparent)]
 pub struct WorkloadId(Uuid);
 

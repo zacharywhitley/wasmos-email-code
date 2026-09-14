@@ -127,10 +127,7 @@ fn freeze_and_restore_a_two_counter_graph() {
     source_graph
         .commit_fence(handle, &graph)
         .expect("commit_fence on ack");
-    assert!(matches!(
-        graph.fence().state(),
-        FenceState::Fenced { .. }
-    ));
+    assert!(matches!(graph.fence().state(), FenceState::Fenced { .. }));
 
     // --- Reconstruct both counters on the destination ---
     let member_a = &outcome.members[0];
@@ -294,9 +291,7 @@ fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
     if needle.is_empty() || haystack.len() < needle.len() {
         return false;
     }
-    haystack
-        .windows(needle.len())
-        .any(|w| w == needle)
+    haystack.windows(needle.len()).any(|w| w == needle)
 }
 
 fn indeterminate_effect(operation_id: &str) -> EffectState {

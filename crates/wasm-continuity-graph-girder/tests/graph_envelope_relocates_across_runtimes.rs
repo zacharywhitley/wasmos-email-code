@@ -55,9 +55,7 @@ use wasm_continuity::{EnvelopeError, Integrity, ProfileRegistry};
 use wasm_continuity_driver::Substrate;
 use wasm_continuity_fencing::FenceState;
 use wasm_continuity_girder::preempt::{ExtraLinkerFn, SnapshotBytesFn};
-use wasm_continuity_girder::{
-    workload_id_for_actor, ActorSpawnConfig, PreemptibleActorSupervisor,
-};
+use wasm_continuity_girder::{workload_id_for_actor, ActorSpawnConfig, PreemptibleActorSupervisor};
 use wasm_continuity_graph_girder::{
     GraphEnvelope, GraphMemberSnapshot, PreemptibleGraphCoordinator,
 };
@@ -115,7 +113,11 @@ fn encode_u32(v: u32) -> Vec<u8> {
 }
 
 fn decode_u32(bytes: &[u8]) -> u32 {
-    assert!(bytes.len() >= 4, "counter payload must be >= 4 bytes; got {}", bytes.len());
+    assert!(
+        bytes.len() >= 4,
+        "counter payload must be >= 4 bytes; got {}",
+        bytes.len()
+    );
     let mut buf = [0u8; 4];
     buf.copy_from_slice(&bytes[..4]);
     u32::from_le_bytes(buf)
@@ -153,9 +155,8 @@ fn spawn_source_counter(
             })
             .expect("bind env::commit on source");
     });
-    let snapshot: SnapshotBytesFn<()> = Box::new(move |_store| {
-        encode_u32(for_snapshot.load(Ordering::Acquire))
-    });
+    let snapshot: SnapshotBytesFn<()> =
+        Box::new(move |_store| encode_u32(for_snapshot.load(Ordering::Acquire)));
 
     let slot = sup
         .spawn(
@@ -275,16 +276,34 @@ fn graph_envelope_relocates_two_actors_across_runtimes() {
 
     let source_counter_a = src_counter_a.load(Ordering::Acquire);
     let source_counter_b = src_counter_b.load(Ordering::Acquire);
-    assert!(source_counter_a > 0, "guest A must have bumped at least once");
-    assert!(source_counter_b > 0, "guest B must have bumped at least once");
+    assert!(
+        source_counter_a > 0,
+        "guest A must have bumped at least once"
+    );
+    assert!(
+        source_counter_b > 0,
+        "guest B must have bumped at least once"
+    );
     // The frozen envelope bytes must decode to the same value the host
     // atomic observed — proves the snapshot closure fired at freeze.
     assert_eq!(
-        decode_u32(&outcome.envelope.members[0].envelope.body.logical_state.bytes),
+        decode_u32(
+            &outcome.envelope.members[0]
+                .envelope
+                .body
+                .logical_state
+                .bytes
+        ),
         source_counter_a,
     );
     assert_eq!(
-        decode_u32(&outcome.envelope.members[1].envelope.body.logical_state.bytes),
+        decode_u32(
+            &outcome.envelope.members[1]
+                .envelope
+                .body
+                .logical_state
+                .bytes
+        ),
         source_counter_b,
     );
 
@@ -451,8 +470,7 @@ fn tampered_member_envelope_fails_graph_integrity_and_blocks_rehydration() {
 
     // Wire round-trip. Native serde on `GraphEnvelope`; no wrapper.
     let bytes = serde_json::to_vec(&outcome.envelope).expect("json encode");
-    let mut received: GraphEnvelope =
-        serde_json::from_slice(&bytes).expect("json decode");
+    let mut received: GraphEnvelope = serde_json::from_slice(&bytes).expect("json decode");
 
     // Pristine envelope: fully valid.
     received
@@ -498,14 +516,17 @@ fn tampered_member_envelope_fails_graph_integrity_and_blocks_rehydration() {
 
     let outcome = try_rehydrate_graph(
         &received,
-        &[(dest_sup_a.clone(), &dest_wasm), (dest_sup_b.clone(), &dest_wasm)],
+        &[
+            (dest_sup_a.clone(), &dest_wasm),
+            (dest_sup_b.clone(), &dest_wasm),
+        ],
     );
 
     match outcome {
         Err(GraphRehydrateError::GraphIntegrity(EnvelopeError::IntegrityMismatch)) => {}
-        other => panic!(
-            "expected GraphIntegrity(IntegrityMismatch) from rehydration; got {other:?}"
-        ),
+        other => {
+            panic!("expected GraphIntegrity(IntegrityMismatch) from rehydration; got {other:?}")
+        }
     }
     // Atomic-or-nothing: neither destination supervisor spawned anything.
     assert!(

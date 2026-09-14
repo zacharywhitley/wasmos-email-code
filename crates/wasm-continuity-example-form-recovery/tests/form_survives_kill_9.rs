@@ -22,7 +22,7 @@ use wasm_continuity_driver::{FreezeRequest, Substrate};
 use wasm_continuity_example_durable_continuation::EnvelopeSink;
 use wasm_continuity_example_form_recovery::{component_identity, Form, Priority};
 use wasm_continuity_fencing::{FenceGuard, FenceState};
-use wasm_continuity_testkit::{migrate_and_restore, MigrationFailure, MigrationError};
+use wasm_continuity_testkit::{migrate_and_restore, MigrationError, MigrationFailure};
 
 /// Kill-9 hero test — the user was typing when everything died, the
 /// tab reopened, every field is exactly where it was. Rewritten on top
@@ -30,21 +30,44 @@ use wasm_continuity_testkit::{migrate_and_restore, MigrationFailure, MigrationEr
 #[test]
 fn form_state_survives_full_teardown() {
     let outcome = migrate_and_restore(Form::default(), |form, fence| {
-        form.set_title(fence, "Login button spins forever on Safari").unwrap();
-        form.set_body(fence, "Steps: 1. Open the app 2. Click login 3. Watch the spinner").unwrap();
+        form.set_title(fence, "Login button spins forever on Safari")
+            .unwrap();
+        form.set_body(
+            fence,
+            "Steps: 1. Open the app 2. Click login 3. Watch the spinner",
+        )
+        .unwrap();
         form.set_priority(fence, Priority::High).unwrap();
         form.set_cursor(fence, 25).unwrap();
     });
 
-    assert_eq!(outcome.restored.title, "Login button spins forever on Safari");
-    assert_eq!(outcome.restored.body, "Steps: 1. Open the app 2. Click login 3. Watch the spinner");
+    assert_eq!(
+        outcome.restored.title,
+        "Login button spins forever on Safari"
+    );
+    assert_eq!(
+        outcome.restored.body,
+        "Steps: 1. Open the app 2. Click login 3. Watch the spinner"
+    );
     assert_eq!(outcome.restored.priority, Priority::High);
-    assert!(outcome.restored.dirty, "unsaved-changes marker is preserved on resume");
+    assert!(
+        outcome.restored.dirty,
+        "unsaved-changes marker is preserved on resume"
+    );
     assert_eq!(outcome.restored.cursor_offset, 25);
     assert_eq!(outcome.activated_generation, Generation::new(1));
-    assert!(matches!(outcome.source_fence_final_state, FenceState::Fenced { .. }));
-    assert!(matches!(outcome.destination_fence_state, FenceState::Active { .. }));
-    assert!(outcome.envelope.body.effect_state.is_empty(), "form workload holds no effects");
+    assert!(matches!(
+        outcome.source_fence_final_state,
+        FenceState::Fenced { .. }
+    ));
+    assert!(matches!(
+        outcome.destination_fence_state,
+        FenceState::Active { .. }
+    ));
+    assert!(
+        outcome.envelope.body.effect_state.is_empty(),
+        "form workload holds no effects"
+    );
 }
 
 /// Corollary: a corrupted envelope on the way back must be rejected by
@@ -60,7 +83,10 @@ fn form_restore_rejects_a_tampered_envelope() {
         MigrationFailure::CorruptEnvelope,
     )
     .expect_err("tampered envelope must be rejected");
-    assert!(matches!(err, MigrationError::IntegrityCheck(_)), "got {err:?}");
+    assert!(
+        matches!(err, MigrationError::IntegrityCheck(_)),
+        "got {err:?}"
+    );
 }
 
 /// Two writes in a row — the second one atomically replaces the first.
@@ -106,7 +132,8 @@ fn latest_envelope_wins_after_repeated_autosave() {
         sink.write(&envelope).unwrap();
         // Abort rather than commit — the workload keeps typing. The
         // next envelope will be taken at the same source generation.
-        s.abort_freeze(handle, &fence, "keep-editing".to_string()).unwrap();
+        s.abort_freeze(handle, &fence, "keep-editing".to_string())
+            .unwrap();
     }
 
     // Second "keystroke" — user extended the title and added a body.
@@ -143,7 +170,10 @@ fn saved_state_round_trips_as_clean() {
     });
     assert_eq!(outcome.restored.title, "scoped work item");
     assert_eq!(outcome.restored.body, "done for now");
-    assert!(!outcome.restored.dirty, "cleared dirty flag survives round trip");
+    assert!(
+        !outcome.restored.dirty,
+        "cleared dirty flag survives round trip"
+    );
 }
 
 /// A shrinking edit must not leave the cursor pointing past the new

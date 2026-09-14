@@ -177,9 +177,7 @@ pub trait Snapshotable: Sized {
 pub enum WorkloadDecodeError {
     /// The envelope's encoding tag is not the one this workload
     /// implements.
-    #[error(
-        "workload decode: encoding mismatch: expected {expected:?}, got {actual:?}"
-    )]
+    #[error("workload decode: encoding mismatch: expected {expected:?}, got {actual:?}")]
     EncodingMismatch {
         /// Encoding the workload was compiled to decode; matches
         /// [`Snapshotable::encoding`].

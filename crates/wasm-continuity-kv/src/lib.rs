@@ -27,9 +27,7 @@ use wasm_continuity::{
     CapabilityRequirement, Disposition, EffectState, EffectStatus, ProfileError,
     ReconciliationOutcome, ReplayPolicy, ResourceProfile, ResourceState, RestoreContext,
 };
-use wasm_continuity_kv_backend::{
-    KvError, KvFailurePoint, KvOp, KvOpOutcome, KvSnapshot, KvStore,
-};
+use wasm_continuity_kv_backend::{KvError, KvFailurePoint, KvOp, KvOpOutcome, KvSnapshot, KvStore};
 
 /// Profile name — matches [`ResourceState::profile`] and
 /// [`EffectState::profile`] on any envelope this profile produces or
@@ -437,7 +435,10 @@ mod tests {
         profile.create_namespace("demo");
 
         let put = put_op("op-1", "demo", "k", b"v");
-        assert!(matches!(profile.apply(put).unwrap(), KvOpOutcome::Committed { .. }));
+        assert!(matches!(
+            profile.apply(put).unwrap(),
+            KvOpOutcome::Committed { .. }
+        ));
         assert!(matches!(
             profile.lookup_op("op-1"),
             Some(KvOpOutcome::Committed { .. })
@@ -445,7 +446,10 @@ mod tests {
 
         profile.inject_failure(KvFailurePoint::AfterCommitBeforeAck);
         let put2 = put_op("op-2", "demo", "k", b"v2");
-        assert!(matches!(profile.apply(put2).unwrap(), KvOpOutcome::Uncertain));
+        assert!(matches!(
+            profile.apply(put2).unwrap(),
+            KvOpOutcome::Uncertain
+        ));
         assert!(
             matches!(profile.lookup_op("op-2"), Some(KvOpOutcome::Committed { .. })),
             "AfterCommitBeforeAck: journal knows the write committed even though caller saw Uncertain"

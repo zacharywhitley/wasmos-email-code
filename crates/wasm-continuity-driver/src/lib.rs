@@ -68,8 +68,8 @@ mod tests {
         CapabilityRequirement, CompatibilityRequirement, ComponentDigest, ComponentIdentity,
         ContinuityEvent, Disposition, EffectState, EffectStatus, EnvelopeBody, EnvelopeError,
         Generation, LogicalEncoding, LogicalState, ProfileError, ProfileRegistry,
-        ReconciliationOutcome, ReplayPolicy, ResourceProfile, ResourceState,
-        RestoreContext, WorkloadId,
+        ReconciliationOutcome, ReplayPolicy, ResourceProfile, ResourceState, RestoreContext,
+        WorkloadId,
     };
     use wasm_continuity_fencing::{FenceGuard, FenceState};
 
@@ -666,12 +666,9 @@ mod tests {
             )
         }
 
-        fn hydrate(
-            state: &LogicalState,
-        ) -> Result<Self, wasm_continuity::WorkloadDecodeError> {
-            serde_json::from_slice(&state.bytes).map_err(|e| {
-                wasm_continuity::WorkloadDecodeError::Decode(format!("{e}"))
-            })
+        fn hydrate(state: &LogicalState) -> Result<Self, wasm_continuity::WorkloadDecodeError> {
+            serde_json::from_slice(&state.bytes)
+                .map_err(|e| wasm_continuity::WorkloadDecodeError::Decode(format!("{e}")))
         }
     }
 

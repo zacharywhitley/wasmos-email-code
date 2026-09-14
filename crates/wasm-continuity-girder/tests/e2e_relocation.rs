@@ -212,19 +212,22 @@ async fn girder_actor_relocates_with_state_preservation() {
             // giving up, so give it multiple ticks.
             let mut supervisor_events: Vec<String> = Vec::new();
             for _ in 0..20 {
-                match tokio::time::timeout(std::time::Duration::from_millis(100), mon.recv())
-                    .await
+                match tokio::time::timeout(std::time::Duration::from_millis(100), mon.recv()).await
                 {
-                    Ok(Ok(MonitorEvent::Down { reason, incarnation, .. })) => {
-                        supervisor_events
-                            .push(format!("Down(inc={:032x}, reason={reason:?})", incarnation.0));
+                    Ok(Ok(MonitorEvent::Down {
+                        reason,
+                        incarnation,
+                        ..
+                    })) => {
+                        supervisor_events.push(format!(
+                            "Down(inc={:032x}, reason={reason:?})",
+                            incarnation.0
+                        ));
                         break;
                     }
                     Ok(Ok(MonitorEvent::Restarted { old, new, .. })) => {
-                        supervisor_events.push(format!(
-                            "Restarted(old={:032x}, new={:032x})",
-                            old.0, new.0
-                        ));
+                        supervisor_events
+                            .push(format!("Restarted(old={:032x}, new={:032x})", old.0, new.0));
                     }
                     Ok(Err(_)) | Err(_) => {}
                 }
@@ -334,10 +337,7 @@ async fn girder_actor_relocates_with_state_preservation() {
         destination.node_id().0,
         "relocation must land on the peer we registered"
     );
-    eprintln!(
-        "[e2e] relocated to node {:032x}",
-        destination_node.0,
-    );
+    eprintln!("[e2e] relocated to node {:032x}", destination_node.0,);
 
     // Subscribe to destination supervisor events BEFORE our first
     // destination-side call so we can surface an init-time failure with
@@ -359,8 +359,15 @@ async fn girder_actor_relocates_with_state_preservation() {
                 match tokio::time::timeout(std::time::Duration::from_millis(100), dest_mon.recv())
                     .await
                 {
-                    Ok(Ok(MonitorEvent::Down { reason, incarnation, .. })) => {
-                        events.push(format!("Down(inc={:032x}, reason={reason:?})", incarnation.0));
+                    Ok(Ok(MonitorEvent::Down {
+                        reason,
+                        incarnation,
+                        ..
+                    })) => {
+                        events.push(format!(
+                            "Down(inc={:032x}, reason={reason:?})",
+                            incarnation.0
+                        ));
                     }
                     Ok(Ok(MonitorEvent::Restarted { old, new, .. })) => {
                         events.push(format!("Restarted(old={:032x}, new={:032x})", old.0, new.0));
@@ -395,9 +402,7 @@ async fn girder_actor_relocates_with_state_preservation() {
 
     // Assert source is fenced — the source Runtime stopped the actor
     // when relocation completed, so subsequent calls should error.
-    let src_after = source
-        .call(&actor_name, COUNTER_GET_VERB, Vec::new())
-        .await;
+    let src_after = source.call(&actor_name, COUNTER_GET_VERB, Vec::new()).await;
     assert!(
         src_after.is_err(),
         "source-side call must fail after relocation; got Ok({:?})",
@@ -421,9 +426,7 @@ async fn girder_actor_relocates_with_state_preservation() {
             wasm_continuity::ContinuityEvent::SafePointReached { .. } => "SafePointReached",
             wasm_continuity::ContinuityEvent::SnapshotGenerated { .. } => "SnapshotGenerated",
             wasm_continuity::ContinuityEvent::SourceFenced { .. } => "SourceFenced",
-            wasm_continuity::ContinuityEvent::DestinationActivated { .. } => {
-                "DestinationActivated"
-            }
+            wasm_continuity::ContinuityEvent::DestinationActivated { .. } => "DestinationActivated",
             wasm_continuity::ContinuityEvent::EffectReconciled { .. } => "EffectReconciled",
             wasm_continuity::ContinuityEvent::MigrationRejected { .. } => "MigrationRejected",
             _ => "OtherContinuityEvent",

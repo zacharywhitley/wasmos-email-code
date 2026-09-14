@@ -34,10 +34,12 @@ fn happy_handoff_fences_source_and_activates_destination() {
     let source_kv = Arc::new(KvResourceProfile::new());
     let source_fence =
         wasm_continuity_fencing::FenceGuard::new(coords.workload_id, coords.source_generation);
-    let mut counter =
-        Counter::bootstrap(source_kv.clone(), source_fence.clone()).unwrap();
+    let mut counter = Counter::bootstrap(source_kv.clone(), source_fence.clone()).unwrap();
     for _ in 0..172 {
-        assert!(matches!(counter.increment().unwrap(), IncrementOutcome::Committed));
+        assert!(matches!(
+            counter.increment().unwrap(),
+            IncrementOutcome::Committed
+        ));
     }
     assert_eq!(counter.value(), 172);
 
@@ -72,8 +74,7 @@ fn happy_handoff_fences_source_and_activates_destination() {
         )
         .expect("begin_freeze");
 
-    let mut source_channel =
-        TcpTransport::connect(("127.0.0.1", port)).expect("source connect");
+    let mut source_channel = TcpTransport::connect(("127.0.0.1", port)).expect("source connect");
     let ack = source_channel
         .source_handoff(&envelope)
         .expect("source_handoff transport");
@@ -92,10 +93,7 @@ fn happy_handoff_fences_source_and_activates_destination() {
     source_substrate
         .commit_fence(freeze_handle, &source_fence)
         .expect("commit fence on ack");
-    assert!(matches!(
-        source_fence.state(),
-        FenceState::Fenced { .. }
-    ));
+    assert!(matches!(source_fence.state(), FenceState::Fenced { .. }));
 
     // Every subsequent mutation on the source counter must fail with
     // FenceError::Fenced. This is the workload-observable consequence of
@@ -108,15 +106,18 @@ fn happy_handoff_fences_source_and_activates_destination() {
 
     // Destination side.
     let dest = dest_handle.join().expect("destination thread joined");
-    assert!(matches!(dest.transport_result, Ok(HandoffAck::Activated { .. })));
+    assert!(matches!(
+        dest.transport_result,
+        Ok(HandoffAck::Activated { .. })
+    ));
     let dest_state = dest.restored_state.expect("destination restored a state");
     assert_eq!(dest_state.value, 172);
     assert!(dest_state.pending.is_none());
     assert!(dest.reconciliations.is_empty());
-    assert!(dest.events.iter().any(|e| matches!(
-        e,
-        ContinuityEvent::DestinationActivated { .. }
-    )));
+    assert!(dest
+        .events
+        .iter()
+        .any(|e| matches!(e, ContinuityEvent::DestinationActivated { .. })));
 
     // And on the source, verify the driver-emitted lifecycle events now
     // include SourceFenced, which is fired from commit_fence rather than
@@ -140,9 +141,11 @@ fn rejected_handoff_leaves_source_active_and_free_to_mutate() {
     let source_kv = Arc::new(KvResourceProfile::new());
     let source_fence =
         wasm_continuity_fencing::FenceGuard::new(coords.workload_id, coords.source_generation);
-    let mut counter =
-        Counter::bootstrap(source_kv.clone(), source_fence.clone()).unwrap();
-    assert!(matches!(counter.increment().unwrap(), IncrementOutcome::Committed));
+    let mut counter = Counter::bootstrap(source_kv.clone(), source_fence.clone()).unwrap();
+    assert!(matches!(
+        counter.increment().unwrap(),
+        IncrementOutcome::Committed
+    ));
     assert_eq!(counter.value(), 1);
 
     let dest_kv = Arc::new(KvResourceProfile::new());
@@ -170,8 +173,7 @@ fn rejected_handoff_leaves_source_active_and_free_to_mutate() {
         )
         .expect("begin_freeze");
 
-    let mut source_channel =
-        TcpTransport::connect(("127.0.0.1", port)).expect("source connect");
+    let mut source_channel = TcpTransport::connect(("127.0.0.1", port)).expect("source connect");
     let ack = source_channel
         .source_handoff(&envelope)
         .expect("source_handoff transport");
@@ -190,11 +192,17 @@ fn rejected_handoff_leaves_source_active_and_free_to_mutate() {
     assert!(matches!(source_fence.state(), FenceState::Active { .. }));
 
     // Workload keeps mutating with authority intact.
-    assert!(matches!(counter.increment().unwrap(), IncrementOutcome::Committed));
+    assert!(matches!(
+        counter.increment().unwrap(),
+        IncrementOutcome::Committed
+    ));
     assert_eq!(counter.value(), 2);
 
     let dest = dest_handle.join().expect("destination joined");
-    assert!(matches!(dest.transport_result, Ok(HandoffAck::Rejected { .. })));
+    assert!(matches!(
+        dest.transport_result,
+        Ok(HandoffAck::Rejected { .. })
+    ));
     assert!(dest.restored_state.is_none());
 }
 
@@ -208,15 +216,23 @@ fn indeterminate_op_reconciles_across_real_tcp_handoff() {
     let source_kv = Arc::new(KvResourceProfile::new());
     let source_fence =
         wasm_continuity_fencing::FenceGuard::new(coords.workload_id, coords.source_generation);
-    let mut counter =
-        Counter::bootstrap(source_kv.clone(), source_fence.clone()).unwrap();
-    assert!(matches!(counter.increment().unwrap(), IncrementOutcome::Committed));
-    assert!(matches!(counter.increment().unwrap(), IncrementOutcome::Committed));
+    let mut counter = Counter::bootstrap(source_kv.clone(), source_fence.clone()).unwrap();
+    assert!(matches!(
+        counter.increment().unwrap(),
+        IncrementOutcome::Committed
+    ));
+    assert!(matches!(
+        counter.increment().unwrap(),
+        IncrementOutcome::Committed
+    ));
     assert_eq!(counter.value(), 2);
 
     // Arm the commit-but-return-uncertain failure.
     source_kv.inject_failure(KvFailurePoint::AfterCommitBeforeAck);
-    assert!(matches!(counter.increment().unwrap(), IncrementOutcome::Uncertain));
+    assert!(matches!(
+        counter.increment().unwrap(),
+        IncrementOutcome::Uncertain
+    ));
     assert_eq!(counter.value(), 2);
     let pending = counter.pending().cloned().expect("pending recorded");
 
@@ -246,8 +262,7 @@ fn indeterminate_op_reconciles_across_real_tcp_handoff() {
         )
         .expect("begin_freeze");
 
-    let mut source_channel =
-        TcpTransport::connect(("127.0.0.1", port)).expect("source connect");
+    let mut source_channel = TcpTransport::connect(("127.0.0.1", port)).expect("source connect");
     let _ack = source_channel
         .source_handoff(&envelope)
         .expect("source_handoff transport");

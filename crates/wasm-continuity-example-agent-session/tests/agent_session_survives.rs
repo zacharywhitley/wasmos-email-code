@@ -86,7 +86,9 @@ fn indeterminate_tool_call_survives_and_is_detectable_on_destination() {
     let initial = AgentSession::new("session-beta".into(), "You help with bookings.".into());
 
     let outcome = migrate_and_restore(initial, |session, fence| {
-        session.add_user_message(fence, "send a $200 wire".into()).unwrap();
+        session
+            .add_user_message(fence, "send a $200 wire".into())
+            .unwrap();
         session
             .add_assistant_message(
                 fence,
@@ -140,7 +142,9 @@ fn folding_a_tool_result_updates_pending_status_and_appends_turn() {
     let initial = AgentSession::new("session-gamma".into(), "helper".into());
 
     let outcome = migrate_and_restore(initial, |session, fence| {
-        session.add_user_message(fence, "what's the weather".into()).unwrap();
+        session
+            .add_user_message(fence, "what's the weather".into())
+            .unwrap();
         session
             .add_assistant_message(
                 fence,

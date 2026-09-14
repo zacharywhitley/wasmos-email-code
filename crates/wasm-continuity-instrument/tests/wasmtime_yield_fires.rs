@@ -13,13 +13,15 @@
 
 #![forbid(unsafe_code)]
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use wasm_continuity_instrument::{
-    InstrumentConfig, YIELD_IMPORT_MODULE, YIELD_IMPORT_NAME, instrument,
+    instrument, InstrumentConfig, YIELD_IMPORT_MODULE, YIELD_IMPORT_NAME,
 };
-use wasmtime::{Caller, Config, Engine, Linker, Module, Store, Error as WasmtimeError, Result as WasmtimeResult};
+use wasmtime::{
+    Caller, Config, Engine, Error as WasmtimeError, Linker, Module, Result as WasmtimeResult, Store,
+};
 
 const TRAP_AFTER: usize = 100;
 

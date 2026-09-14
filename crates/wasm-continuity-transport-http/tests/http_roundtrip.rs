@@ -179,10 +179,8 @@ fn wrong_path_is_rejected() {
 
 #[test]
 fn handler_panic_surfaces_on_server_side() {
-    let (addr, join) = HttpServer::serve_one(loopback(), |_env| {
-        panic!("simulated handler failure")
-    })
-    .unwrap();
+    let (addr, join) =
+        HttpServer::serve_one(loopback(), |_env| panic!("simulated handler failure")).unwrap();
 
     let client = HttpClient::new(format!("http://{addr}/handoff"));
     let src_ack = client.source_handoff(&sample_envelope()).unwrap();

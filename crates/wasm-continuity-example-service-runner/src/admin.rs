@@ -83,7 +83,13 @@ fn handle_connection(mut stream: TcpStream, metrics: &Metrics) -> std::io::Resul
     // parse or care about the body itself.
     let reader = BufReader::new((&stream).take(ADMIN_READ_CAP_BYTES as u64));
     let Some((method, path)) = parse_request_line(reader) else {
-        return write_response(&mut stream, 400, "Bad Request", "text/plain", b"bad request\n");
+        return write_response(
+            &mut stream,
+            400,
+            "Bad Request",
+            "text/plain",
+            b"bad request\n",
+        );
     };
 
     if method != "GET" {
@@ -195,7 +201,9 @@ mod tests {
 
     fn request(addr: SocketAddr, request: &str) -> String {
         let mut stream = TcpStream::connect(addr).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         stream.write_all(request.as_bytes()).unwrap();
         let mut body = String::new();
         stream.read_to_string(&mut body).unwrap();
@@ -219,9 +227,9 @@ mod tests {
         let response = request(addr, "GET /metrics HTTP/1.1\r\nHost: x\r\n\r\n");
         assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
         assert!(response.contains("Content-Type: text/plain; version=0.0.4"));
-        assert!(response.contains(
-            r#"wasm_continuity_envelopes_persisted_total{workload_id="wl-x"} 1"#
-        ));
+        assert!(
+            response.contains(r#"wasm_continuity_envelopes_persisted_total{workload_id="wl-x"} 1"#)
+        );
     }
 
     #[test]

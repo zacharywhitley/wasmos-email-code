@@ -24,8 +24,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wasm_continuity_driver::{PeriodicYieldHandler, SubstrateYieldHandler};
-use wasm_continuity_instrument::{InstrumentConfig, instrument};
-use wasm_continuity_preemption_wasmtime::{YIELD_TRAP_REASON, link_yield_handler};
+use wasm_continuity_instrument::{instrument, InstrumentConfig};
+use wasm_continuity_preemption_wasmtime::{link_yield_handler, YIELD_TRAP_REASON};
 use wasmtime::{Config, Engine, Linker, Module, Store};
 
 /// Guest with a counter written into linear memory and an outer loop
@@ -112,9 +112,7 @@ fn periodic_yield_handler_traps_within_100ms_after_meaningful_progress() {
     let mut buf = [0u8; 4];
     mem.read(&mut store, 0, &mut buf).expect("read counter");
     let observed = u32::from_le_bytes(buf);
-    eprintln!(
-        "e2e: trap fired after elapsed={elapsed:?}, counter={observed}, msg={err_msg}"
-    );
+    eprintln!("e2e: trap fired after elapsed={elapsed:?}, counter={observed}, msg={err_msg}");
     assert!(
         observed >= MIN_ITERATIONS_BEFORE_TRAP,
         "counter should be >= {MIN_ITERATIONS_BEFORE_TRAP}, got {observed} \

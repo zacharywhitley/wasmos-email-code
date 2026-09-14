@@ -311,11 +311,7 @@ impl CheckpointScheduler {
 
         // Step 5: release the fence back to Active. The reason string
         // documents that this is not a real migration rejection.
-        substrate.abort_freeze(
-            handle,
-            fence,
-            format!("checkpoint-in-place: {trigger:?}"),
-        )?;
+        substrate.abort_freeze(handle, fence, format!("checkpoint-in-place: {trigger:?}"))?;
 
         // Step 6: workload-side thaw hook.
         workload.thaw();
@@ -478,15 +474,15 @@ impl CheckpointRestorer {
     ) -> Result<Option<(ContinuityEnvelope, RestoreOutcome)>, PreemptionError> {
         let envelope = match self.sink.read() {
             Ok(e) => e,
-            Err(EnvelopeSinkError::Io(io_err))
-                if io_err.kind() == std::io::ErrorKind::NotFound =>
-            {
+            Err(EnvelopeSinkError::Io(io_err)) if io_err.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(None);
             }
             Err(e) => return Err(PreemptionError::Sink(e)),
         };
 
-        let outcome = self.substrate.restore(&envelope, destination_generation, None)?;
+        let outcome = self
+            .substrate
+            .restore(&envelope, destination_generation, None)?;
         Ok(Some((envelope, outcome)))
     }
 }
@@ -781,8 +777,7 @@ mod tests {
         let fence = make_fence(workload_id);
         let workload = Arc::new(Mutex::new(TinyCounter::new(workload_id)));
 
-        let scheduler =
-            CheckpointScheduler::new(Duration::from_millis(80), sink, substrate);
+        let scheduler = CheckpointScheduler::new(Duration::from_millis(80), sink, substrate);
         let handle = scheduler.start(workload.clone(), fence).expect("start");
 
         // Sleep long enough for at least ~3 ticks (80ms interval × 3 =
@@ -985,8 +980,7 @@ mod tests {
         let fence = make_fence(workload_id);
         let workload = Arc::new(Mutex::new(TinyCounter::new(workload_id)));
 
-        let scheduler =
-            CheckpointScheduler::new(Duration::from_millis(50), sink, substrate);
+        let scheduler = CheckpointScheduler::new(Duration::from_millis(50), sink, substrate);
         let handle = scheduler.start(workload.clone(), fence).expect("start");
 
         // Before the first tick fires we should observe zero.

@@ -34,8 +34,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use wasm_continuity::{
-    ComponentDigest, ComponentIdentity, Generation, LogicalEncoding, LogicalState,
-    ProfileRegistry, Snapshotable, WorkloadDecodeError, WorkloadId,
+    ComponentDigest, ComponentIdentity, Generation, LogicalEncoding, LogicalState, ProfileRegistry,
+    Snapshotable, WorkloadDecodeError, WorkloadId,
 };
 use wasm_continuity_driver::{Substrate, VecAuditSink};
 use wasm_continuity_fencing::{FenceGuard, FenceState};

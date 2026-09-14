@@ -8,10 +8,9 @@
 //! * a resource declared `reject` is a legitimate continuity outcome.
 
 use wasm_continuity::{
-    CapabilityRequirement, ComponentDigest, ComponentIdentity, ContinuityEnvelope,
-    ContinuityEvent, Disposition, EffectState, EffectStatus, EnvelopeBody, EnvelopeError,
-    Generation, LogicalEncoding, LogicalState, ReconciliationOutcome, ReplayPolicy,
-    ResourceState, WorkloadId,
+    CapabilityRequirement, ComponentDigest, ComponentIdentity, ContinuityEnvelope, ContinuityEvent,
+    Disposition, EffectState, EffectStatus, EnvelopeBody, EnvelopeError, Generation,
+    LogicalEncoding, LogicalState, ReconciliationOutcome, ReplayPolicy, ResourceState, WorkloadId,
 };
 
 fn kv_body(workload_id: WorkloadId, gen: Generation) -> EnvelopeBody {
@@ -52,7 +51,9 @@ fn kv_body(workload_id: WorkloadId, gen: Generation) -> EnvelopeBody {
 
 #[test]
 fn envelope_roundtrips_through_json() {
-    let sealed = kv_body(WorkloadId::new(), Generation::new(3)).seal().unwrap();
+    let sealed = kv_body(WorkloadId::new(), Generation::new(3))
+        .seal()
+        .unwrap();
     let json = serde_json::to_string(&sealed).unwrap();
     let back: ContinuityEnvelope = serde_json::from_str(&json).unwrap();
     assert_eq!(sealed, back);
@@ -61,7 +62,9 @@ fn envelope_roundtrips_through_json() {
 
 #[test]
 fn integrity_catches_tampering_in_transit() {
-    let sealed = kv_body(WorkloadId::new(), Generation::new(3)).seal().unwrap();
+    let sealed = kv_body(WorkloadId::new(), Generation::new(3))
+        .seal()
+        .unwrap();
     let mut json: serde_json::Value = serde_json::to_value(&sealed).unwrap();
 
     // Tamper: bump the counter without recomputing integrity.
@@ -87,7 +90,9 @@ fn generation_advance_on_restore_is_well_defined() {
 
 #[test]
 fn indeterminate_effect_is_first_class() {
-    let sealed = kv_body(WorkloadId::new(), Generation::new(1)).seal().unwrap();
+    let sealed = kv_body(WorkloadId::new(), Generation::new(1))
+        .seal()
+        .unwrap();
     assert!(matches!(
         sealed.body.effect_state[0].status,
         EffectStatus::Indeterminate

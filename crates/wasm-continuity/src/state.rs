@@ -193,7 +193,9 @@ pub struct EffectState {
 ///
 /// The destination-side [`ReconciliationOutcome`](crate::audit::ReconciliationOutcome)
 /// is a separate value produced later by the resource profile.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum EffectStatus {
     /// The effect was recorded but never issued to the resource. Nothing to
@@ -214,7 +216,9 @@ pub enum EffectStatus {
 
 /// What the destination is permitted to do with an [`EffectState`] whose
 /// outcome must still be resolved.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReplayPolicy {
     /// The operation is safe to reissue verbatim; the resource profile will

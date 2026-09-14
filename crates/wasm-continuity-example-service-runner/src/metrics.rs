@@ -218,7 +218,9 @@ impl Metrics {
         // doesn't touch it and holding it while formatting is pointless.
         drop(guard);
         let uptime = self.started.elapsed().as_secs_f64();
-        out.push_str("# HELP process_uptime_seconds Seconds since the service-runner process started.\n");
+        out.push_str(
+            "# HELP process_uptime_seconds Seconds since the service-runner process started.\n",
+        );
         out.push_str("# TYPE process_uptime_seconds gauge\n");
         let _ = writeln!(out, "process_uptime_seconds {uptime}");
 
@@ -269,7 +271,8 @@ mod tests {
         assert!(out.contains(r#"wasm_continuity_envelope_bytes_bucket{le="+Inf"} 3"#));
         assert!(out.contains("wasm_continuity_envelope_bytes_sum 1612"));
         assert!(out.contains("wasm_continuity_envelope_bytes_count 3"));
-        assert!(out.contains(r#"wasm_continuity_handoffs_rejected_total{reason="integrity_mismatch"} 1"#));
+        assert!(out
+            .contains(r#"wasm_continuity_handoffs_rejected_total{reason="integrity_mismatch"} 1"#));
         assert!(out.contains(r#"wasm_continuity_handoffs_rejected_total{reason="other"} 2"#));
         assert!(out.contains("# TYPE process_uptime_seconds gauge"));
     }
@@ -305,6 +308,7 @@ mod tests {
         assert!(out.contains("# TYPE wasm_continuity_handoffs_rejected_total counter"));
         assert!(out.contains("# TYPE process_uptime_seconds gauge"));
         assert!(out.contains("wasm_continuity_envelope_bytes_count 0"));
-        assert!(out.contains(r#"wasm_continuity_handoffs_rejected_total{reason="integrity_mismatch"} 0"#));
+        assert!(out
+            .contains(r#"wasm_continuity_handoffs_rejected_total{reason="integrity_mismatch"} 0"#));
     }
 }

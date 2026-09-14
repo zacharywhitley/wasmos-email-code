@@ -134,18 +134,9 @@ async fn placement_is_consulted_once_with_aggregate_capabilities() {
 
     let fence = FenceGuard::new(WorkloadId::new(), Generation::new(1));
     let mut graph = GirderActorGraph::new("aggregate-test", fence.clone());
-    graph.add_actor(
-        ActorName::new("a"),
-        dummy_spec("nonexistent.wasm", "a"),
-    );
-    graph.add_actor(
-        ActorName::new("b"),
-        dummy_spec("nonexistent.wasm", "b"),
-    );
-    graph.add_actor(
-        ActorName::new("c"),
-        dummy_spec("nonexistent.wasm", "c"),
-    );
+    graph.add_actor(ActorName::new("a"), dummy_spec("nonexistent.wasm", "a"));
+    graph.add_actor(ActorName::new("b"), dummy_spec("nonexistent.wasm", "b"));
+    graph.add_actor(ActorName::new("c"), dummy_spec("nonexistent.wasm", "c"));
 
     let gc = GirderGraphContinuity::new(
         Substrate::new(ProfileRegistry::new()),
@@ -172,7 +163,10 @@ async fn unknown_peer_returns_unknown_peer_and_leaves_fence_active() {
     let source = Arc::new(Runtime::new().expect("Runtime::new"));
     let fence = FenceGuard::new(WorkloadId::new(), Generation::new(1));
     let mut graph = GirderActorGraph::new("unknown-peer", fence.clone());
-    graph.add_actor(ActorName::new("only"), dummy_spec("nonexistent.wasm", "only"));
+    graph.add_actor(
+        ActorName::new("only"),
+        dummy_spec("nonexistent.wasm", "only"),
+    );
 
     let gc = GirderGraphContinuity::new(
         Substrate::new(ProfileRegistry::new()),
@@ -245,10 +239,7 @@ async fn stay_local_is_rejected_as_placement_error() {
     );
 
     let err = gc
-        .relocate_graph_with_continuity(
-            &mut graph,
-            &wasm_continuity_placement::LocalPolicy,
-        )
+        .relocate_graph_with_continuity(&mut graph, &wasm_continuity_placement::LocalPolicy)
         .expect_err("StayLocal must not resolve to a successful relocation");
     match err {
         GirderGraphContinuityError::Placement(reason) => {
@@ -313,13 +304,14 @@ async fn graph_freeze_events_reach_caller_substrate_audit_sink() {
     // emits, they will land here via exactly this path.
     let workload_id = WorkloadId::new();
     let generation = Generation::new(1);
-    gc.graph_substrate().substrate().audit_sink().emit(
-        ContinuityEvent::FreezeRequested {
+    gc.graph_substrate()
+        .substrate()
+        .audit_sink()
+        .emit(ContinuityEvent::FreezeRequested {
             workload_id,
             source_generation: generation,
             reason: Some("plumbing-check".into()),
-        },
-    );
+        });
     let events = audit.events();
     assert_eq!(events.len(), 1, "one event emitted, one observed");
     assert!(
@@ -426,7 +418,11 @@ fn counter_wasm_path() -> std::path::PathBuf {
     );
     let out = scratch_target
         .join("wasm32-unknown-unknown/release/wasm_continuity_example_girder_counter.wasm");
-    assert!(out.exists(), "built the component but no output at {}", out.display());
+    assert!(
+        out.exists(),
+        "built the component but no output at {}",
+        out.display()
+    );
     out
 }
 

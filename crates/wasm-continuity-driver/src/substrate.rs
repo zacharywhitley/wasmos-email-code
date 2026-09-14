@@ -295,8 +295,8 @@ impl Substrate {
             source_generation,
         });
 
-        let (resources, caps) = self
-            .snapshot_resources(fence, workload_id, source_generation, &resource_handles)?;
+        let (resources, caps) =
+            self.snapshot_resources(fence, workload_id, source_generation, &resource_handles)?;
 
         let body = EnvelopeBody::new(workload_id, source_generation, component, logical_state)
             .with_resource_state(resources)
@@ -312,15 +312,19 @@ impl Substrate {
             );
             DriverError::from(e)
         })?;
-        let envelope_bytes = envelope.body.canonical_bytes().map_err(|e| {
-            self.rollback_and_reject(
-                fence,
-                workload_id,
-                source_generation,
-                format!("canonicalization failed: {e}"),
-            );
-            DriverError::from(e)
-        })?.len();
+        let envelope_bytes = envelope
+            .body
+            .canonical_bytes()
+            .map_err(|e| {
+                self.rollback_and_reject(
+                    fence,
+                    workload_id,
+                    source_generation,
+                    format!("canonicalization failed: {e}"),
+                );
+                DriverError::from(e)
+            })?
+            .len();
 
         self.audit.emit(ContinuityEvent::SnapshotGenerated {
             workload_id,
@@ -362,8 +366,13 @@ impl Substrate {
         workload_id: WorkloadId,
         source_generation: Generation,
         resource_handles: &[(String, String)],
-    ) -> Result<(Vec<wasm_continuity::ResourceState>, Vec<CapabilityRequirement>), DriverError>
-    {
+    ) -> Result<
+        (
+            Vec<wasm_continuity::ResourceState>,
+            Vec<CapabilityRequirement>,
+        ),
+        DriverError,
+    > {
         let mut resources = Vec::with_capacity(resource_handles.len());
         let mut caps: Vec<CapabilityRequirement> = Vec::new();
         for (profile_name, logical_id) in resource_handles {
@@ -918,10 +927,7 @@ impl Substrate {
         })
     }
 
-    fn verify_handle_matches(
-        handle: &FreezeHandle,
-        fence: &FenceGuard,
-    ) -> Result<(), DriverError> {
+    fn verify_handle_matches(handle: &FreezeHandle, fence: &FenceGuard) -> Result<(), DriverError> {
         if fence.workload_id() != handle.workload_id {
             return Err(DriverError::FenceRejected(FenceError::InvalidTransition {
                 from: fence.state(),

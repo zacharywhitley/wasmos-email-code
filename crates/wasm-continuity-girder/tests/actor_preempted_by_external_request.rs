@@ -52,9 +52,7 @@ use girder_core::ActorName;
 use wasm_continuity::{ProfileRegistry, WorkloadId};
 use wasm_continuity_driver::{AuditSink, Substrate, VecAuditSink};
 use wasm_continuity_fencing::FenceState;
-use wasm_continuity_girder::{
-    workload_id_for_actor, ActorSpawnConfig, PreemptibleActorSupervisor,
-};
+use wasm_continuity_girder::{workload_id_for_actor, ActorSpawnConfig, PreemptibleActorSupervisor};
 use wasm_continuity_preemption_wasmtime::{ResumePolicy, TerminationCause};
 
 // A long-running guest: `handle` calls `bump` in a `loop $again` that
@@ -82,12 +80,9 @@ fn external_request_freeze_produces_envelope_and_terminates_dispatch() {
     // freeze pipeline's event trail after the run.
     let audit_sink: Arc<VecAuditSink> = Arc::new(VecAuditSink::new());
     let audit_dyn: Arc<dyn AuditSink> = audit_sink.clone();
-    let substrate = Arc::new(
-        Substrate::new(ProfileRegistry::new()).with_audit(audit_dyn),
-    );
+    let substrate = Arc::new(Substrate::new(ProfileRegistry::new()).with_audit(audit_dyn));
 
-    let supervisor =
-        PreemptibleActorSupervisor::new(substrate).expect("build supervisor");
+    let supervisor = PreemptibleActorSupervisor::new(substrate).expect("build supervisor");
 
     let raw_wasm = wat::parse_str(GUEST_WAT).expect("parse WAT");
 
@@ -151,9 +146,7 @@ fn external_request_freeze_produces_envelope_and_terminates_dispatch() {
     // Fence must be Fenced — ReturnEnvelope commits the fence.
     match slot.fence().state() {
         FenceState::Fenced { .. } => {}
-        other => panic!(
-            "expected fence Fenced after ReturnEnvelope preemption, got {other:?}"
-        ),
+        other => panic!("expected fence Fenced after ReturnEnvelope preemption, got {other:?}"),
     }
 
     // Background dispatch: joins with Preempted.
@@ -182,14 +175,16 @@ fn external_request_freeze_produces_envelope_and_terminates_dispatch() {
             wasm_continuity::ContinuityEvent::SafePointReached { .. } => "SafePointReached",
             wasm_continuity::ContinuityEvent::SnapshotGenerated { .. } => "SnapshotGenerated",
             wasm_continuity::ContinuityEvent::SourceFenced { .. } => "SourceFenced",
-            wasm_continuity::ContinuityEvent::DestinationActivated { .. } => {
-                "DestinationActivated"
-            }
+            wasm_continuity::ContinuityEvent::DestinationActivated { .. } => "DestinationActivated",
             _ => "OtherContinuityEvent",
         })
         .collect();
-    for expected in ["FreezeRequested", "SafePointReached", "SnapshotGenerated", "SourceFenced"]
-    {
+    for expected in [
+        "FreezeRequested",
+        "SafePointReached",
+        "SnapshotGenerated",
+        "SourceFenced",
+    ] {
         assert!(
             names.contains(&expected),
             "audit trail missing '{expected}'; got {names:?}"
@@ -211,16 +206,11 @@ fn external_request_freeze_produces_envelope_and_terminates_dispatch() {
 #[test]
 fn thaw_in_place_reuses_freeze_flag_across_two_preemptions() {
     let substrate = Arc::new(Substrate::new(ProfileRegistry::new()));
-    let supervisor =
-        PreemptibleActorSupervisor::new(substrate).expect("build supervisor");
+    let supervisor = PreemptibleActorSupervisor::new(substrate).expect("build supervisor");
     let wasm = wat::parse_str(GUEST_WAT).expect("parse WAT");
     let actor_name = ActorName::new("preemptible-thaw");
     let slot = supervisor
-        .spawn(
-            actor_name.clone(),
-            &wasm,
-            ActorSpawnConfig::<()>::default(),
-        )
+        .spawn(actor_name.clone(), &wasm, ActorSpawnConfig::<()>::default())
         .expect("spawn");
 
     // ThawInPlace loops forever unless capped. Bound at 2 preemptions
@@ -269,9 +259,7 @@ fn thaw_in_place_reuses_freeze_flag_across_two_preemptions() {
     // Fence should be back to Active — ThawInPlace aborts.
     match slot.fence().state() {
         FenceState::Active { .. } => {}
-        other => panic!(
-            "expected fence Active after ThawInPlace preemptions, got {other:?}"
-        ),
+        other => panic!("expected fence Active after ThawInPlace preemptions, got {other:?}"),
     }
 
     // Dispatch should terminate (with MaxPreemptionsReached at cap=2).
@@ -283,9 +271,7 @@ fn thaw_in_place_reuses_freeze_flag_across_two_preemptions() {
         TerminationCause::MaxPreemptionsReached { count } => {
             assert_eq!(count, 2, "cap=2 must not be overshot");
         }
-        other => panic!(
-            "expected MaxPreemptionsReached, got {other:?}"
-        ),
+        other => panic!("expected MaxPreemptionsReached, got {other:?}"),
     }
     assert_eq!(outcome.envelopes.len(), 2, "one envelope per preemption");
 }
@@ -293,16 +279,11 @@ fn thaw_in_place_reuses_freeze_flag_across_two_preemptions() {
 #[test]
 fn spawned_actor_reports_stable_identity() {
     let substrate = Arc::new(Substrate::new(ProfileRegistry::new()));
-    let supervisor =
-        PreemptibleActorSupervisor::new(substrate).expect("build supervisor");
+    let supervisor = PreemptibleActorSupervisor::new(substrate).expect("build supervisor");
     let wasm = wat::parse_str(GUEST_WAT).expect("parse WAT");
     let actor_name = ActorName::new("identity-check");
     let slot = supervisor
-        .spawn(
-            actor_name.clone(),
-            &wasm,
-            ActorSpawnConfig::<()>::default(),
-        )
+        .spawn(actor_name.clone(), &wasm, ActorSpawnConfig::<()>::default())
         .expect("spawn");
 
     assert_eq!(slot.name(), &actor_name);

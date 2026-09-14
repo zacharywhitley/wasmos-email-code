@@ -52,8 +52,8 @@ fn main() {
     let workload_id = WorkloadId::new();
     let source_fence = FenceGuard::new(workload_id, Generation::zero());
     let source_kv = Arc::new(KvResourceProfile::new());
-    let mut counter = Counter::bootstrap(source_kv.clone(), source_fence.clone())
-        .expect("bootstrap counter");
+    let mut counter =
+        Counter::bootstrap(source_kv.clone(), source_fence.clone()).expect("bootstrap counter");
 
     for i in 1..=n_increments {
         match counter.increment().expect("increment") {
@@ -61,7 +61,10 @@ fn main() {
             other => panic!("increment #{i} unexpected outcome: {other:?}"),
         }
     }
-    println!("  counter after {n_increments} increments = {}", counter.value());
+    println!(
+        "  counter after {n_increments} increments = {}",
+        counter.value()
+    );
 
     let (logical, effects) = counter.snapshot_for_freeze();
     let (source_substrate, _audit) = substrate_around(&source_kv);
@@ -81,13 +84,10 @@ fn main() {
         .expect("freeze_and_commit");
 
     let bytes = serde_json::to_vec_pretty(&envelope).expect("serialize envelope");
-    std::fs::write(&out_path, &bytes).unwrap_or_else(|e| panic!("write {}: {e}", out_path.display()));
+    std::fs::write(&out_path, &bytes)
+        .unwrap_or_else(|e| panic!("write {}: {e}", out_path.display()));
 
-    println!(
-        "  wrote {} bytes to {}",
-        bytes.len(),
-        out_path.display()
-    );
+    println!("  wrote {} bytes to {}", bytes.len(), out_path.display());
     println!("  workload_id = {}", workload_id);
     println!("  source_generation = {}", envelope.body.source_generation);
     println!("\nOK: envelope on disk. Now run cross_process_restore to rehydrate.");

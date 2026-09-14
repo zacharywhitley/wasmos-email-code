@@ -411,22 +411,23 @@ mod tests {
         assert_eq!(frozen.logical_id, "s-1");
         assert_eq!(frozen.disposition, Disposition::Reconnect);
 
-        let round_tripped: SessionIntent =
-            serde_json::from_slice(&frozen.profile_state).unwrap();
+        let round_tripped: SessionIntent = serde_json::from_slice(&frozen.profile_state).unwrap();
         assert_eq!(round_tripped, idle_intent());
     }
 
     #[test]
     fn freeze_in_txn_with_rollback_and_reconnect_yields_reconnect_disposition() {
         let registry = Arc::new(InProcessSessionRegistry::new());
-        registry.record("s-1", in_txn_intent(InFlightTxnPolicy::RollbackAndReconnect));
+        registry.record(
+            "s-1",
+            in_txn_intent(InFlightTxnPolicy::RollbackAndReconnect),
+        );
         let profile = DbResourceProfile::new(registry);
 
         let frozen = profile.freeze_resource("s-1").unwrap();
         assert_eq!(frozen.disposition, Disposition::Reconnect);
 
-        let round_tripped: SessionIntent =
-            serde_json::from_slice(&frozen.profile_state).unwrap();
+        let round_tripped: SessionIntent = serde_json::from_slice(&frozen.profile_state).unwrap();
         assert!(round_tripped.in_transaction);
         assert_eq!(
             round_tripped.in_flight_txn_policy,
@@ -443,10 +444,12 @@ mod tests {
         let frozen = profile.freeze_resource("s-1").unwrap();
         assert_eq!(frozen.disposition, Disposition::Reject);
 
-        let round_tripped: SessionIntent =
-            serde_json::from_slice(&frozen.profile_state).unwrap();
+        let round_tripped: SessionIntent = serde_json::from_slice(&frozen.profile_state).unwrap();
         assert!(round_tripped.in_transaction);
-        assert_eq!(round_tripped.in_flight_txn_policy, InFlightTxnPolicy::Reject);
+        assert_eq!(
+            round_tripped.in_flight_txn_policy,
+            InFlightTxnPolicy::Reject
+        );
     }
 
     #[test]

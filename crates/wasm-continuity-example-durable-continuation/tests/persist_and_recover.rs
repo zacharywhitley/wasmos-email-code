@@ -12,9 +12,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 use wasm_continuity::{ContinuityEvent, Generation, ProfileRegistry, WorkloadId};
-use wasm_continuity_driver::{
-    AuditSink, FreezeRequest, JsonlAuditSink, Substrate, VecAuditSink,
-};
+use wasm_continuity_driver::{AuditSink, FreezeRequest, JsonlAuditSink, Substrate, VecAuditSink};
 use wasm_continuity_example_counter::{
     component_identity, Counter, CounterState, IncrementOutcome, SharedKvProfile, NAMESPACE,
 };
@@ -45,8 +43,7 @@ fn envelope_survives_disk_roundtrip() {
         let workload_id = WorkloadId::new();
         let source_fence = FenceGuard::new(workload_id, Generation::zero());
         let source_kv = Arc::new(KvResourceProfile::new());
-        let mut counter =
-            Counter::bootstrap(source_kv.clone(), source_fence.clone()).unwrap();
+        let mut counter = Counter::bootstrap(source_kv.clone(), source_fence.clone()).unwrap();
         for _ in 0..100 {
             assert!(matches!(
                 counter.increment().unwrap(),
@@ -79,7 +76,9 @@ fn envelope_survives_disk_roundtrip() {
         sink.write(&envelope).unwrap();
 
         // Release source authority.
-        source_substrate.commit_fence(handle, &source_fence).unwrap();
+        source_substrate
+            .commit_fence(handle, &source_fence)
+            .unwrap();
 
         // Drop the workload, substrate, fence, and KV — the only thing
         // that survives this block is the on-disk envelope file.
@@ -194,9 +193,10 @@ fn envelope_sink_detects_tampering() {
     // so deserialisation succeeds and only the integrity digest
     // detects the mismatch.
     let mut bytes = std::fs::read(&path).unwrap();
-    let target = bytes.iter().rposition(|b| *b == b'1').unwrap_or_else(|| {
-        bytes.iter().rposition(|b| *b == b'0').expect("some digit")
-    });
+    let target = bytes
+        .iter()
+        .rposition(|b| *b == b'1')
+        .unwrap_or_else(|| bytes.iter().rposition(|b| *b == b'0').expect("some digit"));
     let replacement = if bytes[target] == b'1' { b'9' } else { b'1' };
     bytes[target] = replacement;
     std::fs::write(&path, &bytes).unwrap();
@@ -259,12 +259,10 @@ fn full_durable_migration_cycle() {
         // freeze events land on disk in the expected order.
         let mut registry = ProfileRegistry::new();
         registry.register(Box::new(SharedKvProfile::new(source_kv.clone())));
-        let audit: Arc<dyn AuditSink> =
-            Arc::new(JsonlAuditSink::open(&audit_path).unwrap());
+        let audit: Arc<dyn AuditSink> = Arc::new(JsonlAuditSink::open(&audit_path).unwrap());
         let source_substrate = Substrate::new(registry).with_audit(audit);
 
-        let mut counter =
-            Counter::bootstrap(source_kv.clone(), source_fence.clone()).unwrap();
+        let mut counter = Counter::bootstrap(source_kv.clone(), source_fence.clone()).unwrap();
         for _ in 0..42 {
             assert!(matches!(
                 counter.increment().unwrap(),
@@ -318,8 +316,7 @@ fn full_durable_migration_cycle() {
 
         let state: CounterState =
             serde_json::from_slice(&envelope.body.logical_state.bytes).unwrap();
-        let dest_fence =
-            FenceGuard::new(envelope.body.workload_id, outcome.activated_generation);
+        let dest_fence = FenceGuard::new(envelope.body.workload_id, outcome.activated_generation);
         let counter = Counter::hydrate(state, dest_kv, dest_fence);
         assert_eq!(counter.value(), 42, "42 survives freeze + disk + restore");
     }

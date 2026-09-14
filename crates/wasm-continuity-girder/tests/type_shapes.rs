@@ -19,8 +19,8 @@ use wasm_continuity_driver::Substrate;
 use wasm_continuity_fencing::FenceGuard;
 use wasm_continuity_girder::{
     GirderActorProfile, GirderContinuity, GirderContinuityError, RelocationOutcome,
-    RelocationRequest, LIFECYCLE_AT_SAFE_POINT_VERB, LIFECYCLE_FREEZE_VERB,
-    LIFECYCLE_RESTORE_VERB, PROFILE_NAME,
+    RelocationRequest, LIFECYCLE_AT_SAFE_POINT_VERB, LIFECYCLE_FREEZE_VERB, LIFECYCLE_RESTORE_VERB,
+    PROFILE_NAME,
 };
 use wasm_continuity_placement::{LocalPolicy, PlacementPolicy};
 

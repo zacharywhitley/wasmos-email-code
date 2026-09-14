@@ -111,10 +111,7 @@ impl JsonlAuditSink {
     /// already exists, appends to the end — never truncates.
     pub fn open(path: impl AsRef<Path>) -> std::io::Result<Self> {
         let path = path.as_ref().to_path_buf();
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)?;
+        let file = OpenOptions::new().create(true).append(true).open(&path)?;
         Ok(Self {
             path,
             writer: Mutex::new(BufWriter::new(file)),
@@ -243,7 +240,10 @@ mod tests {
             sink.emit(sample_event());
         }
         let file = File::open(tmp.path()).unwrap();
-        let lines: Vec<_> = BufReader::new(file).lines().collect::<Result<_, _>>().unwrap();
+        let lines: Vec<_> = BufReader::new(file)
+            .lines()
+            .collect::<Result<_, _>>()
+            .unwrap();
         assert_eq!(lines.len(), 2);
         for line in lines {
             serde_json::from_str::<ContinuityEvent>(&line)
@@ -259,7 +259,10 @@ mod tests {
             sink.emit(sample_event());
         }
         let file = File::open(tmp.path()).unwrap();
-        let lines: Vec<_> = BufReader::new(file).lines().collect::<Result<_, _>>().unwrap();
+        let lines: Vec<_> = BufReader::new(file)
+            .lines()
+            .collect::<Result<_, _>>()
+            .unwrap();
         assert_eq!(lines.len(), 5);
         for line in lines {
             let event: ContinuityEvent = serde_json::from_str(&line).unwrap();
@@ -289,7 +292,10 @@ mod tests {
         sink.flush().unwrap();
 
         let file = File::open(tmp.path()).unwrap();
-        let lines: Vec<_> = BufReader::new(file).lines().collect::<Result<_, _>>().unwrap();
+        let lines: Vec<_> = BufReader::new(file)
+            .lines()
+            .collect::<Result<_, _>>()
+            .unwrap();
         assert_eq!(lines.len(), threads * per_thread);
         for line in lines {
             serde_json::from_str::<ContinuityEvent>(&line)

@@ -163,7 +163,10 @@ fn parse_workload_args(attr: TokenStream) -> syn::Result<WorkloadArgs> {
         match meta {
             Meta::NameValue(nv) => {
                 let Some(key) = nv.path.get_ident() else {
-                    return Err(Error::new(nv.path.span(), "attribute key must be a bare identifier"));
+                    return Err(Error::new(
+                        nv.path.span(),
+                        "attribute key must be a bare identifier",
+                    ));
                 };
                 let key_name = key.to_string();
                 match key_name.as_str() {
@@ -302,12 +305,8 @@ fn expr_as_u32(expr: &Expr) -> Option<u32> {
 fn parse_migrate_from_body(meta: &syn::MetaList) -> syn::Result<MigrateFrom> {
     // Body is a comma-separated list of exactly three items:
     // (from_version: LitInt, FromType: Path, migration_fn: Path).
-    let parser =
-        Punctuated::<MigrateFromItem, Token![,]>::parse_terminated;
-    let items: Vec<MigrateFromItem> = parser
-        .parse2(meta.tokens.clone())?
-        .into_iter()
-        .collect();
+    let parser = Punctuated::<MigrateFromItem, Token![,]>::parse_terminated;
+    let items: Vec<MigrateFromItem> = parser.parse2(meta.tokens.clone())?.into_iter().collect();
     if items.len() != 3 {
         return Err(Error::new(
             meta.span(),

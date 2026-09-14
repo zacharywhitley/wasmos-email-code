@@ -57,13 +57,16 @@ fn v2_to_v2_restore_is_a_noop() {
 fn unknown_version_is_rejected() {
     // A v3 blob arriving at a v2 node — the workload doesn't know how
     // to widen it, and there is no down-migration path either.
-    let bytes = serde_json::to_vec(&serde_json::json!({"value": 1, "future": 42}))
-        .expect("json encodes");
+    let bytes =
+        serde_json::to_vec(&serde_json::json!({"value": 1, "future": 42})).expect("json encodes");
     let state = LogicalState::with_version(LogicalEncoding::Json, 3, bytes);
 
-    let err =
-        VersionedCounter::hydrate(&state).expect_err("v3 envelope is not something a v2 node accepts");
-    assert!(matches!(err, WorkloadDecodeError::UnsupportedVersion(3)), "got {err:?}");
+    let err = VersionedCounter::hydrate(&state)
+        .expect_err("v3 envelope is not something a v2 node accepts");
+    assert!(
+        matches!(err, WorkloadDecodeError::UnsupportedVersion(3)),
+        "got {err:?}"
+    );
 }
 
 #[test]

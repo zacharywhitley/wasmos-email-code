@@ -53,14 +53,14 @@ use wasm_continuity::{
     ProfileRegistry, WorkloadId,
 };
 use wasm_continuity_driver::{
-    AuditSink, FreezeRequest, PeriodicYieldHandler, Substrate, SubstrateYieldHandler,
-    VecAuditSink, YieldPreemptionTrap,
+    AuditSink, FreezeRequest, PeriodicYieldHandler, Substrate, SubstrateYieldHandler, VecAuditSink,
+    YieldPreemptionTrap,
 };
 use wasm_continuity_example_durable_continuation::EnvelopeSink;
 use wasm_continuity_fencing::{FenceGuard, FenceState};
 use wasm_continuity_preemption_wasmtime::{
-    ComponentRunOutcome, ComponentSnapshotFn, PreemptibleComponentRunner, ResumePolicy,
-    TerminationCause, link_yield_handler_with_context_component,
+    link_yield_handler_with_context_component, ComponentRunOutcome, ComponentSnapshotFn,
+    PreemptibleComponentRunner, ResumePolicy, TerminationCause,
 };
 use wasmtime::component::{Component, Linker as ComponentLinker, Val as ComponentVal};
 use wasmtime::{Config, Engine, Store};
@@ -128,9 +128,7 @@ fn component_identity() -> ComponentIdentity {
     }
 }
 
-fn build_setup(
-    interval: Duration,
-) -> (Engine, Component, Arc<PeriodicYieldHandler>, WorkloadId) {
+fn build_setup(interval: Duration) -> (Engine, Component, Arc<PeriodicYieldHandler>, WorkloadId) {
     let wasm = wat::parse_str(GUEST_COMPONENT_WAT).expect("parse WAT");
 
     let mut config = Config::new();
@@ -295,9 +293,7 @@ fn component_return_envelope_produces_one_envelope_and_survives_disk_roundtrip()
     let on_disk_size = std::fs::metadata(tmp.path().join("component.checkpoint.envelope"))
         .expect("stat envelope file")
         .len();
-    eprintln!(
-        "component acid test: envelope on-disk size (JSON) = {on_disk_size} bytes"
-    );
+    eprintln!("component acid test: envelope on-disk size (JSON) = {on_disk_size} bytes");
 }
 
 // ---------------------------------------------------------------------------
@@ -410,9 +406,7 @@ fn component_thaw_in_place_surfaces_wasmtime_component_reentry_guard() {
                 "expected `cannot enter component instance` trap on ThawInPlace re-entry; got: {msg}"
             );
         }
-        other => panic!(
-            "expected TerminationCause::Trap(CannotEnterComponent), got {other:?}"
-        ),
+        other => panic!("expected TerminationCause::Trap(CannotEnterComponent), got {other:?}"),
     }
 
     // The fence was aborted back to Active before the second call
@@ -602,8 +596,8 @@ fn real_form_recovery_workload_flows_through_promoted_instrumentation() {
     config.wasm_component_model(true);
     config.epoch_interruption(false);
     let engine = Engine::new(&config).expect("engine");
-    let component =
-        Component::from_binary(&engine, &instrumented_bytes).expect("component from instrumented bytes");
+    let component = Component::from_binary(&engine, &instrumented_bytes)
+        .expect("component from instrumented bytes");
 
     // Very-short periodic yield → first `on_yield` call after the
     // first ~1μs of guest execution returns `RequestFreeze`. Given
@@ -747,11 +741,8 @@ fn real_form_recovery_workload_flows_through_promoted_instrumentation() {
         "restore activates source+1"
     );
 
-    let on_disk_size =
-        std::fs::metadata(tmp.path().join("form-recovery.real.envelope"))
-            .expect("stat envelope")
-            .len();
-    eprintln!(
-        "real-workload acid test: envelope on-disk size (JSON) = {on_disk_size} bytes"
-    );
+    let on_disk_size = std::fs::metadata(tmp.path().join("form-recovery.real.envelope"))
+        .expect("stat envelope")
+        .len();
+    eprintln!("real-workload acid test: envelope on-disk size (JSON) = {on_disk_size} bytes");
 }

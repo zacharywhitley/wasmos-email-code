@@ -270,9 +270,7 @@ pub struct TcpTransport;
 
 impl TcpTransport {
     /// Source-side: connect to the destination and return a channel.
-    pub fn connect(
-        addr: impl ToSocketAddrs,
-    ) -> Result<StreamChannel<TcpStream>, TransportError> {
+    pub fn connect(addr: impl ToSocketAddrs) -> Result<StreamChannel<TcpStream>, TransportError> {
         let stream = TcpStream::connect(addr)?;
         Ok(StreamChannel::new(stream))
     }
@@ -298,15 +296,9 @@ enum WireMessage {
     // Boxed so the enum discriminant stays cheap to move; the envelope
     // itself is a hundreds-of-bytes structure and dwarfs the other
     // variants.
-    Envelope {
-        body: Box<ContinuityEnvelope>,
-    },
-    Ack {
-        activated_generation: Generation,
-    },
-    Nack {
-        reason: String,
-    },
+    Envelope { body: Box<ContinuityEnvelope> },
+    Ack { activated_generation: Generation },
+    Nack { reason: String },
 }
 
 fn wire_from_ack(ack: &HandoffAck) -> WireMessage {
@@ -474,8 +466,7 @@ mod tests {
     use std::time::Duration;
 
     use wasm_continuity::{
-        ComponentDigest, ComponentIdentity, EnvelopeBody, LogicalEncoding, LogicalState,
-        WorkloadId,
+        ComponentDigest, ComponentIdentity, EnvelopeBody, LogicalEncoding, LogicalState, WorkloadId,
     };
 
     use super::*;

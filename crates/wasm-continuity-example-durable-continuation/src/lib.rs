@@ -116,10 +116,7 @@ impl EnvelopeSink {
             .map(|d| d.as_nanos())
             .unwrap_or_default();
         let mut tmp = parent.to_path_buf();
-        tmp.push(format!(
-            "{}.tmp-{pid}-{nanos}",
-            file_name.to_string_lossy()
-        ));
+        tmp.push(format!("{}.tmp-{pid}-{nanos}", file_name.to_string_lossy()));
 
         // Write the bytes to the temp file, sync, and rename onto the
         // destination. If any step fails after the temp file has been

@@ -66,10 +66,7 @@ pub trait Restore: Sized {
     /// Reconstruct the workload from an already-verified envelope. The
     /// caller has confirmed integrity, cleared preflight, reacquired
     /// capabilities, and fenced the source before invoking this.
-    fn restore(
-        envelope: &ContinuityEnvelope,
-        ctx: &RestoreContext,
-    ) -> Result<Self, Self::Error>;
+    fn restore(envelope: &ContinuityEnvelope, ctx: &RestoreContext) -> Result<Self, Self::Error>;
 }
 
 /// Substrate-provided context handed to a workload's freeze implementation.
@@ -172,7 +169,9 @@ pub enum RestoreError {
     /// The envelope's generation is not strictly greater than the one the
     /// destination has already activated — accepting it would silently roll
     /// the workload backwards.
-    #[error("generation regression: envelope carries {envelope} but destination is at {destination}")]
+    #[error(
+        "generation regression: envelope carries {envelope} but destination is at {destination}"
+    )]
     GenerationRegression {
         /// Generation stamped on the incoming envelope.
         envelope: Generation,

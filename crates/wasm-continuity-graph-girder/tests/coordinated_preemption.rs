@@ -36,12 +36,8 @@ use girder_core::ActorName;
 use wasm_continuity::ProfileRegistry;
 use wasm_continuity_driver::Substrate;
 use wasm_continuity_fencing::FenceState;
-use wasm_continuity_girder::{
-    workload_id_for_actor, ActorSpawnConfig, PreemptibleActorSupervisor,
-};
-use wasm_continuity_graph_girder::{
-    GraphPreemptionError, PreemptibleGraphCoordinator,
-};
+use wasm_continuity_girder::{workload_id_for_actor, ActorSpawnConfig, PreemptibleActorSupervisor};
+use wasm_continuity_graph_girder::{GraphPreemptionError, PreemptibleGraphCoordinator};
 use wasm_continuity_preemption_wasmtime::TerminationCause;
 
 // Long-running guest: `handle` calls `bump` in an infinite loop.
@@ -171,8 +167,16 @@ fn coordinated_freeze_produces_graph_envelope_covering_every_member() {
         TerminationCause::Preempted => {}
         other => panic!("expected Preempted for b, got {other:?}"),
     }
-    assert_eq!(out_a.envelopes.len(), 1, "one envelope handed off by dispatch a");
-    assert_eq!(out_b.envelopes.len(), 1, "one envelope handed off by dispatch b");
+    assert_eq!(
+        out_a.envelopes.len(),
+        1,
+        "one envelope handed off by dispatch a"
+    );
+    assert_eq!(
+        out_b.envelopes.len(),
+        1,
+        "one envelope handed off by dispatch b"
+    );
 
     // Coordinator committed every fence: both actors land at Fenced.
     assert!(
@@ -215,11 +219,7 @@ fn one_member_fails_rolls_back_every_captured_fence_to_active() {
     // Spawn idle so it's a known actor — but never dispatch it. Its
     // request_freeze_deferred registers the waiter and times out.
     let slot_stuck = sup_stuck
-        .spawn(
-            stuck_name.clone(),
-            &wasm,
-            ActorSpawnConfig::<()>::default(),
-        )
+        .spawn(stuck_name.clone(), &wasm, ActorSpawnConfig::<()>::default())
         .expect("spawn idle");
 
     // Dispatch only the "ok" actor under deferred so it produces a

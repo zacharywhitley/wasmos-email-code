@@ -5,9 +5,7 @@
 //! reconcile-effect all have real state to work against, then runs the
 //! full scenario matrix.
 
-use wasm_continuity::{
-    EffectState, EffectStatus, ReplayPolicy, ResourceProfile,
-};
+use wasm_continuity::{EffectState, EffectStatus, ReplayPolicy, ResourceProfile};
 use wasm_continuity_conformance::{assert_conformant, ProfileFixture};
 use wasm_continuity_kv::{KvResourceProfile, PROFILE_NAME};
 use wasm_continuity_kv_backend::{KvOp, KvOpKind};

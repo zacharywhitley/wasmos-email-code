@@ -617,8 +617,9 @@ impl GirderContinuity {
         // 4 — freeze the source. begin_freeze will quiesce the fence for
         // us in step 5; if the freeze call fails there is nothing to roll
         // back (fence still Active).
-        let frozen_bytes = call_actor(&source, &actor, LIFECYCLE_FREEZE_MESSAGE_TYPE, Vec::new())
-            .map_err(|e| GirderContinuityError::Runtime(format!("freeze call failed: {e}")))?;
+        let frozen_bytes =
+            call_actor(&source, &actor, LIFECYCLE_FREEZE_MESSAGE_TYPE, Vec::new())
+                .map_err(|e| GirderContinuityError::Runtime(format!("freeze call failed: {e}")))?;
 
         // 5 — sealed envelope via the substrate. begin_freeze quiesces the
         // fence + emits FreezeRequested/SafePointReached/SnapshotGenerated
@@ -729,7 +730,9 @@ where
     F: std::future::Future,
 {
     ensure_multi_thread_runtime()?;
-    Ok(tokio::task::block_in_place(|| Handle::current().block_on(fut)))
+    Ok(tokio::task::block_in_place(|| {
+        Handle::current().block_on(fut)
+    }))
 }
 
 /// [`block_on_async`] specialized to a Girder [`Runtime::call`]. Bubbles
@@ -758,15 +761,15 @@ fn profile_from_bridge(err: &GirderContinuityError) -> ProfileError {
 /// times by dispatching a [`LIFECYCLE_AT_SAFE_POINT_MESSAGE_TYPE`]
 /// message. Returns [`GirderContinuityError::SafePointTimeout`] if the
 /// actor consistently reports it is not at a safe point.
-fn poll_at_safe_point(
-    runtime: &Runtime,
-    actor: &ActorName,
-) -> Result<(), GirderContinuityError> {
+fn poll_at_safe_point(runtime: &Runtime, actor: &ActorName) -> Result<(), GirderContinuityError> {
     for attempt in 0..SAFE_POINT_MAX_POLLS {
-        let bytes = call_actor(runtime, actor, LIFECYCLE_AT_SAFE_POINT_MESSAGE_TYPE, Vec::new())
-            .map_err(|e| {
-                GirderContinuityError::Runtime(format!("at-safe-point call failed: {e}"))
-            })?;
+        let bytes = call_actor(
+            runtime,
+            actor,
+            LIFECYCLE_AT_SAFE_POINT_MESSAGE_TYPE,
+            Vec::new(),
+        )
+        .map_err(|e| GirderContinuityError::Runtime(format!("at-safe-point call failed: {e}")))?;
         // Canonical ABI: `bool` returns one byte, 0 or 1. An absent
         // response byte is a guest-contract violation and treated as
         // "not at a safe point" so a retry loop can still make progress.
@@ -785,10 +788,12 @@ fn poll_at_safe_point(
 fn active_generation(fence: &FenceGuard) -> Result<Generation, GirderContinuityError> {
     match fence.state() {
         FenceState::Active { generation } => Ok(generation),
-        other => Err(GirderContinuityError::Fence(FenceError::InvalidTransition {
-            from: other,
-            to: "relocate_with_continuity (expected Active fence)",
-        })),
+        other => Err(GirderContinuityError::Fence(
+            FenceError::InvalidTransition {
+                from: other,
+                to: "relocate_with_continuity (expected Active fence)",
+            },
+        )),
     }
 }
 
@@ -988,15 +993,24 @@ pub mod decode {
         #[test]
         fn u64_le_rejects_wrong_length() {
             match u64_le(&[0u8; 7]) {
-                Err(DecodeError::Length { expected: 8, actual: 7 }) => {}
+                Err(DecodeError::Length {
+                    expected: 8,
+                    actual: 7,
+                }) => {}
                 other => panic!("expected Length {{ expected: 8, actual: 7 }}, got {other:?}"),
             }
             match u64_le(&[0u8; 9]) {
-                Err(DecodeError::Length { expected: 8, actual: 9 }) => {}
+                Err(DecodeError::Length {
+                    expected: 8,
+                    actual: 9,
+                }) => {}
                 other => panic!("expected Length {{ expected: 8, actual: 9 }}, got {other:?}"),
             }
             match u64_le(&[]) {
-                Err(DecodeError::Length { expected: 8, actual: 0 }) => {}
+                Err(DecodeError::Length {
+                    expected: 8,
+                    actual: 0,
+                }) => {}
                 other => panic!("expected Length {{ expected: 8, actual: 0 }}, got {other:?}"),
             }
         }
@@ -1010,11 +1024,17 @@ pub mod decode {
         #[test]
         fn bool_byte_rejects_wrong_length() {
             match bool_byte(&[]) {
-                Err(DecodeError::Length { expected: 1, actual: 0 }) => {}
+                Err(DecodeError::Length {
+                    expected: 1,
+                    actual: 0,
+                }) => {}
                 other => panic!("expected Length {{ expected: 1, actual: 0 }}, got {other:?}"),
             }
             match bool_byte(&[0, 0]) {
-                Err(DecodeError::Length { expected: 1, actual: 2 }) => {}
+                Err(DecodeError::Length {
+                    expected: 1,
+                    actual: 2,
+                }) => {}
                 other => panic!("expected Length {{ expected: 1, actual: 2 }}, got {other:?}"),
             }
         }
@@ -1095,7 +1115,9 @@ mod tests {
         }
     }
 
-    fn substrate_with_profile(profile: Option<Box<dyn ResourceProfile + Send + Sync>>) -> Substrate {
+    fn substrate_with_profile(
+        profile: Option<Box<dyn ResourceProfile + Send + Sync>>,
+    ) -> Substrate {
         let mut reg = ProfileRegistry::new();
         if let Some(p) = profile {
             reg.register(p);
@@ -1163,10 +1185,7 @@ mod tests {
     /// StayLocal decision short-circuits the whole flow.
     struct StayLocalPolicy;
     impl PlacementPolicy for StayLocalPolicy {
-        fn decide(
-            &self,
-            _request: &PlacementRequest,
-        ) -> Result<PlacementDecision, PlacementError> {
+        fn decide(&self, _request: &PlacementRequest) -> Result<PlacementDecision, PlacementError> {
             Ok(PlacementDecision::StayLocal)
         }
     }
@@ -1175,10 +1194,7 @@ mod tests {
     /// does not know about.
     struct RouteToUnknownPolicy;
     impl PlacementPolicy for RouteToUnknownPolicy {
-        fn decide(
-            &self,
-            _request: &PlacementRequest,
-        ) -> Result<PlacementDecision, PlacementError> {
+        fn decide(&self, _request: &PlacementRequest) -> Result<PlacementDecision, PlacementError> {
             Ok(PlacementDecision::RouteTo(Destination {
                 id: "ghost-node".into(),
                 handoff_url: "girder://ghost-node".into(),

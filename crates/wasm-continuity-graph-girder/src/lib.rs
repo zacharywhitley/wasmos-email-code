@@ -424,8 +424,7 @@ impl GirderGraphContinuity {
 
         // 3 — freeze every member. Bytes held locally; fence still Active
         // so nothing to roll back if any of these fail.
-        let mut frozen: Vec<(GirderActorMember, Vec<u8>)> =
-            Vec::with_capacity(graph.members.len());
+        let mut frozen: Vec<(GirderActorMember, Vec<u8>)> = Vec::with_capacity(graph.members.len());
         for member in &graph.members {
             let bytes = call_actor(
                 &self.source,
@@ -574,13 +573,10 @@ fn call_actor(
 
 /// Poll one actor's `at-safe-point` export. Consistently-false surfaces
 /// as [`GirderContinuityError::SafePointTimeout`].
-fn poll_at_safe_point(
-    runtime: &Runtime,
-    actor: &ActorName,
-) -> Result<(), GirderContinuityError> {
+fn poll_at_safe_point(runtime: &Runtime, actor: &ActorName) -> Result<(), GirderContinuityError> {
     for attempt in 0..SAFE_POINT_MAX_POLLS {
-        let bytes = call_actor(runtime, actor, LIFECYCLE_AT_SAFE_POINT_VERB, Vec::new())
-            .map_err(|e| {
+        let bytes =
+            call_actor(runtime, actor, LIFECYCLE_AT_SAFE_POINT_VERB, Vec::new()).map_err(|e| {
                 GirderContinuityError::Runtime(format!("at-safe-point call failed: {e}"))
             })?;
         // Canonical ABI: `bool` returns one byte, 0 or 1. An absent
@@ -631,9 +627,7 @@ fn workload_id_for_actor(actor: &ActorName) -> WorkloadId {
 
 /// Union across members. Duplicates are allowed — the policy layer is
 /// free to dedupe.
-fn aggregate_capability_requirements(
-    members: &[GirderActorMember],
-) -> Vec<CapabilityRequirement> {
+fn aggregate_capability_requirements(members: &[GirderActorMember]) -> Vec<CapabilityRequirement> {
     members
         .iter()
         .map(|m| {
@@ -757,10 +751,7 @@ mod tests {
             dummy_component(),
         );
         let err = gc
-            .relocate_graph_with_continuity(
-                &mut graph,
-                &wasm_continuity_placement::LocalPolicy,
-            )
+            .relocate_graph_with_continuity(&mut graph, &wasm_continuity_placement::LocalPolicy)
             .expect_err("empty graph rejected");
         assert!(matches!(err, GirderGraphContinuityError::Empty));
     }

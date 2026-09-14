@@ -41,10 +41,9 @@ use wasm_continuity_driver::{
 };
 use wasm_continuity_example_durable_continuation::EnvelopeSink;
 use wasm_continuity_fencing::{FenceGuard, FenceState};
-use wasm_continuity_instrument::{InstrumentConfig, instrument};
+use wasm_continuity_instrument::{instrument, InstrumentConfig};
 use wasm_continuity_preemption_wasmtime::{
-    PreemptibleRunner, ResumePolicy, SnapshotFn, TerminationCause,
-    link_yield_handler_with_context,
+    link_yield_handler_with_context, PreemptibleRunner, ResumePolicy, SnapshotFn, TerminationCause,
 };
 use wasmtime::{Config, Engine, Linker, Module, Store, Val};
 
@@ -88,14 +87,7 @@ fn component() -> ComponentIdentity {
 
 /// Build a fresh runtime setup for a `run(policy, ...)` call. Returns
 /// (store, module, linker, workload_id, fence, substrate).
-fn build_setup(
-    interval: Duration,
-) -> (
-    Engine,
-    Module,
-    Arc<PeriodicYieldHandler>,
-    WorkloadId,
-) {
+fn build_setup(interval: Duration) -> (Engine, Module, Arc<PeriodicYieldHandler>, WorkloadId) {
     let raw_wasm = wat::parse_str(GUEST_WAT).expect("parse WAT");
     let instrumented = instrument(&raw_wasm, &InstrumentConfig::default()).expect("instrument");
 
@@ -135,9 +127,7 @@ fn thaw_in_place_produces_multiple_envelopes_and_guest_keeps_running() {
     link_yield_handler_with_context(
         &mut linker,
         handler_dyn,
-        |caller: &mut wasmtime::Caller<'_, StoreData>| {
-            Some(caller.data().workload_id.clone())
-        },
+        |caller: &mut wasmtime::Caller<'_, StoreData>| Some(caller.data().workload_id.clone()),
     )
     .expect("link with context");
 
@@ -214,7 +204,10 @@ fn thaw_in_place_produces_multiple_envelopes_and_guest_keeps_running() {
     for (i, env) in outcome.envelopes.iter().enumerate() {
         env.verify_integrity()
             .unwrap_or_else(|e| panic!("envelope #{i} integrity: {e}"));
-        assert_eq!(env.body.workload_id, workload_id, "envelope #{i} workload_id");
+        assert_eq!(
+            env.body.workload_id, workload_id,
+            "envelope #{i} workload_id"
+        );
         assert_eq!(
             env.body.source_generation,
             Generation::new(1),
@@ -264,9 +257,7 @@ fn return_envelope_produces_one_envelope_and_survives_disk_roundtrip() {
     link_yield_handler_with_context(
         &mut linker,
         handler_dyn,
-        |caller: &mut wasmtime::Caller<'_, StoreData>| {
-            Some(caller.data().workload_id.clone())
-        },
+        |caller: &mut wasmtime::Caller<'_, StoreData>| Some(caller.data().workload_id.clone()),
     )
     .expect("link with context");
 
@@ -332,7 +323,11 @@ fn return_envelope_produces_one_envelope_and_survives_disk_roundtrip() {
         outcome.value.is_none(),
         "no return value on preempted termination"
     );
-    assert_eq!(outcome.envelopes.len(), 1, "exactly one envelope on ReturnEnvelope");
+    assert_eq!(
+        outcome.envelopes.len(),
+        1,
+        "exactly one envelope on ReturnEnvelope"
+    );
 
     let envelope = &outcome.envelopes[0];
     envelope.verify_integrity().expect("envelope integrity");
@@ -400,9 +395,7 @@ fn yield_preemption_trap_is_downcastable_on_wasmtime_error() {
     link_yield_handler_with_context(
         &mut linker,
         handler_dyn,
-        |caller: &mut wasmtime::Caller<'_, StoreData>| {
-            Some(caller.data().workload_id.clone())
-        },
+        |caller: &mut wasmtime::Caller<'_, StoreData>| Some(caller.data().workload_id.clone()),
     )
     .expect("link with context");
 
@@ -466,9 +459,7 @@ fn no_op_handler_lets_bounded_guest_run_to_completion() {
     link_yield_handler_with_context(
         &mut linker,
         handler_dyn,
-        |caller: &mut wasmtime::Caller<'_, StoreData>| {
-            Some(caller.data().workload_id.clone())
-        },
+        |caller: &mut wasmtime::Caller<'_, StoreData>| Some(caller.data().workload_id.clone()),
     )
     .expect("link with context");
 

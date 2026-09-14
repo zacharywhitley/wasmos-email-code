@@ -85,13 +85,10 @@ use anyhow::Result as AnyhowResult;
 
 use wasm_continuity::{ContinuityEnvelope, WorkloadId};
 use wasm_continuity_driver::{
-    FreezeRequest, Substrate, SubstrateYieldHandler,
-    YieldDecision as SubstrateYieldDecision,
+    FreezeRequest, Substrate, SubstrateYieldHandler, YieldDecision as SubstrateYieldDecision,
 };
 use wasm_continuity_fencing::FenceGuard;
-use wasm_continuity_preemption::runner_shared::{
-    drive_freeze_cycle, PostFreezeAction,
-};
+use wasm_continuity_preemption::runner_shared::{drive_freeze_cycle, PostFreezeAction};
 
 // Re-export the engine-independent primitives from
 // wasm-continuity-preemption. `ResumePolicy` is used verbatim;
@@ -116,8 +113,7 @@ pub type TerminationCause =
 /// wasmos-adapter narrowing of the shared
 /// [`wasm_continuity_preemption::runner_shared::RunOutcome`]
 /// with `V = Value` and `E = RuntimeError`.
-pub type RunOutcome =
-    wasm_continuity_preemption::runner_shared::RunOutcome<Value, RuntimeError>;
+pub type RunOutcome = wasm_continuity_preemption::runner_shared::RunOutcome<Value, RuntimeError>;
 
 // ---------------------------------------------------------------------------
 // Constants — the wasm-continuity yield-import naming convention.

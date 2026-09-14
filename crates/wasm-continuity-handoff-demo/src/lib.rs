@@ -82,7 +82,8 @@ pub fn spawn_destination(
     strategy: DestinationStrategy,
 ) -> (JoinHandle<DestinationOutcome>, Receiver<u16>) {
     let (port_tx, port_rx): (Sender<u16>, Receiver<u16>) = mpsc::channel();
-    let handle = std::thread::spawn(move || run_destination(dest_kv, source_generation, strategy, port_tx));
+    let handle =
+        std::thread::spawn(move || run_destination(dest_kv, source_generation, strategy, port_tx));
     (handle, port_rx)
 }
 
@@ -195,9 +196,5 @@ impl WorkloadCoordinates {
 /// internals of `CounterState`.
 #[must_use]
 pub fn pending_matches(state: &CounterState, op_id: &str) -> Option<PendingOp> {
-    state
-        .pending
-        .as_ref()
-        .filter(|p| p.op_id == op_id)
-        .cloned()
+    state.pending.as_ref().filter(|p| p.op_id == op_id).cloned()
 }

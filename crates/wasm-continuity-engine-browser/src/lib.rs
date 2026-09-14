@@ -201,10 +201,7 @@ impl BrowserContinuityEngine {
     /// Returns [`EngineError::FenceNotActive`] if the fence is not
     /// currently `Active`, or [`EngineError::Driver`] wrapping any
     /// substrate-level failure.
-    pub fn freeze_and_seal(
-        &self,
-        inputs: FreezeInputs,
-    ) -> Result<ContinuityEnvelope, EngineError> {
+    pub fn freeze_and_seal(&self, inputs: FreezeInputs) -> Result<ContinuityEnvelope, EngineError> {
         let source_generation = match self.fence.state() {
             FenceState::Active { generation } => generation,
             other => return Err(EngineError::FenceNotActive { state: other }),
@@ -392,8 +389,7 @@ mod tests {
     };
     use wasm_continuity_driver::{Substrate, VecAuditSink};
     use wasm_continuity_example_counter::{
-        component_identity, Counter, CounterState, IncrementOutcome, SharedKvProfile,
-        NAMESPACE,
+        component_identity, Counter, CounterState, IncrementOutcome, SharedKvProfile, NAMESPACE,
     };
     use wasm_continuity_fencing::FenceGuard;
     use wasm_continuity_kv::{KvResourceProfile, PROFILE_NAME};
@@ -420,11 +416,14 @@ mod tests {
         let workload_id = WorkloadId::new();
         let source_fence = FenceGuard::new(workload_id, Generation::zero());
         let source_kv = Arc::new(KvResourceProfile::new());
-        let mut counter = Counter::bootstrap(source_kv.clone(), source_fence.clone())
-            .expect("bootstrap counter");
+        let mut counter =
+            Counter::bootstrap(source_kv.clone(), source_fence.clone()).expect("bootstrap counter");
 
         for _ in 0..7 {
-            assert!(matches!(counter.increment().unwrap(), IncrementOutcome::Committed));
+            assert!(matches!(
+                counter.increment().unwrap(),
+                IncrementOutcome::Committed
+            ));
         }
         assert_eq!(counter.value(), 7);
 
@@ -469,16 +468,13 @@ mod tests {
         let workload_id = WorkloadId::new();
         let source_fence = FenceGuard::new(workload_id, Generation::zero());
         let source_kv = Arc::new(KvResourceProfile::new());
-        let mut counter = Counter::bootstrap(source_kv.clone(), source_fence.clone())
-            .expect("bootstrap counter");
+        let mut counter =
+            Counter::bootstrap(source_kv.clone(), source_fence.clone()).expect("bootstrap counter");
         for _ in 0..3 {
             counter.increment().unwrap();
         }
         let (logical, effects) = counter.snapshot_for_freeze();
-        let engine = BrowserContinuityEngine::new(
-            substrate_around(&source_kv),
-            source_fence,
-        );
+        let engine = BrowserContinuityEngine::new(substrate_around(&source_kv), source_fence);
         let bytes = engine
             .freeze_and_seal_bytes(FreezeInputs {
                 component: component_identity(),
@@ -490,8 +486,7 @@ mod tests {
             .expect("freeze_and_seal_bytes");
         // Bytes must decode back into a full envelope and pass
         // integrity — the same contract the restore shim assumes.
-        let envelope: ContinuityEnvelope =
-            serde_json::from_slice(&bytes).expect("envelope decode");
+        let envelope: ContinuityEnvelope = serde_json::from_slice(&bytes).expect("envelope decode");
         envelope.verify_integrity().expect("integrity");
         assert_eq!(envelope.body.workload_id, workload_id);
     }

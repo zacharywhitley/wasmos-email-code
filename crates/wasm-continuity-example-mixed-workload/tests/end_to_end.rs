@@ -136,7 +136,9 @@ fn freeze_and_restore_across_kv_timer_and_http() {
 
     // Second HTTP request: arm the failure so the client returns
     // Uncertain and a PendingHttpOp gets recorded.
-    source.http.inject_failure(HttpFailurePoint::AfterDispatchBeforeAck);
+    source
+        .http
+        .inject_failure(HttpFailurePoint::AfterDispatchBeforeAck);
     let outcome = workload
         .dispatch_http(get_request(ENDPOINT), ENDPOINT)
         .expect("dispatch (uncertain)");
@@ -266,7 +268,9 @@ fn freeze_and_restore_across_kv_timer_and_http() {
     let rebinds: Vec<_> = events
         .iter()
         .filter_map(|e| match e {
-            wasm_continuity::ContinuityEvent::ResourceRebound { profile, .. } => Some(profile.as_str()),
+            wasm_continuity::ContinuityEvent::ResourceRebound { profile, .. } => {
+                Some(profile.as_str())
+            }
             _ => None,
         })
         .collect();

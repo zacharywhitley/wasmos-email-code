@@ -25,9 +25,7 @@ use wasm_continuity::{
 use wasm_continuity_driver::Substrate;
 use wasm_continuity_example_durable_continuation::EnvelopeSink;
 use wasm_continuity_fencing::FenceGuard;
-use wasm_continuity_preemption::{
-    CheckpointRestorer, CheckpointScheduler, CheckpointableWorkload,
-};
+use wasm_continuity_preemption::{CheckpointRestorer, CheckpointScheduler, CheckpointableWorkload};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct CounterState {

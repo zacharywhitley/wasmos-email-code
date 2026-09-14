@@ -20,8 +20,8 @@ use std::env;
 use std::fs;
 use std::process::ExitCode;
 
-use anyhow::{Context, Result, anyhow};
-use wasm_continuity_instrument::{DryRunReport, InstrumentConfig, dry_run, instrument};
+use anyhow::{anyhow, Context, Result};
+use wasm_continuity_instrument::{dry_run, instrument, DryRunReport, InstrumentConfig};
 
 fn main() -> ExitCode {
     match run() {
@@ -37,8 +37,8 @@ fn run() -> Result<()> {
     let args: Vec<String> = env::args().collect();
     let opts = parse_args(&args)?;
 
-    let bytes = fs::read(&opts.input)
-        .with_context(|| format!("reading input {}", opts.input.display()))?;
+    let bytes =
+        fs::read(&opts.input).with_context(|| format!("reading input {}", opts.input.display()))?;
 
     let mut cfg = InstrumentConfig::default();
     cfg.inject_at_loop_backedge = opts.inject_loop_backedges;
@@ -143,6 +143,12 @@ fn print_report(input: &std::path::Path, r: &DryRunReport) {
     println!("  nested_modules:              {}", r.nested_modules);
     println!("  functions_in_module:         {}", r.functions_in_module);
     println!("  yields_to_inject:            {}", r.yields_to_inject);
-    println!("  yields_at_loop_backedges:    {}", r.yields_at_loop_backedges);
-    println!("  already_has_yield_import:    {}", r.already_has_yield_import);
+    println!(
+        "  yields_at_loop_backedges:    {}",
+        r.yields_at_loop_backedges
+    );
+    println!(
+        "  already_has_yield_import:    {}",
+        r.already_has_yield_import
+    );
 }

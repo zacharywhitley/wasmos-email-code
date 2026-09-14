@@ -68,8 +68,8 @@ fn https_roundtrip_over_self_signed_loopback() {
     // Self-signed → client must accept the invalid cert chain. The
     // `with_danger_accept_invalid_certs` name is deliberate — real
     // deployments use a chain rooted in a CA the client trusts.
-    let client = HttpClient::new(format!("https://{addr}/handoff"))
-        .with_danger_accept_invalid_certs(true);
+    let client =
+        HttpClient::new(format!("https://{addr}/handoff")).with_danger_accept_invalid_certs(true);
     let src_ack = client.source_handoff(&envelope).expect("client handoff");
     let dst_ack = join.join().expect("server thread").expect("server ack");
 
@@ -82,7 +82,10 @@ fn https_roundtrip_over_self_signed_loopback() {
                 activated_generation: dst,
             },
         ) => {
-            assert_eq!(src, dst, "source-observed ack must match destination-emitted ack");
+            assert_eq!(
+                src, dst,
+                "source-observed ack must match destination-emitted ack"
+            );
             assert_eq!(
                 src,
                 Generation::new(2),

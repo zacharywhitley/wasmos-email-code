@@ -267,11 +267,7 @@ impl fmt::Display for ConformanceReport {
     /// `PASS` / `FAIL` / `SKIP` prefix; the last line is the aggregate
     /// counts. Suitable for `println!` and `panic!` diagnostics.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(
-            f,
-            "conformance report for profile '{}':",
-            self.profile_name
-        )?;
+        writeln!(f, "conformance report for profile '{}':", self.profile_name)?;
         for (scenario, result) in &self.results {
             match result {
                 ScenarioResult::Passed => writeln!(f, "  PASS {}", scenario.name())?,
@@ -337,7 +333,9 @@ fn run_scenario(fixture: &dyn ProfileFixture, scenario: Scenario) -> ScenarioRes
         Scenario::FreezeRejectsUnknownResource => scenario_freeze_rejects_unknown(fixture),
         Scenario::FreezeRestoreRoundTrip => scenario_freeze_restore_round_trip(fixture),
         Scenario::FreezeSucceedsForValidResource => scenario_freeze_succeeds(fixture),
-        Scenario::ReconcileRejectsProfileNameMismatch => scenario_reconcile_rejects_mismatch(fixture),
+        Scenario::ReconcileRejectsProfileNameMismatch => {
+            scenario_reconcile_rejects_mismatch(fixture)
+        }
         Scenario::ReconcileValidEffect => scenario_reconcile_valid_effect(fixture),
         Scenario::RestoreRejectsProfileNameMismatch => scenario_restore_rejects_mismatch(fixture),
     }
@@ -757,7 +755,9 @@ mod tests {
         assert_eq!(report.failed_count(), 0);
         assert_eq!(report.skipped_count(), 0);
         for &scenario in Scenario::ALL {
-            let result = report.result(scenario).expect("scenario should be in report");
+            let result = report
+                .result(scenario)
+                .expect("scenario should be in report");
             assert!(
                 result.is_passed(),
                 "scenario {scenario:?} should be passed, got {result:?}"
@@ -800,7 +800,9 @@ mod tests {
             if scenario == Scenario::CapabilityRequirementsNonEmpty {
                 continue;
             }
-            let result = report.result(scenario).expect("scenario should be in report");
+            let result = report
+                .result(scenario)
+                .expect("scenario should be in report");
             assert!(
                 result.is_passed(),
                 "scenario {scenario:?} should still be passing on broken-caps fixture, got {result:?}"
@@ -815,7 +817,11 @@ mod tests {
         let msg = panic
             .downcast_ref::<String>()
             .cloned()
-            .or_else(|| panic.downcast_ref::<&'static str>().map(|s| (*s).to_owned()))
+            .or_else(|| {
+                panic
+                    .downcast_ref::<&'static str>()
+                    .map(|s| (*s).to_owned())
+            })
             .expect("panic payload should be a string");
         assert!(
             msg.contains("FAIL capability-requirements-non-empty"),
@@ -881,7 +887,10 @@ mod tests {
         let names: Vec<&str> = Scenario::ALL.iter().map(|s| s.name()).collect();
         let mut sorted = names.clone();
         sorted.sort_unstable();
-        assert_eq!(names, sorted, "Scenario::ALL should be in alphabetical order");
+        assert_eq!(
+            names, sorted,
+            "Scenario::ALL should be in alphabetical order"
+        );
     }
 
     #[test]

@@ -78,9 +78,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use thiserror::Error;
 
-use wasm_continuity::{
-    ContinuityEnvelope, Generation, ProfileRegistry, WorkloadId,
-};
+use wasm_continuity::{ContinuityEnvelope, Generation, ProfileRegistry, WorkloadId};
 use wasm_continuity_driver::{Substrate, VecAuditSink};
 use wasm_continuity_engine_browser::{BrowserContinuityEngine, EngineError, FreezeInputs};
 use wasm_continuity_example_counter::{
@@ -147,8 +145,8 @@ fn err_to_js(context: &str, e: impl std::fmt::Display) -> String {
 /// envelope fixture (or after receiving bytes from the shim's own
 /// [`freeze_counter`] on the freeze side of the roundtrip).
 pub fn restore_counter(envelope_bytes: &[u8]) -> Result<RestoredCounter, String> {
-    let envelope: ContinuityEnvelope = serde_json::from_slice(envelope_bytes)
-        .map_err(|e| err_to_js("envelope decode", e))?;
+    let envelope: ContinuityEnvelope =
+        serde_json::from_slice(envelope_bytes).map_err(|e| err_to_js("envelope decode", e))?;
     envelope
         .verify_integrity()
         .map_err(|e| err_to_js("envelope integrity", e))?;
@@ -228,7 +226,9 @@ pub struct FrozenCounterHandle {
 enum FreezeShimError {
     #[error("no counter session — call bootstrap() before this operation")]
     NoSession,
-    #[error("counter session already bootstrapped — call freeze() first if you want to replace it")]
+    #[error(
+        "counter session already bootstrapped — call freeze() first if you want to replace it"
+    )]
     AlreadyBootstrapped,
     #[error("counter workload rejected the increment: {0}")]
     Increment(#[from] IncrementError),
@@ -267,11 +267,7 @@ fn with_session_mut<R>(f: impl FnOnce(&mut CounterSession) -> R) -> Result<R, Fr
 }
 
 fn take_session() -> Result<CounterSession, FreezeShimError> {
-    SESSION.with(|cell| {
-        cell.borrow_mut()
-            .take()
-            .ok_or(FreezeShimError::NoSession)
-    })
+    SESSION.with(|cell| cell.borrow_mut().take().ok_or(FreezeShimError::NoSession))
 }
 
 fn handle_from_session(session: &CounterSession) -> FrozenCounterHandle {
@@ -300,16 +296,13 @@ fn handle_from_session(session: &CounterSession) -> FrozenCounterHandle {
 pub fn bootstrap_counter() -> Result<FrozenCounterHandle, String> {
     SESSION.with(|cell| {
         if cell.borrow().is_some() {
-            return Err(err_to_js(
-                "bootstrap",
-                FreezeShimError::AlreadyBootstrapped,
-            ));
+            return Err(err_to_js("bootstrap", FreezeShimError::AlreadyBootstrapped));
         }
         let workload_id = WorkloadId::new();
         let fence = FenceGuard::new(workload_id, Generation::zero());
         let kv = Arc::new(KvResourceProfile::new());
-        let counter = Counter::bootstrap(kv.clone(), fence.clone())
-            .map_err(|e| err_to_js("bootstrap", e))?;
+        let counter =
+            Counter::bootstrap(kv.clone(), fence.clone()).map_err(|e| err_to_js("bootstrap", e))?;
         let mut registry = ProfileRegistry::new();
         registry.register(Box::new(SharedKvProfile::new(kv.clone())));
         let audit: Arc<VecAuditSink> = Arc::new(VecAuditSink::new());
@@ -330,10 +323,7 @@ pub fn bootstrap_counter() -> Result<FrozenCounterHandle, String> {
 /// a live session — call [`bootstrap_counter`] first.
 pub fn increment_counter() -> Result<FrozenCounterHandle, String> {
     with_session_mut(|session| {
-        let outcome = session
-            .counter
-            .increment()
-            .map_err(FreezeShimError::from)?;
+        let outcome = session.counter.increment().map_err(FreezeShimError::from)?;
         match outcome {
             IncrementOutcome::Committed => Ok(handle_from_session(session)),
             other => Err(FreezeShimError::IncrementNonHappyPath(other)),
@@ -497,10 +487,7 @@ mod tests {
         assert!(!restored.pending);
         assert_eq!(restored.workload_id, workload_id.to_string());
         assert_eq!(restored.reconciliation_count, 0);
-        assert_eq!(
-            restored.envelope_version,
-            wasm_continuity::ENVELOPE_VERSION
-        );
+        assert_eq!(restored.envelope_version, wasm_continuity::ENVELOPE_VERSION);
         assert_eq!(restored.component, "kv-counter@0.1.0");
     }
 

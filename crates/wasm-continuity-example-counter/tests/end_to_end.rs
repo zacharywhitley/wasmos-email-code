@@ -45,7 +45,10 @@ fn location_a_state_172_moves_to_location_b_state_172() {
     let source_kv = Arc::new(KvResourceProfile::new());
     let mut counter = Counter::bootstrap(source_kv.clone(), source_fence.clone()).unwrap();
     for _ in 0..172 {
-        assert!(matches!(counter.increment().unwrap(), IncrementOutcome::Committed));
+        assert!(matches!(
+            counter.increment().unwrap(),
+            IncrementOutcome::Committed
+        ));
     }
     assert_eq!(counter.value(), 172);
     assert!(counter.pending().is_none());
@@ -97,9 +100,10 @@ fn location_a_state_172_moves_to_location_b_state_172() {
 
     // Audit shows the destination-side lifecycle events fired.
     let events = dest_audit.events();
-    assert!(events
-        .iter()
-        .any(|e| matches!(e, wasm_continuity::ContinuityEvent::DestinationActivated { .. })));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        wasm_continuity::ContinuityEvent::DestinationActivated { .. }
+    )));
 }
 
 /// Indeterminate path: source freezes with an in-flight KV write whose ack
@@ -113,19 +117,36 @@ fn indeterminate_op_reconciles_to_succeeded_and_advances_value() {
     let source_fence = FenceGuard::new(workload_id, Generation::zero());
     let source_kv = Arc::new(KvResourceProfile::new());
     let mut counter = Counter::bootstrap(source_kv.clone(), source_fence.clone()).unwrap();
-    assert!(matches!(counter.increment().unwrap(), IncrementOutcome::Committed));
-    assert!(matches!(counter.increment().unwrap(), IncrementOutcome::Committed));
+    assert!(matches!(
+        counter.increment().unwrap(),
+        IncrementOutcome::Committed
+    ));
+    assert!(matches!(
+        counter.increment().unwrap(),
+        IncrementOutcome::Committed
+    ));
     assert_eq!(counter.value(), 2);
 
     // Arm the store to commit-but-return-uncertain on the next apply.
     source_kv.inject_failure(KvFailurePoint::AfterCommitBeforeAck);
-    assert!(matches!(counter.increment().unwrap(), IncrementOutcome::Uncertain));
-    assert_eq!(counter.value(), 2, "local value must not advance on Uncertain");
+    assert!(matches!(
+        counter.increment().unwrap(),
+        IncrementOutcome::Uncertain
+    ));
+    assert_eq!(
+        counter.value(),
+        2,
+        "local value must not advance on Uncertain"
+    );
     let pending_before = counter.pending().cloned().expect("pending recorded");
     assert_eq!(pending_before.target_value, 3);
 
     let (logical, effects) = counter.snapshot_for_freeze();
-    assert_eq!(effects.len(), 1, "the indeterminate effect must be reported");
+    assert_eq!(
+        effects.len(),
+        1,
+        "the indeterminate effect must be reported"
+    );
 
     let (source_substrate, _) = substrate_around(&source_kv);
     let envelope = source_substrate
@@ -170,7 +191,11 @@ fn indeterminate_op_reconciles_to_succeeded_and_advances_value() {
 
     counter.apply_reconciliation(*reconciled_outcome);
     assert!(counter.pending().is_none());
-    assert_eq!(counter.value(), 3, "reconciliation must advance the counter");
+    assert_eq!(
+        counter.value(),
+        3,
+        "reconciliation must advance the counter"
+    );
 }
 
 /// A workload that carries an indeterminate effect referencing an op the
@@ -184,7 +209,10 @@ fn unknown_op_at_destination_stays_indeterminate() {
     let source_fence = FenceGuard::new(workload_id, Generation::zero());
     let source_kv = Arc::new(KvResourceProfile::new());
     let mut counter = Counter::bootstrap(source_kv.clone(), source_fence.clone()).unwrap();
-    assert!(matches!(counter.increment().unwrap(), IncrementOutcome::Committed));
+    assert!(matches!(
+        counter.increment().unwrap(),
+        IncrementOutcome::Committed
+    ));
 
     // Hand-craft a snapshot that claims a pending op that never actually
     // reached the KV store — simulates a source that crashed *before* the

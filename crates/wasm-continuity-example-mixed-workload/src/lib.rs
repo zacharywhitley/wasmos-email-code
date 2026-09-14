@@ -45,7 +45,8 @@ use wasm_continuity::{
 };
 use wasm_continuity_fencing::{FenceError, FenceGuard};
 use wasm_continuity_http::{
-    HttpError, HttpOp, HttpOpOutcome, HttpRequest, HttpResourceProfile, PROFILE_NAME as HTTP_PROFILE,
+    HttpError, HttpOp, HttpOpOutcome, HttpRequest, HttpResourceProfile,
+    PROFILE_NAME as HTTP_PROFILE,
 };
 use wasm_continuity_kv::{KvResourceProfile, PROFILE_NAME as KV_PROFILE};
 use wasm_continuity_kv_backend::{KvError, KvOp, KvOpKind, KvOpOutcome};
@@ -260,9 +261,9 @@ impl MixedWorkload {
             KvOpOutcome::Uncertain => Err(WorkloadError::UnexpectedKvOutcome(
                 "increment saw Uncertain but demo does not exercise KV failure injection".into(),
             )),
-            KvOpOutcome::Rejected { reason } => {
-                Err(WorkloadError::UnexpectedKvOutcome(format!("rejected: {reason}")))
-            }
+            KvOpOutcome::Rejected { reason } => Err(WorkloadError::UnexpectedKvOutcome(format!(
+                "rejected: {reason}"
+            ))),
         }
     }
 
@@ -407,4 +408,3 @@ fn timer_now_secs(timer: &TimerResourceProfile) -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
 }
-

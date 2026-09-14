@@ -86,6 +86,7 @@ use wasm_continuity::{
     ComponentIdentity, ContinuityEnvelope, EffectState, Generation, LogicalEncoding, LogicalState,
     WorkloadId,
 };
+use wasm_continuity_driver::YieldPreemptionTrap;
 use wasm_continuity_driver::{
     DriverError, FreezeHandle, FreezeRequest, Substrate, SubstrateYieldHandler, YieldDecision,
 };
@@ -94,7 +95,6 @@ use wasm_continuity_instrument::{instrument, InstrumentConfig, InstrumentError};
 use wasm_continuity_preemption_wasmtime::{
     link_yield_handler_with_context, ResumePolicy, RunOutcome, TerminationCause,
 };
-use wasm_continuity_driver::YieldPreemptionTrap;
 use wasmtime::{Caller, Config, Engine, Extern, Func, Instance, Linker, Module, Store, Val};
 
 use crate::{synthetic_component, workload_id_for_actor};
@@ -331,9 +331,7 @@ impl<U: Send + 'static> ActorSpawnConfig<U> {
     /// envelope integrity + audit; NOT enough for a real restore.
     #[must_use]
     pub fn default_snapshot() -> SnapshotBytesFn<U> {
-        Box::new(|_store: &mut Store<SupervisedActorData<U>>| {
-            br#"{"preempt":"snapshot"}"#.to_vec()
-        })
+        Box::new(|_store: &mut Store<SupervisedActorData<U>>| br#"{"preempt":"snapshot"}"#.to_vec())
     }
 }
 
@@ -509,10 +507,7 @@ impl ActorSlot {
         policy: ResumePolicy,
         max_preemptions: Option<usize>,
     ) -> Result<RunOutcome, SupervisorError> {
-        let mut exec = self
-            .exec
-            .lock()
-            .expect("preempt actor exec mutex poisoned");
+        let mut exec = self.exec.lock().expect("preempt actor exec mutex poisoned");
 
         let workload_id = self.workload_id;
         let component = self.component.clone();
@@ -544,17 +539,14 @@ impl ActorSlot {
 
                     // Snapshot the workload's logical state via the
                     // caller-supplied closure.
-                    let source_generation = active_generation(&self.fence).map_err(|e| {
-                        SupervisorError::Driver(DriverError::FenceRejected(e))
-                    })?;
+                    let source_generation = active_generation(&self.fence)
+                        .map_err(|e| SupervisorError::Driver(DriverError::FenceRejected(e)))?;
                     // Split-borrow through a struct method so the
                     // borrow checker knows `snapshot` and `store` are
                     // disjoint fields of the same `&mut`.
                     let state_bytes = {
                         let ActorExecInner {
-                            snapshot,
-                            store,
-                            ..
+                            snapshot, store, ..
                         } = &mut *exec;
                         (snapshot)(store)
                     };
@@ -575,8 +567,7 @@ impl ActorSlot {
                         }),
                     };
 
-                    let (envelope, handle) =
-                        self.substrate.begin_freeze(request, &self.fence)?;
+                    let (envelope, handle) = self.substrate.begin_freeze(request, &self.fence)?;
                     preemption_count += 1;
 
                     // Broadcast IMMEDIATELY — a request_freeze caller
@@ -715,10 +706,7 @@ impl ActorSlot {
         &self,
         _max_preemptions: Option<usize>,
     ) -> Result<RunOutcome, SupervisorError> {
-        let mut exec = self
-            .exec
-            .lock()
-            .expect("preempt actor exec mutex poisoned");
+        let mut exec = self.exec.lock().expect("preempt actor exec mutex poisoned");
 
         let workload_id = self.workload_id;
         let component = self.component.clone();
@@ -748,9 +736,7 @@ impl ActorSlot {
                     .map_err(|e| SupervisorError::Driver(DriverError::FenceRejected(e)))?;
                 let state_bytes = {
                     let ActorExecInner {
-                        snapshot,
-                        store,
-                        ..
+                        snapshot, store, ..
                     } = &mut *exec;
                     (snapshot)(store)
                 };
@@ -977,11 +963,14 @@ impl PreemptibleActorSupervisor {
         envelope: &ContinuityEnvelope,
         config: ActorSpawnConfig<()>,
     ) -> Result<Arc<ActorSlot>, SupervisorError> {
-        let activated_generation = envelope.body.source_generation.next().ok_or(
-            SupervisorError::Driver(DriverError::GenerationOverflow(
-                envelope.body.source_generation,
-            )),
-        )?;
+        let activated_generation =
+            envelope
+                .body
+                .source_generation
+                .next()
+                .ok_or(SupervisorError::Driver(DriverError::GenerationOverflow(
+                    envelope.body.source_generation,
+                )))?;
         let init_bytes = envelope.body.logical_state.bytes.clone();
         self.spawn_inner(name, wasm, config, activated_generation, Some(init_bytes))
     }
@@ -992,9 +981,9 @@ impl PreemptibleActorSupervisor {
     /// `env::init_bytes` host import handing `v` to the guest on
     /// first-call.
     #[allow(clippy::too_many_lines)] // duplicate-check + instrument +
-    // link-yield + optional init_bytes wiring + extra_linker + store +
-    // instantiate + slot registration is one coherent unit; splitting
-    // further just spreads the state across helpers without value.
+                                     // link-yield + optional init_bytes wiring + extra_linker + store +
+                                     // instantiate + slot registration is one coherent unit; splitting
+                                     // further just spreads the state across helpers without value.
     fn spawn_inner(
         &self,
         name: ActorName,

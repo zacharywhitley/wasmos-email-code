@@ -155,8 +155,7 @@ mod component {
     // this component seals carries this id — the browser tab's identity
     // is stable across close+reopen, which is exactly what the demo's
     // localStorage round-trip needs.
-    const FORM_RECOVERY_WORKLOAD_UUID: [u8; 16] =
-        *b"form-recovery-01";
+    const FORM_RECOVERY_WORKLOAD_UUID: [u8; 16] = *b"form-recovery-01";
 
     fn stable_workload_id() -> WorkloadId {
         WorkloadId::from_uuid(::uuid::Uuid::from_bytes(FORM_RECOVERY_WORKLOAD_UUID))
@@ -293,9 +292,7 @@ mod component {
 
         fn mark_saved() {
             with_state(|s| {
-                s.form
-                    .mark_saved(&s.fence)
-                    .expect(MUTATION_FENCE_INVARIANT);
+                s.form.mark_saved(&s.fence).expect(MUTATION_FENCE_INVARIANT);
             });
         }
 
@@ -311,19 +308,17 @@ mod component {
                 // envelope, then rolls the fence back to `Active` so
                 // the workload keeps accepting mutations after every
                 // snapshot. No throwaway fence, no throwaway substrate.
-                let envelope = s
-                    .substrate
-                    .checkpoint(&s.fence, &s.form)
-                    .expect("form-recovery guest: checkpoint of a pure-logical workload cannot fail");
+                let envelope = s.substrate.checkpoint(&s.fence, &s.form).expect(
+                    "form-recovery guest: checkpoint of a pure-logical workload cannot fail",
+                );
                 serde_json::to_vec(&envelope)
                     .expect("form-recovery guest: ContinuityEnvelope serializes to JSON infallibly")
             })
         }
 
         fn hydrate(bytes: Vec<u8>) -> Result<(), String> {
-            let envelope: wasm_continuity::ContinuityEnvelope =
-                serde_json::from_slice(&bytes)
-                    .map_err(|e| format!("form-recovery hydrate: envelope decode: {e}"))?;
+            let envelope: wasm_continuity::ContinuityEnvelope = serde_json::from_slice(&bytes)
+                .map_err(|e| format!("form-recovery hydrate: envelope decode: {e}"))?;
             envelope
                 .verify_integrity()
                 .map_err(|e| format!("form-recovery hydrate: envelope integrity: {e}"))?;

@@ -88,9 +88,7 @@ use girder_core::ActorName;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use wasm_continuity::{ContinuityEnvelope, EnvelopeBody, EnvelopeError, Integrity};
-use wasm_continuity_girder::{
-    DeferredFreezeCapture, PreemptibleActorSupervisor, SupervisorError,
-};
+use wasm_continuity_girder::{DeferredFreezeCapture, PreemptibleActorSupervisor, SupervisorError};
 
 // Re-export so downstream callers of the coordinator don't need to add a
 // direct dependency on wasm-continuity-preemption-wasmtime just to name
@@ -460,13 +458,8 @@ impl PreemptibleGraphCoordinator {
     /// broadcast is delivered to at most one waiter, so both waiters
     /// each get their own envelope — or the second times out if only
     /// one preemption fires).
-    pub fn add_member(
-        &mut self,
-        supervisor: Arc<PreemptibleActorSupervisor>,
-        actor: ActorName,
-    ) {
-        self.members
-            .push(GraphMemberHandle { supervisor, actor });
+    pub fn add_member(&mut self, supervisor: Arc<PreemptibleActorSupervisor>, actor: ActorName) {
+        self.members.push(GraphMemberHandle { supervisor, actor });
     }
 
     /// Request atomic freeze of every registered member.
@@ -532,10 +525,7 @@ impl PreemptibleGraphCoordinator {
                 let supervisor = member.supervisor.clone();
                 let actor = member.actor.clone();
                 thread::Builder::new()
-                    .name(format!(
-                        "graph-preempt-{}-{}",
-                        self.graph_id, actor.0
-                    ))
+                    .name(format!("graph-preempt-{}-{}", self.graph_id, actor.0))
                     .spawn(move || {
                         let call_started = Instant::now();
                         let result = supervisor.request_freeze_deferred(&actor, timeout);
@@ -579,10 +569,7 @@ impl PreemptibleGraphCoordinator {
         let mut failures: Vec<(ActorName, String)> = Vec::new();
 
         for member in &self.members {
-            let Some(idx) = per_member
-                .iter()
-                .position(|(a, _, _)| a == &member.actor)
-            else {
+            let Some(idx) = per_member.iter().position(|(a, _, _)| a == &member.actor) else {
                 failures.push((
                     member.actor.clone(),
                     "internal: worker thread produced no result".into(),
@@ -801,8 +788,7 @@ mod tests {
                 assert_eq!(failures.len(), 2);
                 for (_actor, msg) in &failures {
                     assert!(
-                        msg.contains("not registered")
-                            || msg.contains("UnknownActor"),
+                        msg.contains("not registered") || msg.contains("UnknownActor"),
                         "failure message should mention unknown-actor origin: {msg}"
                     );
                 }

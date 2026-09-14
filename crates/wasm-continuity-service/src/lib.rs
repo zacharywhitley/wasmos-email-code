@@ -174,9 +174,9 @@ impl InMemoryBroker {
     /// monotonic offset and returns it.
     pub fn publish(&self, subscription_id: &str, payload: impl Into<Vec<u8>>) -> u64 {
         let mut guard = self.subs.lock().expect("broker poisoned");
-        let sub = guard
-            .get_mut(subscription_id)
-            .unwrap_or_else(|| panic!("broker: publish to unknown subscription '{subscription_id}'"));
+        let sub = guard.get_mut(subscription_id).unwrap_or_else(|| {
+            panic!("broker: publish to unknown subscription '{subscription_id}'")
+        });
         let offset = sub.next_offset;
         sub.next_offset += 1;
         sub.messages.push(ServiceMessage {
@@ -375,7 +375,9 @@ impl ResourceProfile for ServiceResourceProfile {
         let intent: SubscriptionIntent = serde_json::from_slice(&state.profile_state)
             .map_err(|e| ProfileError::Internal(format!("intent deserialize: {e}")))?;
 
-        let resume_from = intent.last_acked_offset.map_or(0, |ack| ack.saturating_add(1));
+        let resume_from = intent
+            .last_acked_offset
+            .map_or(0, |ack| ack.saturating_add(1));
         let action = self.broker.resume(&intent.subscription_id, resume_from);
 
         match action {
@@ -437,9 +439,7 @@ impl ResourceProfile for ServiceResourceProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wasm_continuity::{
-        EffectStatus, Generation, ReplayPolicy, WorkloadId,
-    };
+    use wasm_continuity::{EffectStatus, Generation, ReplayPolicy, WorkloadId};
 
     fn ctx() -> RestoreContext {
         RestoreContext::new(WorkloadId::new(), Generation::new(2))

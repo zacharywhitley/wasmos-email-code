@@ -183,14 +183,12 @@ pub fn drive_freeze_cycle(
             // (subject to the component-model
             // CannotEnterComponent caveat documented on
             // [`ResumePolicy::ThawInPlace`]).
-            substrate.abort_freeze(
-                handle,
-                fence,
-                "thaw-in-place: yield-preemption".to_string(),
-            )?;
+            substrate.abort_freeze(handle, fence, "thaw-in-place: yield-preemption".to_string())?;
             if let Some(cap) = max_preemptions {
                 if preemption_count >= cap {
-                    return Ok(PostFreezeAction::StopMaxReached { count: preemption_count });
+                    return Ok(PostFreezeAction::StopMaxReached {
+                        count: preemption_count,
+                    });
                 }
             }
             Ok(PostFreezeAction::Continue)

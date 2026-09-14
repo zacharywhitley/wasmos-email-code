@@ -44,9 +44,7 @@ use wasm_continuity::{
 use wasm_continuity_driver::Substrate;
 use wasm_continuity_fencing::FenceState;
 use wasm_continuity_girder::preempt::ExtraLinkerFn;
-use wasm_continuity_girder::{
-    workload_id_for_actor, ActorSpawnConfig, PreemptibleActorSupervisor,
-};
+use wasm_continuity_girder::{workload_id_for_actor, ActorSpawnConfig, PreemptibleActorSupervisor};
 use wasm_continuity_preemption_wasmtime::{ResumePolicy, TerminationCause};
 
 // ---------------------------------------------------------------------------
@@ -224,11 +222,11 @@ fn spawn_from_envelope_rehydrates_counter_across_supervisors() {
             )
             .expect("bind env::commit on source");
     });
-    let snapshot = Box::new(move |_store: &mut wasmtime::Store<
-        wasm_continuity_girder::SupervisedActorData<()>,
-    >| {
-        encode_u32(for_snapshot.load(Ordering::Acquire))
-    });
+    let snapshot = Box::new(
+        move |_store: &mut wasmtime::Store<wasm_continuity_girder::SupervisedActorData<()>>| {
+            encode_u32(for_snapshot.load(Ordering::Acquire))
+        },
+    );
 
     let src_wasm = wat::parse_str(SOURCE_COUNTER_WAT).expect("parse source WAT");
 

@@ -110,7 +110,10 @@ impl Counter {
     /// be wrapped in a [`SharedKvProfile`] and registered with the substrate;
     /// the `FenceGuard` must be the same handle the substrate will drive
     /// through `quiesce` / `commit_fence` around a handoff.
-    pub fn bootstrap(kv: Arc<KvResourceProfile>, fence: FenceGuard) -> Result<Self, IncrementError> {
+    pub fn bootstrap(
+        kv: Arc<KvResourceProfile>,
+        fence: FenceGuard,
+    ) -> Result<Self, IncrementError> {
         fence.verify_active()?;
         kv.create_namespace(NAMESPACE);
         let op = KvOp {

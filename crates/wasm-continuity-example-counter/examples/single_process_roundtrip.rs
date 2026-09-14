@@ -19,9 +19,7 @@
 
 use std::sync::Arc;
 
-use wasm_continuity::{
-    ContinuityEnvelope, Generation, ProfileRegistry, WorkloadId,
-};
+use wasm_continuity::{ContinuityEnvelope, Generation, ProfileRegistry, WorkloadId};
 use wasm_continuity_driver::{FreezeRequest, Substrate, VecAuditSink};
 use wasm_continuity_example_counter::{
     component_identity, Counter, CounterState, IncrementOutcome, SharedKvProfile, NAMESPACE,
@@ -44,11 +42,14 @@ fn main() {
     let workload_id = WorkloadId::new();
     let source_fence = FenceGuard::new(workload_id, Generation::zero());
     let source_kv = Arc::new(KvResourceProfile::new());
-    let mut counter = Counter::bootstrap(source_kv.clone(), source_fence.clone())
-        .expect("bootstrap counter");
+    let mut counter =
+        Counter::bootstrap(source_kv.clone(), source_fence.clone()).expect("bootstrap counter");
     for i in 1..=5 {
         match counter.increment().expect("increment") {
-            IncrementOutcome::Committed => println!("  source: increment #{i} committed -> value = {}", counter.value()),
+            IncrementOutcome::Committed => println!(
+                "  source: increment #{i} committed -> value = {}",
+                counter.value()
+            ),
             other => panic!("unexpected outcome: {other:?}"),
         }
     }
