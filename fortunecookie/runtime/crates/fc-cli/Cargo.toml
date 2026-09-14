@@ -71,8 +71,8 @@ fc-broker           = { path = "../fc-broker" }
 # `[patch.crates-io]` block). fc-audit-secure-log already carries the
 # same path pin, so keeping fc-cli aligned lets `fc audit tail` open
 # whatever store an fc-audit-secure-log-backed runtime wrote to.
-secure-log          = { path = "../../../../secure-log/crates/secure-log" }
-secure-log-sqlite   = { path = "../../../../secure-log/crates/secure-log-sqlite" }
+secure-log          = { path = "../../../../../secure-log/crates/secure-log" }
+secure-log-sqlite   = { path = "../../../../../secure-log/crates/secure-log-sqlite" }
 serde.workspace      = true
 serde_json.workspace = true
 thiserror.workspace  = true

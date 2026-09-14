@@ -37,11 +37,11 @@ wasmtime = "48.0.0"
 
 # FortuneCookie side: fixture generation. All path deps into the
 # sibling repo.
-fc-artifact        = { path = "../../../fortunecookie/runtime/crates/fc-artifact" }
-fc-manifest        = { path = "../../../fortunecookie/runtime/crates/fc-manifest" }
-fc-signature       = { path = "../../../fortunecookie/runtime/crates/fc-signature" }
-fc-issuer          = { path = "../../../fortunecookie/runtime/crates/fc-issuer" }
-fc-signer-software = { path = "../../../fortunecookie/runtime/crates/fc-signer-software" }
+fc-artifact        = { path = "../../fortunecookie/runtime/crates/fc-artifact" }
+fc-manifest        = { path = "../../fortunecookie/runtime/crates/fc-manifest" }
+fc-signature       = { path = "../../fortunecookie/runtime/crates/fc-signature" }
+fc-issuer          = { path = "../../fortunecookie/runtime/crates/fc-issuer" }
+fc-signer-software = { path = "../../fortunecookie/runtime/crates/fc-signer-software" }
 
 # Utilities.
 anyhow = "1"

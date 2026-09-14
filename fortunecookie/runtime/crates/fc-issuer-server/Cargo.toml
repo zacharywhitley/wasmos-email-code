@@ -24,7 +24,7 @@ fc-signer-software = { path = "../fc-signer-software" }
 # /path/to/fortunecookie/ and /path/to/passkey-server/ side-by-side.
 # If yours differs, adjust the path below or override in a
 # `[patch.crates-io]` block once it publishes.
-passkey-server = { path = "../../../../passkey-server" }
+passkey-server = { path = "../../../../../passkey-server" }
 
 # Axum stack — same pins passkey-server uses so cargo can dedupe.
 axum   = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }

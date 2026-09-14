@@ -15,9 +15,9 @@ publish = false
 # `[patch.crates-io]` block).
 [dependencies]
 fc-audit    = { path = "../fc-audit" }
-secure-log  = { path = "../../../../secure-log/crates/secure-log" }
+secure-log  = { path = "../../../../../secure-log/crates/secure-log" }
 thiserror.workspace = true
 
 [dev-dependencies]
-secure-log-sqlite = { path = "../../../../secure-log/crates/secure-log-sqlite" }
+secure-log-sqlite = { path = "../../../../../secure-log/crates/secure-log-sqlite" }
 tempfile.workspace = true

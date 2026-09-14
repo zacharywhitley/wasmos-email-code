@@ -53,6 +53,17 @@ exclude = [
     # tests/fixtures/e2e-{node,browser}-to-wasmtime/package.json via
     # `file:../../../wasmos-host-js`.
     "wasmos-host-js",
+    # Nested workspace — fortunecookie/runtime/ has its own [workspace]
+    # block (crates/fc-*, ~40 members). Note fortunecookie is
+    # unusual: the workspace root is at fortunecookie/runtime/, not
+    # fortunecookie/. Build with `cargo build --manifest-path
+    # fortunecookie/runtime/Cargo.toml`. Outward path deps into the
+    # still-sibling secure-log/ and passkey-server/ repos got +1 ../
+    # on import (4 → 5 levels from fortunecookie/runtime/crates/,
+    # 3 → 4 from fortunecookie/examples/). fortunecookie itself
+    # excludes 2 wasm-only cargo-component crates (fc-admission-
+    # component, fc-opa-bridge) inside its own workspace.
+    "fortunecookie",
     # Nested workspace — wasmos-crdt/ has its own [workspace] block
     # (10 members: wasmos-crdt-{types,provider,loro-provider,
     # yrs-provider,automerge-provider,crdts-provider,registry,host,
