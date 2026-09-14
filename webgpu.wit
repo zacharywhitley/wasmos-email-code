@@ -1,4 +1,4 @@
-package browser:webgpu@0.8.0;
+package browser:webgpu@0.9.0;
 
 /// The minimum WebGPU surface needed to render a WGSL-shaded triangle
 /// to a canvas (v0.1), buffers to stage GPU data (v0.2),
@@ -6,29 +6,19 @@ package browser:webgpu@0.8.0;
 /// vertex/index buffers wired into pipelines (v0.4),
 /// textures beyond the swapchain + samplers (v0.5),
 /// depth/stencil + blend + cull/front-face pipeline state (v0.6),
-/// compute pipelines + render bundles (v0.7), and the **polish
+/// compute pipelines + render bundles (v0.7), the **polish
 /// batch** (v0.8) — features/limits at device creation,
 /// adapter.info(), queue.on-submitted-work-done, present-mode on
-/// canvas configuration, compressed texture formats, batched-async
-/// compute-pipeline creation
-/// (`device.create-compute-pipelines-async`, added late in v0.8 to
-/// collapse the O(N) per-crossing floor observed in TVM's decoder
-/// setup — see the method-level doc for the attribution investigation),
-/// adapter/device runtime introspection (`adapter.get-limits`,
-/// `adapter.get-features`, `adapter.has-feature`, `device.get-limits`
-/// — motivated by ExecuTorch's WebGPUDevice/WebGPUUtils requiring
-/// concrete workgroup-size limits + feature detection for the fp16
-/// and TimestampQuery negotiation paths), query sets
-/// (`query-set` resource + `device.create-query-set` +
-/// `command-encoder.resolve-query-set`, motivated by ExecuTorch's
-/// WebGPUQueryPool bench mode for per-dispatch GPU timestamps), and
-/// the `limits` record widened from the v0.7 13-field VTK subset to
-/// full 31-field `GPUSupportedLimits` parity (adds
-/// `max-compute-invocations-per-workgroup` load-bearing for
-/// SwiftShader-vs-real-GPU discrimination in
-/// `WebGPUUtils::clamp_workgroup_size`, plus the 17 other spec fields).
-/// At v0.8, every major shape in VTK's `Rendering/WebGPU` (and every polish
-/// item flagged in `docs/vtk-webgpu-delta.md`) has a WIT counterpart.
+/// canvas configuration, and compressed texture formats — and the
+/// **introspection batch** (v0.9) — adapter.get-info() returning the
+/// full backend-type / adapter-type / vendor-id / device-id record,
+/// adapter.get-features() enumerating supported feature-name arms,
+/// and adapter.get-limits() / device.get-limits() returning the
+/// full 32-field limits record (a superset of the v0.8 required-
+/// limits shape — see the field-rename note on `record limits`).
+/// At v0.9, every major shape in VTK's `Rendering/WebGPU` (and every
+/// polish item flagged in `docs/vtk-webgpu-delta.md`) has a WIT
+/// counterpart.
 /// Intentionally *not* a translation of the full spec — grows only as
 /// implementations hit real requirements, matching the growth
 /// discipline of `browser:fetch` and `browser:crypto`.
@@ -358,48 +348,29 @@ interface gpu {
         /// v0.8: `adapter.info` — vendor / architecture / device /
         /// description strings the host advertises. All arms are
         /// spec-defined; hosts that don't populate them return "".
+        /// v0.9 note: the record grew four fields (backend-type,
+        /// adapter-type, vendor-id, device-id); pre-0.9 callers
+        /// simply ignore them. Prefer `get-info` in new code — the
+        /// `info` name collides with the field selector convention
+        /// on the JS side.
         info: func() -> adapter-info;
 
-        /// v0.8: `adapter.limits` — the concrete limits the adapter
-        /// advertises, which may exceed the spec-default floor
-        /// declared on the `limits` record. Callers that pass
-        /// `some(limits)` to `request-device` typically start by
-        /// reading these and passing them straight back (matches
-        /// `adapter.limits`-as-max-out-request pattern the M15.3.1
-        /// browser-webgpu router-satisfier already implements).
-        ///
-        /// Motivating consumer: ExecuTorch's WebGPU backend calls
-        /// `wgpuAdapterGetLimits` at device-init time to decide the
-        /// `maxComputeInvocationsPerWorkgroup` clamp (WebGPUUtils.h
-        /// §clamp_workgroup_size) — SwiftShader caps at 128 while a
-        /// real GPU allows 256+. Without a WIT-level accessor the
-        /// backend can only assume the spec-default floor, forcing
-        /// every kernel down the small-workgroup path.
+        /// v0.9: `GPUAdapter.info` — same as `info` but exposed under
+        /// the get-* naming for callers that prefer the getter form
+        /// used by the other v0.9 introspection methods.
+        get-info: func() -> adapter-info;
+
+        /// v0.9: `GPUAdapter.features` — the set of GPUFeatureName
+        /// arms the host advertises support for. Order is not
+        /// guaranteed; duplicates never appear.
+        get-features: func() -> list<feature-name>;
+
+        /// v0.9: `GPUAdapter.limits` — the adapter's full limits
+        /// object as a 32-field record. Any field not populated by
+        /// the host (e.g. Firefox has historically omitted
+        /// `max-immediate-size`) surfaces as the WebGPU spec-default
+        /// value the JS glue substitutes.
         get-limits: func() -> limits;
-
-        /// v0.8: `adapter.features` — the concrete set of optional
-        /// features the adapter advertises. Callers walk this list
-        /// and copy any they want into
-        /// `device-descriptor.required-features`.
-        ///
-        /// Motivating consumer: ExecuTorch's WebGPUDevice.cpp checks
-        /// `wgpuAdapterHasFeature(ShaderF16)` before deciding whether
-        /// to negotiate the fp16 shader path, and
-        /// `wgpuAdapterHasFeature(TimestampQuery)` before wiring the
-        /// bench-only query pool. Without a WIT-level enumerator, the
-        /// backend falls back to fp32 and disables timestamps
-        /// unconditionally — safe but leaves perf on the table.
-        get-features: func() -> list<string>;
-
-        /// v0.8: sugar over `get-features` for the common
-        /// "does the adapter support X" one-shot check that Dawn's
-        /// `wgpuAdapterHasFeature` provides. Semantically equivalent
-        /// to `get-features().contains(feature)` — hosts are free to
-        /// implement it that way — but exposed as a first-class
-        /// method so JS satisfiers can wire straight to
-        /// `adapter.features.has(feature)` without materialising the
-        /// list.
-        has-feature: func(feature: string) -> bool;
     }
 
     /// v0.8 additions.
@@ -412,73 +383,129 @@ interface gpu {
         required-limits: option<limits>,
     }
 
-    /// `GPUSupportedLimits`. Full spec (v0.8 batch widens coverage
-    /// from the original 13-field VTK subset to all 31 spec fields
-    /// including `max-compute-invocations-per-workgroup`, load-bearing
-    /// for ExecuTorch's `WebGPUUtils::clamp_workgroup_size` which
-    /// distinguishes SwiftShader (128 cap) from real GPUs (256+)).
-    ///
+    /// v0.9: full GPUSupportedLimits — every field the spec defines.
     /// Field names use the WIT-compatible spelling: spec's
-    /// `maxTextureDimension1D` becomes `max-texture-dimension-d1`
-    /// (bare-digit words aren't legal WIT identifiers). JS glue
-    /// remaps at the record boundary.
+    /// `maxTextureDimension1D` becomes `max-texture-dimension1d`
+    /// (bare-digit words aren't legal WIT identifiers, but a segment
+    /// like `dimension1d` starting with an alpha char is fine). JS
+    /// glue remaps at the record boundary from WIT snake-case-plus-
+    /// digit-suffix to spec camelCase (e.g. `dimension1d` →
+    /// `Dimension1D`). u64-typed fields are the binding-size /
+    /// buffer-size / offset-alignment set the spec calls out as
+    /// >2^32 in practice.
     ///
-    /// The v0.7 field set (first 13) is unchanged for backward
-    /// compatibility; the v0.8 widening adds 18 more fields.
+    /// Semantics for `required-limits: option<limits>` — pass 0 for
+    /// fields you don't want to constrain; the host treats a 0 as
+    /// "spec default" per the WebGPU spec.
     record limits {
-        // ---- v0.1-v0.7 fields (unchanged) ----
-        max-texture-dimension-d1: u32,
-        max-texture-dimension-d2: u32,
-        max-texture-dimension-d3: u32,
+        max-texture-dimension1d: u32,
+        max-texture-dimension2d: u32,
+        max-texture-dimension3d: u32,
         max-texture-array-layers: u32,
         max-bind-groups: u32,
-        max-uniform-buffer-binding-size: u64,
-        max-storage-buffer-binding-size: u64,
-        max-vertex-buffers: u32,
-        max-vertex-attributes: u32,
-        max-compute-workgroup-size-x: u32,
-        max-compute-workgroup-size-y: u32,
-        max-compute-workgroup-size-z: u32,
-        max-compute-workgroups-per-dimension: u32,
-
-        // ---- v0.8 widening: full GPUSupportedLimits parity ----
-        //
-        // Bind-group + binding structure:
         max-bind-groups-plus-vertex-buffers: u32,
         max-bindings-per-bind-group: u32,
         max-dynamic-uniform-buffers-per-pipeline-layout: u32,
         max-dynamic-storage-buffers-per-pipeline-layout: u32,
-
-        // Per-shader-stage binding counts:
         max-sampled-textures-per-shader-stage: u32,
         max-samplers-per-shader-stage: u32,
         max-storage-buffers-per-shader-stage: u32,
         max-storage-textures-per-shader-stage: u32,
         max-uniform-buffers-per-shader-stage: u32,
-
-        // Buffer alignment + size:
+        max-uniform-buffer-binding-size: u64,
+        max-storage-buffer-binding-size: u64,
         min-uniform-buffer-offset-alignment: u32,
         min-storage-buffer-offset-alignment: u32,
+        max-vertex-buffers: u32,
         max-buffer-size: u64,
-
-        // Vertex + inter-stage:
+        max-vertex-attributes: u32,
         max-vertex-buffer-array-stride: u32,
         max-inter-stage-shader-variables: u32,
-
-        // Color attachments:
         max-color-attachments: u32,
         max-color-attachment-bytes-per-sample: u32,
-
-        // Compute (load-bearing for ExecuTorch clamp_workgroup_size):
         max-compute-workgroup-storage-size: u32,
         max-compute-invocations-per-workgroup: u32,
+        max-compute-workgroup-size-x: u32,
+        max-compute-workgroup-size-y: u32,
+        max-compute-workgroup-size-z: u32,
+        max-compute-workgroups-per-dimension: u32,
+        max-immediate-size: u32,
     }
 
+    /// v0.9: extended `adapter-info` with backend/adapter-type plus
+    /// numeric vendor/device IDs. The first four (vendor / architecture
+    /// / device / description strings) match v0.8's `adapter-info`
+    /// shape; hosts that don't populate a string return "".
     record adapter-info {
         vendor: string,
         architecture: string,
         device: string,
         description: string,
+        backend-type: backend-type,
+        adapter-type: adapter-type,
+        vendor-id: u32,
+        device-id: u32,
+    }
+
+    /// v0.9: Dawn-native `WGPUBackendType`. `null` is a WIT reserved
+    /// word so the "no backend" arm is spelled `null-backend`; JS glue
+    /// maps to spec `'null'`. Browsers running via a wit-js-bindgen
+    /// polyfill should return `webgpu` for a browser-native adapter.
+    enum backend-type {
+        undefined,
+        null-backend,
+        webgpu,
+        d3d11,
+        d3d12,
+        metal,
+        vulkan,
+        opengl,
+        opengles,
+    }
+
+    /// v0.9: Dawn-native `WGPUAdapterType`. `discrete-gpu` /
+    /// `integrated-gpu` come straight from the driver classification;
+    /// `cpu` = software rasterizer; `unknown` = host declined to
+    /// categorise.
+    enum adapter-type {
+        discrete-gpu,
+        integrated-gpu,
+        cpu,
+        unknown,
+    }
+
+    /// v0.9: `GPUFeatureName` — full Dawn enumeration. Names match
+    /// Dawn's `WGPUFeatureName` in kebab-case where possible. Two
+    /// spec arms (`texture-compression-bc-sliced-3d`,
+    /// `texture-compression-astc-sliced-3d`) end in a bare-digit
+    /// segment (`3d`) which WIT rejects as an identifier; those arms
+    /// collapse to `texture-compression-bc-sliced3d` and
+    /// `texture-compression-astc-sliced3d` respectively. JS glue
+    /// remaps at the enum boundary (`sliced3d` → `sliced-3d`).
+    enum feature-name {
+        core-features-and-limits,
+        depth-clip-control,
+        depth32-float-stencil8,
+        texture-compression-bc,
+        texture-compression-bc-sliced3d,
+        texture-compression-etc2,
+        texture-compression-astc,
+        texture-compression-astc-sliced3d,
+        timestamp-query,
+        indirect-first-instance,
+        shader-f16,
+        rg11b10-ufloat-renderable,
+        bgra8-unorm-storage,
+        float32-filterable,
+        float32-blendable,
+        clip-distances,
+        dual-source-blending,
+        subgroups,
+        texture-formats-tier1,
+        texture-formats-tier2,
+        primitive-index,
+        texture-component-swizzle,
+        subgroup-size-control,
     }
 
     // ---- Device -------------------------------------------------------
@@ -516,19 +543,7 @@ interface gpu {
 
         /// Submit a batch of command buffers to `device.queue`. Buffers
         /// are consumed (WebGPU spec: a command buffer is single-use).
-        ///
-        /// WIT-side note: the elements are borrowed rather than owned
-        /// so callers whose language runtimes track ownership
-        /// separately (typical C shims that dropcnt on `Release`) can
-        /// keep their own release code path unchanged after submit.
-        /// The wgpu-side consumption still happens — the host takes
-        /// the `wgpu::CommandBuffer` value out of the resource wrapper
-        /// during submit — but the wit-handle stays alive until the
-        /// caller drops it. Prevents double-drop traps when both the
-        /// canonical-ABI own-transfer and an explicit release fire on
-        /// the same handle (observed with executorch-wasm's
-        /// wasi-dawn-shim on the WebGPU-partitioned compute smoke).
-        submit: func(buffers: list<borrow<command-buffer>>);
+        submit: func(buffers: list<command-buffer>);
 
         /// v0.8: `device.queue.onSubmittedWorkDone()`. Declared sync
         /// here (matches the fetch/request-adapter pattern); the JS
@@ -536,38 +551,6 @@ interface gpu {
         /// blocks until the queue drains. Returns which arm the
         /// underlying Dawn `WGPUQueueWorkDoneStatus` fell into.
         on-submitted-work-done: func() -> work-done-status;
-
-        /// v0.8: `device.limits` — the concrete limits the device was
-        /// created with (either the ones the caller negotiated via
-        /// `device-descriptor.required-limits: some(...)` or the
-        /// adapter defaults when `required-limits: none`). Callers
-        /// walk these to size compute dispatches and buffer bindings
-        /// against the real device rather than the spec-default
-        /// floor.
-        ///
-        /// Motivating consumer: ExecuTorch's WebGPUUtils::
-        /// clamp_workgroup_size / queried_max_workgroups both read
-        /// `wgpuDeviceGetLimits` and fall back to conservative
-        /// defaults if the accessor returns Error — with a
-        /// WIT-level method the fallback is unreachable and the
-        /// backend gets the real maxComputeWorkgroupsPerDimension /
-        /// maxComputeInvocationsPerWorkgroup / etc.
-        get-limits: func() -> limits;
-
-        /// v0.8: `device.createQuerySet(desc)`. Only the required-
-        /// feature-gated query types (`timestamp`, `occlusion`) are
-        /// usable — a `create-query-set` with a type whose gating
-        /// feature was NOT enabled at `request-device` time returns
-        /// `validation`. See the `query-type` enum for gating.
-        ///
-        /// Motivating consumer: ExecuTorch's WebGPUQueryPool
-        /// (backends/webgpu/runtime/WebGPUQueryPool.cpp) uses this
-        /// to allocate a per-graph timestamp pool that records
-        /// begin/end times for each dispatch pass — powers the
-        /// WEBGPU_TIMESTAMP_QUERY-gated bench mode.
-        create-query-set: func(
-            desc: query-set-descriptor,
-        ) -> result<query-set, gpu-error>;
 
         // -- v0.2 additions: buffers -----------------------------------
 
@@ -586,6 +569,24 @@ interface gpu {
             buf: borrow<buffer>,
             buffer-offset: u64,
             data: list<u8>,
+        );
+
+        /// v0.9: `device.queue.writeTexture(destination, data, layout,
+        /// size)` — bulk texture upload without the map/unmap or
+        /// staging-buffer ceremony. `data` is copied into a
+        /// driver-owned staging buffer during the call; safe to mutate
+        /// `data` after return. The destination texture must have been
+        /// created with `texture-usage::copy-dst`. `bytes-per-row` and
+        /// `rows-per-image` in the layout are `option<u32>` — omit for
+        /// tightly-packed 1D/single-row uploads and let the driver
+        /// infer from `write-size`.
+        queue-write-texture: func(
+            destination: texel-copy-texture-info,
+            data: list<u8>,
+            data-layout-offset: u64,
+            data-layout-bytes-per-row: option<u32>,
+            data-layout-rows-per-image: option<u32>,
+            write-size: extent3d,
         );
 
         // -- v0.3 additions: bind groups + explicit layouts -----------
@@ -644,45 +645,32 @@ interface gpu {
             desc: render-bundle-encoder-descriptor,
         ) -> result<render-bundle-encoder, gpu-error>;
 
-        /// v0.8: batched-async compute-pipeline creation. Collapses N
-        /// per-kernel `create-compute-pipeline` host crossings into ONE
-        /// crossing carrying `N` descriptors, and drives the WebGPU
-        /// implementation with `createComputePipelineAsync` +
-        /// `Promise.all(...)` on the host side so kernel compiles run in
-        /// parallel instead of serialised through the guest→host lane.
-        ///
-        /// Motivating workload: TVM's `RelaxVirtualMachineCreate*` decoder
-        /// setup instantiates ~75 kernels back-to-back; each per-kernel
-        /// `create-compute-pipeline` crossing pays the wit-bindings shim
-        /// cost on both sides of the JSPI seam. Batching the descriptors
-        /// upfront turns the O(N) per-crossing floor into O(1). See
-        /// `cognition/docs/guest-wasm-bottleneck-investigation.md` §
-        /// "GUEST-VMCREATE-DECODER-PIPELINE-BATCH".
-        ///
-        /// Semantics:
-        ///   * Order-preserving: `result[i]` corresponds to `descs[i]`.
-        ///   * Per-item results: a compile failure on descriptor `i` does
-        ///     NOT abort compilation of descriptors `j != i`. Each slot
-        ///     carries its own `result<>` so partial batches can salvage
-        ///     the pipelines that did compile.
-        ///   * Host is expected to drive `createComputePipelineAsync` per
-        ///     descriptor and await them together (`Promise.all`); WIT
-        ///     hides the parallelism from the guest, which sees one
-        ///     synchronous return in JSPI mode.
-        ///   * Empty `descs` returns an empty list without touching the
-        ///     device.
-        ///
-        /// Not a replacement for `create-compute-pipeline` — callers who
-        /// build pipelines one at a time (interactive shader work,
-        /// hot-swap) keep the single-item entry point.
-        create-compute-pipelines-async: func(
-            descs: list<compute-pipeline-descriptor>,
-        ) -> list<result<compute-pipeline, gpu-error>>;
+        // -- v0.9 additions: device-side introspection -----------------
+
+        /// v0.9: `GPUDevice.limits` — the device's full limits object
+        /// as a 32-field record. May differ from the adapter's limits
+        /// when the device was requested with a narrower
+        /// `required-limits` at creation time.
+        get-limits: func() -> limits;
+
+        /// v0.9: `GPUDevice.label = ...`. Purely diagnostic; the label
+        /// surfaces in devtools + validation-error messages. Host may
+        /// coalesce redundant writes.
+        set-label: func(label: string);
+
+        /// v0.9: `GPUQueue.label = ...`. browser:webgpu has no distinct
+        /// `queue` resource — the device carries the queue methods —
+        /// so this labels the device's owned queue. Host maps to
+        /// `GPUDevice.queue.label` on the JS side.
+        set-queue-label: func(label: string);
     }
 
     // ---- Shader / pipeline --------------------------------------------
 
-    resource shader-module {}
+    resource shader-module {
+        /// v0.9: `shaderModule.label = ...`.
+        set-label: func(label: string);
+    }
 
     /// The vertex stage of a render pipeline. `entry-point` names the
     /// WGSL function; `buffers` (v0.4 addition) declares one layout per
@@ -775,8 +763,14 @@ interface gpu {
         explicit(borrow<pipeline-layout>),
     }
 
-    resource render-pipeline {}
-    resource pipeline-layout {}
+    resource render-pipeline {
+        /// v0.9: `renderPipeline.label = ...`.
+        set-label: func(label: string);
+    }
+    resource pipeline-layout {
+        /// v0.9: `pipelineLayout.label = ...`.
+        set-label: func(label: string);
+    }
 
     // ---- Canvas + swapchain -------------------------------------------
 
@@ -877,29 +871,15 @@ interface gpu {
         /// optional fields when there's a consumer).
         begin-compute-pass: func() -> compute-pass-encoder;
 
-        // -- v0.8 additions: query sets --------------------------------
+        // -- v0.9 additions: debug-group + label -----------------------
 
-        /// `commandEncoder.resolveQuerySet(querySet, firstQuery,
-        /// queryCount, destination, destinationOffset)`. Copies a
-        /// range of query results out of a query-set into a buffer
-        /// (which must have `query-resolve` + `copy-src` in its
-        /// usage bits). The destination format matches the spec:
-        /// `occlusion` → array of u64, `timestamp` → array of u64.
-        ///
-        /// Fires during the command-encoder recording phase; the
-        /// actual read-back arrives at the caller via a subsequent
-        /// `buffer.map-async` on the destination.
-        ///
-        /// Motivating consumer: ExecuTorch's WebGPUQueryPool bench
-        /// path calls this to pull per-dispatch GPU timestamps out
-        /// of the pool for MobileNetV2 warm-run profiling.
-        resolve-query-set: func(
-            query-set: borrow<query-set>,
-            first-query: u32,
-            query-count: u32,
-            destination: borrow<buffer>,
-            destination-offset: u64,
-        );
+        /// v0.9: `commandEncoder.pushDebugGroup(label)` / `popDebugGroup()`.
+        /// Bracketed named scope for capture tools.
+        push-debug-group: func(label: string);
+        pop-debug-group: func();
+
+        /// v0.9: `commandEncoder.label = ...`.
+        set-label: func(label: string);
     }
 
     // ---- v0.2: Buffers -------------------------------------------------
@@ -990,6 +970,9 @@ interface gpu {
 
         size: func() -> u64;
         usage: func() -> buffer-usage;
+
+        /// v0.9: `buffer.label = ...`.
+        set-label: func(label: string);
     }
 
     /// A view into a currently-mapped buffer. Read and write both take
@@ -1158,6 +1141,34 @@ interface gpu {
         /// `pass.end()`. Consumes the pass — after this call the
         /// resource must be dropped.
         %end: func();
+
+        // -- v0.9 additions: viewport / scissor / blend / debug ---------
+
+        /// v0.9: `renderPassEncoder.setViewport(x, y, w, h, min-depth,
+        /// max-depth)`. Rectangle is in pixels; depth range is
+        /// [min-depth, max-depth] in [0, 1].
+        set-viewport: func(
+            x: f32, y: f32, width: f32, height: f32,
+            min-depth: f32, max-depth: f32,
+        );
+
+        /// v0.9: `renderPassEncoder.setScissorRect(x, y, w, h)` — pixel
+        /// rectangle that clips fragment output.
+        set-scissor-rect: func(x: u32, y: u32, width: u32, height: u32);
+
+        /// v0.9: `renderPassEncoder.setBlendConstant({r, g, b, a})` —
+        /// the constant used by `blend-factor::constant` /
+        /// `one-minus-constant`.
+        set-blend-constant: func(color: color);
+
+        /// v0.9: `renderPassEncoder.pushDebugGroup(label)` / `popDebugGroup()`
+        /// — records a named scope for capture tools; no observable
+        /// effect on rendering.
+        push-debug-group: func(label: string);
+        pop-debug-group: func();
+
+        /// v0.9: `renderPassEncoder.label = ...`.
+        set-label: func(label: string);
     }
 
     resource command-buffer {}
@@ -1182,9 +1193,15 @@ interface gpu {
         size: func() -> extent3d;
 
         format: func() -> texture-format;
+
+        /// v0.9: `texture.label = ...`.
+        set-label: func(label: string);
     }
 
-    resource texture-view {}
+    resource texture-view {
+        /// v0.9: `textureView.label = ...`.
+        set-label: func(label: string);
+    }
 
     // ---- v0.3: Bind groups, layouts, and shader stages ------------------
 
@@ -1287,7 +1304,10 @@ interface gpu {
         entries: list<bind-group-layout-entry>,
     }
 
-    resource bind-group-layout {}
+    resource bind-group-layout {
+        /// v0.9: `bindGroupLayout.label = ...`.
+        set-label: func(label: string);
+    }
 
     /// Concrete resource populating a slot on a bind group.
     variant binding-resource {
@@ -1321,7 +1341,10 @@ interface gpu {
         entries: list<bind-group-entry>,
     }
 
-    resource bind-group {}
+    resource bind-group {
+        /// v0.9: `bindGroup.label = ...`.
+        set-label: func(label: string);
+    }
 
     // ---- v0.5: Textures beyond the swapchain + samplers ---------------
 
@@ -1373,7 +1396,10 @@ interface gpu {
 
     // ---- Sampler --------------------------------------------------------
 
-    resource sampler {}
+    resource sampler {
+        /// v0.9: `sampler.label = ...`.
+        set-label: func(label: string);
+    }
 
     record sampler-descriptor {
         address-mode-u: address-mode,
@@ -1590,7 +1616,10 @@ interface gpu {
         layout: pipeline-layout-option,
     }
 
-    resource compute-pipeline {}
+    resource compute-pipeline {
+        /// v0.9: `computePipeline.label = ...`.
+        set-label: func(label: string);
+    }
 
     resource compute-pass-encoder {
         set-pipeline: func(pipeline: borrow<compute-pipeline>);
@@ -1614,49 +1643,6 @@ interface gpu {
 
         /// `pass.end()`. Consumes the pass — drop after this call.
         %end: func();
-    }
-
-    // ---- v0.8: Query sets ----------------------------------------------
-    //
-    // Additive over v0.7 — every declared type below is new; no
-    // existing method signature moves. Gates the ExecuTorch
-    // WebGPUQueryPool bench path (WEBGPU_TIMESTAMP_QUERY env-var).
-    //
-    // Feature gating: `timestamp` requires the caller to have listed
-    // `"timestamp-query"` in `device-descriptor.required-features` at
-    // `request-device` time. `occlusion` is always available.
-
-    /// `GPUQueryType`. `pipeline-statistics` is the third spec arm but
-    /// is not implemented in any browser today — omitted from the WIT
-    /// until a consumer needs it.
-    enum query-type {
-        occlusion,
-        timestamp,
-    }
-
-    /// `GPUQuerySetDescriptor`. `count` is the number of query slots
-    /// the set holds — the resolve-query-set method reads `[first,
-    /// first+count)` from the set into a destination buffer.
-    record query-set-descriptor {
-        %type: query-type,
-        count: u32,
-    }
-
-    /// Opaque handle to a device-owned query pool. The lifecycle is
-    /// device-scoped; drop releases the GPU-side pool. There are no
-    /// per-query methods — writes happen via
-    /// `compute-pass-encoder.begin-timestamp-writes` / etc. once
-    /// those land, and reads via `command-encoder.resolve-query-set`
-    /// (already added above).
-    resource query-set {
-        /// The query type this set holds (spec: `GPUQuerySet.type`).
-        %type: func() -> query-type;
-        /// The number of query slots (spec: `GPUQuerySet.count`).
-        count: func() -> u32;
-        /// `destroy()` — explicit release; dropping the resource has
-        /// the same effect. Kept for callers that want to release the
-        /// GPU-side pool eagerly.
-        destroy: func();
     }
 
     // ---- v0.7: Render bundles -------------------------------------------
@@ -1711,6 +1697,17 @@ interface gpu {
         );
         /// `finish()`. Consumes the encoder — drop after this call.
         finish: func() -> render-bundle;
+
+        // -- v0.9 additions: debug-group + label -----------------------
+
+        /// v0.9: `renderBundleEncoder.pushDebugGroup(label)` /
+        /// `popDebugGroup()`. Recorded into the bundle so replays
+        /// carry the scope for capture tools.
+        push-debug-group: func(label: string);
+        pop-debug-group: func();
+
+        /// v0.9: `renderBundleEncoder.label = ...`.
+        set-label: func(label: string);
     }
 
     resource render-bundle {}
