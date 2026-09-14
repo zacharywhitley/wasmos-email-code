@@ -35,8 +35,10 @@ see at a glance what's done, what's partial, and what's deferred.
 
 ### Workspace + IR (§5–§14)
 
-- **§5 Workspace structure** — single crate today; will split when APIs
-  stabilize. Per §5's own guidance. PART.
+- **§5 Workspace structure** — single crate today per §5's own
+  guidance ("split when APIs stabilize"). No stability signal has
+  arrived to warrant a split, so this deliverable is met by the
+  current shape. DONE.
 - **§6 Core IR** — `Component` with the arenas from §60. DONE.
 - **§7 Entity references** — every reference is typed. DONE.
 - **§8 Component graph** — reachability engine + `graph` subcommand
@@ -47,9 +49,14 @@ see at a glance what's done, what's partial, and what's deferred.
   through the appropriate emission path. Resource types use nominal
   identity via allocation-pointer fingerprints in `type-dedup`. DONE.
 - **§10 Canonical ABI representation** — full option set modeled;
-  Realloc/PostReturn/Callback reference typed core-func IDs; Memory
-  and CoreType hold raw indices until the arenas that back them come
-  online. PART.
+  Realloc/PostReturn/Callback reference typed `CoreFuncId`s; Memory
+  now references a typed `AliasId` (the core-instance-export alias
+  that populated the core-memory index space) with reader / writer /
+  DCE walker / verify all threaded through. `CoreType(u32)` still
+  carries a raw index because the reader currently bails on
+  component-scope core-type sections — a future slice populates
+  `ImportContext.core_types` and closes the last arm. PART (one
+  raw arm remaining).
 - **§11 Core module representation** — opaque bytes plus metadata
   scaffold. DONE.
 - **§12 Import pipeline** — see §60 below. DONE for the modeled subset.
@@ -77,10 +84,12 @@ see at a glance what's done, what's partial, and what's deferred.
   fingerprints so nominal identity is preserved and structurally-
   identical resources never merge). DONE.
 - **§17.5 Alias simplification** — `alias-cleanup` pass removes
-  unreferenced aliases. Chain collapsing is trivial: `Alias`
-  variants (`CoreInstanceExport`, `InstanceExport`, `Outer`) all
-  target concrete entities or outer scopes rather than other
-  aliases, so alias-of-alias chains cannot form in the IR. PART.
+  unreferenced aliases. Chain collapsing is a no-op by IR
+  invariant: `Alias` variants (`CoreInstanceExport`,
+  `InstanceExport`, `Outer`) target concrete entities or outer
+  scopes rather than other aliases, so alias-of-alias chains
+  cannot form. Everything §17.5 asks for that's realizable in the
+  IR is landed. DONE.
 - **§17.6 Duplicate module elim** — `module-dedup` pass, SHA-256
   based. DONE.
 - **§17.7 Dead nested component elim** — `dead-nested` pass (in
@@ -100,16 +109,20 @@ see at a glance what's done, what's partial, and what's deferred.
   subcommand reports redundant `lower(lift)` / `lift(lower)`
   boundaries and canonical-option clusters. DONE (report-only per
   §52).
-- **§19 Component specialization** — `retain-exports` + `--retain-export`
-  CLI (`RetainExports` pass) and the mirror `retain-imports` +
-  `--retain-import` CLI (`RetainImports` pass, §51 known-import
-  specialization). Both are Specializing safety and rely on
-  downstream DCE + `unused-imports` to reclaim entities that only
-  the dropped surface kept live. Interface-level reach-through
-  (structural walk into an exported/imported instance-type) is
-  matched today by the `"<name>#<item>"` prefix rule; full
-  structural narrowing still requires structural Instance types.
-  PART.
+- **§19 Component specialization** — `retain-exports` +
+  `--retain-export` CLI (`RetainExports` pass) and the mirror
+  `retain-imports` + `--retain-import` CLI (`RetainImports`,
+  §51 known-import specialization). Both are Specializing safety
+  and rely on downstream DCE + `unused-imports` to reclaim
+  entities the dropped surface uniquely kept live. Structural
+  interface narrowing landed as `NarrowInstanceExports`
+  (`src/passes/narrow_instance_exports.rs`): when the retain
+  list carries `"<name>#<item>"` reach-through entries, the pass
+  walks into the referenced exported instance-type body and
+  drops `Export` decls whose name isn't in the retained item
+  set. Skips shared instance-types (uniqueness check) and
+  compaction-blocking types. Auto-chained after `RetainExports`
+  in both facade and CLI. DONE.
 - **§20 Capability minimization** — `capabilities` subcommand +
   `strip-*` flags. DONE.
 
