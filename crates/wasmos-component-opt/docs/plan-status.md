@@ -77,8 +77,10 @@ see at a glance what's done, what's partial, and what's deferred.
   fingerprints so nominal identity is preserved and structurally-
   identical resources never merge). DONE.
 - **§17.5 Alias simplification** — `alias-cleanup` pass removes
-  unreferenced aliases. Chain collapsing is trivial (no chains
-  exist yet in the IR — outer aliases aren't modeled). PART.
+  unreferenced aliases. Chain collapsing is trivial: `Alias`
+  variants (`CoreInstanceExport`, `InstanceExport`, `Outer`) all
+  target concrete entities or outer scopes rather than other
+  aliases, so alias-of-alias chains cannot form in the IR. PART.
 - **§17.6 Duplicate module elim** — `module-dedup` pass, SHA-256
   based. DONE.
 - **§17.7 Dead nested component elim** — subsumed by DCE's

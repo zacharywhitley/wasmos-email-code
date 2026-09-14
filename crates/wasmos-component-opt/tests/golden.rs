@@ -12,15 +12,17 @@
 //! the .txt snapshot is the human-readable ground truth.
 
 use wasmos_component_opt::inspect::inspect;
+use wasmos_component_opt::ir::ComponentType;
 use wasmos_component_opt::passes::{
-    DeadEntityElimination, DuplicateModuleElimination, Pass, PassContext, TypeDeduplication,
+    DeadEntityElimination, DuplicateModuleElimination, OptLevel, Pass, PassContext, Pipeline,
+    TypeDeduplication, pipeline_boxes_for_level,
 };
 use wasmos_component_opt::verify::verify_ir;
 use wasmos_component_opt::{encode, parse, validate_binary};
 use wasm_encoder::{
     CanonicalOption, CodeSection, ComponentBuilder, ComponentExportKind, ComponentTypeRef,
     ComponentValType, ExportKind, ExportSection, Function, FunctionSection, Module, ModuleArg,
-    TypeSection,
+    TypeSection, ValType,
 };
 
 /// Assert `actual` matches `tests/golden/<name>.txt`. When
@@ -317,5 +319,211 @@ fn module_dedup_and_dce_compose() {
     validate_binary(&out).unwrap();
     let after = inspect(&out).unwrap();
     assert_eq!(after.sections.component_nested_modules, 1);
+    assert_eq!(after.sections.component_exports, 2);
+}
+
+// ============================================================================
+// §9 / §17.4 — resource-type coverage (deepening)
+//
+// The IR carries `ComponentType::Resource(ResourceType { rep, dtor })`
+// with reader + writer round-trip and pointer-fingerprinted nominal
+// identity in `type-dedup`. The two tests below pin that substrate
+// at the WAT-level (a full O2 roundtrip over a resource-carrying
+// component) and at the pass-level (two structurally-identical
+// resources survive `TypeDeduplication`).
+// ============================================================================
+
+/// Tiny core module exporting a `(func (param i32))` — a legal
+/// resource destructor lift target.
+fn tiny_core_module_with_dtor() -> Vec<u8> {
+    let mut m = Module::new();
+    let mut types = TypeSection::new();
+    types.ty().function([ValType::I32], []);
+    m.section(&types);
+    let mut funcs = FunctionSection::new();
+    funcs.function(0);
+    m.section(&funcs);
+    let mut exports = ExportSection::new();
+    exports.export("dtor", ExportKind::Func, 0);
+    m.section(&exports);
+    let mut code = CodeSection::new();
+    let mut f = Function::new([]);
+    f.instructions().end();
+    code.function(&f);
+    m.section(&code);
+    m.finish()
+}
+
+/// Build a component that:
+///   - Embeds a core module exporting a `(func (param i32))` dtor.
+///   - Instantiates it, aliases the "dtor" core-func out.
+///   - Declares one `resource` type with `rep=i32` and that dtor.
+///   - Exports the resource type by name.
+///
+/// The exported resource keeps the resource type live through
+/// DCE and any downstream pass; the WAT snapshot pins the
+/// section-order + canonical shape of resource-declaring output.
+fn resource_carrying_component() -> Vec<u8> {
+    let core_bytes = tiny_core_module_with_dtor();
+    let mut c = ComponentBuilder::default();
+    let mod_idx = c.core_module_raw(None, &core_bytes);
+    let no_args: [(&str, ModuleArg); 0] = [];
+    let inst = c.core_instantiate(None, mod_idx, no_args);
+    let dtor_cf = c.core_alias_export(None, inst, "dtor", ExportKind::Func);
+    let res_ty = c.type_resource(None, ValType::I32, Some(dtor_cf));
+    c.export("res", ComponentExportKind::Type, res_ty, None);
+    c.finish()
+}
+
+#[test]
+fn resource_roundtrip_wat_snapshot() {
+    // From-disk WAT golden covering the resource substrate end-to-end:
+    // build → parse → O2 fixed-point → encode → wasmprinter. Any pass
+    // regression on resource-carrying shapes (rep encoding, dtor
+    // core-func reference, exported-type surface, section ordering)
+    // shows up as a diff in `tests/golden/resource_roundtrip.txt`.
+    //
+    // Refresh with `UPDATE_GOLDEN=1 cargo test -p wasmos-component-opt
+    // --test golden resource_roundtrip_wat_snapshot`.
+    let bytes = resource_carrying_component();
+    validate_binary(&bytes).unwrap();
+
+    let mut ir = parse(&bytes).unwrap();
+    verify_ir(&ir).unwrap();
+
+    // Exactly one Resource entry, populated with the expected
+    // rep + a dtor reference.
+    let resources: Vec<_> = ir
+        .component_types
+        .iter()
+        .filter_map(|(_, t)| match t {
+            ComponentType::Resource(r) => Some(r.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(resources.len(), 1);
+    assert_eq!(resources[0].rep, wasmos_component_opt::ir::CoreValType::I32);
+    assert!(
+        resources[0].dtor.is_some(),
+        "dtor must round-trip through the reader"
+    );
+
+    // Run the full O2 pipeline to fixed point. Resource-carrying
+    // components trip the `has_opaque_entries` guard in several
+    // passes (DCE, type-dedup, alias-cleanup, module-dedup) — the
+    // opaque-safe subset still runs, and the artifact must round-
+    // trip through the writer + revalidate. The WAT snapshot pins
+    // exactly what that safe pipeline produces on this shape.
+    let mut p = Pipeline::new();
+    for boxed in pipeline_boxes_for_level(OptLevel::O2) {
+        p.add_boxed(boxed);
+    }
+    let mut ctx = PassContext::default();
+    p.run_fixed_point(&mut ir, &mut ctx, 8).unwrap();
+
+    let out = encode(&ir).unwrap();
+    validate_binary(&out).unwrap();
+
+    // Structural sanity: still exactly one Resource type + one
+    // exported type binding. If a future pass ever collapses or
+    // drops resources, this fires before the WAT diff does.
+    let after = inspect(&out).unwrap();
+    assert_eq!(after.sections.component_types, 1);
+    assert_eq!(after.sections.component_exports, 1);
+
+    assert_golden("resource_roundtrip", &wat(&out));
+}
+
+#[test]
+fn type_dedup_preserves_two_structurally_equal_resources() {
+    // §17.4 pin: two resources with matching (rep, dtor) MUST NOT
+    // merge. Complements `type_dedup_merges_two_equal_func_types`
+    // (which asserts the pass DOES fire on structural func types).
+    //
+    // Belt-and-braces: even if the pass's `has_opaque_entries`
+    // early-out were removed for Resource entries, the pointer-
+    // identity fingerprint at `type_dedup.rs:431` would still keep
+    // the two resources distinct — this test locks that
+    // higher-level guarantee (`ir.component_types.len()` stays
+    // constant) and asserts both entries remain `Resource(_)` with
+    // matching shape after the pass runs.
+    let core_bytes = tiny_core_module_with_dtor();
+    let mut c = ComponentBuilder::default();
+    let mod_idx = c.core_module_raw(None, &core_bytes);
+    let no_args: [(&str, ModuleArg); 0] = [];
+    let inst = c.core_instantiate(None, mod_idx, no_args);
+    let dtor_cf = c.core_alias_export(None, inst, "dtor", ExportKind::Func);
+    // Two resources, structurally identical: same rep, same dtor
+    // core-func index. Nominal identity must keep them distinct.
+    let res_a = c.type_resource(None, ValType::I32, Some(dtor_cf));
+    let res_b = c.type_resource(None, ValType::I32, Some(dtor_cf));
+    c.export("res-a", ComponentExportKind::Type, res_a, None);
+    c.export("res-b", ComponentExportKind::Type, res_b, None);
+    let bytes = c.finish();
+    validate_binary(&bytes).unwrap();
+
+    let mut ir = parse(&bytes).unwrap();
+    verify_ir(&ir).unwrap();
+
+    // Baseline: two Resource entries, both with the expected shape.
+    let baseline_resources: Vec<_> = ir
+        .component_types
+        .iter()
+        .filter_map(|(id, t)| match t {
+            ComponentType::Resource(r) => Some((id, r.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        baseline_resources.len(),
+        2,
+        "fixture must carry two Resource entries"
+    );
+    assert_eq!(baseline_resources[0].1, baseline_resources[1].1);
+
+    let before_ct = ir.component_types.len();
+
+    let mut ctx = PassContext::default();
+    let r = TypeDeduplication.run(&mut ir, &mut ctx).unwrap();
+    // Fires-or-doesn't is not the pin here — nominal preservation
+    // is: the two Resource entries must survive whatever the pass
+    // decides to do with adjacent structural types. Currently the
+    // has_opaque_entries guard returns unchanged; if that guard is
+    // later relaxed for Resource entries specifically, the
+    // pointer-identity fingerprint still keeps the two distinct.
+    let _ = r;
+
+    assert_eq!(
+        ir.component_types.len(),
+        before_ct,
+        "TypeDeduplication must not drop or merge Resource entries"
+    );
+    let after_resources: Vec<_> = ir
+        .component_types
+        .iter()
+        .filter_map(|(_, t)| match t {
+            ComponentType::Resource(res) => Some(res.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        after_resources.len(),
+        2,
+        "both Resource entries must survive TypeDeduplication (nominal identity)"
+    );
+    assert_eq!(
+        after_resources[0], after_resources[1],
+        "the two resources are structurally equal by construction"
+    );
+
+    // Re-encode + re-validate: distinct resources still emit
+    // legibly and pass wasmparser validation.
+    let out = encode(&ir).unwrap();
+    validate_binary(&out).unwrap();
+    let after = inspect(&out).unwrap();
+    assert_eq!(
+        after.sections.component_types, 2,
+        "two Resource entries at the type-section level after round-trip"
+    );
     assert_eq!(after.sections.component_exports, 2);
 }
