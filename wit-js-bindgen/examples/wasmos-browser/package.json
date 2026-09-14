@@ -1,0 +1,75 @@
+{
+  "name": "@tegmentum/wasmos-browser",
+  "version": "0.1.0",
+  "description": "Browser-side boot scaffold for wasm-cm's runtime-guest — fetches the raw wasmcm_runtime_guest.wasm core module, binds wasmos:host/transport@0.1.0 + wasmos:host/embedder-callbacks@0.1.0 as JS closures via the wit-js-bindgen runtime-guest pattern, and exposes a parse / instantiate / call-export driver. No jco.",
+  "keywords": [
+    "wasmos",
+    "wasm-cm",
+    "wit-js-bindgen",
+    "webassembly",
+    "component-model",
+    "browser",
+    "runtime-guest",
+    "tegmentum"
+  ],
+  "author": "Tegmentum",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tegmentum/wit-js-bindgen.git",
+    "directory": "examples/wasmos-browser"
+  },
+  "homepage": "https://github.com/tegmentum/wit-js-bindgen/tree/main/examples/wasmos-browser#readme",
+  "bugs": {
+    "url": "https://github.com/tegmentum/wit-js-bindgen/issues"
+  },
+  "type": "module",
+  "main": "./src/index.mjs",
+  "module": "./src/index.mjs",
+  "types": "./src/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.mts",
+      "import": "./src/index.mjs",
+      "default": "./src/index.mjs"
+    },
+    "./embedder-callbacks": {
+      "types": "./src/embedder-callbacks-impl.d.mts",
+      "import": "./src/embedder-callbacks-impl.mjs",
+      "default": "./src/embedder-callbacks-impl.mjs"
+    },
+    "./runtime-guest.wasm": "./runtime-guest/wasmcm_runtime_guest.wasm",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src/index.mjs",
+    "src/index.d.mts",
+    "src/wasmcm-runtime-guest-loader.mjs",
+    "src/wasmcm-runtime-guest-loader.d.mts",
+    "src/transport-impl.mjs",
+    "src/embedder-callbacks-impl.mjs",
+    "src/embedder-callbacks-impl.d.mts",
+    "runtime-guest/wasmcm_runtime_guest.wasm",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test:node-smoke": "node ./src/node-smoke.mjs",
+    "test:node-smoke:hooks": "node ./src/node-smoke-hooks.mjs",
+    "prep-component:form-recovery": "node ./form-recovery/prep-component.mjs"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "sideEffects": false,
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vite": "^6.4.3"
+  }
+}

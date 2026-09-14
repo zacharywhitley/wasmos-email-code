@@ -1,0 +1,17 @@
+# Phase C0 preflight — external CLI tool pins for the Phase C series.
+# Read by asdf / mise / rtx to keep local dev and CI on the same
+# versions the design was written against. Matches the pin table in
+# docs/design-async-phase-c.md §Toolchain pins.
+#
+# NOTE: wit-parser 0.254 and wasmparser 0.254 are Rust-crate deps
+# and live in Cargo.toml, not here. Rust itself lives in
+# rust-toolchain.toml.
+#
+# Bump policy: security fixes may bump during the pre-release track
+# (0.1.0-p3.1 → 0.1.0-p3.2 → 0.1.0); otherwise hold until a spec
+# add-in demands it. See docs/design-async-phase-c.md §Risks
+# (spec-instability row) and §Open questions for user (wasmtime
+# patch policy).
+wasm-tools 1.254.0
+wit-bindgen 0.44.0
+wasmtime 46.0.1

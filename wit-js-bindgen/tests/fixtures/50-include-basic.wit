@@ -1,0 +1,14 @@
+// 50-include-basic — a world that `include`s a sibling world from
+// the same package. wit-parser flattens the composition; the emitter
+// should see the merged import/export set on the child world.
+package local:demo;
+
+world parent {
+  export ping: func() -> string;
+  import log: func(msg: string);
+}
+
+world child {
+  include parent;
+  export pong: func() -> string;
+}

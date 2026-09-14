@@ -1,0 +1,9 @@
+// 53-include-cross-package — upstream package. This dir is a WIT
+// dep of the main package; wit-parser resolves it via the standard
+// `deps/<name>/` convention.
+package upstream:base;
+
+world base {
+  export foo: func() -> string;
+  import bar: func(x: u32);
+}

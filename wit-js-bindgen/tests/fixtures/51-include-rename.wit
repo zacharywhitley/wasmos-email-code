@@ -1,0 +1,15 @@
+// 51-include-rename — include with the `with { ... }` rename syntax.
+// The emitted JS surface uses the renamed name, not the original.
+// Note: no trailing semicolon after the closing brace — the parser
+// treats the `}` as statement terminator.
+package local:demo;
+
+world parent {
+  export ping: func() -> string;
+  import log: func(msg: string);
+}
+
+world child {
+  include parent with { ping as ping-v2, log as write-log }
+  export pong: func() -> string;
+}

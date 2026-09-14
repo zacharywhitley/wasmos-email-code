@@ -1,0 +1,13 @@
+// 70-impl-basic — a world importing a single interface with a
+// primitive-only function. Implementer-role snapshot proves the
+// simplest "JS satisfies a WIT for wasm to call" shape works.
+package local:demo;
+
+interface random {
+  get-random-u64: func() -> u64;
+  get-random-bytes: func(len: u32) -> list<u8>;
+}
+
+world w {
+  import random;
+}

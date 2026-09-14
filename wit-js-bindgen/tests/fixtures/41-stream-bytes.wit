@@ -1,0 +1,5 @@
+package local:demo;
+
+world w {
+  export read-file: async func(path: string) -> stream<u8>;
+}

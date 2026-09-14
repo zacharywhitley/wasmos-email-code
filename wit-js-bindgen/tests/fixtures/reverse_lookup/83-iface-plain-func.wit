@@ -1,0 +1,9 @@
+package local:demo;
+
+interface calc {
+  double: func(x: u32) -> u32;
+}
+
+world w {
+  import calc;
+}

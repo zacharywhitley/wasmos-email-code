@@ -1,0 +1,17 @@
+{
+  "name": "wasmos-embedder-proof",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Node.js proof harness for the ADR-008 wasmos:host/embedder-api WIT world. Loads the RAW wasmcm_runtime_guest.wasm core module via Node's built-in WebAssembly and binds wasmos:host/transport@0.1.0 + wasmos:host/embedder-callbacks@0.1.0 at the JS closure level — same shape as the JVM Endive lane and the Rust hosts/rust lane. jco is not used.",
+  "type": "module",
+  "scripts": {
+    "regen:witjs": "cargo run --release --manifest-path=../../Cargo.toml -- ../../../wasm-cm/wit/wasmos-host/embedder.wit --out ./generated --role consumer",
+    "typecheck": "tsc -p .",
+    "test:sandwich": "node ./src/harness.mjs",
+    "test": "node ./src/harness.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^26.1.1",
+    "typescript": "^5.6.0"
+  }
+}

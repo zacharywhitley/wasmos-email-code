@@ -1,0 +1,23 @@
+// 72-impl-multi-iface — a world importing multiple interfaces.
+// Implementer-role snapshot proves multi-namespace impls compose
+// into a single wasm-imports bag deterministically.
+package local:demo;
+
+interface config {
+  get: func(key: string) -> string;
+}
+
+interface time {
+  now-ns: func() -> u64;
+  resolution-ns: func() -> u64;
+}
+
+interface console {
+  log: func(msg: string);
+}
+
+world w {
+  import config;
+  import time;
+  import console;
+}

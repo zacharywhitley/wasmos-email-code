@@ -1,0 +1,10 @@
+package local:demo;
+
+interface greeter {
+  greet: func(name: string) -> string;
+}
+
+world w {
+  export greeter;
+  export ping: func() -> u32;
+}

@@ -1,0 +1,28 @@
+// 35-import-resource-ops — imported interface with a resource whose
+// methods, constructor, and static must all round-trip through the
+// host-provider router. This is the concrete `wasi:io/streams`-shaped
+// case that Blocker 2 lifted: for any wasip2 component to boot via the
+// runtime-guest driver, `[method]<res>.<name>` /
+// `[constructor]<res>` / `[static]<res>.<name>` imports must route
+// through `registerHostProviders`, not fall through as "unknown
+// funcIdx".
+package local:demo;
+
+interface store {
+  // Two freestanding funcs to prove wire ordering interleaves with
+  // resource ops the same way wit-parser's IndexMap yields them.
+  version: func() -> u32;
+  reset: func();
+
+  resource bucket {
+    constructor(name: string);
+    put: func(key: string, value: list<u8>);
+    get: func(key: string) -> option<list<u8>>;
+    stat: static func() -> u32;
+  }
+}
+
+world w {
+  import store;
+  export bounce: func(x: u32) -> u32;
+}

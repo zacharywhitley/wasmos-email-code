@@ -1,0 +1,23 @@
+// 80-primitives-all — every primitive tag on one signature.
+// Exercises: TAG_BOOL through TAG_STRING (0..12) in one call — the
+// runtime-guest byte-frame codec must round-trip every primitive
+// without a per-tag-arm bug slipping through the walker.
+package local:demo;
+
+world w {
+  export echo-primitives: func(
+    b: bool,
+    i8v: s8,
+    u8v: u8,
+    i16v: s16,
+    u16v: u16,
+    i32v: s32,
+    u32v: u32,
+    i64v: s64,
+    u64v: u64,
+    f32v: f32,
+    f64v: f64,
+    cv: char,
+    sv: string,
+  ) -> string;
+}

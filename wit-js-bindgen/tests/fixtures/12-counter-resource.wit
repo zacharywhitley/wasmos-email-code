@@ -1,0 +1,14 @@
+// 12-counter-resource — guest-exported resource with constructor + methods.
+package local:demo;
+
+interface counters {
+  resource counter {
+    constructor(initial: u32);
+    increment: func();
+    value: func() -> u32;
+  }
+}
+
+world w {
+  export counters;
+}

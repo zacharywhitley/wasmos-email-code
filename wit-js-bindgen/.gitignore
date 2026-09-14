@@ -1,0 +1,9 @@
+/target/
+/dist/
+/node_modules/
+.DS_Store
+*.log
+Cargo.lock.bak
+
+# Claude Code session state
+.claude/

@@ -1,0 +1,76 @@
+[package]
+name = "wit-js-bindgen"
+version = "0.0.1"
+edition = "2021"
+license = "Apache-2.0"
+description = "WIT → JavaScript/TypeScript bindings generator, aligned with wasm-cm's canonical ABI"
+repository = "https://github.com/tegmentum/wit-js-bindgen"
+authors = ["Tegmentum"]
+
+[[bin]]
+name = "wit-js-bindgen"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+wit-parser = "0.254"
+# Direct dep on wasmparser (already pulled transitively by wit-parser at
+# the same version) so the `component::walker` module can read a composed
+# component's byte-level structure — the WIT-parser view is WIT-typed
+# and does not expose the core-module / instance / alias tree that
+# Option E's inspect + emitter passes need.
+wasmparser = { version = "0.254", default-features = false, features = ["validate", "component-model", "hash-collections"] }
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+heck = "0.5"
+indexmap = "2"
+# Already transitively present via wit-parser; called out here so the
+# `inspect` subcommand can emit a stable JSON dump of the component
+# tree without hand-rolling escaping.
+serde_json = "1"
+# Named temp files for the wasm-opt / Asyncify transform pass (see
+# `src/emit/asyncify.rs`). Mandatory (not gated by the `asyncify`
+# feature) because the shell-out escape hatch `WIT_JS_BINDGEN_WASM_OPT`
+# uses tempfiles too — the `wasm-opt` crate and the `wasm-opt` CLI
+# both expose only file-based I/O, no bytes-in / bytes-out mode.
+tempfile = "3"
+# Binaryen wrapper for the `wasm-opt --asyncify` transform (Phase B
+# PR 3). Optional — pulled in only when the `asyncify` feature is
+# enabled — because the underlying C++ build adds ~60 s to a clean
+# first build. When the feature is off, the shell-out escape hatch
+# (`WIT_JS_BINDGEN_WASM_OPT=<path-to-wasm-opt>`) remains available.
+# Pinned per Report 1 §1 (crates.io max_version, unchanged since
+# 2024-03-31; wraps Binaryen 116).
+wasm-opt = { version = "0.116.1", optional = true, default-features = false }
+
+[features]
+# Enables the compiled-in Binaryen path in `src/emit/asyncify.rs`.
+# When off, only the `WIT_JS_BINDGEN_WASM_OPT` shell-out escape
+# hatch is functional (the crate path returns `bail!`). See
+# `docs/design-async-phase-b.md`.
+asyncify = ["dep:wasm-opt"]
+
+# Phase C0 preflight — reserves a Cargo feature slot for the
+# 0.3.x-additive canonical built-ins (map<K,V>, implements,
+# external-id, cancellation integration, stream optimization,
+# zero-copy buffers per wasi.dev/roadmap). The feature is a no-op
+# today: the C-series lands the P3 canonical-async ABI against
+# wasmparser 0.254's surface only, and this flag is a
+# forward-compatibility hook for spec adds that arrive between
+# 0.1.0 and 0.2.0. See docs/design-async-phase-c.md §Risks
+# (spec-instability row) and §Step 1: C0.
+#
+# When to enable: DO NOT enable in production today. The Phase C
+# C-series merges land behind default features; this feature turns
+# on wasmparser walks / helper stubs that will only be wired in a
+# later Phase C.x follow-up if a needed 0.3.x built-in ships.
+# Downstream may enable it to run the `phase-c-p3-extended` CI
+# matrix row (proves the feature-gated code path compiles).
+component-model-p3-extended = []
+
+[dev-dependencies]
+insta = "1"
+
+[workspace]

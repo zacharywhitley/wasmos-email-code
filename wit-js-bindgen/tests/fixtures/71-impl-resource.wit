@@ -1,0 +1,17 @@
+// 71-impl-resource — a world importing a resource-carrying interface.
+// Implementer-role snapshot exercises constructor + method + static
+// + drop wiring from the JS-provides-the-class side.
+package local:demo;
+
+interface logger {
+  resource session {
+    constructor(name: string);
+    log: func(msg: string);
+    end: func() -> u32;
+    default-level: static func() -> u32;
+  }
+}
+
+world w {
+  import logger;
+}

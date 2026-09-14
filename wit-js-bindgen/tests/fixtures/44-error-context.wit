@@ -1,0 +1,5 @@
+package local:demo;
+
+world w {
+  export try-parse: async func(input: string) -> result<u32, error-context>;
+}

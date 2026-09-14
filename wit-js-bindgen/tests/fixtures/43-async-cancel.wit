@@ -1,0 +1,5 @@
+package local:demo;
+
+world w {
+  export slow-op: async func(timeout-ms: u32) -> future<string>;
+}

@@ -1,0 +1,6 @@
+package local:demo;
+
+world w {
+  export do-work: async func() -> future<u32>;
+  import produce: async func() -> future<u32>;
+}

@@ -1,0 +1,3041 @@
+//! Runtime-guest role emitter.
+//!
+//! Produces a `<world>.runtime-guest.mjs` + `.d.ts` pair that drives a
+//! wasm-cm component through the `@tegmentum/wasmos-browser` runtime-
+//! guest driver. The emitted JS speaks the runtime-guest's own tagged
+//! byte-frame codec (mirror of
+//! `~/git/wasm-cm/crates/wasmcm-runtime-guest/src/codec.rs`) directly —
+//! no jco decomposition step, no `@wasmos/codec` npm dependency, no
+//! canonical-ABI memory + realloc plumbing.
+//!
+//! # Wire contract
+//!
+//! Every emitted export marshals arguments as `encodeFrame(values)` and
+//! calls `driver.callExport(instanceHandle, exportName, argFrame)`; the
+//! driver returns a byte frame the emitter decodes back to typed
+//! values. Every imported interface registers a host provider via
+//! `driver.registerHostProvider(interfaceName, funcCount)` and hooks a
+//! router via `driver.registerRouter(providerHandle, callback)`; the
+//! router decodes incoming frames, dispatches to the caller-supplied
+//! JS impl, and encodes the result.
+//!
+//! # Scope (v0.1)
+//!
+//! The 25-tag codec (tags 0-24 per `codec.rs:66-115`) covers every WIT
+//! type constructor DuckLink's `libduckdb` world uses, per the codec-
+//! gap investigation
+//! (`~/git/elena-wasm/docs/investigations/runtime-guest-codec-vs-ducklink.md`).
+//! Implemented:
+//!
+//! - Primitives: bool, s8/u8, s16/u16, s32/u32, s64/u64, f32/f64, char, string
+//! - Aggregates: record, tuple, variant, enum, flags, option, result, list
+//! - Handles: own<T>, borrow<T> (u32 handle on the wire; JS-side handle
+//!   tables for lifecycle bridging — see `_makeHandleTable` in the
+//!   emitted runtime)
+//!
+//! Deferred:
+//!
+//! - `stream<T>` / `future<T>` — codec has Path-B-minimal `u32 handle`
+//!   arms today; a general element-typed lift is future work. DuckLink
+//!   does not use either constructor.
+//! - Async imports — the runtime-guest driver is synchronous-shaped
+//!   today. The JSPI async-import lane in the canonical-ABI emitter
+//!   (`--async-imports`) has no runtime-guest counterpart yet.
+//! - `error-context` — same rationale as typed-client; landed in a
+//!   later cadence when the codec grows the tag.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write;
+
+use anyhow::{anyhow, bail, Result};
+use wit_parser::{
+    Case, EnumCase, Field, Flags, Function, FunctionKind, Handle, Resolve, Type, TypeDefKind,
+    TypeId, WorldId,
+};
+
+use super::{Ctx, IfaceGroup, ResourceInfo};
+use crate::names::{safe_ident, safe_type};
+
+/// Emit `<world>.runtime-guest.mjs` + `<world>.runtime-guest.d.ts`.
+pub fn generate(resolve: &Resolve, world: WorldId) -> Result<(String, String)> {
+    let ctx = Ctx::build(resolve, world)?;
+    let class_names = disambiguated_class_names(&ctx);
+    let js = emit_js(&ctx, &class_names)?;
+    let ts = emit_ts(&ctx, &class_names)?;
+    Ok((js, ts))
+}
+
+/// Two resources in different interfaces can share the same WIT
+/// simple name (`resource foo` in `alpha` + `resource foo` in `beta`);
+/// their `ts_class` field on `ResourceInfo` is then identical. We
+/// disambiguate by prefixing colliding names with a Pascal-cased slug
+/// derived from the owning interface, so the generated JS class names
+/// remain unique in the module scope.
+fn disambiguated_class_names(ctx: &Ctx<'_>) -> HashMap<TypeId, String> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for r in &ctx.resources {
+        *counts.entry(r.ts_class.clone()).or_insert(0) += 1;
+    }
+    let mut out: HashMap<TypeId, String> = HashMap::new();
+    for r in &ctx.resources {
+        let n = counts.get(&r.ts_class).copied().unwrap_or(0);
+        if n <= 1 {
+            out.insert(r.type_id, r.ts_class.clone());
+        } else {
+            // Prefix with sanitised owning-ns slug so `alpha.foo` and
+            // `beta.foo` land as `AlphaFoo` / `BetaFoo`.
+            let ns = r.owner_ns.as_deref().unwrap_or("$root");
+            out.insert(r.type_id, format!("{}{}", pascal_from_ns(ns), r.ts_class));
+        }
+    }
+    out
+}
+
+fn pascal_from_ns(ns: &str) -> String {
+    use heck::ToUpperCamelCase;
+    ns.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .to_upper_camel_case()
+}
+
+fn class_name<'a>(map: &'a HashMap<TypeId, String>, r: &'a ResourceInfo<'_>) -> &'a str {
+    map.get(&r.type_id).map(String::as_str).unwrap_or(r.ts_class.as_str())
+}
+
+fn class_name_for_id<'a>(
+    ctx: &'a Ctx<'_>,
+    map: &'a HashMap<TypeId, String>,
+    id: TypeId,
+) -> Option<&'a str> {
+    let r = ctx.resource_for(id)?;
+    Some(class_name(map, r))
+}
+
+// =============================================================================
+// JS emission
+// =============================================================================
+
+fn emit_js(ctx: &Ctx<'_>, class_names: &HashMap<TypeId, String>) -> Result<String> {
+    let mut out = String::new();
+    writeln!(out, "// Generated by wit-js-bindgen 0.0.1 — do not edit.")?;
+    writeln!(out, "// world: {}", ctx.world_ref().name)?;
+    writeln!(out, "// role: runtime-guest (byte-frame codec)")?;
+    writeln!(out)?;
+    writeln!(
+        out,
+        "// Speaks the wasm-cm runtime-guest byte-frame codec directly."
+    )?;
+    writeln!(
+        out,
+        "// Reference: wasm-cm/crates/wasmcm-runtime-guest/src/codec.rs"
+    )?;
+    writeln!(out)?;
+
+    // Capture the JS built-in `Error` under a name a resource-class
+    // emission cannot shadow. Any world that imports `wasi:io/error`
+    // (basically every wasip2 component) causes the emitter's
+    // resource-class step to emit `export class Error { ... }` for the
+    // io `error` resource, which shadows the module-scope `Error`
+    // binding. Router-side `throw new Error("registerHostProviders(…):
+    // missing impl for …")` calls then construct that resource wrapper
+    // instead of a real JS Error — the thrown object has none of the
+    // standard `.message` / `.stack` fields, so `hostCallV2Async`'s
+    // catch reads `err.message` as `undefined`, falls through to
+    // `String(err ?? "")` = `"[object Object]"`, and the guest surfaces
+    // that opaque message all the way up through the CM-dispatch
+    // trap wire.
+    writeln!(
+        out,
+        "// Rebind the JS built-in `Error` under a distinct name so a"
+    )?;
+    writeln!(
+        out,
+        "// downstream `export class Error {{ ... }}` for the `wasi:io/error`"
+    )?;
+    writeln!(
+        out,
+        "// resource cannot shadow module-internal `throw new Error(…)` sites."
+    )?;
+    writeln!(out, "const _JsError = globalThis.Error;")?;
+    writeln!(out)?;
+    emit_codec_runtime(&mut out)?;
+    emit_type_helpers(ctx, class_names, &mut out)?;
+    emit_resource_handle_tables(ctx, &mut out)?;
+    emit_resource_classes(ctx, class_names, &mut out)?;
+    emit_bind_runtime_guest(ctx, class_names, &mut out)?;
+    emit_register_host_providers(ctx, class_names, &mut out)?;
+    Ok(out)
+}
+
+// -----------------------------------------------------------------------------
+// Inlined byte-frame codec.
+//
+// A verbatim JS mirror of `wasmcm-runtime-guest/src/codec.rs`'s
+// `encode_frame` / `decode_frame` / `encode_value` / `decode_value`.
+// Every emitted binding module carries this block; there is no
+// external npm dependency (the whole point of this role is to drop
+// `@bytecodealliance/jco` + `@tegmentum/wasi-polyfill` from the
+// browser lane, so we do not swap them for a different runtime dep).
+// -----------------------------------------------------------------------------
+
+fn emit_codec_runtime(out: &mut String) -> Result<()> {
+    let src = r#"// ---- inlined byte-frame codec ---------------------------------------
+// Mirror of wasm-cm/crates/wasmcm-runtime-guest/src/codec.rs (tags 0-24).
+// Frame envelope: `[u32 total_bytes LE][u32 count LE][value * count]`.
+// Per-value shape: `[u32 tag LE][payload...]`.
+
+const TAG_BOOL = 0;
+const TAG_S8 = 1;
+const TAG_U8 = 2;
+const TAG_S16 = 3;
+const TAG_U16 = 4;
+const TAG_S32 = 5;
+const TAG_U32 = 6;
+const TAG_S64 = 7;
+const TAG_U64 = 8;
+const TAG_F32 = 9;
+const TAG_F64 = 10;
+const TAG_CHAR = 11;
+const TAG_STRING = 12;
+const TAG_LIST = 13;
+const TAG_RECORD = 14;
+const TAG_TUPLE = 15;
+const TAG_VARIANT = 16;
+const TAG_OPTION = 17;
+const TAG_RESULT = 18;
+const TAG_FLAGS = 19;
+const TAG_ENUM = 20;
+const TAG_OWN = 21;
+const TAG_BORROW = 22;
+const TAG_STREAM = 23;
+const TAG_FUTURE = 24;
+// Fast path for `list<u8>` — wire is `[u32 tag][u32 len][len raw
+// bytes inline]` (8 + N bytes) rather than
+// `[u32 tag][u32 len][(TAG_U8 + u8) * N]` (8 + 5*N). Encoder emits it
+// when `.items` is a Uint8Array; decoder unpacks it back into a
+// Uint8Array. Mirrors wasm-cm/wasmcm-runtime-guest/src/codec.rs tag 25.
+const TAG_LIST_U8_VIEW = 25;
+// Fast path for `list<f32>` — wire is `[u32 tag][u32 count][count * 4
+// bytes LE]`. Same discipline as TAG_LIST_U8_VIEW for float32 tensor
+// payloads. Mirrors wasm-cm tag 26.
+const TAG_LIST_F32_VIEW = 26;
+// Fast path for `list<s64>` — wire is `[u32 tag][u32 count][count * 8
+// bytes LE]`. Same discipline for int64 tensor payloads. Mirrors
+// wasm-cm tag 27.
+const TAG_LIST_S64_VIEW = 27;
+// Fast path for `list<u32>` — wire is `[u32 tag][u32 count][count * 4
+// bytes LE]`. Motivating driver: packed RGBA colors + edge indices
+// (100k+ u32s per frame on graph-render at atlas scale). Mirrors
+// wasm-cm tag 28.
+const TAG_LIST_U32_VIEW = 28;
+
+const _te = new TextEncoder();
+const _td = new TextDecoder("utf-8", { fatal: true });
+
+function _u32Buf(v) {
+    const b = new Uint8Array(4);
+    new DataView(b.buffer).setUint32(0, v >>> 0, true);
+    return b;
+}
+function _s32Buf(v) {
+    const b = new Uint8Array(4);
+    new DataView(b.buffer).setInt32(0, v | 0, true);
+    return b;
+}
+function _u16Buf(v) {
+    const b = new Uint8Array(2);
+    new DataView(b.buffer).setUint16(0, v & 0xffff, true);
+    return b;
+}
+function _s16Buf(v) {
+    const b = new Uint8Array(2);
+    new DataView(b.buffer).setInt16(0, (v << 16) >> 16, true);
+    return b;
+}
+function _u64Buf(v) {
+    const b = new Uint8Array(8);
+    new DataView(b.buffer).setBigUint64(0, BigInt.asUintN(64, typeof v === "bigint" ? v : BigInt(v)), true);
+    return b;
+}
+function _s64Buf(v) {
+    const b = new Uint8Array(8);
+    new DataView(b.buffer).setBigInt64(0, BigInt.asIntN(64, typeof v === "bigint" ? v : BigInt(v)), true);
+    return b;
+}
+function _f32Buf(v) {
+    const b = new Uint8Array(4);
+    new DataView(b.buffer).setFloat32(0, +v, true);
+    return b;
+}
+function _f64Buf(v) {
+    const b = new Uint8Array(8);
+    new DataView(b.buffer).setFloat64(0, +v, true);
+    return b;
+}
+function _lenPrefixed(bytes) {
+    const buf = new Uint8Array(4 + bytes.length);
+    new DataView(buf.buffer).setUint32(0, bytes.length >>> 0, true);
+    buf.set(bytes, 4);
+    return buf;
+}
+
+/**
+ * Encode a list of tagged values as a top-level frame.
+ * @param {Array<object>} values
+ * @returns {Uint8Array}
+ */
+export function encodeFrame(values) {
+    const chunks = [];
+    // Reserve a header slot; patched after we know the total size.
+    chunks.push(_u32Buf(0));            // total_bytes placeholder
+    chunks.push(_u32Buf(values.length));
+    for (const v of values) _encodeValue(chunks, v);
+    // Compute total and assemble.
+    let total = 0;
+    for (const c of chunks) total += c.byteLength;
+    const buf = new Uint8Array(total);
+    let off = 0;
+    for (const c of chunks) {
+        buf.set(c, off);
+        off += c.byteLength;
+    }
+    // Patch header with the exact size the guest will free().
+    new DataView(buf.buffer).setUint32(0, total >>> 0, true);
+    return buf;
+}
+
+/**
+ * Decode a top-level frame back into tagged values.
+ * @param {Uint8Array} bytes
+ * @returns {Array<object>}
+ */
+export function decodeFrame(bytes) {
+    if (bytes == null || bytes.byteLength === 0) return [];
+    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    const dv = new DataView(view.buffer, view.byteOffset, view.byteLength);
+    let pos = 4; // skip total_bytes header
+    const count = dv.getUint32(pos, true); pos += 4;
+    const out = new Array(count);
+    for (let i = 0; i < count; i++) {
+        const { value, next } = _decodeValue(view, dv, pos);
+        out[i] = value;
+        pos = next;
+    }
+    return out;
+}
+
+function _encodeValue(chunks, v) {
+    if (v == null || typeof v.tag !== "string") {
+        throw new TypeError("runtime-guest codec: value has no .tag (got " + JSON.stringify(v) + ")");
+    }
+    switch (v.tag) {
+        case "bool":   chunks.push(_u32Buf(TAG_BOOL));   chunks.push(new Uint8Array([v.val ? 1 : 0])); return;
+        case "s8":     chunks.push(_u32Buf(TAG_S8));     chunks.push(new Uint8Array([(v.val | 0) & 0xff])); return;
+        case "u8":     chunks.push(_u32Buf(TAG_U8));     chunks.push(new Uint8Array([v.val & 0xff])); return;
+        case "s16":    chunks.push(_u32Buf(TAG_S16));    chunks.push(_s16Buf(v.val)); return;
+        case "u16":    chunks.push(_u32Buf(TAG_U16));    chunks.push(_u16Buf(v.val)); return;
+        case "s32":    chunks.push(_u32Buf(TAG_S32));    chunks.push(_s32Buf(v.val)); return;
+        case "u32":    chunks.push(_u32Buf(TAG_U32));    chunks.push(_u32Buf(v.val)); return;
+        case "s64":    chunks.push(_u32Buf(TAG_S64));    chunks.push(_s64Buf(v.val)); return;
+        case "u64":    chunks.push(_u32Buf(TAG_U64));    chunks.push(_u64Buf(v.val)); return;
+        case "f32":    chunks.push(_u32Buf(TAG_F32));    chunks.push(_f32Buf(v.val)); return;
+        case "f64":    chunks.push(_u32Buf(TAG_F64));    chunks.push(_f64Buf(v.val)); return;
+        case "char":   chunks.push(_u32Buf(TAG_CHAR));   chunks.push(_u32Buf(typeof v.val === "string" ? v.val.codePointAt(0) : v.val)); return;
+        case "string": chunks.push(_u32Buf(TAG_STRING)); chunks.push(_lenPrefixed(_te.encode(v.val))); return;
+        case "list": {
+            // Fast paths for scalar typed-array payloads. When
+            // `.items` is a Uint8Array / Float32Array / BigInt64Array
+            // we emit the matching TAG_LIST_*_VIEW header + the
+            // raw bytes inline (5x/2x/2x smaller wire vs the generic
+            // per-element TAG_LIST + TAG_U8/F32/S64 encoding). Same
+            // pattern round-trips through the decoder's typed-array
+            // path so `_asList(v).items` stays a typed array on the
+            // JS side too -- no per-element wrapper-object allocation.
+            if (v.items instanceof Uint8Array) {
+                chunks.push(_u32Buf(TAG_LIST_U8_VIEW));
+                chunks.push(_u32Buf(v.items.length));
+                chunks.push(v.items);
+                return;
+            }
+            if (v.items instanceof Float32Array) {
+                chunks.push(_u32Buf(TAG_LIST_F32_VIEW));
+                chunks.push(_u32Buf(v.items.length));
+                chunks.push(new Uint8Array(v.items.buffer, v.items.byteOffset, v.items.byteLength));
+                return;
+            }
+            if (v.items instanceof BigInt64Array) {
+                chunks.push(_u32Buf(TAG_LIST_S64_VIEW));
+                chunks.push(_u32Buf(v.items.length));
+                chunks.push(new Uint8Array(v.items.buffer, v.items.byteOffset, v.items.byteLength));
+                return;
+            }
+            if (v.items instanceof Uint32Array) {
+                chunks.push(_u32Buf(TAG_LIST_U32_VIEW));
+                chunks.push(_u32Buf(v.items.length));
+                chunks.push(new Uint8Array(v.items.buffer, v.items.byteOffset, v.items.byteLength));
+                return;
+            }
+            chunks.push(_u32Buf(TAG_LIST));
+            chunks.push(_u32Buf(v.items.length));
+            for (const it of v.items) _encodeValue(chunks, it);
+            return;
+        }
+        case "record": {
+            chunks.push(_u32Buf(TAG_RECORD));
+            chunks.push(_u32Buf(v.fields.length));
+            for (const f of v.fields) {
+                chunks.push(_lenPrefixed(_te.encode(f.name)));
+                _encodeValue(chunks, f.value);
+            }
+            return;
+        }
+        case "tuple": {
+            chunks.push(_u32Buf(TAG_TUPLE));
+            chunks.push(_u32Buf(v.items.length));
+            for (const it of v.items) _encodeValue(chunks, it);
+            return;
+        }
+        case "variant": {
+            chunks.push(_u32Buf(TAG_VARIANT));
+            chunks.push(_u32Buf(v.caseIndex));
+            chunks.push(_lenPrefixed(_te.encode(v.case)));
+            if (v.payload != null) {
+                chunks.push(new Uint8Array([1]));
+                _encodeValue(chunks, v.payload);
+            } else {
+                chunks.push(new Uint8Array([0]));
+            }
+            return;
+        }
+        case "option": {
+            chunks.push(_u32Buf(TAG_OPTION));
+            if (v.value == null) {
+                chunks.push(new Uint8Array([0]));
+            } else {
+                chunks.push(new Uint8Array([1]));
+                _encodeValue(chunks, v.value);
+            }
+            return;
+        }
+        case "result": {
+            chunks.push(_u32Buf(TAG_RESULT));
+            chunks.push(new Uint8Array([v.ok ? 1 : 0]));
+            if (v.payload == null) {
+                chunks.push(new Uint8Array([0]));
+            } else {
+                chunks.push(new Uint8Array([1]));
+                _encodeValue(chunks, v.payload);
+            }
+            return;
+        }
+        case "flags": {
+            chunks.push(_u32Buf(TAG_FLAGS));
+            chunks.push(_u32Buf(v.labels.length));
+            for (const label of v.labels) {
+                chunks.push(_lenPrefixed(_te.encode(label)));
+            }
+            return;
+        }
+        case "enum": {
+            chunks.push(_u32Buf(TAG_ENUM));
+            chunks.push(_u32Buf(v.caseIndex));
+            chunks.push(_lenPrefixed(_te.encode(v.case)));
+            return;
+        }
+        case "own":    chunks.push(_u32Buf(TAG_OWN));    chunks.push(_u32Buf(v.handle)); return;
+        case "borrow": chunks.push(_u32Buf(TAG_BORROW)); chunks.push(_u32Buf(v.handle)); return;
+        case "stream": chunks.push(_u32Buf(TAG_STREAM)); chunks.push(_u32Buf(v.handle)); return;
+        case "future": chunks.push(_u32Buf(TAG_FUTURE)); chunks.push(_u32Buf(v.handle)); return;
+        default:
+            throw new RangeError("runtime-guest codec: unknown value tag '" + v.tag + "'");
+    }
+}
+
+function _readString(bytes, dv, pos) {
+    const len = dv.getUint32(pos, true); pos += 4;
+    const val = len === 0 ? "" : _td.decode(bytes.subarray(pos, pos + len));
+    return { val, next: pos + len };
+}
+
+function _decodeValue(bytes, dv, pos) {
+    const tag = dv.getUint32(pos, true); pos += 4;
+    switch (tag) {
+        case TAG_BOOL: {
+            const b = bytes[pos]; pos += 1;
+            if (b !== 0 && b !== 1) throw new RangeError("runtime-guest codec: bool discriminant " + b);
+            return { value: { tag: "bool", val: b === 1 }, next: pos };
+        }
+        case TAG_S8: {
+            const raw = bytes[pos]; pos += 1;
+            const val = raw < 128 ? raw : raw - 256;
+            return { value: { tag: "s8", val }, next: pos };
+        }
+        case TAG_U8:  return { value: { tag: "u8",  val: bytes[pos] },                              next: pos + 1 };
+        case TAG_S16: return { value: { tag: "s16", val: dv.getInt16(pos, true) },                  next: pos + 2 };
+        case TAG_U16: return { value: { tag: "u16", val: dv.getUint16(pos, true) },                 next: pos + 2 };
+        case TAG_S32: return { value: { tag: "s32", val: dv.getInt32(pos, true) },                  next: pos + 4 };
+        case TAG_U32: return { value: { tag: "u32", val: dv.getUint32(pos, true) },                 next: pos + 4 };
+        case TAG_S64: return { value: { tag: "s64", val: dv.getBigInt64(pos, true) },               next: pos + 8 };
+        case TAG_U64: return { value: { tag: "u64", val: dv.getBigUint64(pos, true) },              next: pos + 8 };
+        case TAG_F32: return { value: { tag: "f32", val: dv.getFloat32(pos, true) },                next: pos + 4 };
+        case TAG_F64: return { value: { tag: "f64", val: dv.getFloat64(pos, true) },                next: pos + 8 };
+        case TAG_CHAR: {
+            const cp = dv.getUint32(pos, true); pos += 4;
+            return { value: { tag: "char", val: String.fromCodePoint(cp) }, next: pos };
+        }
+        case TAG_STRING: {
+            const s = _readString(bytes, dv, pos);
+            return { value: { tag: "string", val: s.val }, next: s.next };
+        }
+        case TAG_LIST: {
+            const count = dv.getUint32(pos, true); pos += 4;
+            const items = new Array(count);
+            for (let i = 0; i < count; i++) {
+                const r = _decodeValue(bytes, dv, pos);
+                items[i] = r.value; pos = r.next;
+            }
+            return { value: { tag: "list", items }, next: pos };
+        }
+        case TAG_LIST_U8_VIEW: {
+            // Inline byte payload from the producer's fast path.
+            // Decode straight into a Uint8Array (freshly copied so
+            // downstream mutations don't reach back into the frame
+            // buffer). Consumers using `.items` as-a-typed-array
+            // get bulk-view speed; consumers calling
+            // `.map(_asU8)` still work because `_asU8` handles
+            // both wrapper objects AND raw numeric values (see
+            // _asU8 def below). Saves ~N object allocations per
+            // list -- the hot cost on batched-scalar wire paths
+            // (14MB tensors, 100k+ node atlases).
+            const len = dv.getUint32(pos, true); pos += 4;
+            if (pos + len > bytes.length) {
+                throw new RangeError("runtime-guest codec: TAG_LIST_U8_VIEW truncated");
+            }
+            const items = new Uint8Array(bytes.buffer, bytes.byteOffset + pos, len).slice();
+            return { value: { tag: "list", items }, next: pos + len };
+        }
+        case TAG_LIST_F32_VIEW: {
+            const count = dv.getUint32(pos, true); pos += 4;
+            const need = count * 4;
+            if (pos + need > bytes.length) {
+                throw new RangeError("runtime-guest codec: TAG_LIST_F32_VIEW truncated");
+            }
+            // See TAG_LIST_U8_VIEW notes -- same discipline for
+            // f32. Wire endian is LE (little-endian is the wasm
+            // canonical for f32 too), so a `new Float32Array(...)`
+            // view over the payload bytes decodes correctly on
+            // every browser we ship on. `.slice()` copies out so
+            // the frame buffer can be reused.
+            const items = new Float32Array(bytes.buffer, bytes.byteOffset + pos, count).slice();
+            return { value: { tag: "list", items }, next: pos + need };
+        }
+        case TAG_LIST_S64_VIEW: {
+            const count = dv.getUint32(pos, true); pos += 4;
+            const need = count * 8;
+            if (pos + need > bytes.length) {
+                throw new RangeError("runtime-guest codec: TAG_LIST_S64_VIEW truncated");
+            }
+            const items = new BigInt64Array(bytes.buffer, bytes.byteOffset + pos, count).slice();
+            return { value: { tag: "list", items }, next: pos + need };
+        }
+        case TAG_LIST_U32_VIEW: {
+            const count = dv.getUint32(pos, true); pos += 4;
+            const need = count * 4;
+            if (pos + need > bytes.length) {
+                throw new RangeError("runtime-guest codec: TAG_LIST_U32_VIEW truncated");
+            }
+            const items = new Uint32Array(bytes.buffer, bytes.byteOffset + pos, count).slice();
+            return { value: { tag: "list", items }, next: pos + need };
+        }
+        case TAG_RECORD: {
+            const count = dv.getUint32(pos, true); pos += 4;
+            const fields = new Array(count);
+            for (let i = 0; i < count; i++) {
+                const n = _readString(bytes, dv, pos); pos = n.next;
+                const v = _decodeValue(bytes, dv, pos); pos = v.next;
+                fields[i] = { name: n.val, value: v.value };
+            }
+            return { value: { tag: "record", fields }, next: pos };
+        }
+        case TAG_TUPLE: {
+            const count = dv.getUint32(pos, true); pos += 4;
+            const items = new Array(count);
+            for (let i = 0; i < count; i++) {
+                const r = _decodeValue(bytes, dv, pos);
+                items[i] = r.value; pos = r.next;
+            }
+            return { value: { tag: "tuple", items }, next: pos };
+        }
+        case TAG_VARIANT: {
+            const caseIndex = dv.getUint32(pos, true); pos += 4;
+            const nameR = _readString(bytes, dv, pos); pos = nameR.next;
+            const hasPayload = bytes[pos]; pos += 1;
+            let payload = null;
+            if (hasPayload === 1) {
+                const r = _decodeValue(bytes, dv, pos);
+                payload = r.value; pos = r.next;
+            } else if (hasPayload !== 0) {
+                throw new RangeError("runtime-guest codec: variant has_payload " + hasPayload);
+            }
+            return { value: { tag: "variant", case: nameR.val, caseIndex, payload }, next: pos };
+        }
+        case TAG_OPTION: {
+            const has = bytes[pos]; pos += 1;
+            if (has === 0) return { value: { tag: "option", value: null }, next: pos };
+            if (has !== 1) throw new RangeError("runtime-guest codec: option has_value " + has);
+            const r = _decodeValue(bytes, dv, pos);
+            return { value: { tag: "option", value: r.value }, next: r.next };
+        }
+        case TAG_RESULT: {
+            const isOk = bytes[pos]; pos += 1;
+            const has = bytes[pos]; pos += 1;
+            let payload = null;
+            if (has === 1) {
+                const r = _decodeValue(bytes, dv, pos);
+                payload = r.value; pos = r.next;
+            } else if (has !== 0) {
+                throw new RangeError("runtime-guest codec: result has_payload " + has);
+            }
+            if (isOk !== 0 && isOk !== 1) throw new RangeError("runtime-guest codec: result is_ok " + isOk);
+            return { value: { tag: "result", ok: isOk === 1, payload }, next: pos };
+        }
+        case TAG_FLAGS: {
+            const count = dv.getUint32(pos, true); pos += 4;
+            const labels = new Array(count);
+            for (let i = 0; i < count; i++) {
+                const s = _readString(bytes, dv, pos); pos = s.next;
+                labels[i] = s.val;
+            }
+            return { value: { tag: "flags", labels }, next: pos };
+        }
+        case TAG_ENUM: {
+            const caseIndex = dv.getUint32(pos, true); pos += 4;
+            const nameR = _readString(bytes, dv, pos); pos = nameR.next;
+            return { value: { tag: "enum", case: nameR.val, caseIndex }, next: pos };
+        }
+        case TAG_OWN:    return { value: { tag: "own",    handle: dv.getUint32(pos, true) }, next: pos + 4 };
+        case TAG_BORROW: return { value: { tag: "borrow", handle: dv.getUint32(pos, true) }, next: pos + 4 };
+        case TAG_STREAM: return { value: { tag: "stream", handle: dv.getUint32(pos, true) }, next: pos + 4 };
+        case TAG_FUTURE: return { value: { tag: "future", handle: dv.getUint32(pos, true) }, next: pos + 4 };
+        default: throw new RangeError("runtime-guest codec: unknown tag " + tag + " at pos " + (pos - 4));
+    }
+}
+
+// ---- shorthand value constructors -----------------------------------
+
+function _encBool(x)   { return { tag: "bool",   val: !!x }; }
+function _encS8(x)     { return { tag: "s8",     val: x | 0 }; }
+function _encU8(x)     { return { tag: "u8",     val: (x >>> 0) & 0xff }; }
+function _encS16(x)    { return { tag: "s16",    val: (x << 16) >> 16 }; }
+function _encU16(x)    { return { tag: "u16",    val: (x >>> 0) & 0xffff }; }
+function _encS32(x)    { return { tag: "s32",    val: x | 0 }; }
+function _encU32(x)    { return { tag: "u32",    val: x >>> 0 }; }
+function _encS64(x)    { return { tag: "s64",    val: typeof x === "bigint" ? x : BigInt(x) }; }
+function _encU64(x)    { return { tag: "u64",    val: typeof x === "bigint" ? x : BigInt(x) }; }
+function _encF32(x)    { return { tag: "f32",    val: +x }; }
+function _encF64(x)    { return { tag: "f64",    val: +x }; }
+function _encChar(x)   { return { tag: "char",   val: x }; }
+function _encString(x) { return { tag: "string", val: x }; }
+function _encOwn(h)    { return { tag: "own",    handle: h >>> 0 }; }
+function _encBorrow(h) { return { tag: "borrow", handle: h >>> 0 }; }
+
+function _requireTag(v, expected, ctx) {
+    if (v == null || v.tag !== expected) {
+        throw new TypeError(
+            "runtime-guest " + ctx + ": expected " + expected + ", got " + (v && v.tag)
+        );
+    }
+    return v;
+}
+function _asBool(v)   { return _requireTag(v, "bool",   "bool").val; }
+// Numeric _as* helpers handle two forms: the classic wrapper
+// `{tag, val}` objects the codec produces for TAG_U8/F32/S64/...
+// elements, AND raw numeric values that appear when
+// TAG_LIST_{U8,F32,S64}_VIEW decodes a list straight into a typed
+// array (whose iteration + .map yield numbers, not objects). This
+// keeps `_asList(v).map(_asF32)` correct whether the incoming list
+// was produced via the fast-path view tag or the generic per-element
+// TAG_LIST + TAG_F32 encoding.
+function _asS8(v)     { return typeof v === "number" ? v : _requireTag(v, "s8",     "s8").val; }
+function _asU8(v)     { return typeof v === "number" ? v : _requireTag(v, "u8",     "u8").val; }
+function _asS16(v)    { return typeof v === "number" ? v : _requireTag(v, "s16",    "s16").val; }
+function _asU16(v)    { return typeof v === "number" ? v : _requireTag(v, "u16",    "u16").val; }
+function _asS32(v)    { return typeof v === "number" ? v : _requireTag(v, "s32",    "s32").val; }
+function _asU32(v)    { return typeof v === "number" ? v : _requireTag(v, "u32",    "u32").val; }
+function _asS64(v)    { return typeof v === "bigint" ? v : _requireTag(v, "s64",    "s64").val; }
+function _asU64(v)    { return typeof v === "bigint" ? v : _requireTag(v, "u64",    "u64").val; }
+function _asF32(v)    { return typeof v === "number" ? v : _requireTag(v, "f32",    "f32").val; }
+function _asF64(v)    { return typeof v === "number" ? v : _requireTag(v, "f64",    "f64").val; }
+function _asChar(v)   { return _requireTag(v, "char",   "char").val; }
+function _asString(v) { return _requireTag(v, "string", "string").val; }
+function _asList(v)   { return _requireTag(v, "list",   "list").items; }
+function _asTuple(v)  { return _requireTag(v, "tuple",  "tuple").items; }
+function _asOption(v, decodeInner) {
+    _requireTag(v, "option", "option");
+    return v.value == null ? undefined : decodeInner(v.value);
+}
+function _asOwn(v)    { return _requireTag(v, "own",    "own").handle; }
+function _asBorrow(v) { return _requireTag(v, "borrow", "borrow").handle; }
+
+function _fieldByName(fields, key) {
+    for (const f of fields) if (f.name === key) return f.value;
+    throw new _JsError("runtime-guest: record missing field '" + key + "'");
+}
+
+// ---- resource handle table ------------------------------------------
+//
+// Per-resource tables live at module scope (declared below with
+// `const _ht_<slug> = _makeHandleTable();`). They map JS-side wrapper
+// instances to the u32 handle the runtime-guest hands us on the wire.
+// The wrapper class calls `driver.callExport(..., "[resource-drop]…",
+// encodeFrame([_encOwn(handle)]))` on dispose and evicts its own table
+// slot so a subsequent finalizer run is a no-op. See runtime-guest-role
+// docs for the full lifecycle contract.
+
+function _makeHandleTable() {
+    const slots = [null];
+    const free = [];
+    return {
+        insert(v) {
+            if (free.length > 0) { const i = free.pop(); slots[i] = v; return i; }
+            slots.push(v);
+            return slots.length - 1;
+        },
+        get(i) {
+            const v = slots[i];
+            if (v === null || v === undefined) throw new _JsError("runtime-guest: handle " + i + " not found");
+            return v;
+        },
+        remove(i) {
+            const v = slots[i];
+            if (v === null || v === undefined) return null;
+            slots[i] = null;
+            free.push(i);
+            return v;
+        },
+        has(i) { return i > 0 && i < slots.length && slots[i] != null; },
+    };
+}
+
+"#;
+    out.push_str(src);
+    Ok(())
+}
+
+// -----------------------------------------------------------------------------
+// Per-type encoder / decoder emission.
+//
+// For every named type in the world's type closure, emit an
+// `_encode_<slug>` / `_decode_<slug>` pair. Anonymous types (nested
+// `option<list<u8>>` etc.) compose inline through `encode_expr` /
+// `decode_expr`.
+// -----------------------------------------------------------------------------
+
+fn emit_type_helpers(
+    ctx: &Ctx<'_>,
+    _class_names: &HashMap<TypeId, String>,
+    out: &mut String,
+) -> Result<()> {
+    let mut emitted: HashSet<String> = HashSet::new();
+    writeln!(out, "// ---- per-type encoders / decoders ----------------------------------")?;
+    writeln!(out)?;
+    for id in &ctx.type_closure {
+        if !ctx.is_named(*id) {
+            continue;
+        }
+        let td = ctx.typedef(*id);
+        let Some(name) = &td.name else { continue };
+        let slug = type_slug(name);
+        if !emitted.insert(slug.clone()) {
+            continue;
+        }
+        match &td.kind {
+            TypeDefKind::Record(r) => emit_record_encdec(ctx, &slug, name, &r.fields, out)?,
+            TypeDefKind::Variant(v) => emit_variant_encdec(ctx, &slug, name, &v.cases, out)?,
+            TypeDefKind::Enum(e) => emit_enum_encdec(&slug, name, &e.cases, out)?,
+            TypeDefKind::Flags(f) => emit_flags_encdec(&slug, name, f, out)?,
+            TypeDefKind::Tuple(t) => emit_tuple_encdec(ctx, &slug, &t.types, out)?,
+            TypeDefKind::Option(inner) => emit_option_alias_encdec(ctx, &slug, inner, out)?,
+            TypeDefKind::Result(r) => emit_result_alias_encdec(
+                ctx,
+                &slug,
+                name,
+                r.ok.as_ref(),
+                r.err.as_ref(),
+                out,
+            )?,
+            TypeDefKind::List(inner) => emit_list_alias_encdec(ctx, &slug, inner, out)?,
+            TypeDefKind::Type(inner) => emit_type_alias_encdec(ctx, &slug, inner, out)?,
+            TypeDefKind::Handle(_) | TypeDefKind::Resource => {
+                // Resources / handles are class-based; no value-frame
+                // encdec pair. They compose through _encOwn / _encBorrow
+                // at call sites.
+            }
+            TypeDefKind::Future(_) | TypeDefKind::Stream(_) => {
+                // Path-B minimal — codec carries only the u32 handle;
+                // element type is out-of-band. Deferred to a later
+                // cadence when a general lift lands.
+                bail!(
+                    "runtime-guest: stream<T> / future<T> not supported yet (Path-B minimal codec; \
+                     element type is out-of-band). Declared on `{name}`."
+                );
+            }
+            TypeDefKind::Map(_, _) | TypeDefKind::FixedLengthList(_, _) | TypeDefKind::Unknown => {
+                bail!("runtime-guest: unsupported type kind for `{name}`");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn emit_record_encdec(
+    ctx: &Ctx<'_>,
+    slug: &str,
+    wit_name: &str,
+    fields: &[Field],
+    out: &mut String,
+) -> Result<()> {
+    writeln!(out, "function _encode_{slug}(x) {{")?;
+    writeln!(out, "    return {{ tag: \"record\", fields: [")?;
+    for f in fields {
+        let field_expr = encode_expr(
+            ctx,
+            &f.ty,
+            &format!("x[{}]", js_string(&safe_ident(&f.name))),
+        )?;
+        writeln!(
+            out,
+            "        {{ name: {}, value: {} }},",
+            js_string(&f.name),
+            field_expr
+        )?;
+    }
+    writeln!(out, "    ] }};")?;
+    writeln!(out, "}}")?;
+    writeln!(out, "function _decode_{slug}(v) {{")?;
+    writeln!(out, "    _requireTag(v, \"record\", {});", js_string(wit_name))?;
+    writeln!(out, "    return {{")?;
+    for f in fields {
+        let decode_expr = decode_expr(
+            ctx,
+            &f.ty,
+            &format!("_fieldByName(v.fields, {})", js_string(&f.name)),
+        )?;
+        writeln!(out, "        {}: {},", safe_ident(&f.name), decode_expr)?;
+    }
+    writeln!(out, "    }};")?;
+    writeln!(out, "}}")?;
+    writeln!(out)?;
+    Ok(())
+}
+
+fn emit_variant_encdec(
+    ctx: &Ctx<'_>,
+    slug: &str,
+    wit_name: &str,
+    cases: &[Case],
+    out: &mut String,
+) -> Result<()> {
+    writeln!(out, "const _cases_{slug} = [")?;
+    for c in cases {
+        writeln!(out, "    {},", js_string(&c.name))?;
+    }
+    writeln!(out, "];")?;
+    writeln!(out, "function _encode_{slug}(x) {{")?;
+    writeln!(out, "    switch (x.tag) {{")?;
+    for (idx, c) in cases.iter().enumerate() {
+        writeln!(out, "        case {}: {{", js_string(&c.name))?;
+        let payload = match &c.ty {
+            Some(ty) => encode_expr(ctx, ty, "x.val")?,
+            None => "null".to_string(),
+        };
+        writeln!(
+            out,
+            "            return {{ tag: \"variant\", caseIndex: {idx}, case: {}, payload: {} }};",
+            js_string(&c.name),
+            payload
+        )?;
+        writeln!(out, "        }}")?;
+    }
+    writeln!(
+        out,
+        "        default: throw new RangeError(\"encode {wit_name}: unknown tag \" + JSON.stringify(x && x.tag));"
+    )?;
+    writeln!(out, "    }}")?;
+    writeln!(out, "}}")?;
+    writeln!(out, "function _decode_{slug}(v) {{")?;
+    writeln!(out, "    _requireTag(v, \"variant\", {});", js_string(wit_name))?;
+    writeln!(out, "    const _name = _cases_{slug}[v.caseIndex] ?? v.case;")?;
+    writeln!(out, "    switch (_name) {{")?;
+    for c in cases {
+        writeln!(out, "        case {}:", js_string(&c.name))?;
+        match &c.ty {
+            Some(ty) => {
+                let payload_dec = decode_expr(ctx, ty, "v.payload")?;
+                writeln!(
+                    out,
+                    "            return {{ tag: {}, val: {} }};",
+                    js_string(&c.name),
+                    payload_dec
+                )?;
+            }
+            None => {
+                writeln!(out, "            return {{ tag: {} }};", js_string(&c.name))?;
+            }
+        }
+    }
+    writeln!(
+        out,
+        "        default: throw new RangeError(\"decode {wit_name}: unknown case \" + _name);"
+    )?;
+    writeln!(out, "    }}")?;
+    writeln!(out, "}}")?;
+    writeln!(out)?;
+    Ok(())
+}
+
+fn emit_enum_encdec(
+    slug: &str,
+    wit_name: &str,
+    cases: &[EnumCase],
+    out: &mut String,
+) -> Result<()> {
+    writeln!(out, "const _cases_{slug} = [")?;
+    for c in cases {
+        writeln!(out, "    {},", js_string(&c.name))?;
+    }
+    writeln!(out, "];")?;
+    writeln!(out, "function _encode_{slug}(x) {{")?;
+    writeln!(out, "    const _i = _cases_{slug}.indexOf(x);")?;
+    writeln!(
+        out,
+        "    if (_i < 0) throw new RangeError(\"encode {wit_name}: unknown case \" + x);"
+    )?;
+    writeln!(out, "    return {{ tag: \"enum\", caseIndex: _i, case: x }};")?;
+    writeln!(out, "}}")?;
+    writeln!(out, "function _decode_{slug}(v) {{")?;
+    writeln!(out, "    _requireTag(v, \"enum\", {});", js_string(wit_name))?;
+    writeln!(out, "    return _cases_{slug}[v.caseIndex] ?? v.case;")?;
+    writeln!(out, "}}")?;
+    writeln!(out)?;
+    Ok(())
+}
+
+fn emit_flags_encdec(slug: &str, wit_name: &str, flags: &Flags, out: &mut String) -> Result<()> {
+    writeln!(out, "const _flag_names_{slug} = [")?;
+    for f in &flags.flags {
+        writeln!(out, "    {},", js_string(&f.name))?;
+    }
+    writeln!(out, "];")?;
+    writeln!(out, "function _encode_{slug}(x) {{")?;
+    writeln!(out, "    const labels = [];")?;
+    writeln!(out, "    for (const name of _flag_names_{slug}) {{")?;
+    writeln!(out, "        if (x && x[name]) labels.push(name);")?;
+    writeln!(out, "    }}")?;
+    writeln!(out, "    return {{ tag: \"flags\", labels }};")?;
+    writeln!(out, "}}")?;
+    writeln!(out, "function _decode_{slug}(v) {{")?;
+    writeln!(out, "    _requireTag(v, \"flags\", {});", js_string(wit_name))?;
+    writeln!(out, "    const out = {{}};")?;
+    writeln!(out, "    for (const name of _flag_names_{slug}) out[name] = false;")?;
+    writeln!(out, "    for (const label of v.labels) out[label] = true;")?;
+    writeln!(out, "    return out;")?;
+    writeln!(out, "}}")?;
+    writeln!(out)?;
+    Ok(())
+}
+
+fn emit_tuple_encdec(
+    ctx: &Ctx<'_>,
+    slug: &str,
+    tys: &[Type],
+    out: &mut String,
+) -> Result<()> {
+    writeln!(out, "function _encode_{slug}(x) {{")?;
+    writeln!(out, "    return {{ tag: \"tuple\", items: [")?;
+    for (i, t) in tys.iter().enumerate() {
+        let e = encode_expr(ctx, t, &format!("x[{i}]"))?;
+        writeln!(out, "        {e},")?;
+    }
+    writeln!(out, "    ] }};")?;
+    writeln!(out, "}}")?;
+    writeln!(out, "function _decode_{slug}(v) {{")?;
+    writeln!(out, "    _requireTag(v, \"tuple\", \"tuple\");")?;
+    writeln!(out, "    return [")?;
+    for (i, t) in tys.iter().enumerate() {
+        let d = decode_expr(ctx, t, &format!("v.items[{i}]"))?;
+        writeln!(out, "        {d},")?;
+    }
+    writeln!(out, "    ];")?;
+    writeln!(out, "}}")?;
+    writeln!(out)?;
+    Ok(())
+}
+
+fn emit_option_alias_encdec(
+    ctx: &Ctx<'_>,
+    slug: &str,
+    inner: &Type,
+    out: &mut String,
+) -> Result<()> {
+    let enc = encode_thunk(ctx, inner)?;
+    let dec = decode_thunk(ctx, inner)?;
+    writeln!(
+        out,
+        "function _encode_{slug}(x) {{ return {{ tag: \"option\", value: x === undefined || x === null ? null : ({enc})(x) }}; }}"
+    )?;
+    writeln!(
+        out,
+        "function _decode_{slug}(v) {{ return _asOption(v, {dec}); }}"
+    )?;
+    writeln!(out)?;
+    Ok(())
+}
+
+fn emit_result_alias_encdec(
+    ctx: &Ctx<'_>,
+    slug: &str,
+    wit_name: &str,
+    ok: Option<&Type>,
+    err: Option<&Type>,
+    out: &mut String,
+) -> Result<()> {
+    writeln!(out, "function _encode_{slug}(x) {{")?;
+    let ok_payload = match ok {
+        Some(t) => encode_expr(ctx, t, "x.val")?,
+        None => "null".to_string(),
+    };
+    let err_payload = match err {
+        Some(t) => encode_expr(ctx, t, "x.val")?,
+        None => "null".to_string(),
+    };
+    writeln!(
+        out,
+        "    if (x.tag === \"ok\")  return {{ tag: \"result\", ok: true,  payload: {ok_payload} }};"
+    )?;
+    writeln!(
+        out,
+        "    if (x.tag === \"err\") return {{ tag: \"result\", ok: false, payload: {err_payload} }};"
+    )?;
+    writeln!(
+        out,
+        "    throw new RangeError(\"encode {wit_name}: unknown tag \" + (x && x.tag));"
+    )?;
+    writeln!(out, "}}")?;
+    writeln!(out, "function _decode_{slug}(v) {{")?;
+    writeln!(out, "    _requireTag(v, \"result\", {});", js_string(wit_name))?;
+    writeln!(out, "    if (v.ok) {{")?;
+    match ok {
+        Some(t) => {
+            let payload = decode_expr(ctx, t, "v.payload")?;
+            writeln!(out, "        return {{ tag: \"ok\", val: {payload} }};")?;
+        }
+        None => writeln!(out, "        return {{ tag: \"ok\" }};")?,
+    }
+    writeln!(out, "    }} else {{")?;
+    match err {
+        Some(t) => {
+            let payload = decode_expr(ctx, t, "v.payload")?;
+            writeln!(out, "        return {{ tag: \"err\", val: {payload} }};")?;
+        }
+        None => writeln!(out, "        return {{ tag: \"err\" }};")?,
+    }
+    writeln!(out, "    }}")?;
+    writeln!(out, "}}")?;
+    writeln!(out)?;
+    Ok(())
+}
+
+fn emit_list_alias_encdec(
+    ctx: &Ctx<'_>,
+    slug: &str,
+    inner: &Type,
+    out: &mut String,
+) -> Result<()> {
+    // Specialize named list<u8> aliases the same way `encode_expr_id`
+    // handles anonymous list<u8>: pass the raw Uint8Array through
+    // untouched so the codec picks the TAG_LIST_U8_VIEW fast path.
+    if matches!(inner, Type::U8) {
+        writeln!(
+            out,
+            "function _encode_{slug}(x) {{ return {{ tag: \"list\", items: x instanceof Uint8Array ? x : (x instanceof ArrayBuffer ? new Uint8Array(x) : Uint8Array.from(x)) }}; }}"
+        )?;
+        writeln!(
+            out,
+            "function _decode_{slug}(v) {{ return _asList(v).map(_asU8); }}"
+        )?;
+        return Ok(());
+    }
+    let enc = encode_thunk(ctx, inner)?;
+    let dec = decode_thunk(ctx, inner)?;
+    writeln!(
+        out,
+        "function _encode_{slug}(x) {{ return {{ tag: \"list\", items: Array.from(x, {enc}) }}; }}"
+    )?;
+    writeln!(
+        out,
+        "function _decode_{slug}(v) {{ return _asList(v).map({dec}); }}"
+    )?;
+    writeln!(out)?;
+    Ok(())
+}
+
+fn emit_type_alias_encdec(
+    ctx: &Ctx<'_>,
+    slug: &str,
+    inner: &Type,
+    out: &mut String,
+) -> Result<()> {
+    let enc = encode_thunk(ctx, inner)?;
+    let dec = decode_thunk(ctx, inner)?;
+    writeln!(out, "const _encode_{slug} = {enc};")?;
+    writeln!(out, "const _decode_{slug} = {dec};")?;
+    writeln!(out)?;
+    Ok(())
+}
+
+// -----------------------------------------------------------------------------
+// Encode / decode expression builders.
+// -----------------------------------------------------------------------------
+
+fn encode_expr(ctx: &Ctx<'_>, ty: &Type, val: &str) -> Result<String> {
+    Ok(match ty {
+        Type::Bool => format!("_encBool({val})"),
+        Type::S8 => format!("_encS8({val})"),
+        Type::U8 => format!("_encU8({val})"),
+        Type::S16 => format!("_encS16({val})"),
+        Type::U16 => format!("_encU16({val})"),
+        Type::S32 => format!("_encS32({val})"),
+        Type::U32 => format!("_encU32({val})"),
+        Type::S64 => format!("_encS64({val})"),
+        Type::U64 => format!("_encU64({val})"),
+        Type::F32 => format!("_encF32({val})"),
+        Type::F64 => format!("_encF64({val})"),
+        Type::Char => format!("_encChar({val})"),
+        Type::String => format!("_encString({val})"),
+        Type::ErrorContext => bail!("runtime-guest: `error-context` not supported yet"),
+        Type::Id(id) => encode_expr_id(ctx, *id, val)?,
+    })
+}
+
+fn encode_expr_id(ctx: &Ctx<'_>, id: TypeId, val: &str) -> Result<String> {
+    let td = ctx.typedef(id);
+    if let Some(name) = &td.name {
+        if matches!(td.kind, TypeDefKind::Resource) {
+            // Bare `resource` at type position — arguments carry
+            // handles, not the resource itself. This shouldn't happen
+            // in well-formed WIT (params use own<T>/borrow<T>) but if
+            // it does, treat as own for encode direction.
+            return Ok(format!("_encOwn(({val}) && ({val}).__handle != null ? ({val}).__handle : ({val}))"));
+        }
+        return Ok(format!("_encode_{}({val})", type_slug(name)));
+    }
+    match &td.kind {
+        TypeDefKind::Option(inner) => {
+            let enc = encode_thunk(ctx, inner)?;
+            Ok(format!(
+                "((_x) => (_x === undefined || _x === null) ? {{ tag: \"option\", value: null }} : {{ tag: \"option\", value: ({enc})(_x) }})({val})"
+            ))
+        }
+        TypeDefKind::List(inner) => {
+            // Specialize list<u8>: skip `Array.from + _encU8` per byte
+            // and hand the raw Uint8Array straight to the codec, which
+            // then takes the TAG_LIST_U8_VIEW fast path (8 + N wire
+            // bytes vs 8 + 5*N). Accepts anything Uint8Array-shaped,
+            // an ArrayBuffer, or a numeric array.
+            if matches!(inner, Type::U8) {
+                return Ok(format!(
+                    "{{ tag: \"list\", items: ({val}) instanceof Uint8Array ? ({val}) : (({val}) instanceof ArrayBuffer ? new Uint8Array({val}) : Uint8Array.from({val})) }}"
+                ));
+            }
+            let enc = encode_thunk(ctx, inner)?;
+            Ok(format!(
+                "{{ tag: \"list\", items: Array.from({val}, {enc}) }}"
+            ))
+        }
+        TypeDefKind::Tuple(t) => {
+            let mut items = String::new();
+            for (i, ity) in t.types.iter().enumerate() {
+                let e = encode_expr(ctx, ity, &format!("({val})[{i}]"))?;
+                write!(items, "{e}, ")?;
+            }
+            Ok(format!("{{ tag: \"tuple\", items: [{items}] }}"))
+        }
+        TypeDefKind::Result(r) => {
+            // Anonymous result: emit an inline switch.
+            let ok_expr = match &r.ok {
+                Some(t) => encode_expr(ctx, t, "_x.val")?,
+                None => "null".to_string(),
+            };
+            let err_expr = match &r.err {
+                Some(t) => encode_expr(ctx, t, "_x.val")?,
+                None => "null".to_string(),
+            };
+            Ok(format!(
+                "((_x) => _x.tag === \"ok\" ? {{ tag: \"result\", ok: true, payload: {ok_expr} }} : {{ tag: \"result\", ok: false, payload: {err_expr} }})({val})"
+            ))
+        }
+        TypeDefKind::Type(inner) => encode_expr(ctx, inner, val),
+        TypeDefKind::Handle(h) => match h {
+            Handle::Own(_) => Ok(format!(
+                "_encOwn(({val}) && ({val}).__handle != null ? ({val}).__handle : ({val}))"
+            )),
+            Handle::Borrow(_) => Ok(format!(
+                "_encBorrow(({val}) && ({val}).__handle != null ? ({val}).__handle : ({val}))"
+            )),
+        },
+        _ => bail!(
+            "runtime-guest: unsupported anonymous type in encode position: {:?}",
+            td.kind.as_str()
+        ),
+    }
+}
+
+fn decode_expr(ctx: &Ctx<'_>, ty: &Type, val: &str) -> Result<String> {
+    Ok(match ty {
+        Type::Bool => format!("_asBool({val})"),
+        Type::S8 => format!("_asS8({val})"),
+        Type::U8 => format!("_asU8({val})"),
+        Type::S16 => format!("_asS16({val})"),
+        Type::U16 => format!("_asU16({val})"),
+        Type::S32 => format!("_asS32({val})"),
+        Type::U32 => format!("_asU32({val})"),
+        Type::S64 => format!("_asS64({val})"),
+        Type::U64 => format!("_asU64({val})"),
+        Type::F32 => format!("_asF32({val})"),
+        Type::F64 => format!("_asF64({val})"),
+        Type::Char => format!("_asChar({val})"),
+        Type::String => format!("_asString({val})"),
+        Type::ErrorContext => bail!("runtime-guest: `error-context` not supported yet"),
+        Type::Id(id) => decode_expr_id(ctx, *id, val)?,
+    })
+}
+
+fn decode_expr_id(ctx: &Ctx<'_>, id: TypeId, val: &str) -> Result<String> {
+    let td = ctx.typedef(id);
+    if let Some(name) = &td.name {
+        if matches!(td.kind, TypeDefKind::Resource) {
+            return Ok(format!("_asOwn({val})"));
+        }
+        return Ok(format!("_decode_{}({val})", type_slug(name)));
+    }
+    match &td.kind {
+        TypeDefKind::Option(inner) => {
+            let dec = decode_thunk(ctx, inner)?;
+            Ok(format!("_asOption({val}, {dec})"))
+        }
+        TypeDefKind::List(inner) => {
+            let dec = decode_thunk(ctx, inner)?;
+            Ok(format!("_asList({val}).map({dec})"))
+        }
+        TypeDefKind::Tuple(t) => {
+            let mut items = String::new();
+            for (i, ity) in t.types.iter().enumerate() {
+                let d = decode_expr(ctx, ity, &format!("_asTuple({val})[{i}]"))?;
+                write!(items, "{d}, ")?;
+            }
+            Ok(format!("[{items}]"))
+        }
+        TypeDefKind::Result(r) => {
+            let ok_dec = match &r.ok {
+                Some(t) => decode_expr(ctx, t, "_v.payload")?,
+                None => "undefined".to_string(),
+            };
+            let err_dec = match &r.err {
+                Some(t) => decode_expr(ctx, t, "_v.payload")?,
+                None => "undefined".to_string(),
+            };
+            // Anonymous result: inline switch. Preserve `{ tag: "ok"|"err" }` shape.
+            Ok(format!(
+                "((_v) => {{ _requireTag(_v, \"result\", \"result\"); return _v.ok ? {{ tag: \"ok\", val: {ok_dec} }} : {{ tag: \"err\", val: {err_dec} }}; }})({val})"
+            ))
+        }
+        TypeDefKind::Type(inner) => decode_expr(ctx, inner, val),
+        TypeDefKind::Handle(h) => match h {
+            Handle::Own(_) | Handle::Borrow(_) => Ok(format!(
+                "(({val}).tag === \"own\" ? ({val}).handle : _asBorrow({val}))"
+            )),
+        },
+        _ => bail!(
+            "runtime-guest: unsupported anonymous type in decode position: {:?}",
+            td.kind.as_str()
+        ),
+    }
+}
+
+fn encode_thunk(ctx: &Ctx<'_>, ty: &Type) -> Result<String> {
+    // Wrap the body in parens so an object-literal return isn't
+    // parsed as a labelled-block statement.
+    Ok(format!("((_x) => ({}))", encode_expr(ctx, ty, "_x")?))
+}
+
+fn decode_thunk(ctx: &Ctx<'_>, ty: &Type) -> Result<String> {
+    Ok(format!("((_v) => ({}))", decode_expr(ctx, ty, "_v")?))
+}
+
+// -----------------------------------------------------------------------------
+// Resource handle tables (per resource, module-scope).
+// -----------------------------------------------------------------------------
+
+fn emit_resource_handle_tables(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
+    if ctx.resources.is_empty() {
+        return Ok(());
+    }
+    writeln!(out, "// ---- resource handle tables -----------------------------------------")?;
+    let mut seen = HashSet::new();
+    for r in &ctx.resources {
+        if !seen.insert(r.slug.clone()) {
+            continue;
+        }
+        writeln!(out, "const _ht_{} = _makeHandleTable();", r.slug)?;
+    }
+    writeln!(out)?;
+    Ok(())
+}
+
+// -----------------------------------------------------------------------------
+// Resource wrapper classes.
+//
+// One class per resource in the world's type closure. The wrapper holds
+// (driver, instanceHandle, handle) and exposes constructor/method/static
+// per-resource surface. Import-side resources (host-owned) get a
+// simpler class that just wraps a handle the runtime-guest hands back.
+// -----------------------------------------------------------------------------
+
+fn emit_resource_classes(
+    ctx: &Ctx<'_>,
+    class_names: &HashMap<TypeId, String>,
+    out: &mut String,
+) -> Result<()> {
+    if ctx.resources.is_empty() {
+        return Ok(());
+    }
+    writeln!(out, "// ---- resource wrapper classes ---------------------------------------")?;
+    writeln!(out)?;
+    for r in &ctx.resources {
+        emit_resource_class(ctx, class_names, r, out)?;
+    }
+    Ok(())
+}
+
+fn emit_resource_class(
+    ctx: &Ctx<'_>,
+    class_names: &HashMap<TypeId, String>,
+    r: &ResourceInfo<'_>,
+    out: &mut String,
+) -> Result<()> {
+    let class = class_name(class_names, r);
+    let slug = &r.slug;
+    let wit = &r.wit_name;
+    let iface_prefix = match &r.owner_ns {
+        Some(ns) if !ns.is_empty() => format!("{ns}#"),
+        _ => String::new(),
+    };
+    writeln!(out, "export class {class} {{")?;
+    writeln!(out, "    #driver;")?;
+    writeln!(out, "    #instanceHandle;")?;
+    writeln!(out, "    #handle;")?;
+    writeln!(out, "    #disposed = false;")?;
+    writeln!(out, "    #owned;")?;
+    writeln!(out, "    constructor(driver, instanceHandle, handle, opts) {{")?;
+    writeln!(out, "        this.#driver = driver;")?;
+    writeln!(out, "        this.#instanceHandle = instanceHandle;")?;
+    writeln!(out, "        this.#handle = handle >>> 0;")?;
+    writeln!(out, "        this.#owned = opts && opts.owned !== false;")?;
+    writeln!(out, "        _ht_{slug}.insert(this);")?;
+    writeln!(out, "    }}")?;
+    writeln!(out, "    /** Raw guest-side u32 handle. */")?;
+    writeln!(out, "    get __handle() {{ return this.#handle; }}")?;
+    writeln!(out, "    get __disposed() {{ return this.#disposed; }}")?;
+    writeln!(out)?;
+    if let Some(ctor) = r.constructor {
+        emit_resource_constructor(ctx, class_names, r, ctor, &iface_prefix, out)?;
+    }
+    for m in &r.methods {
+        emit_resource_method(ctx, class_names, r, m, &iface_prefix, out)?;
+    }
+    for s in &r.statics {
+        emit_resource_static(ctx, class_names, r, s, &iface_prefix, out)?;
+    }
+    // Dispose: emit a `[resource-drop]` call. Best-effort — if the
+    // component didn't declare a drop path, the runtime-guest will
+    // still reject the frame with UnknownExport, which we swallow.
+    let drop_name = format!("{iface_prefix}[resource-drop]{wit}");
+    writeln!(out, "    [Symbol.dispose]() {{")?;
+    writeln!(out, "        if (this.#disposed) return;")?;
+    writeln!(out, "        this.#disposed = true;")?;
+    writeln!(out, "        if (this.#owned && this.#driver && this.#driver.callExport) {{")?;
+    writeln!(out, "            try {{")?;
+    writeln!(
+        out,
+        "                const _frame = encodeFrame([_encOwn(this.#handle)]);"
+    )?;
+    writeln!(
+        out,
+        "                this.#driver.callExport(this.#instanceHandle, {}, _frame);",
+        js_string(&drop_name)
+    )?;
+    writeln!(out, "            }} catch (err) {{")?;
+    writeln!(
+        out,
+        "                // Best-effort drop; component may lack a drop export."
+    )?;
+    writeln!(
+        out,
+        "                if (typeof console !== \"undefined\") console.warn(\"runtime-guest: {class} dispose:\", err);"
+    )?;
+    writeln!(out, "            }}")?;
+    writeln!(out, "        }}")?;
+    writeln!(out, "        _ht_{slug}.remove(this.#handle);")?;
+    writeln!(out, "    }}")?;
+    writeln!(out, "    drop() {{ this[Symbol.dispose](); }}")?;
+    writeln!(out, "}}")?;
+    writeln!(out)?;
+    Ok(())
+}
+
+fn emit_resource_constructor(
+    ctx: &Ctx<'_>,
+    class_names: &HashMap<TypeId, String>,
+    r: &ResourceInfo<'_>,
+    ctor: &Function,
+    iface_prefix: &str,
+    out: &mut String,
+) -> Result<()> {
+    let class = class_name(class_names, r);
+    let wit = &r.wit_name;
+    let export_name = format!("{iface_prefix}[constructor]{wit}");
+    let param_names = fn_param_names(ctor, 0);
+    let mut sig = vec!["driver".to_string(), "instanceHandle".to_string()];
+    sig.extend(param_names.iter().cloned());
+    writeln!(out, "    /** Construct a fresh `{wit}` on the guest. */")?;
+    // async so the caller can await when the driver runs in JSPI mode
+    // (`driver.callExport` returns a Promise there). In sync mode await
+    // on a bare value is a no-op, so this works universally.
+    writeln!(out, "    static async attach({}) {{", sig.join(", "))?;
+    writeln!(out, "        const _args = encodeFrame([")?;
+    for (p, jsname) in ctor.params.iter().zip(param_names.iter()) {
+        let e = encode_expr(ctx, &p.ty, jsname)?;
+        writeln!(out, "            {e},")?;
+    }
+    writeln!(out, "        ]);")?;
+    writeln!(
+        out,
+        "        const _raw = await driver.callExport(instanceHandle, {}, _args);",
+        js_string(&export_name)
+    )?;
+    writeln!(out, "        const _vs = decodeFrame(_raw);")?;
+    writeln!(out, "        if (_vs.length !== 1 || _vs[0].tag !== \"own\") {{")?;
+    writeln!(
+        out,
+        "            throw new _JsError(\"runtime-guest {class}.attach: expected [own], got \" + JSON.stringify(_vs));"
+    )?;
+    writeln!(out, "        }}")?;
+    writeln!(
+        out,
+        "        return new {class}(driver, instanceHandle, _vs[0].handle);"
+    )?;
+    writeln!(out, "    }}")?;
+    writeln!(out)?;
+    Ok(())
+}
+
+fn emit_resource_method(
+    ctx: &Ctx<'_>,
+    class_names: &HashMap<TypeId, String>,
+    r: &ResourceInfo<'_>,
+    m: &Function,
+    iface_prefix: &str,
+    out: &mut String,
+) -> Result<()> {
+    let short = short_name(&m.name);
+    let js_name = safe_ident(&short);
+    let wit = &r.wit_name;
+    let export_name = format!("{iface_prefix}[method]{wit}.{short}");
+    let param_names = fn_param_names(m, 1); // skip self
+    // async — see the note on `static async attach` in emit_resource_new.
+    writeln!(out, "    async {js_name}({}) {{", param_names.join(", "))?;
+    writeln!(out, "        const _args = encodeFrame([")?;
+    writeln!(out, "            _encBorrow(this.#handle),")?;
+    for (p, jsname) in m.params.iter().skip(1).zip(param_names.iter()) {
+        let e = encode_expr(ctx, &p.ty, jsname)?;
+        writeln!(out, "            {e},")?;
+    }
+    writeln!(out, "        ]);")?;
+    writeln!(
+        out,
+        "        const _raw = await this.#driver.callExport(this.#instanceHandle, {}, _args);",
+        js_string(&export_name)
+    )?;
+    match &m.result {
+        None => {
+            writeln!(out, "        void _raw;")?;
+            writeln!(out, "        return;")?;
+        }
+        Some(ty) => emit_decode_single_return(ctx, class_names, ty, r, out)?,
+    }
+    writeln!(out, "    }}")?;
+    writeln!(out)?;
+    Ok(())
+}
+
+fn emit_resource_static(
+    ctx: &Ctx<'_>,
+    class_names: &HashMap<TypeId, String>,
+    r: &ResourceInfo<'_>,
+    s: &Function,
+    iface_prefix: &str,
+    out: &mut String,
+) -> Result<()> {
+    let short = short_name(&s.name);
+    let js_name = safe_ident(&short);
+    let wit = &r.wit_name;
+    let export_name = format!("{iface_prefix}[static]{wit}.{short}");
+    let param_names = fn_param_names(s, 0);
+    let mut sig = vec!["driver".to_string(), "instanceHandle".to_string()];
+    sig.extend(param_names.iter().cloned());
+    // async — see the note on `static async attach` in emit_resource_new.
+    writeln!(out, "    static async {js_name}({}) {{", sig.join(", "))?;
+    writeln!(out, "        const _args = encodeFrame([")?;
+    for (p, jsname) in s.params.iter().zip(param_names.iter()) {
+        let e = encode_expr(ctx, &p.ty, jsname)?;
+        writeln!(out, "            {e},")?;
+    }
+    writeln!(out, "        ]);")?;
+    writeln!(
+        out,
+        "        const _raw = await driver.callExport(instanceHandle, {}, _args);",
+        js_string(&export_name)
+    )?;
+    match &s.result {
+        None => {
+            writeln!(out, "        void _raw;")?;
+            writeln!(out, "        return;")?;
+        }
+        Some(ty) => emit_decode_static_return(ctx, class_names, ty, r, out)?,
+    }
+    writeln!(out, "    }}")?;
+    writeln!(out)?;
+    Ok(())
+}
+
+/// Method return: wrap own<T> in the resource class using `this.#driver`.
+fn emit_decode_single_return(
+    ctx: &Ctx<'_>,
+    class_names: &HashMap<TypeId, String>,
+    ty: &Type,
+    self_r: &ResourceInfo<'_>,
+    out: &mut String,
+) -> Result<()> {
+    writeln!(out, "        const _vs = decodeFrame(_raw);")?;
+    writeln!(out, "        if (_vs.length === 0) return undefined;")?;
+    writeln!(
+        out,
+        "        if (_vs.length !== 1) throw new _JsError(\"runtime-guest: expected 1 return, got \" + _vs.length);"
+    )?;
+    writeln!(out, "        const _v = _vs[0];")?;
+    emit_typed_decode(ctx, class_names, ty, self_r, "this.#driver", "this.#instanceHandle", "        ", out)
+}
+
+/// Static return: same as method, but uses local `driver`/`instanceHandle` args.
+fn emit_decode_static_return(
+    ctx: &Ctx<'_>,
+    class_names: &HashMap<TypeId, String>,
+    ty: &Type,
+    self_r: &ResourceInfo<'_>,
+    out: &mut String,
+) -> Result<()> {
+    writeln!(out, "        const _vs = decodeFrame(_raw);")?;
+    writeln!(out, "        if (_vs.length === 0) return undefined;")?;
+    writeln!(
+        out,
+        "        if (_vs.length !== 1) throw new _JsError(\"runtime-guest: expected 1 return, got \" + _vs.length);"
+    )?;
+    writeln!(out, "        const _v = _vs[0];")?;
+    emit_typed_decode(ctx, class_names, ty, self_r, "driver", "instanceHandle", "        ", out)
+}
+
+/// Emit the decode-and-wrap logic for a single return value at the
+/// given indent, using `driver_expr` / `instance_expr` as the driver
+/// bindings for own<T> wrapping.
+fn emit_typed_decode(
+    ctx: &Ctx<'_>,
+    class_names: &HashMap<TypeId, String>,
+    ty: &Type,
+    _self_r: &ResourceInfo<'_>,
+    driver_expr: &str,
+    instance_expr: &str,
+    indent: &str,
+    out: &mut String,
+) -> Result<()> {
+    match classify_return(ctx, ty) {
+        ReturnShape::OwnResource { resource_id } => {
+            let cls = class_name_for_id(ctx, class_names, resource_id)
+                .ok_or_else(|| anyhow!("unknown resource id in return"))?;
+            writeln!(
+                out,
+                "{indent}if (_v.tag !== \"own\") throw new _JsError(\"runtime-guest: expected own<{cls}>, got \" + _v.tag);"
+            )?;
+            writeln!(
+                out,
+                "{indent}return new {cls}({driver_expr}, {instance_expr}, _v.handle);"
+            )?;
+        }
+        ReturnShape::ResultOwn {
+            ok_resource_id,
+            err_ty,
+        } => {
+            let cls = class_name_for_id(ctx, class_names, ok_resource_id)
+                .ok_or_else(|| anyhow!("unknown resource id in return"))?;
+            writeln!(
+                out,
+                "{indent}if (_v.tag !== \"result\") throw new _JsError(\"runtime-guest: expected result, got \" + _v.tag);"
+            )?;
+            writeln!(out, "{indent}if (_v.ok) {{")?;
+            writeln!(
+                out,
+                "{indent}    if (!_v.payload || _v.payload.tag !== \"own\") throw new _JsError(\"runtime-guest: expected own on ok arm\");"
+            )?;
+            writeln!(
+                out,
+                "{indent}    return {{ tag: \"ok\", val: new {cls}({driver_expr}, {instance_expr}, _v.payload.handle) }};"
+            )?;
+            writeln!(out, "{indent}}}")?;
+            match err_ty {
+                Some(t) => {
+                    let dec = decode_expr(ctx, &t, "_v.payload")?;
+                    writeln!(out, "{indent}return {{ tag: \"err\", val: {dec} }};")?;
+                }
+                None => writeln!(out, "{indent}return {{ tag: \"err\" }};")?,
+            }
+        }
+        ReturnShape::Other => {
+            let dec = decode_expr(ctx, ty, "_v")?;
+            writeln!(out, "{indent}return {dec};")?;
+        }
+    }
+    Ok(())
+}
+
+enum ReturnShape {
+    OwnResource { resource_id: TypeId },
+    ResultOwn { ok_resource_id: TypeId, err_ty: Option<Type> },
+    Other,
+}
+
+fn classify_return(ctx: &Ctx<'_>, ty: &Type) -> ReturnShape {
+    if let Some(rid) = own_resource_id(ctx, ty) {
+        return ReturnShape::OwnResource { resource_id: rid };
+    }
+    if let Type::Id(id) = ty {
+        let td = ctx.typedef(*id);
+        if let TypeDefKind::Result(r) = &td.kind {
+            if let Some(ok_ty) = &r.ok {
+                if let Some(rid) = own_resource_id(ctx, ok_ty) {
+                    return ReturnShape::ResultOwn {
+                        ok_resource_id: rid,
+                        err_ty: r.err.clone(),
+                    };
+                }
+            }
+        }
+        if let TypeDefKind::Type(inner) = &td.kind {
+            return classify_return(ctx, inner);
+        }
+    }
+    ReturnShape::Other
+}
+
+fn own_resource_id(ctx: &Ctx<'_>, ty: &Type) -> Option<TypeId> {
+    if let Type::Id(id) = ty {
+        let td = ctx.typedef(*id);
+        if let TypeDefKind::Handle(Handle::Own(rid)) = &td.kind {
+            return Some(canonical_resource_id(ctx, *rid));
+        }
+        if let TypeDefKind::Type(inner) = &td.kind {
+            return own_resource_id(ctx, inner);
+        }
+    }
+    None
+}
+
+/// Peel `TypeDefKind::Type` aliases from a resource TypeId until we
+/// land on the underlying `Resource`. Handles referenced through a
+/// `use pkg:iface/{res}` chain resolve back to the resource's original
+/// id, which is the one `collect_resources` registers.
+fn canonical_resource_id(ctx: &Ctx<'_>, mut id: TypeId) -> TypeId {
+    for _ in 0..16 {
+        let td = ctx.typedef(id);
+        match &td.kind {
+            TypeDefKind::Type(Type::Id(next)) => id = *next,
+            _ => break,
+        }
+    }
+    id
+}
+
+// -----------------------------------------------------------------------------
+// `bindRuntimeGuest(driver, instanceHandle)` — the export-side factory.
+// -----------------------------------------------------------------------------
+
+fn emit_bind_runtime_guest(
+    ctx: &Ctx<'_>,
+    class_names: &HashMap<TypeId, String>,
+    out: &mut String,
+) -> Result<()> {
+    writeln!(out, "// ---- bindRuntimeGuest -----------------------------------------------")?;
+    writeln!(out)?;
+    writeln!(
+        out,
+        "/**"
+    )?;
+    writeln!(
+        out,
+        " * Bind the emitted export surface of the WIT world to a"
+    )?;
+    writeln!(
+        out,
+        " * wasmos-browser-shaped driver + component instance handle."
+    )?;
+    writeln!(out, " *")?;
+    writeln!(
+        out,
+        " * The driver contract is: `callExport(instanceHandle, exportName,"
+    )?;
+    writeln!(
+        out,
+        " * argFrame: Uint8Array) -> Uint8Array`. Args + returns are"
+    )?;
+    writeln!(
+        out,
+        " * marshalled through this module's inlined byte-frame codec."
+    )?;
+    writeln!(out, " */")?;
+    writeln!(
+        out,
+        "export function bindRuntimeGuest(driver, instanceHandle) {{"
+    )?;
+    writeln!(out, "    if (!driver || typeof driver.callExport !== \"function\") {{")?;
+    writeln!(
+        out,
+        "        throw new TypeError(\"bindRuntimeGuest: driver must have .callExport(instanceHandle, name, argFrame)\");"
+    )?;
+    writeln!(out, "    }}")?;
+    writeln!(out, "    const _api = {{}};")?;
+
+    // World-hoisted free-function exports.
+    for (name, f) in &ctx.export_funcs {
+        if is_resource_op(f) {
+            continue;
+        }
+        emit_bind_export_fn(ctx, class_names, name, f, None, out)?;
+    }
+    // Interface-grouped exports.
+    for g in &ctx.export_ifaces {
+        emit_bind_iface_exports(ctx, class_names, g, out)?;
+    }
+    // Attach resource classes so callers can construct/lift them.
+    for r in &ctx.resources {
+        if !r.exported {
+            continue;
+        }
+        let cls = class_name(class_names, r);
+        // Group-scoped resources go on the interface namespace; world-
+        // hoisted ones go on the root api.
+        match &r.owner_ns {
+            Some(ns) if !ns.is_empty() => {
+                writeln!(
+                    out,
+                    "    (_api[{}] ??= {{}}).{} = {};",
+                    js_string(ns),
+                    r.ts_class,
+                    cls
+                )?;
+            }
+            _ => {
+                writeln!(out, "    _api[{}] = {};", js_string(&r.ts_class), cls)?;
+            }
+        }
+    }
+
+    writeln!(out, "    return _api;")?;
+    writeln!(out, "}}")?;
+    writeln!(out)?;
+    Ok(())
+}
+
+fn emit_bind_iface_exports(
+    ctx: &Ctx<'_>,
+    class_names: &HashMap<TypeId, String>,
+    g: &IfaceGroup<'_>,
+    out: &mut String,
+) -> Result<()> {
+    if g.funcs.is_empty() && g.resources.is_empty() {
+        return Ok(());
+    }
+    writeln!(out, "    _api[{}] = Object.assign(_api[{}] ?? {{}}, {{", js_string(&g.ns), js_string(&g.ns))?;
+    for (fname, f) in &g.funcs {
+        if is_resource_op(f) {
+            continue;
+        }
+        emit_bind_export_fn_inline(ctx, class_names, fname, f, Some(&g.ns), out)?;
+    }
+    writeln!(out, "    }});")?;
+    Ok(())
+}
+
+fn emit_bind_export_fn(
+    ctx: &Ctx<'_>,
+    class_names: &HashMap<TypeId, String>,
+    name: &str,
+    f: &Function,
+    iface_ns: Option<&str>,
+    out: &mut String,
+) -> Result<()> {
+    let js_name = safe_ident(name);
+    let export_name = match iface_ns {
+        Some(ns) => format!("{ns}#{name}"),
+        None => name.to_string(),
+    };
+    let params = fn_param_names(f, 0);
+    // async — see the note on `static async attach` in emit_resource_new.
+    writeln!(out, "    _api[{}] = async function {}({}) {{", js_string(&js_name), js_name, params.join(", "))?;
+    writeln!(out, "        const _args = encodeFrame([")?;
+    for (p, jsname) in f.params.iter().zip(params.iter()) {
+        let e = encode_expr(ctx, &p.ty, jsname)?;
+        writeln!(out, "            {e},")?;
+    }
+    writeln!(out, "        ]);")?;
+    writeln!(
+        out,
+        "        const _raw = await driver.callExport(instanceHandle, {}, _args);",
+        js_string(&export_name)
+    )?;
+    match &f.result {
+        None => {
+            writeln!(out, "        void _raw;")?;
+            writeln!(out, "        return;")?;
+        }
+        Some(ty) => emit_return_decode_bind(ctx, class_names, ty, out)?,
+    }
+    writeln!(out, "    }};")?;
+    Ok(())
+}
+
+fn emit_bind_export_fn_inline(
+    ctx: &Ctx<'_>,
+    class_names: &HashMap<TypeId, String>,
+    name: &str,
+    f: &Function,
+    iface_ns: Option<&str>,
+    out: &mut String,
+) -> Result<()> {
+    let js_name = safe_ident(name);
+    let export_name = match iface_ns {
+        Some(ns) => format!("{ns}#{name}"),
+        None => name.to_string(),
+    };
+    let params = fn_param_names(f, 0);
+    // async — see the note on `static async attach` in emit_resource_new.
+    writeln!(out, "        async {}({}) {{", js_name, params.join(", "))?;
+    writeln!(out, "            const _args = encodeFrame([")?;
+    for (p, jsname) in f.params.iter().zip(params.iter()) {
+        let e = encode_expr(ctx, &p.ty, jsname)?;
+        writeln!(out, "                {e},")?;
+    }
+    writeln!(out, "            ]);")?;
+    writeln!(
+        out,
+        "            const _raw = await driver.callExport(instanceHandle, {}, _args);",
+        js_string(&export_name)
+    )?;
+    match &f.result {
+        None => {
+            writeln!(out, "            void _raw;")?;
+            writeln!(out, "            return;")?;
+        }
+        Some(ty) => emit_return_decode_bind_indent(ctx, class_names, ty, "            ", out)?,
+    }
+    writeln!(out, "        }},")?;
+    Ok(())
+}
+
+fn emit_return_decode_bind(
+    ctx: &Ctx<'_>,
+    class_names: &HashMap<TypeId, String>,
+    ty: &Type,
+    out: &mut String,
+) -> Result<()> {
+    emit_return_decode_bind_indent(ctx, class_names, ty, "        ", out)
+}
+
+fn emit_return_decode_bind_indent(
+    ctx: &Ctx<'_>,
+    class_names: &HashMap<TypeId, String>,
+    ty: &Type,
+    indent: &str,
+    out: &mut String,
+) -> Result<()> {
+    writeln!(out, "{indent}const _vs = decodeFrame(_raw);")?;
+    writeln!(out, "{indent}if (_vs.length === 0) return undefined;")?;
+    writeln!(
+        out,
+        "{indent}if (_vs.length !== 1) throw new _JsError(\"runtime-guest: expected 1 return, got \" + _vs.length);"
+    )?;
+    writeln!(out, "{indent}const _v = _vs[0];")?;
+    match classify_return(ctx, ty) {
+        ReturnShape::OwnResource { resource_id } => {
+            let cls = class_name_for_id(ctx, class_names, resource_id)
+                .ok_or_else(|| anyhow!("unknown resource id in return"))?;
+            writeln!(
+                out,
+                "{indent}if (_v.tag !== \"own\") throw new _JsError(\"runtime-guest: expected own<{cls}>, got \" + _v.tag);"
+            )?;
+            writeln!(
+                out,
+                "{indent}return new {cls}(driver, instanceHandle, _v.handle);"
+            )?;
+        }
+        ReturnShape::ResultOwn {
+            ok_resource_id,
+            err_ty,
+        } => {
+            let cls = class_name_for_id(ctx, class_names, ok_resource_id)
+                .ok_or_else(|| anyhow!("unknown resource id in return"))?;
+            writeln!(
+                out,
+                "{indent}if (_v.tag !== \"result\") throw new _JsError(\"runtime-guest: expected result, got \" + _v.tag);"
+            )?;
+            writeln!(out, "{indent}if (_v.ok) {{")?;
+            writeln!(
+                out,
+                "{indent}    if (!_v.payload || _v.payload.tag !== \"own\") throw new _JsError(\"runtime-guest: expected own on ok arm\");"
+            )?;
+            writeln!(
+                out,
+                "{indent}    return {{ tag: \"ok\", val: new {cls}(driver, instanceHandle, _v.payload.handle) }};"
+            )?;
+            writeln!(out, "{indent}}}")?;
+            match err_ty {
+                Some(t) => {
+                    let dec = decode_expr(ctx, &t, "_v.payload")?;
+                    writeln!(out, "{indent}return {{ tag: \"err\", val: {dec} }};")?;
+                }
+                None => writeln!(out, "{indent}return {{ tag: \"err\" }};")?,
+            }
+        }
+        ReturnShape::Other => {
+            let dec = decode_expr(ctx, ty, "_v")?;
+            writeln!(out, "{indent}return {dec};")?;
+        }
+    }
+    Ok(())
+}
+
+// -----------------------------------------------------------------------------
+// Import-side host-provider + router registration.
+// -----------------------------------------------------------------------------
+
+fn emit_register_host_providers(
+    ctx: &Ctx<'_>,
+    _class_names: &HashMap<TypeId, String>,
+    out: &mut String,
+) -> Result<()> {
+    let ifaces: Vec<&IfaceGroup<'_>> = ctx.import_ifaces.iter().collect();
+    // World-level freestanding imports: no bracketed resource-ops live
+    // at world scope directly; wit-parser splits those into
+    // `ctx.world_resource_funcs` for per-resource wrapper emission, not
+    // provider routing. World-hoisted resource-op *dispatch* on the
+    // import side is a future item — the runtime's `func_slot` counter
+    // matches this exactly (world-hoisted resource-ops don't share the
+    // same interface's func-slot space).
+    let world_funcs: Vec<RouterFunc<'_>> = ctx
+        .import_funcs
+        .iter()
+        .filter(|(_, f)| !is_resource_op(f))
+        .map(|(n, f)| RouterFunc { key: n.clone(), impl_key: safe_ident(n), func: *f })
+        .collect();
+    // Keep types-only interfaces (funcs.is_empty()) instead of dropping
+    // them here — types interfaces still appear as imports on the
+    // composed component and need a `registerHostProvider(name, 0)` so
+    // the runtime-guest's linker treats them as satisfied. wasmtime and
+    // jco resolve these implicitly; the wasmos runtime-guest doesn't,
+    // and forcing every downstream to hand-maintain a "0-function
+    // imports" list is a footgun. `emit_provider_block` special-cases
+    // an empty function list below and skips the router registration.
+    let iface_router_funcs: Vec<(&IfaceGroup<'_>, Vec<RouterFunc<'_>>)> = ifaces
+        .iter()
+        .map(|g| (*g, collect_router_funcs_for_iface(ctx, g)))
+        .collect();
+    if iface_router_funcs.is_empty() && world_funcs.is_empty() {
+        return Ok(());
+    }
+    writeln!(out, "// ---- registerHostProviders ------------------------------------------")?;
+    writeln!(out)?;
+    writeln!(out, "/**")?;
+    writeln!(out, " * Register a host provider + router for every imported interface.")?;
+    writeln!(out, " *")?;
+    writeln!(out, " * `impls` is a plain object keyed by interface namespace")?;
+    writeln!(
+        out,
+        " * (`pkg:ns/iface[@ver]`); each value is a plain object of function"
+    )?;
+    writeln!(
+        out,
+        " * name -> implementation. Freestanding functions are keyed by their"
+    )?;
+    writeln!(
+        out,
+        " * `safe_ident` name (`getEnvironment`); resource operations keep the"
+    )?;
+    writeln!(
+        out,
+        " * WIT flat form (`\"[method]input-stream.read\"`,"
+    )?;
+    writeln!(
+        out,
+        " * `\"[constructor]session\"`, `\"[static]counter.reset-all\"`,"
+    )?;
+    writeln!(
+        out,
+        " * `\"[resource-drop]input-stream\"`) so the impl object drops in from"
+    )?;
+    writeln!(
+        out,
+        " * `@tegmentum/wasi-polyfill` plugin outputs verbatim. Freestanding"
+    )?;
+    writeln!(out, " * world-level imports live under the reserved key `\"$root\"`.")?;
+    writeln!(out, " *")?;
+    writeln!(
+        out,
+        " * Returns an object mapping interface namespace -> provider handle,"
+    )?;
+    writeln!(
+        out,
+        " * so the caller can build the `instantiateWithImports` binding list."
+    )?;
+    writeln!(out, " */")?;
+    writeln!(
+        out,
+        "export function registerHostProviders(driver, impls = {{}}, opts = {{}}) {{"
+    )?;
+    writeln!(
+        out,
+        "    if (!driver || typeof driver.registerHostProvider !== \"function\" || typeof driver.registerRouter !== \"function\") {{"
+    )?;
+    writeln!(
+        out,
+        "        throw new TypeError(\"registerHostProviders: driver must have .registerHostProvider(name, funcCount) and .registerRouter(handle, cb)\");"
+    )?;
+    writeln!(out, "    }}")?;
+    writeln!(out, "    const _handles = {{}};")?;
+    // Name-keyed router dispatch (bytecodealliance/wasm-tools#2618).
+    // `opts.resolveFuncNames(iface) -> string[] | undefined | null`
+    // maps `funcIdx -> function-name` for the given interface. When
+    // provided (e.g. built from `driver.introspect()` via the
+    // runtime-guest-bridge's `buildResolveFuncNamesFromIntrospect`),
+    // dispatch is authoritative-by-name. When absent or when the
+    // resolver returns undefined for an interface, dispatch falls back
+    // to the emitter's positional walk of `iface.functions` (matches
+    // pre-fix behavior for older runtimes that don't publish
+    // `functions[]` in introspect JSON).
+    writeln!(
+        out,
+        "    const _resolveFuncNames = opts && typeof opts.resolveFuncNames === \"function\" ? opts.resolveFuncNames : null;"
+    )?;
+
+    // World-level freestanding imports go under `$root`.
+    if !world_funcs.is_empty() {
+        emit_provider_block(ctx, "$root", &world_funcs, out)?;
+    }
+    for (g, funcs) in &iface_router_funcs {
+        emit_provider_block(ctx, &g.ns, funcs, out)?;
+    }
+    writeln!(out, "    return _handles;")?;
+    writeln!(out, "}}")?;
+    writeln!(out)?;
+
+    emit_import_result_shapes(ctx, &world_funcs, &iface_router_funcs, out)?;
+
+    Ok(())
+}
+
+/// FU-4 Path B — emit a static per-fn declared-return-shape map so the
+/// runtime-guest bridge can decide `result<T,E>`-wrapping from the WIT
+/// contract instead of inferring it from runtime return shape.
+///
+/// The map is keyed by the same interface namespace string the
+/// registerHostProviders switch uses (`pkg:ns/iface@ver`, or `$root`
+/// for world-level freestanding imports) and inside each interface by
+/// the flat impl key the router dispatches through (`safe_ident` for
+/// freestanding, WIT flat form like `[method]input-stream.read` for
+/// resource ops). Values are always the string literal `"result"` —
+/// present iff the function's declared return type resolves to
+/// `TypeDefKind::Result`. Absence means "not a result-typed return"
+/// and the bridge must not fold the impl return into `{tag, val}`.
+///
+/// Emitting only result-typed entries keeps the map compact and lets
+/// older bridges (that don't consume it) skip the export entirely.
+/// The bridge's structural `RESULT_ADAPTED_INTERFACES` / structural
+/// pass-through remain as a fallback for bindings emitted before
+/// this map existed.
+fn emit_import_result_shapes(
+    ctx: &Ctx<'_>,
+    world_funcs: &[RouterFunc<'_>],
+    iface_router_funcs: &[(&IfaceGroup<'_>, Vec<RouterFunc<'_>>)],
+    out: &mut String,
+) -> Result<()> {
+    let mut entries: Vec<(String, Vec<(String, &'static str)>)> = Vec::new();
+    let world_entries: Vec<(String, &'static str)> = world_funcs
+        .iter()
+        .filter(|rf| is_declared_result_return(ctx, rf.func))
+        .map(|rf| (rf.impl_key.clone(), "result"))
+        .collect();
+    if !world_entries.is_empty() {
+        entries.push(("$root".to_string(), world_entries));
+    }
+    for (g, funcs) in iface_router_funcs {
+        let iface_entries: Vec<(String, &'static str)> = funcs
+            .iter()
+            .filter(|rf| is_declared_result_return(ctx, rf.func))
+            .map(|rf| (rf.impl_key.clone(), "result"))
+            .collect();
+        if !iface_entries.is_empty() {
+            entries.push((g.ns.clone(), iface_entries));
+        }
+    }
+
+    writeln!(out, "// ---- IMPORT_RESULT_SHAPES (FU-4 Path B) ---------------------------")?;
+    writeln!(out)?;
+    writeln!(out, "/**")?;
+    writeln!(
+        out,
+        " * Declared return-shape map for imported host-provider fns."
+    )?;
+    writeln!(out, " *")?;
+    writeln!(
+        out,
+        " * Emitted from the WIT contract at bindgen time. Keys are the"
+    )?;
+    writeln!(
+        out,
+        " * same interface-namespace strings the registerHostProviders"
+    )?;
+    writeln!(
+        out,
+        " * switch uses; values are objects keyed by the router's impl"
+    )?;
+    writeln!(
+        out,
+        " * lookup key. A value of `\"result\"` means the fn's declared"
+    )?;
+    writeln!(
+        out,
+        " * return type is `result<T,E>` and the router will fold the"
+    )?;
+    writeln!(
+        out,
+        " * impl return into a `{{tag, val}}` frame — so the bridge must"
+    )?;
+    writeln!(
+        out,
+        " * wrap throws-on-error impls for these fns. Absence means"
+    )?;
+    writeln!(
+        out,
+        " * the return is a bare value the router encodes directly and"
+    )?;
+    writeln!(out, " * the bridge must NOT wrap.")?;
+    writeln!(out, " *")?;
+    writeln!(
+        out,
+        " * Consumed by `@wasmos/runtime-guest-bridge` via the"
+    )?;
+    writeln!(
+        out,
+        " * `resultShapes` option to `buildWasiImpls`. Bridges built"
+    )?;
+    writeln!(
+        out,
+        " * before this map existed ignore the export and fall back to"
+    )?;
+    writeln!(out, " * structural detection.")?;
+    writeln!(out, " */")?;
+    writeln!(out, "export const IMPORT_RESULT_SHAPES = Object.freeze({{")?;
+    for (iface, fns) in &entries {
+        writeln!(out, "    {}: Object.freeze({{", js_string(iface))?;
+        for (flat, shape) in fns {
+            writeln!(out, "        {}: {},", js_string(flat), js_string(shape))?;
+        }
+        writeln!(out, "    }}),")?;
+    }
+    writeln!(out, "}});")?;
+    writeln!(out)?;
+    Ok(())
+}
+
+/// True iff `f.result` is `Some(ty)` whose ultimate underlying typedef
+/// (after transparent `TypeDefKind::Type` alias hops) is a
+/// `TypeDefKind::Result`. Named result aliases in the WIT source
+/// (`type foo-result = result<foo, bar>`) still resolve to the result
+/// kind through the alias chain.
+fn is_declared_result_return(ctx: &Ctx<'_>, f: &Function) -> bool {
+    let Some(ty) = &f.result else { return false };
+    let mut cur = *ty;
+    loop {
+        let Type::Id(id) = cur else { return false };
+        let td = ctx.typedef(id);
+        match &td.kind {
+            TypeDefKind::Result(_) => return true,
+            TypeDefKind::Type(inner) => cur = *inner,
+            _ => return false,
+        }
+    }
+}
+
+/// One dispatch slot for the router `switch`, carrying the wire
+/// ordinal-inducing string (matching wit-parser's
+/// `Interface.functions` IndexMap key — insertion / WIT-source order
+/// which the runtime's `resolve_interface_func_slot` walks in wire
+/// order), the JS-side impl object key, and the underlying function.
+struct RouterFunc<'a> {
+    /// The full wit-parser function name (e.g. `bump`,
+    /// `[method]session.log`, `[constructor]session`,
+    /// `[resource-drop]input-stream`). Preserved for diagnostics.
+    #[allow(dead_code)]
+    key: String,
+    /// The property key on the `_impl` object the router dispatches
+    /// through. Freestanding funcs use `safe_ident(name)` (so
+    /// `get-environment` -> `getEnvironment`) matching every prior
+    /// caller / snapshot; resource-op funcs use the WIT flat form
+    /// verbatim (`[method]input-stream.read`), matching every
+    /// `@tegmentum/wasi-polyfill` plugin's `getImports()` shape 1:1.
+    impl_key: String,
+    func: &'a Function,
+}
+
+/// Gather the interface's router-visible functions in WIT source
+/// (`iface.functions` IndexMap insertion) order. Includes freestanding
+/// + constructor + method + static funcs. Excludes `[resource-drop]`
+/// entries: the runtime's `synthesize_resource_drop_trampoline`
+/// handles drop through the CanonResourceRegistry, not through the
+/// host-provider dispatch (`resolve_interface_func_slot` counts only
+/// func-typed instance-type exports, and resource-drop is a
+/// per-instance canon op, not a func export).
+fn collect_router_funcs_for_iface<'a>(
+    ctx: &Ctx<'a>,
+    g: &IfaceGroup<'a>,
+) -> Vec<RouterFunc<'a>> {
+    let iface = &ctx.resolve.interfaces[g.iface_id];
+    let mut out = Vec::new();
+    for (key, f) in iface.functions.iter() {
+        let impl_key = match f.kind {
+            FunctionKind::Freestanding | FunctionKind::AsyncFreestanding => safe_ident(key),
+            FunctionKind::Constructor(_)
+            | FunctionKind::Method(_)
+            | FunctionKind::AsyncMethod(_)
+            | FunctionKind::Static(_)
+            | FunctionKind::AsyncStatic(_) => key.clone(),
+        };
+        out.push(RouterFunc {
+            key: key.clone(),
+            impl_key,
+            func: f,
+        });
+    }
+    out
+}
+
+fn emit_provider_block(
+    ctx: &Ctx<'_>,
+    iface_ns: &str,
+    funcs: &[RouterFunc<'_>],
+    out: &mut String,
+) -> Result<()> {
+    let count = funcs.len();
+    // Types-only interfaces (no functions the guest calls into) still
+    // need a `registerHostProvider(name, 0)` so the component-level
+    // linker treats them as satisfied — but they have nothing to
+    // dispatch, so skip the router registration and impl lookup.
+    if count == 0 {
+        writeln!(out, "    {{")?;
+        writeln!(out, "        const _iface = {};", js_string(iface_ns))?;
+        writeln!(
+            out,
+            "        // types-only interface — no functions to dispatch, register a 0-func provider"
+        )?;
+        writeln!(
+            out,
+            "        _handles[_iface] = driver.registerHostProvider(_iface, 0);"
+        )?;
+        writeln!(out, "    }}")?;
+        return Ok(());
+    }
+    writeln!(out, "    {{")?;
+    writeln!(out, "        const _iface = {};", js_string(iface_ns))?;
+    writeln!(
+        out,
+        "        const _providerHandle = driver.registerHostProvider(_iface, {count});"
+    )?;
+    writeln!(
+        out,
+        "        const _impl = impls[_iface] ?? impls[{}] ?? {{}};",
+        js_string(iface_ns)
+    )?;
+    // Name-keyed handler table (bytecodealliance/wasm-tools#2618). Each
+    // entry is a `(vals) -> resultFrame` closure keyed by the wit-parser
+    // function name (e.g. `method-c`, `[method]input-stream.read`).
+    // Dispatch resolves `funcIdx -> name` through either the runtime's
+    // introspect JSON (`_resolveFuncNames`, authoritative) or the
+    // emitter's positional walk (`_positional`, fallback for older
+    // runtimes without introspect `functions[]`).
+    writeln!(out, "        const _handlers = {{}};")?;
+    for rf in funcs.iter() {
+        let f = rf.func;
+        writeln!(
+            out,
+            "        _handlers[{}] = (_vals) => {{",
+            js_string(&rf.key)
+        )?;
+        let mut arg_names: Vec<String> = Vec::new();
+        for (i, p) in f.params.iter().enumerate() {
+            let arg_local = format!("_arg{i}");
+            let dec = decode_expr(ctx, &p.ty, &format!("_vals[{i}]"))?;
+            writeln!(out, "            const {arg_local} = {dec};")?;
+            arg_names.push(arg_local);
+        }
+        let impl_access = format!("_impl[{}]", js_string(&rf.impl_key));
+        writeln!(
+            out,
+            "            if (typeof {impl_access} !== \"function\") throw new _JsError(\"registerHostProviders(\" + _iface + \"): missing impl for \" + {});",
+            js_string(&rf.impl_key)
+        )?;
+        writeln!(
+            out,
+            "            const _r = {impl_access}({});",
+            arg_names.join(", ")
+        )?;
+        match &f.result {
+            None => {
+                writeln!(
+                    out,
+                    "            if (_r && typeof _r.then === \"function\") {{ return _r.then(() => encodeFrame([])); }}"
+                )?;
+                writeln!(out, "            void _r;")?;
+                writeln!(out, "            return encodeFrame([]);")?;
+            }
+            Some(ty) => {
+                let enc = encode_expr(ctx, ty, "_r")?;
+                let enc_resolved = encode_expr(ctx, ty, "_v")?;
+                writeln!(
+                    out,
+                    "            if (_r && typeof _r.then === \"function\") {{ return _r.then((_v) => encodeFrame([{enc_resolved}])); }}"
+                )?;
+                writeln!(out, "            return encodeFrame([{enc}]);")?;
+            }
+        }
+        writeln!(out, "        }};")?;
+    }
+    // Positional fallback: emitter's walk of `iface.functions` in
+    // wit-parser IndexMap iteration order. Used only when
+    // `_resolveFuncNames` is absent or the resolver returns no
+    // mapping for this interface (older wasm-cm runtimes that don't
+    // publish `functions[]` in introspect JSON).
+    write!(out, "        const _positional = [")?;
+    for (i, rf) in funcs.iter().enumerate() {
+        if i > 0 {
+            write!(out, ", ")?;
+        }
+        write!(out, "{}", js_string(&rf.key))?;
+    }
+    writeln!(out, "];")?;
+    // Lazily resolve `funcIdx -> name` on first dispatch, not at
+    // `registerHostProviders` time. Callers who thread a
+    // `resolveFuncNames` closure typically only get real data
+    // *after* `instantiateWithImports` returns the instance handle
+    // (`driver.introspect(instanceHandle)`), so a resolve-at-boot
+    // strategy would always see `undefined` and fall back to
+    // positional. Deferring lets the caller populate the resolver
+    // between `registerHostProviders` and the first host callback,
+    // which is exactly the window the introspect result lands in.
+    writeln!(out, "        let _funcNames = null;")?;
+    writeln!(
+        out,
+        "        driver.registerRouter(_providerHandle, (funcIdx, argsFrame) => {{"
+    )?;
+    writeln!(out, "            const _vals = decodeFrame(argsFrame);")?;
+    writeln!(out, "            if (_funcNames === null) {{")?;
+    writeln!(
+        out,
+        "                _funcNames = (_resolveFuncNames && _resolveFuncNames(_iface)) || _positional;"
+    )?;
+    writeln!(out, "            }}")?;
+    writeln!(out, "            const _name = _funcNames[funcIdx];")?;
+    writeln!(
+        out,
+        "            if (_name === undefined) throw new _JsError(\"registerHostProviders(\" + _iface + \"): funcIdx \" + funcIdx + \" out of range (funcNames.length=\" + _funcNames.length + \")\");"
+    )?;
+    writeln!(out, "            const _h = _handlers[_name];")?;
+    writeln!(
+        out,
+        "            if (_h === undefined) throw new _JsError(\"registerHostProviders(\" + _iface + \"): no handler for name \" + _name + \" at funcIdx \" + funcIdx);"
+    )?;
+    writeln!(out, "            return _h(_vals);")?;
+    writeln!(out, "        }});")?;
+    writeln!(out, "        _handles[_iface] = _providerHandle;")?;
+    writeln!(out, "    }}")?;
+    Ok(())
+}
+
+// -----------------------------------------------------------------------------
+// TS emission.
+// -----------------------------------------------------------------------------
+
+fn emit_ts(ctx: &Ctx<'_>, class_names: &HashMap<TypeId, String>) -> Result<String> {
+    let mut out = String::new();
+    writeln!(out, "// Generated by wit-js-bindgen 0.0.1 — do not edit.")?;
+    writeln!(out, "// world: {}", ctx.world_ref().name)?;
+    writeln!(out, "// role: runtime-guest (byte-frame codec)")?;
+    writeln!(out)?;
+    writeln!(out, "// Driver contract expected from the caller.")?;
+    writeln!(out, "// Subset of `RuntimeGuestDriver` from @tegmentum/wasmos-browser.")?;
+    writeln!(out, "export interface RuntimeGuestDriver {{")?;
+    writeln!(out, "    parseComponent(bytes: Uint8Array): number;")?;
+    writeln!(out, "    registerHostProvider(interfaceName: string, funcCount: number): number;")?;
+    writeln!(
+        out,
+        "    registerRouter(providerHandle: number, callback: (funcIdx: number, args: Uint8Array) => Uint8Array): void;"
+    )?;
+    writeln!(
+        out,
+        "    instantiateWithImports(componentHandle: number, imports: ReadonlyArray<{{ interfaceName: string; providerHandle: number }}>): number;"
+    )?;
+    writeln!(
+        out,
+        "    callExport(instanceHandle: number, exportName: string, argFrame: Uint8Array): Uint8Array;"
+    )?;
+    writeln!(out, "}}")?;
+    writeln!(out)?;
+
+    emit_ts_types(ctx, class_names, &mut out)?;
+    emit_ts_resource_classes(ctx, class_names, &mut out)?;
+    emit_ts_bind_signature(ctx, class_names, &mut out)?;
+    emit_ts_register_signature(ctx, &mut out)?;
+    Ok(out)
+}
+
+fn emit_ts_types(
+    ctx: &Ctx<'_>,
+    class_names: &HashMap<TypeId, String>,
+    out: &mut String,
+) -> Result<()> {
+    let _ = class_names;
+    let mut seen: HashSet<String> = HashSet::new();
+    for id in &ctx.type_closure {
+        if !ctx.is_named(*id) {
+            continue;
+        }
+        let td = ctx.typedef(*id);
+        let Some(name) = &td.name else { continue };
+        let ts_name = safe_type(name);
+        if !seen.insert(ts_name.clone()) {
+            continue;
+        }
+        match &td.kind {
+            TypeDefKind::Record(r) => {
+                writeln!(out, "export interface {ts_name} {{")?;
+                for f in &r.fields {
+                    writeln!(
+                        out,
+                        "    {}: {};",
+                        safe_ident(&f.name),
+                        ts_type(ctx, &f.ty)
+                    )?;
+                }
+                writeln!(out, "}}")?;
+                writeln!(out)?;
+            }
+            TypeDefKind::Variant(v) => {
+                let arms: Vec<_> = v
+                    .cases
+                    .iter()
+                    .map(|c| match &c.ty {
+                        Some(t) => format!("{{ tag: \"{}\"; val: {} }}", c.name, ts_type(ctx, t)),
+                        None => format!("{{ tag: \"{}\" }}", c.name),
+                    })
+                    .collect();
+                writeln!(out, "export type {ts_name} = {};", arms.join(" | "))?;
+                writeln!(out)?;
+            }
+            TypeDefKind::Enum(e) => {
+                let arms: Vec<_> = e.cases.iter().map(|c| format!("\"{}\"", c.name)).collect();
+                writeln!(out, "export type {ts_name} = {};", arms.join(" | "))?;
+                writeln!(out)?;
+            }
+            TypeDefKind::Flags(f) => {
+                writeln!(out, "export interface {ts_name} {{")?;
+                for flag in &f.flags {
+                    writeln!(out, "    {}: boolean;", safe_ident(&flag.name))?;
+                }
+                writeln!(out, "}}")?;
+                writeln!(out)?;
+            }
+            TypeDefKind::Tuple(t) => {
+                let items: Vec<_> = t.types.iter().map(|ty| ts_type(ctx, ty)).collect();
+                writeln!(out, "export type {ts_name} = [{}];", items.join(", "))?;
+                writeln!(out)?;
+            }
+            TypeDefKind::Option(inner) => {
+                writeln!(
+                    out,
+                    "export type {ts_name} = {} | undefined;",
+                    ts_type(ctx, inner)
+                )?;
+                writeln!(out)?;
+            }
+            TypeDefKind::Result(r) => {
+                let ok = r
+                    .ok
+                    .as_ref()
+                    .map(|t| format!("{{ tag: \"ok\"; val: {} }}", ts_type(ctx, t)))
+                    .unwrap_or_else(|| "{ tag: \"ok\" }".to_string());
+                let err = r
+                    .err
+                    .as_ref()
+                    .map(|t| format!("{{ tag: \"err\"; val: {} }}", ts_type(ctx, t)))
+                    .unwrap_or_else(|| "{ tag: \"err\" }".to_string());
+                writeln!(out, "export type {ts_name} = {ok} | {err};")?;
+                writeln!(out)?;
+            }
+            TypeDefKind::List(inner) => {
+                writeln!(out, "export type {ts_name} = {}[];", ts_type(ctx, inner))?;
+                writeln!(out)?;
+            }
+            TypeDefKind::Type(inner) => {
+                let alias = ts_type(ctx, inner);
+                if alias != ts_name {
+                    writeln!(out, "export type {ts_name} = {alias};")?;
+                    writeln!(out)?;
+                }
+            }
+            TypeDefKind::Resource => {} // emitted separately
+            TypeDefKind::Handle(_) => {}
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn emit_ts_resource_classes(
+    ctx: &Ctx<'_>,
+    class_names: &HashMap<TypeId, String>,
+    out: &mut String,
+) -> Result<()> {
+    for r in &ctx.resources {
+        let class = class_name(class_names, r);
+        writeln!(out, "export class {class} {{")?;
+        writeln!(
+            out,
+            "    constructor(driver: RuntimeGuestDriver, instanceHandle: number, handle: number, opts?: {{ owned?: boolean }});"
+        )?;
+        writeln!(out, "    readonly __handle: number;")?;
+        writeln!(out, "    readonly __disposed: boolean;")?;
+        // Every exported operation below is emitted `async` in the
+        // `.mjs` (see `emit_resource_constructor` /
+        // `emit_resource_method` / `emit_resource_static` — each
+        // writes `static async attach`, `async <method>`,
+        // `static async <name>` respectively). The `.d.mts` return
+        // type MUST reflect that or callers see a bare `T` where the
+        // runtime hands them a `Promise<T>` and forget the `await` —
+        // a class of bug we hit three times before wiring this
+        // through. `drop()` / `[Symbol.dispose]()` stay sync (matches
+        // the sync emit below) so no wrap there.
+        if let Some(c) = r.constructor {
+            let params = ts_params(ctx, c, 0);
+            writeln!(
+                out,
+                "    static attach(driver: RuntimeGuestDriver, instanceHandle: number{}): Promise<{class}>;",
+                prefix_params(&params)
+            )?;
+        }
+        for m in &r.methods {
+            let short = short_name(&m.name);
+            let params = ts_params(ctx, m, 1);
+            let ret = ts_method_ret(ctx, class_names, m);
+            writeln!(
+                out,
+                "    {}({}): {};",
+                safe_ident(&short),
+                params.join(", "),
+                promise_wrap(&ret)
+            )?;
+        }
+        for s in &r.statics {
+            let short = short_name(&s.name);
+            let params = ts_params(ctx, s, 0);
+            let ret = ts_method_ret(ctx, class_names, s);
+            writeln!(
+                out,
+                "    static {}(driver: RuntimeGuestDriver, instanceHandle: number{}): {};",
+                safe_ident(&short),
+                prefix_params(&params),
+                promise_wrap(&ret)
+            )?;
+        }
+        writeln!(out, "    drop(): void;")?;
+        writeln!(out, "    [Symbol.dispose](): void;")?;
+        writeln!(out, "}}")?;
+        writeln!(out)?;
+    }
+    Ok(())
+}
+
+fn emit_ts_bind_signature(
+    ctx: &Ctx<'_>,
+    class_names: &HashMap<TypeId, String>,
+    out: &mut String,
+) -> Result<()> {
+    // Build a shape type for the returned api.
+    //
+    // Every method on the returned api is emitted `async` in the
+    // `.mjs` (see `emit_bind_export_fn` and `emit_bind_export_fn_inline`
+    // — each writes `_api[name] = async function ...` /
+    // `async <name> ...`). The `.d.mts` must reflect that with a
+    // `Promise<T>` return; otherwise callers omit the `await` and
+    // trip TypeErrors on `.tag` / `.val` / handle-decode paths (the
+    // recurring class this fix closes).
+    writeln!(out, "export interface {}Exports {{", pascal(&ctx.world_ref().name))?;
+    for (name, f) in &ctx.export_funcs {
+        if is_resource_op(f) {
+            continue;
+        }
+        writeln!(
+            out,
+            "    {}({}): {};",
+            safe_ident(name),
+            ts_params(ctx, f, 0).join(", "),
+            promise_wrap(&ts_ret(ctx, class_names, f))
+        )?;
+    }
+    for g in &ctx.export_ifaces {
+        let key = js_string(&g.ns);
+        // Anonymous inline shape for each iface — TS supports property
+        // name as a quoted string literal.
+        writeln!(out, "    {key}: {{")?;
+        for (fname, f) in &g.funcs {
+            if is_resource_op(f) {
+                continue;
+            }
+            writeln!(
+                out,
+                "        {}({}): {};",
+                safe_ident(fname),
+                ts_params(ctx, f, 0).join(", "),
+                promise_wrap(&ts_ret(ctx, class_names, f))
+            )?;
+        }
+        for rid in &g.resources {
+            if let Some(r) = ctx.resource_for(*rid) {
+                let cls = class_name(class_names, r);
+                writeln!(out, "        {}: typeof {};", r.ts_class, cls)?;
+            }
+        }
+        writeln!(out, "    }};")?;
+    }
+    for r in &ctx.resources {
+        if r.exported && r.owner_iface.is_none() {
+            let cls = class_name(class_names, r);
+            writeln!(out, "    {}: typeof {};", r.ts_class, cls)?;
+        }
+    }
+    writeln!(out, "}}")?;
+    writeln!(out)?;
+    writeln!(
+        out,
+        "export function bindRuntimeGuest(driver: RuntimeGuestDriver, instanceHandle: number): {}Exports;",
+        pascal(&ctx.world_ref().name)
+    )?;
+    writeln!(out)?;
+    Ok(())
+}
+
+fn emit_ts_register_signature(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
+    let ifaces: Vec<&IfaceGroup<'_>> = ctx.import_ifaces.iter().collect();
+    let world_imports_present = ctx
+        .import_funcs
+        .iter()
+        .any(|(_, f)| !is_resource_op(f));
+    // Precompute per-iface router-func lists so the TS shape matches
+    // the runtime router 1:1 (freestanding + resource ops in wire
+    // order, resource ops keyed by their WIT flat form).
+    let iface_router_funcs: Vec<(&IfaceGroup<'_>, Vec<RouterFunc<'_>>)> = ifaces
+        .iter()
+        .map(|g| (*g, collect_router_funcs_for_iface(ctx, g)))
+        .filter(|(_, funcs)| !funcs.is_empty())
+        .collect();
+    if iface_router_funcs.is_empty() && !world_imports_present {
+        return Ok(());
+    }
+    writeln!(out, "export interface {}Imports {{", pascal(&ctx.world_ref().name))?;
+    let cn = HashMap::<TypeId, String>::new();
+    if world_imports_present {
+        writeln!(out, "    \"$root\"?: {{")?;
+        for (name, f) in &ctx.import_funcs {
+            if is_resource_op(f) {
+                continue;
+            }
+            writeln!(
+                out,
+                "        {}({}): {};",
+                safe_ident(name),
+                ts_params(ctx, f, 0).join(", "),
+                ts_ret(ctx, &cn, f)
+            )?;
+        }
+        writeln!(out, "    }};")?;
+    }
+    for (g, funcs) in &iface_router_funcs {
+        let key = js_string(&g.ns);
+        writeln!(out, "    {key}?: {{")?;
+        for rf in funcs {
+            // TS allows string-literal property names on interface
+            // members — use the JS-quoted `impl_key` verbatim so
+            // resource-op keys (`"[method]input-stream.read"`) type-
+            // check without a computed-key indexer.
+            let key_str = js_string(&rf.impl_key);
+            // Router-side params + returns render handle types as
+            // `number` — that IS the wire shape the router feeds the
+            // impl (raw u32 handle after `_asBorrow`/`_asOwn` decode).
+            // The bindRuntimeGuest side that wraps handles in resource
+            // classes still uses the wrapper type; these two paths
+            // diverge deliberately.
+            writeln!(
+                out,
+                "        {key_str}({}): {};",
+                router_ts_params(ctx, rf.func).join(", "),
+                router_ts_ret(ctx, rf.func)
+            )?;
+        }
+        writeln!(out, "    }};")?;
+    }
+    writeln!(out, "}}")?;
+    writeln!(out)?;
+    writeln!(
+        out,
+        "export interface RegisterHostProvidersOpts {{"
+    )?;
+    writeln!(
+        out,
+        "    /**"
+    )?;
+    writeln!(
+        out,
+        "     * funcIdx -> name resolver, built from the runtime driver's"
+    )?;
+    writeln!(
+        out,
+        "     * introspect JSON (`functions[]` per import). When present,"
+    )?;
+    writeln!(
+        out,
+        "     * router dispatch is authoritative-by-name (bytecodealliance/"
+    )?;
+    writeln!(
+        out,
+        "     * wasm-tools#2618 fix). When absent, dispatch falls back to"
+    )?;
+    writeln!(
+        out,
+        "     * emitter-positional order — safe for runtimes / driver builds"
+    )?;
+    writeln!(
+        out,
+        "     * that don't yet publish `functions[]`."
+    )?;
+    writeln!(
+        out,
+        "     */"
+    )?;
+    writeln!(
+        out,
+        "    resolveFuncNames?: (iface: string) => string[] | undefined | null;"
+    )?;
+    writeln!(out, "}}")?;
+    writeln!(out)?;
+    writeln!(
+        out,
+        "export function registerHostProviders(driver: RuntimeGuestDriver, impls?: {}Imports, opts?: RegisterHostProvidersOpts): Record<string, number>;",
+        pascal(&ctx.world_ref().name)
+    )?;
+    writeln!(out)?;
+
+    // FU-4 Path B declared-shape map. The .mjs export is always
+    // emitted (with `{}` for a binding whose imports are all
+    // non-result-returning); mirror the same shape here so
+    // consumers can `import { IMPORT_RESULT_SHAPES }` unconditionally.
+    writeln!(
+        out,
+        "export const IMPORT_RESULT_SHAPES: Readonly<Record<string, Readonly<Record<string, \"result\">>>>;"
+    )?;
+    writeln!(out)?;
+
+    Ok(())
+}
+
+fn ts_ret(
+    ctx: &Ctx<'_>,
+    class_names: &HashMap<TypeId, String>,
+    f: &Function,
+) -> String {
+    match &f.result {
+        Some(ty) => ts_ret_wrap_own(ctx, class_names, ty),
+        None => "void".into(),
+    }
+}
+
+/// Wrap a `.d.mts` return type in `Promise<...>`. The runtime-guest
+/// role emits every export as `async` in the `.mjs` (each site is
+/// commented with a back-reference to `emit_resource_new`'s
+/// `static async attach` note), so the declared type MUST reflect
+/// the promise. Central helper keeps `.mjs` async-ness and `.d.mts`
+/// return shape locked to a single predicate.
+fn promise_wrap(ret: &str) -> String {
+    format!("Promise<{ret}>")
+}
+
+fn ts_method_ret(
+    ctx: &Ctx<'_>,
+    class_names: &HashMap<TypeId, String>,
+    f: &Function,
+) -> String {
+    ts_ret(ctx, class_names, f)
+}
+
+fn ts_ret_wrap_own(
+    ctx: &Ctx<'_>,
+    class_names: &HashMap<TypeId, String>,
+    ty: &Type,
+) -> String {
+    match classify_return(ctx, ty) {
+        ReturnShape::OwnResource { resource_id } => class_name_for_id(ctx, class_names, resource_id)
+            .map(str::to_string)
+            .unwrap_or_else(|| "unknown".into()),
+        ReturnShape::ResultOwn { ok_resource_id, err_ty } => {
+            let cls = class_name_for_id(ctx, class_names, ok_resource_id)
+                .map(str::to_string)
+                .unwrap_or_else(|| "unknown".into());
+            let err = err_ty
+                .as_ref()
+                .map(|t| format!("{{ tag: \"err\"; val: {} }}", ts_type(ctx, t)))
+                .unwrap_or_else(|| "{ tag: \"err\" }".to_string());
+            format!("{{ tag: \"ok\"; val: {cls} }} | {err}")
+        }
+        ReturnShape::Other => ts_type(ctx, ty),
+    }
+}
+
+fn ts_type(ctx: &Ctx<'_>, ty: &Type) -> String {
+    match ty {
+        Type::Bool => "boolean".into(),
+        Type::S8 | Type::S16 | Type::S32 | Type::U8 | Type::U16 | Type::U32 => "number".into(),
+        Type::S64 | Type::U64 => "bigint".into(),
+        Type::F32 | Type::F64 => "number".into(),
+        Type::Char => "string".into(),
+        Type::String => "string".into(),
+        Type::ErrorContext => "Error".into(),
+        Type::Id(id) => ts_type_id(ctx, *id),
+    }
+}
+
+fn ts_type_id(ctx: &Ctx<'_>, id: TypeId) -> String {
+    let td = ctx.typedef(id);
+    if let TypeDefKind::Handle(h) = &td.kind {
+        let rid = match h {
+            Handle::Own(id) | Handle::Borrow(id) => *id,
+        };
+        return ctx
+            .resource_for(rid)
+            .map(|r| r.ts_class.clone())
+            .unwrap_or_else(|| "unknown".into());
+    }
+    if let TypeDefKind::Resource = &td.kind {
+        return ctx
+            .resource_for(id)
+            .map(|r| r.ts_class.clone())
+            .unwrap_or_else(|| "unknown".into());
+    }
+    if let Some(name) = &td.name {
+        return safe_type(name);
+    }
+    match &td.kind {
+        TypeDefKind::Option(t) => format!("{} | undefined", ts_type(ctx, t)),
+        TypeDefKind::List(t) => format!("{}[]", ts_type(ctx, t)),
+        TypeDefKind::Type(t) => ts_type(ctx, t),
+        TypeDefKind::Tuple(t) => {
+            let items: Vec<_> = t.types.iter().map(|ty| ts_type(ctx, ty)).collect();
+            format!("[{}]", items.join(", "))
+        }
+        TypeDefKind::Result(r) => {
+            let ok = r
+                .ok
+                .as_ref()
+                .map(|t| format!("{{ tag: \"ok\"; val: {} }}", ts_type(ctx, t)))
+                .unwrap_or_else(|| "{ tag: \"ok\" }".to_string());
+            let err = r
+                .err
+                .as_ref()
+                .map(|t| format!("{{ tag: \"err\"; val: {} }}", ts_type(ctx, t)))
+                .unwrap_or_else(|| "{ tag: \"err\" }".to_string());
+            format!("{ok} | {err}")
+        }
+        _ => "unknown".into(),
+    }
+}
+
+fn ts_params(ctx: &Ctx<'_>, f: &Function, skip: usize) -> Vec<String> {
+    f.params
+        .iter()
+        .skip(skip)
+        .map(|p| format!("{}: {}", safe_ident(&p.name), ts_type(ctx, &p.ty)))
+        .collect()
+}
+
+/// Router-side param typing — handle types render as `number` (the
+/// raw u32 the router hands the impl after
+/// `_asBorrow`/`_asOwn`-style decode). Called only from the
+/// `registerHostProviders` impls signature; the bindRuntimeGuest side
+/// still uses `ts_type` so exported / returned handles stay as
+/// wrapper classes.
+fn router_ts_params(ctx: &Ctx<'_>, f: &Function) -> Vec<String> {
+    f.params
+        .iter()
+        .map(|p| format!("{}: {}", safe_ident(&p.name), router_ts_type(ctx, &p.ty)))
+        .collect()
+}
+
+fn router_ts_ret(ctx: &Ctx<'_>, f: &Function) -> String {
+    match &f.result {
+        Some(ty) => router_ts_type(ctx, ty),
+        None => "void".into(),
+    }
+}
+
+fn router_ts_type(ctx: &Ctx<'_>, ty: &Type) -> String {
+    if let Type::Id(id) = ty {
+        let td = ctx.typedef(*id);
+        // Any handle (own/borrow) collapses to `number` at the router
+        // boundary — the wire carries a u32, the router decodes it,
+        // hands it to the impl, and re-encodes any returned u32 as
+        // `_encOwn`'s handle. Wrapping into a resource class is a
+        // caller concern.
+        if matches!(td.kind, TypeDefKind::Handle(_)) {
+            return "number".into();
+        }
+        // Chase `type` aliases so a `type alias-h = borrow<res>`
+        // still collapses.
+        if let TypeDefKind::Type(inner) = &td.kind {
+            return router_ts_type(ctx, inner);
+        }
+        // Composite arms: recurse through inner types so a
+        // `list<own<res>>` renders as `number[]`.
+        match &td.kind {
+            TypeDefKind::Option(inner) => {
+                return format!("{} | undefined", router_ts_type(ctx, inner));
+            }
+            TypeDefKind::List(inner) => {
+                return format!("{}[]", router_ts_type(ctx, inner));
+            }
+            TypeDefKind::Tuple(t) => {
+                let items: Vec<_> = t.types.iter().map(|ty| router_ts_type(ctx, ty)).collect();
+                return format!("[{}]", items.join(", "));
+            }
+            TypeDefKind::Result(r) => {
+                let ok = r
+                    .ok
+                    .as_ref()
+                    .map(|t| format!("{{ tag: \"ok\"; val: {} }}", router_ts_type(ctx, t)))
+                    .unwrap_or_else(|| "{ tag: \"ok\" }".to_string());
+                let err = r
+                    .err
+                    .as_ref()
+                    .map(|t| format!("{{ tag: \"err\"; val: {} }}", router_ts_type(ctx, t)))
+                    .unwrap_or_else(|| "{ tag: \"err\" }".to_string());
+                return format!("{ok} | {err}");
+            }
+            _ => {}
+        }
+    }
+    ts_type(ctx, ty)
+}
+
+fn prefix_params(params: &[String]) -> String {
+    if params.is_empty() {
+        String::new()
+    } else {
+        format!(", {}", params.join(", "))
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Small helpers.
+// -----------------------------------------------------------------------------
+
+fn is_resource_op(f: &Function) -> bool {
+    matches!(
+        f.kind,
+        FunctionKind::Constructor(_)
+            | FunctionKind::Method(_)
+            | FunctionKind::AsyncMethod(_)
+            | FunctionKind::Static(_)
+            | FunctionKind::AsyncStatic(_)
+    )
+}
+
+fn short_name(full: &str) -> String {
+    match full.rfind('.') {
+        Some(i) => full[i + 1..].to_string(),
+        None => full.to_string(),
+    }
+}
+
+fn fn_param_names(f: &Function, skip: usize) -> Vec<String> {
+    f.params
+        .iter()
+        .skip(skip)
+        .map(|p| safe_ident(&p.name))
+        .collect()
+}
+
+fn js_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn type_slug(wit_name: &str) -> String {
+    wit_name
+        .chars()
+        .map(|c| match c {
+            '-' | ' ' | '.' | ':' | '/' | '@' => '_',
+            c => c.to_ascii_lowercase(),
+        })
+        .collect()
+}
+
+fn pascal(s: &str) -> String {
+    use heck::ToUpperCamelCase;
+    s.to_upper_camel_case()
+}

@@ -1,0 +1,16 @@
+// 32-static-method — resource with a static method alongside instance
+// methods. Static appears as `Counter.createRandom()` on the JS class.
+package local:demo;
+
+interface counters {
+  resource counter {
+    constructor(initial: u32);
+    increment: func();
+    value: func() -> u32;
+    create-random: static func() -> counter;
+  }
+}
+
+world w {
+  export counters;
+}

@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "target": "es2022",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "lib": ["es2022", "dom", "esnext.disposable"],
+    "types": ["node"]
+  },
+  "include": [
+    "generated/embedder.d.ts",
+    "src/harness.ts"
+  ]
+}
