@@ -59,6 +59,14 @@ lto = "thin"
 # workspace (one via girder's own path dep + one via
 # tvm-wasmtime's git dep). Redirect the git deps to the sibling
 # checkouts girder already pins locally.
+#
+# MAINTENANCE NOTE: this block enumerates only the two crates
+# tvm-wasmtime currently pulls from `github.com/tegmentum/wasmos.git`.
+# If tvm-wasmtime ever adds a third wasmos git dep (e.g.
+# `wasmos-compose`), the dup-crate error returns silently until this
+# list is extended. When updating the tvm-wasm sibling, grep
+# tvm-wasmtime's Cargo.toml for `github.com/tegmentum/wasmos.git`
+# and mirror every new entry here.
 [patch."https://github.com/tegmentum/wasmos.git"]
 wasmos-runtime-api = { path = "../runtime/api" }
 wasmos-runtime-wasmtime-v48 = { path = "../runtime/wasmtime/v48" }
