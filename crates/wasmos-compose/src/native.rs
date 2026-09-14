@@ -649,9 +649,12 @@ pub fn compose_native_v2(
         .iter()
         .all(|id| id == root_id || plan.bindings.iter().any(|b| &b.provider_id == id));
     // Pass-4 filters plugged imports out of the reencoded outer-import
-    // section.  If a source has top-level alias-export sections
-    // referencing instances by index, those refs get orphaned when
-    // upstream imports drop — bail such sources to wac-graph.
+    // section.  Sources whose top-level layer contains alias types
+    // WE CAN'T REWRITE — top-level `alias outer` or
+    // `alias core_instance_export` — still route to wac-graph.
+    // Plain top-level `alias export I "name"` (the common wit-bindgen
+    // shape) is handled by slice-9's drop-and-remap machinery inside
+    // `reencode_top_level_types_and_imports_with_offset`.
     //
     // Cheap parse-only check on each participating component.  Root
     // is checked whenever the plan has ANY root-plugged imports;
@@ -674,11 +677,45 @@ pub fn compose_native_v2(
         let Some(bytes) = blob_bytes.get(&spec.id) else {
             return false;
         };
-        source_has_top_level_instance_export_alias(bytes)
+        source_has_top_level_unrewritable_alias(bytes)
+    });
+    // Slice-9-partial hedge: slice-8's non-root reencoder ALSO drops
+    // imports (dedup by name against root's opens), and slice-9's
+    // drop-cascade fires on those drops too.  When a non-root
+    // component shares imports with root AND has alias-export types
+    // whose bodies reference the shared imports' alias-produced type
+    // indices, the cascade drops types the wrapper still needs — the
+    // "unknown type" wasmparser error real cognition plans hit today.
+    // Full fix (cross-source type-aggregation with wrapper-level
+    // dedup pointing at root's canonical type declarations) is a
+    // slice-10 task; slice-9 bails such plans back to wac-graph so
+    // they keep working while slice-9 owns the single-source case.
+    let cross_source_dedup_risky = plan.components.iter().any(|spec| {
+        if spec.id == root_id {
+            return false;
+        }
+        let Some(kinds) = package_kinds.get(&spec.id) else {
+            return false;
+        };
+        let Some(bytes) = blob_bytes.get(&spec.id) else {
+            return false;
+        };
+        // Would slice-8 filter any of this non-root's imports for
+        // dedupe against root?  If yes AND this source has any
+        // top-level `alias export` sections, the cascade would trip.
+        let Some(root_kinds) = package_kinds.get(root_id) else {
+            return false;
+        };
+        let shares_import_with_root = kinds
+            .imports
+            .keys()
+            .any(|name| root_kinds.imports.contains_key(name));
+        shares_import_with_root && source_has_top_level_instance_export_alias(bytes)
     });
     let pass4_eligible = explicit_exports_on_root
         && all_needed_are_root_or_provider
-        && !alias_export_would_orphan_refs;
+        && !alias_export_would_orphan_refs
+        && !cross_source_dedup_risky;
     if pass4_eligible {
         // Plugged import names — root imports covered by a binding
         // (after `rename` resolution).  The reencoder filter drops
@@ -974,14 +1011,14 @@ fn source_has_top_level_type_import_or_alias(source: &[u8]) -> bool {
 }
 
 /// Does the source component declare any TOP-LEVEL alias-export
-/// sections referencing an INSTANCE by index?  If yes, dropping a
-/// top-level import via the pass-4 filter would shift the wrapper's
-/// instance-index space and break the alias references — the
-/// resulting bytes fail wasmparser validation.  Pass-4 bails on
-/// such sources when it would otherwise filter imports.
+/// sections referencing an INSTANCE by index?
 ///
-/// Depth-tracked: only inspects the OUTER component's top level; a
-/// subcomponent's own aliases are internal and don't concern us.
+/// Slice-9 handles the common wit-bindgen alias-export-of-imported-
+/// instance shape via drop-and-remap in
+/// [`reencode_top_level_types_and_imports_with_offset`], so this
+/// predicate is retained only as a diagnostic / legacy hook.  The
+/// active gate is [`source_has_top_level_unrewritable_alias`].
+#[allow(dead_code)]
 fn source_has_top_level_instance_export_alias(source: &[u8]) -> bool {
     let parser = wasmparser::Parser::new(0);
     let mut depth: i32 = 0;
@@ -1009,6 +1046,85 @@ fn source_has_top_level_instance_export_alias(source: &[u8]) -> bool {
     false
 }
 
+/// Does the source component's OUTER-WORLD DECLARATION LAYER
+/// contain any alias kinds slice-9's drop-and-remap machinery
+/// CANNOT rewrite?
+///
+/// Rewritable (slice 9 handles it):
+///   * `InstanceExport { .. }` — pulls an item out of an imported
+///     instance.  Slice 9 drops or remaps the referenced instance
+///     index; downstream cascade-drops any type that references a
+///     dropped alias-produced type.
+///
+/// Not rewritable (still bail):
+///   * `Outer { .. }` — references the source's PARENT scope.  After
+///     the source is embedded as a subcomponent under a wrapper the
+///     "parent" changes meaning, and re-hoisting the alias onto the
+///     wrapper's own top-level would produce dangling refs.
+///   * `CoreInstanceExport { .. }` — references a core instance the
+///     outer wrapper doesn't own.
+///
+/// Depth-tracked: only inspects the OUTER component's top level.
+/// Stops walking once a "body" section (core-instance / core-func /
+/// component-subcomponent / canonical-lift / etc.) is encountered —
+/// matches the outer-world-layer stop in
+/// [`reencode_top_level_types_and_imports_with_offset`], so
+/// aliases that live PAST the outer-world layer (typical
+/// wit-bindgen `alias core export N "foo"` blocks used to wire
+/// canonical lifts) don't trip the guard.
+fn source_has_top_level_unrewritable_alias(source: &[u8]) -> bool {
+    let parser = wasmparser::Parser::new(0);
+    let mut depth: i32 = 0;
+    let mut done_with_outer_world = false;
+    for payload in parser.parse_all(source) {
+        let Ok(payload) = payload else {
+            return false;
+        };
+        if done_with_outer_world && depth == 0 {
+            match payload {
+                wasmparser::Payload::End(_) => break,
+                _ => continue,
+            }
+        }
+        match payload {
+            wasmparser::Payload::ComponentSection { .. }
+            | wasmparser::Payload::ModuleSection { .. } => depth += 1,
+            wasmparser::Payload::End(_) => depth -= 1,
+            wasmparser::Payload::ComponentAliasSection(reader) if depth == 0 => {
+                for alias in reader {
+                    let Ok(alias) = alias else {
+                        return false;
+                    };
+                    match alias {
+                        wasmparser::ComponentAlias::InstanceExport { .. } => {
+                            // Slice-9 handles this shape.
+                        }
+                        wasmparser::ComponentAlias::Outer { .. }
+                        | wasmparser::ComponentAlias::CoreInstanceExport { .. } => {
+                            return true;
+                        }
+                    }
+                }
+            }
+            // These payloads still belong to the outer-world layer —
+            // types, imports, aliases, framing, metadata.
+            wasmparser::Payload::ComponentTypeSection(_)
+            | wasmparser::Payload::ComponentImportSection(_)
+            | wasmparser::Payload::Version { .. }
+            | wasmparser::Payload::CustomSection(_) => {}
+            // Anything else at depth==0 means we've crossed into the
+            // source's internal body (core instances, canonical lifts,
+            // subcomponent embeds, export sections).  Alias sections
+            // past this point don't affect the outer world reencode.
+            _ if depth == 0 => {
+                done_with_outer_world = true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Result of reencoding the source's top-level type/import/alias
 /// layer onto an outer wrapper component.
 ///
@@ -1017,6 +1133,7 @@ fn source_has_top_level_instance_export_alias(source: &[u8]) -> bool {
 /// args; `outer_kind_counts` reports how many items each kind space
 /// gained from the reencoded layer, so the caller can seed its own
 /// `KindCounters` before emitting the subcomponent + instantiation.
+#[allow(dead_code)]
 struct ReencodedLayerSummary {
     /// `(import_name, kind, outer_kind_index)` for each import that
     /// survived the filter, in source-declaration order.
@@ -1029,6 +1146,259 @@ struct ReencodedLayerSummary {
     /// outer wrapper's `KindCounters` before it starts emitting
     /// subcomponent embeds / instantiations / aliases.
     outer_kind_counts: KindCounters,
+    /// Slice-9 remap: source top-level type-idx → wrapper type-idx
+    /// after post-drop reindexing.  Dropped source indices have no
+    /// entry.
+    type_remap: HashMap<u32, u32>,
+    /// Slice-9 remap: source top-level instance-idx → wrapper
+    /// instance-idx.  Dropped source indices have no entry.
+    instance_remap: HashMap<u32, u32>,
+}
+
+/// Slice-9 drop plan for a single source's top-level layer.
+///
+/// Populated by [`analyze_source_drops`] via a wasmparser pre-pass;
+/// consumed by the emit pass in
+/// [`reencode_top_level_types_and_imports_with_offset`] to (a) skip
+/// dropped items and (b) build post-drop remap tables the reencoder
+/// consults for outer-alias references inside reencoded type bodies.
+#[derive(Debug, Default, Clone)]
+struct SourceDropAnalysis {
+    /// Top-level source type indices that must NOT be emitted.
+    /// Includes both directly-dropped alias-produced types (whose
+    /// referenced instance was dropped) and cascaded type-section
+    /// entries whose bodies reference a dropped source type via
+    /// depth-tracked outer aliases.
+    dropped_types: HashSet<u32>,
+    /// Top-level source instance indices dropped by the caller's
+    /// filter (via `include_import`).
+    dropped_instances: HashSet<u32>,
+}
+
+/// Walk a top-level source component's type/import/alias layer with
+/// wasmparser and compute which source top-level type + instance
+/// indices must be dropped when `include_import` filters out some of
+/// the top-level imports.
+///
+/// Drop semantics:
+///
+///  * An import filtered out drops its produced item in whichever
+///    kind space it lives in (instance or type at the outer world).
+///  * An `alias export I "name"` at the top level whose referenced
+///    instance was dropped is itself dropped; the item it would have
+///    produced never exists in the wrapper's type/instance space.
+///  * A top-level type-section entry whose body references (via
+///    `alias outer count=depth kind=Type index=T`) a dropped source
+///    type-idx is dropped; drops cascade to any subsequent type-section
+///    entry that references it.
+///
+/// The pre-pass and the emit pass walk the source in the same order,
+/// so cascading is a single forward sweep — no fixpoint iteration
+/// needed.
+fn analyze_source_drops<F>(source: &[u8], include_import: F) -> Result<SourceDropAnalysis, Error>
+where
+    F: Fn(&str) -> bool,
+{
+    let mut src_type_idx: u32 = 0;
+    let mut src_instance_idx: u32 = 0;
+    let mut dropped_types: HashSet<u32> = HashSet::new();
+    let mut dropped_instances: HashSet<u32> = HashSet::new();
+
+    let parser = wasmparser::Parser::new(0);
+    let mut done_with_outer_world = false;
+    for payload in parser.parse_all(source) {
+        let payload = payload.map_err(|e| {
+            Error::new(
+                ErrorCode::EmitCompositionFailed,
+                format!("analyze_source_drops wasmparser: {e}"),
+            )
+        })?;
+        if done_with_outer_world {
+            match payload {
+                wasmparser::Payload::End(_) => break,
+                _ => continue,
+            }
+        }
+        match payload {
+            wasmparser::Payload::ComponentTypeSection(reader) => {
+                for ty in reader {
+                    let ty = ty.map_err(|e| {
+                        Error::new(
+                            ErrorCode::EmitCompositionFailed,
+                            format!("analyze_source_drops type: {e}"),
+                        )
+                    })?;
+                    let this_idx = src_type_idx;
+                    src_type_idx += 1;
+                    let outer_refs = collect_top_level_type_body_outer_refs(&ty);
+                    if outer_refs.iter().any(|r| dropped_types.contains(r)) {
+                        dropped_types.insert(this_idx);
+                    }
+                }
+            }
+            wasmparser::Payload::ComponentImportSection(reader) => {
+                for import in reader {
+                    let import = import.map_err(|e| {
+                        Error::new(
+                            ErrorCode::EmitCompositionFailed,
+                            format!("analyze_source_drops import: {e}"),
+                        )
+                    })?;
+                    let dropped = !include_import(import.name.name);
+                    let kind = map_external_kind(import.ty);
+                    match kind {
+                        ComponentExportKind::Instance => {
+                            if dropped {
+                                dropped_instances.insert(src_instance_idx);
+                            }
+                            src_instance_idx += 1;
+                        }
+                        ComponentExportKind::Type => {
+                            if dropped {
+                                dropped_types.insert(src_type_idx);
+                            }
+                            src_type_idx += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            wasmparser::Payload::ComponentAliasSection(reader) => {
+                for alias in reader {
+                    let alias = alias.map_err(|e| {
+                        Error::new(
+                            ErrorCode::EmitCompositionFailed,
+                            format!("analyze_source_drops alias: {e}"),
+                        )
+                    })?;
+                    match alias {
+                        wasmparser::ComponentAlias::InstanceExport {
+                            instance_index,
+                            kind,
+                            ..
+                        } => {
+                            let referenced_dropped =
+                                dropped_instances.contains(&instance_index);
+                            let ek = map_external_kind_from_export(kind);
+                            match ek {
+                                ComponentExportKind::Instance => {
+                                    if referenced_dropped {
+                                        dropped_instances.insert(src_instance_idx);
+                                    }
+                                    src_instance_idx += 1;
+                                }
+                                ComponentExportKind::Type => {
+                                    if referenced_dropped {
+                                        dropped_types.insert(src_type_idx);
+                                    }
+                                    src_type_idx += 1;
+                                }
+                                _ => {}
+                            }
+                        }
+                        wasmparser::ComponentAlias::Outer { kind, .. } => {
+                            match kind {
+                                wasmparser::ComponentOuterAliasKind::Type => src_type_idx += 1,
+                                _ => {}
+                            }
+                        }
+                        wasmparser::ComponentAlias::CoreInstanceExport { .. } => {}
+                    }
+                }
+            }
+            wasmparser::Payload::Version { .. }
+            | wasmparser::Payload::End(_)
+            | wasmparser::Payload::CustomSection(_) => {}
+            _ => {
+                done_with_outer_world = true;
+            }
+        }
+    }
+
+    Ok(SourceDropAnalysis {
+        dropped_types,
+        dropped_instances,
+    })
+}
+
+/// Collect the set of source top-level type indices that a
+/// (single) top-level type declaration references via depth-tracked
+/// outer aliases inside its body.
+///
+/// Only `alias outer count=<current_depth> kind=Type index=T`
+/// occurrences match — those point one level up per hop, so `count`
+/// exactly equal to our accumulated depth resolves to the outermost
+/// scope (the source's own top-level).
+fn collect_top_level_type_body_outer_refs(ty: &wasmparser::ComponentType<'_>) -> HashSet<u32> {
+    let mut refs = HashSet::new();
+    walk_component_type_for_top_refs(ty, 1, &mut refs);
+    refs
+}
+
+fn walk_component_type_for_top_refs(
+    ty: &wasmparser::ComponentType<'_>,
+    depth: u32,
+    refs: &mut HashSet<u32>,
+) {
+    match ty {
+        wasmparser::ComponentType::Instance(decls) => {
+            for decl in decls.iter() {
+                walk_instance_decl_for_top_refs(decl, depth, refs);
+            }
+        }
+        wasmparser::ComponentType::Component(decls) => {
+            for decl in decls.iter() {
+                walk_component_decl_for_top_refs(decl, depth, refs);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn walk_instance_decl_for_top_refs(
+    decl: &wasmparser::InstanceTypeDeclaration<'_>,
+    depth: u32,
+    refs: &mut HashSet<u32>,
+) {
+    use wasmparser::{ComponentAlias, ComponentOuterAliasKind, InstanceTypeDeclaration};
+    match decl {
+        InstanceTypeDeclaration::Alias(ComponentAlias::Outer {
+            kind: ComponentOuterAliasKind::Type,
+            count,
+            index,
+        }) => {
+            if *count == depth {
+                refs.insert(*index);
+            }
+        }
+        InstanceTypeDeclaration::Type(inner) => {
+            walk_component_type_for_top_refs(inner, depth + 1, refs);
+        }
+        _ => {}
+    }
+}
+
+fn walk_component_decl_for_top_refs(
+    decl: &wasmparser::ComponentTypeDeclaration<'_>,
+    depth: u32,
+    refs: &mut HashSet<u32>,
+) {
+    use wasmparser::{ComponentAlias, ComponentOuterAliasKind, ComponentTypeDeclaration};
+    match decl {
+        ComponentTypeDeclaration::Alias(ComponentAlias::Outer {
+            kind: ComponentOuterAliasKind::Type,
+            count,
+            index,
+        }) => {
+            if *count == depth {
+                refs.insert(*index);
+            }
+        }
+        ComponentTypeDeclaration::Type(inner) => {
+            walk_component_type_for_top_refs(inner, depth + 1, refs);
+        }
+        _ => {}
+    }
 }
 
 /// Walk a source component's top-level type / import / alias layer
@@ -1108,30 +1478,133 @@ struct OffsetTypeReencoder {
     component_offset: u32,
     module_offset: u32,
     value_offset: u32,
+    /// Slice-9: source top-level type-idx → wrapper type-idx.  When
+    /// populated, lookups win over the plain `type_offset` math.
+    /// Empty (None) preserves slice-1..8 offset behavior.
+    type_remap: Option<HashMap<u32, u32>>,
+    /// Slice-9: source top-level instance-idx → wrapper instance-idx.
+    instance_remap: Option<HashMap<u32, u32>>,
+    /// Current nesting depth of instance/component type bodies.
+    /// Zero at the source's top-level scope; incremented each time
+    /// we descend into an `(instance …)` or `(component …)` type
+    /// body via wasm-encoder's `push_depth` / `pop_depth` hooks.
+    ///
+    /// Type / instance index references at depth>0 are LOCAL to the
+    /// enclosing body and MUST NOT be remapped or offset — only
+    /// depth==0 references target the source's own top-level index
+    /// space (the reencoder's remap subject).  Nested outer aliases
+    /// are handled via `outer_component_type_index`, which routes
+    /// count==depth references back to the source's top-level.
+    depth: u32,
 }
 
 impl wasm_encoder::reencode::Reencode for OffsetTypeReencoder {
     type Error = std::convert::Infallible;
 }
 
-impl wasm_encoder::reencode::ReencodeComponent for OffsetTypeReencoder {
-    fn component_type_index(&mut self, ty: u32) -> u32 {
+impl OffsetTypeReencoder {
+    fn map_top_type(&self, ty: u32) -> u32 {
+        if let Some(map) = &self.type_remap {
+            if let Some(&r) = map.get(&ty) {
+                return r;
+            }
+        }
         ty + self.type_offset
     }
-    fn component_instance_index(&mut self, ty: u32) -> u32 {
+    fn map_top_instance(&self, ty: u32) -> u32 {
+        if let Some(map) = &self.instance_remap {
+            if let Some(&r) = map.get(&ty) {
+                return r;
+            }
+        }
         ty + self.instance_offset
     }
+}
+
+impl wasm_encoder::reencode::ReencodeComponent for OffsetTypeReencoder {
+    fn push_depth(&mut self) {
+        self.depth += 1;
+    }
+    fn pop_depth(&mut self) {
+        if self.depth > 0 {
+            self.depth -= 1;
+        }
+    }
+    fn component_type_index(&mut self, ty: u32) -> u32 {
+        if self.depth == 0 {
+            self.map_top_type(ty)
+        } else {
+            // Local to an instance/component type body — the u32
+            // is a body-local type-index.  Leaving it unchanged is
+            // essential; the pre-slice-9 offset-arithmetic path
+            // silently miscompiled real components here because
+            // it shifted local refs by `type_offset`.  Only
+            // outer-alias refs (`outer_component_type_index`) point
+            // at our top-level.
+            ty
+        }
+    }
+    fn component_instance_index(&mut self, ty: u32) -> u32 {
+        if self.depth == 0 {
+            self.map_top_instance(ty)
+        } else {
+            ty
+        }
+    }
     fn component_func_index(&mut self, ty: u32) -> u32 {
-        ty + self.func_offset
+        if self.depth == 0 {
+            ty + self.func_offset
+        } else {
+            ty
+        }
     }
     fn component_index(&mut self, ty: u32) -> u32 {
-        ty + self.component_offset
+        if self.depth == 0 {
+            ty + self.component_offset
+        } else {
+            ty
+        }
     }
     fn module_index(&mut self, ty: u32) -> u32 {
-        ty + self.module_offset
+        if self.depth == 0 {
+            ty + self.module_offset
+        } else {
+            ty
+        }
     }
     fn component_value_index(&mut self, ty: u32) -> u32 {
-        ty + self.value_offset
+        if self.depth == 0 {
+            ty + self.value_offset
+        } else {
+            ty
+        }
+    }
+    fn outer_component_type_index(&mut self, count: u32, ty: u32) -> u32 {
+        // An `alias outer count=C index=T (type)` inside a nested
+        // body targets the scope `C` levels up from the current
+        // depth.  When `C == depth`, that scope IS the source's
+        // top-level — apply the remap.  Otherwise (`C < depth`) the
+        // ref points at an intermediate enclosing body scope that
+        // the encoder tracks itself, so leave as-is.
+        if count >= self.depth {
+            self.map_top_type(ty)
+        } else {
+            ty
+        }
+    }
+    fn outer_component_index(&mut self, count: u32, component: u32) -> u32 {
+        if count >= self.depth {
+            component + self.component_offset
+        } else {
+            component
+        }
+    }
+    fn outer_module_index(&mut self, count: u32, module: u32) -> u32 {
+        if count >= self.depth {
+            module + self.module_offset
+        } else {
+            module
+        }
     }
 }
 
@@ -1150,8 +1623,19 @@ fn reencode_top_level_types_and_imports_with_offset<F>(
 where
     F: Fn(&str) -> bool,
 {
-    use wasm_encoder::reencode::component_utils::parse_component_type_section;
+    use wasm_encoder::reencode::component_utils::parse_component_type;
     use wasm_encoder::reencode::ReencodeComponent;
+
+    // Slice 9 pre-pass — compute which source top-level type +
+    // instance indices must be dropped when `include_import` filters
+    // out some imports and cascade the effect through alias-produced
+    // types and outer-alias-referencing type-section entries.  When
+    // the caller passes an "everything" filter (slices 1-8's default
+    // behavior) the analysis returns empty drop sets and the emit
+    // pass acts as before.
+    let drops = analyze_source_drops(source, &include_import)?;
+    let filtering_active =
+        !drops.dropped_types.is_empty() || !drops.dropped_instances.is_empty();
 
     let mut reencoder = OffsetTypeReencoder {
         type_offset: offsets.type_,
@@ -1160,6 +1644,17 @@ where
         component_offset: offsets.component,
         module_offset: offsets.module,
         value_offset: offsets.value,
+        type_remap: if filtering_active {
+            Some(HashMap::new())
+        } else {
+            None
+        },
+        instance_remap: if filtering_active {
+            Some(HashMap::new())
+        } else {
+            None
+        },
+        depth: 0,
     };
     let mut imports_out: Vec<(String, ComponentExportKind, u32)> = Vec::new();
     // Counter running under this call's emissions.  Seeded with the
@@ -1167,6 +1662,12 @@ where
     // produce GLOBAL outer-kind indices for each of their imports
     // (each source starts where the previous one left off).
     let mut counts = initial_counts;
+
+    // Running source-side counters — advanced in lock-step with the
+    // pre-pass so we can identify each item's source top-level idx
+    // and consult `drops` to decide whether to emit or skip.
+    let mut src_type_idx: u32 = 0;
+    let mut src_instance_idx: u32 = 0;
 
     // Stop reencoding once we hit a section that doesn't belong to
     // the outer-world declaration layer.  Real cognition-scale
@@ -1192,16 +1693,40 @@ where
         }
         match payload {
             wasmparser::Payload::ComponentTypeSection(reader) => {
-                let count = reader.count() as u32;
+                // Walk type-section entries one at a time so we can
+                // drop individual types whose bodies reference a
+                // source type-idx we already dropped.  Kept entries
+                // are appended to a section that flushes at the end.
                 let mut types = ComponentTypeSection::new();
-                parse_component_type_section(&mut reencoder, &mut types, reader).map_err(|e| {
-                    Error::new(
-                        ErrorCode::EmitCompositionFailed,
-                        format!("reencode types: {e}"),
-                    )
-                })?;
-                out.section(&types);
-                counts.type_ += count;
+                let mut emitted_any = false;
+                for ty in reader {
+                    let ty = ty.map_err(|e| {
+                        Error::new(
+                            ErrorCode::EmitCompositionFailed,
+                            format!("wasmparser type: {e}"),
+                        )
+                    })?;
+                    let this_src = src_type_idx;
+                    src_type_idx += 1;
+                    if drops.dropped_types.contains(&this_src) {
+                        continue;
+                    }
+                    let wrapper_idx = counts.type_;
+                    if let Some(map) = reencoder.type_remap.as_mut() {
+                        map.insert(this_src, wrapper_idx);
+                    }
+                    parse_component_type(&mut reencoder, types.ty(), ty).map_err(|e| {
+                        Error::new(
+                            ErrorCode::EmitCompositionFailed,
+                            format!("reencode type: {e}"),
+                        )
+                    })?;
+                    counts.type_ += 1;
+                    emitted_any = true;
+                }
+                if emitted_any {
+                    out.section(&types);
+                }
             }
             wasmparser::Payload::ComponentImportSection(reader) => {
                 let mut imports = ComponentImportSection::new();
@@ -1213,6 +1738,14 @@ where
                             format!("wasmparser import: {e}"),
                         )
                     })?;
+                    let kind = map_external_kind(import.ty);
+                    let src_before_type = src_type_idx;
+                    let src_before_instance = src_instance_idx;
+                    match kind {
+                        ComponentExportKind::Instance => src_instance_idx += 1,
+                        ComponentExportKind::Type => src_type_idx += 1,
+                        _ => {}
+                    }
                     if !include_import(import.name.name) {
                         continue;
                     }
@@ -1224,8 +1757,20 @@ where
                         )
                     })?;
                     imports.import(import.name, type_ref);
-                    let kind = map_external_kind(import.ty);
                     let outer_idx = counts.bump(kind);
+                    match kind {
+                        ComponentExportKind::Instance => {
+                            if let Some(map) = reencoder.instance_remap.as_mut() {
+                                map.insert(src_before_instance, outer_idx);
+                            }
+                        }
+                        ComponentExportKind::Type => {
+                            if let Some(map) = reencoder.type_remap.as_mut() {
+                                map.insert(src_before_type, outer_idx);
+                            }
+                        }
+                        _ => {}
+                    }
                     imports_out.push((import.name.name.to_string(), kind, outer_idx));
                 }
                 if emitted_any {
@@ -1239,14 +1784,17 @@ where
                 // instance and are safe to hoist into the outer
                 // wrapper's own outer world.
                 //
+                // Slice 9: drop InstanceExport aliases whose
+                // referenced instance was dropped by the caller's
+                // import filter.  The alias-produced type/instance
+                // vanishes from the wrapper; any downstream type
+                // that references it via an outer alias will have
+                // been cascaded-dropped in the pre-pass.
+                //
                 // Skip `Alias::CoreInstanceExport` (references a
                 // core instance the outer wrapper doesn't have) and
                 // `Alias::Outer` (references the source's own
                 // parent, which shifts semantics under the wrapper).
-                // Sources that mix those with type-carrying aliases
-                // in a single section stay on the slice-2b bail
-                // path — full outer/core alias remapping is
-                // slice-5-plus TypeAggregator territory.
                 let mut aliases = ComponentAliasSection::new();
                 let mut emitted_any = false;
                 for alias in reader {
@@ -1256,11 +1804,29 @@ where
                             format!("wasmparser alias: {e}"),
                         )
                     })?;
-                    match alias {
-                        wasmparser::ComponentAlias::InstanceExport { .. } => {}
-                        _ => continue,
+                    let (referenced_instance, kind_opt) = match alias {
+                        wasmparser::ComponentAlias::InstanceExport {
+                            instance_index,
+                            kind,
+                            ..
+                        } => (Some(instance_index), Some(map_external_kind_from_export(kind))),
+                        _ => (None, None),
+                    };
+                    if referenced_instance.is_none() {
+                        continue;
                     }
-                    let kind = map_alias_kind(&alias);
+                    let kind = kind_opt.unwrap();
+                    let referenced_instance = referenced_instance.unwrap();
+                    let src_before_type = src_type_idx;
+                    let src_before_instance = src_instance_idx;
+                    match kind {
+                        ComponentExportKind::Instance => src_instance_idx += 1,
+                        ComponentExportKind::Type => src_type_idx += 1,
+                        _ => {}
+                    }
+                    if drops.dropped_instances.contains(&referenced_instance) {
+                        continue;
+                    }
                     let encoded_alias = wasm_encoder::reencode::component_utils::component_alias(
                         &mut reencoder,
                         alias,
@@ -1272,7 +1838,20 @@ where
                         )
                     })?;
                     aliases.alias(encoded_alias);
-                    counts.bump(kind);
+                    let wrapper_idx = counts.bump(kind);
+                    match kind {
+                        ComponentExportKind::Instance => {
+                            if let Some(map) = reencoder.instance_remap.as_mut() {
+                                map.insert(src_before_instance, wrapper_idx);
+                            }
+                        }
+                        ComponentExportKind::Type => {
+                            if let Some(map) = reencoder.type_remap.as_mut() {
+                                map.insert(src_before_type, wrapper_idx);
+                            }
+                        }
+                        _ => {}
+                    }
                     emitted_any = true;
                 }
                 if emitted_any {
@@ -1299,9 +1878,16 @@ where
         }
     }
 
+    // Harvest the remap tables so callers can wire instantiation
+    // args through slice-9-shifted indices.
+    let type_remap = reencoder.type_remap.take().unwrap_or_default();
+    let instance_remap = reencoder.instance_remap.take().unwrap_or_default();
+
     Ok(ReencodedLayerSummary {
         imports: imports_out,
         outer_kind_counts: counts,
+        type_remap,
+        instance_remap,
     })
 }
 
@@ -2833,6 +3419,145 @@ mod tests {
         assert!(
             saw_lifted_import,
             "wrapper must advertise the non-root provider's lifted open import"
+        );
+    }
+
+    #[test]
+    fn pass4_v2_slice9_drops_alias_export_when_source_instance_plugged() {
+        // Slice 9: a root with a top-level alias-export section whose
+        // referenced instance is plugged by a binding must compose
+        // via v2 directly — the reencoder drops the orphaned alias
+        // instead of leaving a dangling instance-index reference.
+        //
+        // Shape mirrors wit-bindgen sources:
+        //   Type 0    = instance type shape for the plugged interface
+        //   Import 0  = "plugged:iface/inner@0.1.0" (instance, type 0)
+        //   Alias 0 "thing" — produces type 1 from instance 0
+        //   (import section then declares OTHER imports the root
+        //    keeps open — verified via the wrapper's outer world)
+        //   Import 1  = "kept:iface/outer@0.1.0" (unrelated instance)
+        //
+        // The binding plugs "plugged:iface/inner" via a leaf provider
+        // that exports the same name.  When pass-4 filters the plugged
+        // import out, its instance idx 0 disappears; slice 9's
+        // drop-cascade catches the "alias 0" ref and drops the alias
+        // section too.  Without slice 9 the wrapper would emit an
+        // alias referencing a nonexistent instance and wasmparser
+        // would reject with "unknown instance".
+        // Root: declares "$inner" instance type with a resource
+        // named "thing", imports it as "plugged:iface/inner", then
+        // ALIASES the resource out via `alias export 0 "thing"` —
+        // exactly the wit-bindgen pattern slice 9 targets.  A second
+        // (unrelated) empty-shape import stays open.
+        //
+        // When pass-4's filter drops "plugged:iface/inner", instance
+        // idx 0 goes away.  Without slice 9 the `alias export 0` at
+        // the top level would still be emitted, referencing the
+        // absent instance and tripping wasmparser with "unknown
+        // instance".  Slice 9's pre-pass marks the alias for drop,
+        // the emit pass skips it, and the wrapper stays valid.
+        let root_src = r#"
+(component
+  (type $inner (instance
+    (export "thing" (type (sub resource)))
+  ))
+  (import "plugged:iface/inner@0.1.0" (instance (;0;) (type $inner)))
+  (alias export 0 "thing" (type (;1;)))
+  (import "kept:iface/outer@0.1.0" (instance (;1;) (type (instance))))
+)
+"#;
+        // Leaf: subcomponent whose export declares a "thing"
+        // resource so the instantiated instance structurally
+        // satisfies root's expected plugged-interface shape.
+        let leaf_src = r#"
+(component
+  (component $sub
+    (type $r (resource (rep i32)))
+    (export "thing" (type $r))
+  )
+  (instance $i (instantiate $sub))
+  (export "plugged:iface/inner@0.1.0" (instance $i))
+)
+"#;
+        let root_bytes = wat::parse_str(root_src).expect("valid root wat");
+        let leaf_bytes = wat::parse_str(leaf_src).expect("valid leaf wat");
+        let root_digest = sha256(&root_bytes);
+        let leaf_digest = sha256(&leaf_bytes);
+        let plan = PlanV1 {
+            version: "1".into(),
+            root: "root".into(),
+            components: vec![
+                ComponentSpec {
+                    id: "root".into(),
+                    digest: root_digest.clone(),
+                    source: None,
+                },
+                ComponentSpec {
+                    id: "leaf".into(),
+                    digest: leaf_digest.clone(),
+                    source: None,
+                },
+            ],
+            bindings: vec![crate::plan::ImportBinding {
+                consumer_id: None,
+                import_name: "plugged:iface/inner@0.1.0".into(),
+                provider_id: "leaf".into(),
+                export_name: "plugged:iface/inner@0.1.0".into(),
+                rename: None,
+            }],
+            secrets: vec![],
+            policy: Policy {
+                determinism: DeterminismMode::Audit,
+                capabilities: vec![],
+                tenant: None,
+                limits: ResourceLimits::default(),
+            },
+            linkage: LinkageMode::Static,
+            explicit_exports: vec![],
+        };
+        let mut blobs = HashMap::<Vec<u8>, Vec<u8>>::new();
+        blobs.insert(root_digest, root_bytes);
+        blobs.insert(leaf_digest, leaf_bytes);
+        let result = compose_native_v2(&plan, &blobs).expect("v2 pass-4 slice-9 must compose");
+        let mut validator =
+            wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::default());
+        validator
+            .validate_all(&result.bytes)
+            .expect("pass-4 slice-9 output must pass full wasmparser validation");
+
+        // The wrapper must (a) advertise the kept open import at its
+        // outer world, and (b) NOT re-emit the plugged one.
+        let mut saw_kept = false;
+        let mut saw_plugged = false;
+        let mut depth: i32 = 0;
+        let parser = wasmparser::Parser::new(0);
+        for payload in parser.parse_all(&result.bytes) {
+            let payload = payload.unwrap();
+            match payload {
+                wasmparser::Payload::ComponentSection { .. }
+                | wasmparser::Payload::ModuleSection { .. } => depth += 1,
+                wasmparser::Payload::End(_) => depth -= 1,
+                wasmparser::Payload::ComponentImportSection(reader) if depth == 0 => {
+                    for import in reader {
+                        let name = import.unwrap().name.name.to_string();
+                        if name == "kept:iface/outer@0.1.0" {
+                            saw_kept = true;
+                        }
+                        if name == "plugged:iface/inner@0.1.0" {
+                            saw_plugged = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            saw_kept,
+            "wrapper must advertise the kept open import"
+        );
+        assert!(
+            !saw_plugged,
+            "wrapper must not re-emit the plugged import at its outer world"
         );
     }
 
