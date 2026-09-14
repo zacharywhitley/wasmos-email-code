@@ -380,8 +380,18 @@ open are:
      through the enum-return, multi-Ref same-type, multi-type
      `(enum) -> weather`, ImportSlot / synthesize / rename /
      paired-import variants.
+   * CBE-8 destructor / result-side realloc — closed on the
+     scalar / memoryless slice 2026-09-13. `prove_post_return_
+     safety` refined from `!requires_memory` to
+     `!requires_realloc_for_results`; §30 warrant at
+     `tests/canonical_elision_differential.rs::
+     cbe8_post_return_sandwich_optimized_runs_correctly` (mirror
+     of the P2 asymmetric-warrant pattern: un-collapsed post-
+     return sandwich traps in Wasmtime, elided artifact runs).
+     Result-side memory-based signatures continue to fail per
+     the narrowed gate.
    * Remaining R&D-gated: CBE-5 memory-based runtime warrant
      (canonical-ABI asymmetry), CBE-7 full runtime warrant
-     (Wasmtime may-enter guard), CBE-8 destructor / result-side
-     realloc, CBE-9 callback-carrying async. Negative-fixture
-     coverage pins the correct barrier for each.
+     (Wasmtime may-enter guard on borrow-of-imported-resource),
+     CBE-9 callback-carrying async. Negative-fixture coverage
+     pins the correct barrier for each.

@@ -2527,6 +2527,19 @@ Tests:
 - Existing `post_return_lift_still_fires_with_memory` (result-
   side `string`) continues to reject — the negative case is
   preserved.
+- **§30 runtime warrant** (landed 2026-09-13):
+  `tests/canonical_elision_differential.rs::
+  cbe8_post_return_sandwich_optimized_runs_correctly` builds a
+  cross-instance sandwich (nested `src` aliased in) whose outer
+  lift declares a `PostReturn` callback, then walks the same
+  asymmetric warrant pattern used by §53 P2: Wasmtime rejects
+  the un-collapsed sandwich (may-enter guard fires on the
+  post-return bounce), the pass elides the sandwich (dropping
+  the memoryless post-return as safe), and Wasmtime runs the
+  optimized artifact returning the nested constant. This closes
+  the CBE-8 R&D-gated warrant on the scalar / memoryless slice;
+  result-side memory-based signatures continue to fail per the
+  narrowed gate above.
 
 ### CBE-9 — Async
 

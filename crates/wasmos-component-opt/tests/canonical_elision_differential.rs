@@ -2196,3 +2196,188 @@ fn p2_scalar_sandwich_differential_wasmtime() {
     );
 }
 
+// ============================================================================
+// §30 CBE-8 differential-runtime warrant — scalar sandwich + post-return
+// ============================================================================
+//
+// CBE-8 loosens the CBE-3/5 blanket rejection of `PostReturn` on a
+// lift when the wrapped signature is memoryless — post-return's
+// destructor semantics observe canonical linear-memory allocations,
+// so a signature that doesn't allocate memory has nothing to
+// destruct and the elision is safe (see
+// `src/canonical/proof.rs::prove_post_return_safety` and design
+// §14). The proof machinery is unit-tested in
+// `tests/canonical_elision.rs::cbe8_post_return_scalar_now_elides`;
+// what §30 asks for is a Wasmtime warrant that the elision
+// preserves observable behavior end-to-end when a real
+// post-return callback is declared.
+//
+// Fixture shape (mirror of `nested_component_sandwich` P1 fixture,
+// with a `PostReturn` option added to the outer lift):
+//
+//   nested:
+//     core mod (func (result i32) i32.const 42) → export "src" → lift → export
+//
+//   outer:
+//     instantiate nested → alias `src` out               → f_aliased
+//     local core mod with `post-return` (i32→()) nop     → post_mi
+//     alias post-return out of post_mi                   → post_cf
+//     lower(f_aliased)                                   → cf0
+//     bundle cf0 as "run" in a FromExports core inst     → bundled_cf
+//     lift(bundled_cf, () -> u32,
+//          [PostReturn(post_cf)])                        → f_outer
+//     export "run" = f_outer
+//
+// Behavior: pre-optimization, Wasmtime's may-enter guard traps
+// calls into the un-collapsed sandwich (the outer lift → lower →
+// post-return callback path bounces within the outer instance).
+// Post CBE-8 rewrite, the sandwich collapses — "run" redirects
+// to `f_aliased`, and post-return is legally dropped (nothing to
+// destruct on a `u32`). Wasmtime runs the optimized artifact and
+// observes A's constant, closing the runtime warrant with the
+// same asymmetric shape used by the P2 warrant above.
+
+fn cbe8_scalar_sandwich_with_post_return() -> Vec<u8> {
+    let nested_core = {
+        let mut m = Module::new();
+        let mut types = TypeSection::new();
+        types.ty().function([], [wasm_encoder::ValType::I32]);
+        m.section(&types);
+        let mut funcs = FunctionSection::new();
+        funcs.function(0);
+        m.section(&funcs);
+        let mut exports = ExportSection::new();
+        exports.export("src", ExportKind::Func, 0);
+        m.section(&exports);
+        let mut code = CodeSection::new();
+        let mut f = Function::new([]);
+        f.instructions().i32_const(42).end();
+        code.function(&f);
+        m.section(&code);
+        m.finish()
+    };
+    let nested_bytes = {
+        let mut n = ComponentBuilder::default();
+        let (ty_idx, mut ty_enc) = n.type_function(None);
+        let np: [(&str, ComponentValType); 0] = [];
+        ty_enc
+            .params(np)
+            .result(Some(ComponentValType::Primitive(PrimitiveValType::U32)));
+        let mod_idx = n.core_module_raw(None, &nested_core);
+        let no_args: [(&str, ModuleArg); 0] = [];
+        let mod_inst = n.core_instantiate(None, mod_idx, no_args);
+        let src_cf = n.core_alias_export(None, mod_inst, "src", ExportKind::Func);
+        let no_opts: [CanonicalOption; 0] = [];
+        let f_inner = n.lift_func(None, src_cf, ty_idx, no_opts);
+        n.export("src", ComponentExportKind::Func, f_inner, None);
+        n.finish()
+    };
+
+    // Outer local core module carrying the post-return nop.
+    let post_core = {
+        let mut m = Module::new();
+        let mut types = TypeSection::new();
+        types.ty().function([wasm_encoder::ValType::I32], []);
+        m.section(&types);
+        let mut funcs = FunctionSection::new();
+        funcs.function(0);
+        m.section(&funcs);
+        let mut exports = ExportSection::new();
+        exports.export("post", ExportKind::Func, 0);
+        m.section(&exports);
+        let mut code = CodeSection::new();
+        let mut f = Function::new([]);
+        f.instructions().end();
+        code.function(&f);
+        m.section(&code);
+        m.finish()
+    };
+
+    let mut c = ComponentBuilder::default();
+    let nested_idx = c.component_raw(None, &nested_bytes);
+    let no_inst_args: [(&str, ComponentExportKind, u32); 0] = [];
+    let nested_inst = c.instantiate(None, nested_idx, no_inst_args);
+    let f_aliased = c.alias_export(nested_inst, "src", ComponentExportKind::Func);
+
+    let post_mod_idx = c.core_module_raw(None, &post_core);
+    let no_args: [(&str, ModuleArg); 0] = [];
+    let post_mi = c.core_instantiate(None, post_mod_idx, no_args);
+    let post_cf = c.core_alias_export(None, post_mi, "post", ExportKind::Func);
+
+    let (ty_idx, mut ty_enc) = c.type_function(None);
+    let np: [(&str, ComponentValType); 0] = [];
+    ty_enc
+        .params(np)
+        .result(Some(ComponentValType::Primitive(PrimitiveValType::U32)));
+
+    let no_opts: [CanonicalOption; 0] = [];
+    let cf0 = c.lower_func(None, f_aliased, no_opts);
+    let items: [(&str, ExportKind, u32); 1] = [("run", ExportKind::Func, cf0)];
+    let bundle_inst = c.core_instantiate_exports(None, items);
+    let bundled_cf = c.core_alias_export(None, bundle_inst, "run", ExportKind::Func);
+    let f_outer = c.lift_func(
+        None,
+        bundled_cf,
+        ty_idx,
+        [CanonicalOption::PostReturn(post_cf)],
+    );
+    c.export("run", ComponentExportKind::Func, f_outer, None);
+    c.finish()
+}
+
+#[test]
+fn cbe8_post_return_sandwich_optimized_runs_correctly() {
+    let original = cbe8_scalar_sandwich_with_post_return();
+    validate_binary(&original).expect("input validates");
+
+    // Confirm the CBE pass at CBE-8 milestone actually fires on
+    // this shape (not just the surrounding pipeline flags).
+    let mut ir = parse(&original).expect("parse");
+    let mut pass = CanonicalBoundaryElision::default();
+    let mut ctx = PassContext::new();
+    let r = pass.run(&mut ir, &mut ctx).expect("cbe pass");
+    assert!(
+        r.changed,
+        "CBE must fire on scalar sandwich with post-return (CBE-8 loosening)"
+    );
+
+    // Then run the full pipeline so DCE + wasm-opt clean up.
+    let opt = wasmos_component_opt::Optimizer::new()
+        .level(wasmos_component_opt::OptLevel::O2);
+    let optimized = opt.optimize(&original).expect("optimize");
+    validate_binary(&optimized).expect("optimized validates");
+
+    // Wasmtime: the un-collapsed sandwich with post-return bounces
+    // within the outer instance and hits the may-enter guard —
+    // that's the same runtime restriction seen on the P2 warrant.
+    // Post-elision the sandwich reduces to `f_aliased` (post-return
+    // dropped as memoryless), and Wasmtime runs it cleanly.
+    let mut cfg = Config::new();
+    cfg.wasm_component_model(true);
+    let engine = Engine::new(&cfg).expect("engine");
+    match instantiate_and_call_run_noargs(&engine, &original) {
+        Ok(v) => panic!(
+            "expected may-enter trap on un-collapsed post-return sandwich, got Ok({v})"
+        ),
+        Err(e) => {
+            let mut full = format!("{e}");
+            let mut cur: Option<&(dyn std::error::Error + 'static)> = e.source();
+            while let Some(s) = cur {
+                use std::fmt::Write as _;
+                let _ = write!(full, " | {s}");
+                cur = s.source();
+            }
+            assert!(
+                full.contains("cannot enter") || full.contains("may-enter"),
+                "expected may-enter guard on the original, got {full}"
+            );
+        }
+    }
+    let b =
+        instantiate_and_call_run_noargs(&engine, &optimized).expect("optimized runs");
+    assert_eq!(
+        b, 42,
+        "CBE-8-optimized artifact must return the nested core constant (§30 warrant)"
+    );
+}
+
