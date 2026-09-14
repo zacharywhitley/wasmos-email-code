@@ -1,8 +1,1 @@
-// 05-list — sum a list of u32.
-// Exercises: variable-length list flat-lowering (memory + realloc)
-// on the param side; scalar result stays flat.
-package local:demo;
-
-world w {
-  export sum: func(xs: list<u32>) -> u32;
-}
+../../../../wit-js-bindgen/tests/fixtures/05-list.wit

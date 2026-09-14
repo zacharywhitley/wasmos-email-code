@@ -1,6 +1,1 @@
-@since(version = 0.3.0)
-interface run {
-  /// Run the program.
-  @since(version = 0.3.0)
-  run: async func() -> result;
-}
+../../../../../wit/wasip3/cli/run.wit

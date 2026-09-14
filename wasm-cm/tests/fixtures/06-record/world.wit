@@ -1,12 +1,1 @@
-// 06-record — a plain record param, {x: f32, y: f32}.
-// Exercises: user-defined record type; float flat-lowering; per-field
-// alignment computation once we start emitting canonical ABI code.
-package local:demo;
-
-world w {
-  record point {
-    x: f32,
-    y: f32,
-  }
-  export translate: func(p: point) -> point;
-}
+../../../../wit-js-bindgen/tests/fixtures/06-record.wit

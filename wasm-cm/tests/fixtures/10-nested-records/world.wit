@@ -1,17 +1,1 @@
-// 10-nested-records — a list of records whose fields are themselves
-// records. Exercises: type composition in the IR, correct alignment
-// / offset chains through nested aggregates, list<T> where T is
-// non-trivial.
-package local:demo;
-
-world w {
-  record inner {
-    a: u32,
-    b: u32,
-  }
-  record outer {
-    id: u32,
-    payload: inner,
-  }
-  export process: func(items: list<outer>);
-}
+../../../../wit-js-bindgen/tests/fixtures/10-nested-records.wit
