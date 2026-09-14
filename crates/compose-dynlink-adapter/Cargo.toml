@@ -14,7 +14,7 @@ wit-bindgen-rt = { workspace = true, features = ["bitflags"] }
 # this adapter decodes on receipt to extract the Result variant.
 # Path-dep into the sibling wasm-cm checkout while the crate
 # lives on the `feat/wasmcm-value-codec` branch upstream.
-wasmcm-value-codec = { path = "../../../wasm-cm/crates/wasmcm-value-codec" }
+wasmcm-value-codec = { path = "../../wasm-cm/crates/wasmcm-value-codec" }
 
 [lib]
 crate-type = ["cdylib"]

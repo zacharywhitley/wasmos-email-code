@@ -19,7 +19,7 @@ wasmos-handoff = { workspace = true }
 # unconditionally so `Inspect::component_model_selection()` is
 # available regardless of which selector features downstream builds
 # with. See ~/git/wasm-cm/docs/decisions/ADR-014-provider-architecture.md.
-wasmcm-runtime-api = { path = "../../../wasm-cm/crates/wasmcm-runtime-api" }
+wasmcm-runtime-api = { path = "../../wasm-cm/crates/wasmcm-runtime-api" }
 
 [lints]
 workspace = true

@@ -11,7 +11,7 @@ wit-bindgen-rt = { workspace = true, features = ["bitflags"] }
 # VCanonical(bytes) so the wasmos:runtime value channel can carry
 # them through. See docs on wasmos:runtime/types.value.v-canonical
 # for the wire contract.
-wasmcm-value-codec = { path = "../../../wasm-cm/crates/wasmcm-value-codec" }
+wasmcm-value-codec = { path = "../../wasm-cm/crates/wasmcm-value-codec" }
 
 [lib]
 crate-type = ["cdylib"]

@@ -27,8 +27,8 @@ wasmos-machine = { workspace = true }
 # minimal / wasm32 targets pull nothing new. When on, `BootResult`
 # grows the `cm_selection` / `cm_info` fields and `run_bootstrap`
 # invokes the selector at the INSTANTIATING slot.
-wasmcm-selector = { path = "../../../wasm-cm/crates/wasmcm-selector", optional = true }
-wasmcm-runtime-api = { path = "../../../wasm-cm/crates/wasmcm-runtime-api", optional = true }
+wasmcm-selector = { path = "../../wasm-cm/crates/wasmcm-selector", optional = true }
+wasmcm-runtime-api = { path = "../../wasm-cm/crates/wasmcm-runtime-api", optional = true }
 
 # Phase 9 handoff — opt-in. When on, `run_bootstrap` invokes
 # `wasmos_handoff::perform_handoff` at the HANDOFF slot with a

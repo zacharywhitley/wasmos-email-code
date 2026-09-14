@@ -62,11 +62,11 @@ wasmos-bootstrap-log = { workspace = true }
 # wasm-cm is not checked out next to wasmos this crate will not build;
 # users targeting a `wasm32` / minimal host build of wasmos-init have
 # no reason to enable this crate.
-wasmcm-selector = { path = "../../../wasm-cm/crates/wasmcm-selector" }
+wasmcm-selector = { path = "../../wasm-cm/crates/wasmcm-selector" }
 # `ProviderInfo` / `ProviderKind` re-exports so downstream consumers
 # (`wasmos-inspect`, operator UX) don't need to know which repo the
 # type comes from.
-wasmcm-runtime-api = { path = "../../../wasm-cm/crates/wasmcm-runtime-api" }
+wasmcm-runtime-api = { path = "../../wasm-cm/crates/wasmcm-runtime-api" }
 
 [dev-dependencies]
 wasmos-graph = { workspace = true }

@@ -655,8 +655,8 @@ log = { workspace = true, features = ["std"] }
 # subscriber / log-bridge features enabled here.
 tracing = { workspace = true }
 host-wamr = { workspace = true, optional = true }
-wasmcm-host-rust = { path = "../wasm-cm/hosts/rust" }
-wasmcm-cm-host-rust = { path = "../wasm-cm/hosts/rust-cm" }
+wasmcm-host-rust = { path = "wasm-cm/hosts/rust" }
+wasmcm-cm-host-rust = { path = "wasm-cm/hosts/rust-cm" }
 # ADR 0001 Layer 3 — boot-time entry point wraps `wasmos-resolver` so
 # native embedders can call `boot::resolve_from_wasms` without pulling
 # the crate directly. The parse+resolve pipeline itself now lives in
