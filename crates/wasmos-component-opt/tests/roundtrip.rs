@@ -1057,10 +1057,85 @@ fn ir_verify_catches_dangling_export() {
     assert!(verify_ir(&c).is_err(), "dangling export must be caught");
 }
 
+/// §10 structural widening (GC): a struct type at component
+/// scope. Reader must decompose it to
+/// `CoreType::Rec { types: [CoreSubType { composite: Struct { ... } }] }`,
+/// writer must re-emit it structurally via `CoreTypeEncoder::rec`,
+/// and re-parsing must observe the same shape.
+#[test]
+fn component_scope_core_type_struct_roundtrips() {
+    use wasm_encoder::{
+        CompositeInnerType as EncCompositeInnerType, CompositeType as EncCompositeType,
+        FieldType as EncFieldType, StorageType as EncStorageType,
+        StructType as EncStructType, SubType as EncSubType, ValType as EncValType,
+    };
+    let mut c = ComponentBuilder::default();
+    let (_ct_idx, encoder) = c.core_type(None);
+    encoder.core().subtype(&EncSubType {
+        is_final: true,
+        supertype_idx: None,
+        composite_type: EncCompositeType {
+            inner: EncCompositeInnerType::Struct(EncStructType {
+                fields: vec![
+                    EncFieldType {
+                        element_type: EncStorageType::I8,
+                        mutable: false,
+                    },
+                    EncFieldType {
+                        element_type: EncStorageType::Val(EncValType::I32),
+                        mutable: true,
+                    },
+                ]
+                .into_boxed_slice(),
+            }),
+            shared: false,
+            descriptor: None,
+            describes: None,
+        },
+    });
+    let bytes = c.finish();
+    validate_binary(&bytes).expect("input validates");
+    let ir = parse(&bytes).expect("parse");
+    verify_ir(&ir).expect("verify");
+    assert_eq!(ir.core_types.len(), 1);
+    match &ir.core_types[wasmos_component_opt::ir::CoreTypeId(0)] {
+        wasmos_component_opt::ir::CoreType::Rec { types } => {
+            assert_eq!(types.len(), 1);
+            match &types[0].composite {
+                wasmos_component_opt::ir::CoreCompositeType::Struct(st) => {
+                    assert_eq!(st.fields.len(), 2);
+                    assert!(matches!(
+                        st.fields[0].element_type,
+                        wasmos_component_opt::ir::CoreStorageType::I8
+                    ));
+                    assert!(!st.fields[0].mutable);
+                    assert!(matches!(
+                        st.fields[1].element_type,
+                        wasmos_component_opt::ir::CoreStorageType::Val(
+                            wasmos_component_opt::ir::CoreValType::I32
+                        )
+                    ));
+                    assert!(st.fields[1].mutable);
+                }
+                other => panic!("expected Struct composite, got {other:?}"),
+            }
+        }
+        other => panic!("expected CoreType::Rec, got {other:?}"),
+    }
+    let re = encode(&ir).expect("encode");
+    validate_binary(&re).expect("re-encoded output validates");
+    let round = parse(&re).expect("re-parse");
+    assert_eq!(round.core_types.len(), 1);
+    assert!(matches!(
+        &round.core_types[wasmos_component_opt::ir::CoreTypeId(0)],
+        wasmos_component_opt::ir::CoreType::Rec { .. }
+    ));
+}
+
 /// §10 structural widening: two funcs in a single-slot section
 /// where each is a standalone implicit-rec-group Func. Confirms
-/// the `RecFuncs` singleton path collapses back to `CoreType::Func`
-/// as the reader documents (source-shape-preserving).
+/// the singleton path collapses back to `CoreType::Func` as the
+/// reader documents (source-shape-preserving).
 #[test]
 fn component_scope_core_type_two_funcs_roundtrip() {
     use wasm_encoder::{CoreTypeEncoder, ValType as EncValType};

@@ -353,24 +353,28 @@ pub enum ComponentExternKind {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CoreType {
-    /// Function type: (params) -> (results). Corresponds to a
-    /// single-entry implicit rec group carrying a final / non-
-    /// shared / non-continuation / Func-composite sub-type — the
-    /// most common shape emitted by non-GC producers.
+    /// Function type: (params) -> (results). Fast-path collapse for
+    /// a single-entry implicit rec group carrying a final / non-
+    /// shared / no-supertype Func-composite sub-type — the most
+    /// common shape emitted by non-GC producers.
     Func {
         params: Vec<CoreValType>,
         results: Vec<CoreValType>,
     },
-    /// Explicit rec group containing one or more Func sub-types.
-    /// Each entry is final / non-shared / non-continuation / no
-    /// supertype. Structural widening step over `Func` so a wider
-    /// range of real-world artifacts (any that wrap even a single
-    /// func in a `(rec ...)` block) round-trips structurally
-    /// instead of falling back to `PassThrough`. Not yet extended
-    /// to non-Func composites — Struct / Array / Cont still land
-    /// in `PassThrough`.
-    RecFuncs {
-        funcs: Vec<CoreFuncSig>,
+    /// General rec group. Each entry is a `CoreSubType`, which
+    /// carries finality / supertype / shared-composite / composite-
+    /// kind info. Covers explicit and multi-entry rec groups, GC
+    /// composite kinds (Struct / Array / Cont), supertype chains,
+    /// and shared-composite types.
+    ///
+    /// Non-Func composites and shared / non-final / supertyped
+    /// entries still bail cleanly to `PassThrough` when their
+    /// storage / value types contain GC refs the current
+    /// `CoreValType` can't represent — the reader translates leaf
+    /// value types through `translate_core_val_type`, which
+    /// accepts only funcref / externref among ref shapes today.
+    Rec {
+        types: Vec<CoreSubType>,
     },
     /// Core module type declaration. The reader captures the raw
     /// module-type body bytes verbatim (starting after the 0x50
@@ -380,23 +384,79 @@ pub enum CoreType {
     /// "this is a module type, skip me" no longer have to peek at
     /// the raw bytes.
     Module { encoded: Vec<u8> },
-    /// Any core-type entry shape we don't yet model structurally
-    /// (multi-subtype rec groups with non-Func composites, GC
-    /// types, `sub`/supertype chains, continuation types). The
-    /// reader captures the raw entry bytes starting at the variant
-    /// tag and the writer feeds them back through wasm-encoder's
-    /// reencoder utility so round-trips are byte-preserving pending
-    /// a full structural close.
+    /// Any core-type entry shape we don't yet classify (GC ref-typed
+    /// fields whose element type isn't in the modeled `CoreValType`
+    /// subset, exotic sub-type shapes). The reader captures the raw
+    /// entry bytes starting at the variant tag and the writer feeds
+    /// them back through wasm-encoder's reencoder utility so
+    /// round-trips are byte-preserving pending a full structural
+    /// close.
     PassThrough { encoded: Vec<u8> },
 }
 
+/// One sub-type inside a rec group. Mirrors `wasmparser::SubType`
+/// and `wasm_encoder::SubType`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoreSubType {
+    /// True iff the sub-type is final (has no subtypes).
+    pub is_final: bool,
+    /// Index of the supertype in the same core-type index space,
+    /// or `None` for no supertype. Stored as a raw binary index
+    /// because GC supertype references have to stay stable across
+    /// core_types-arena compaction (which DCE doesn't do today).
+    pub supertype_idx: Option<u32>,
+    /// Whether the composite is shared (shared-everything-threads
+    /// proposal).
+    pub shared: bool,
+    /// The composite type body.
+    pub composite: CoreCompositeType,
+}
+
+/// Composite body of a `CoreSubType`. One of the four kinds
+/// wasmparser exposes (Func / Struct / Array / Cont).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CoreCompositeType {
+    /// A function signature.
+    Func(CoreFuncSig),
+    /// A GC struct type.
+    Struct(CoreStructType),
+    /// A GC array type.
+    Array(CoreFieldType),
+    /// A continuation type referencing a function-type index in the
+    /// core-type index space by raw binary index.
+    Cont(u32),
+}
+
 /// Core function signature — params + results, no rec-group / GC
-/// / subtype context. Used inside `CoreType::RecFuncs` to model
-/// explicit rec groups that contain only funcs.
+/// / subtype context. Used inside `CoreCompositeType::Func` and
+/// (via that) inside `CoreType::Rec`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoreFuncSig {
     pub params: Vec<CoreValType>,
     pub results: Vec<CoreValType>,
+}
+
+/// GC struct type — a sequence of field types.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoreStructType {
+    pub fields: Vec<CoreFieldType>,
+}
+
+/// GC field type — one struct field or the sole element type of
+/// an array.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoreFieldType {
+    pub element_type: CoreStorageType,
+    pub mutable: bool,
+}
+
+/// GC storage type — either a packed integer or a full core value
+/// type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CoreStorageType {
+    I8,
+    I16,
+    Val(CoreValType),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

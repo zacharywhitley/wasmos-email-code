@@ -1582,7 +1582,7 @@ fn resolve_instance_item(
 /// Emit one IR `CoreType` entry into the output component. Shared
 /// by the fixed-order and section-ordered writer paths.
 ///
-/// `Func` and `RecFuncs` emit structurally through
+/// `Func` and `Rec` emit structurally through
 /// `ComponentCoreTypeEncoder::core()`; `Module` and `PassThrough`
 /// re-encode through the raw-byte reencoder helper (both classify
 /// as byte-level round-trip today).
@@ -1602,41 +1602,9 @@ fn emit_core_type(
                 .func_type(&wasm_encoder::FuncType::new(enc_params, enc_results));
             Ok(idx)
         }
-        CoreType::RecFuncs { funcs } => {
-            // Explicit rec group of Func sub-types. wasm-encoder's
-            // `CoreTypeEncoder::rec` accepts an iterator of
-            // `SubType` items. Each entry: final, no supertype,
-            // Func composite.
-            use wasm_encoder::{FuncType as EncFuncType, SubType as EncSubType,
-                CompositeType as EncCompositeType, CompositeInnerType as EncCompositeInnerType};
-            let sub_types: Vec<EncSubType> = funcs
-                .iter()
-                .map(|sig| {
-                    let enc_params: Vec<wasm_encoder::ValType> = sig
-                        .params
-                        .iter()
-                        .map(|v| translate_core_val_type_writer(*v))
-                        .collect();
-                    let enc_results: Vec<wasm_encoder::ValType> = sig
-                        .results
-                        .iter()
-                        .map(|v| translate_core_val_type_writer(*v))
-                        .collect();
-                    EncSubType {
-                        is_final: true,
-                        supertype_idx: None,
-                        composite_type: EncCompositeType {
-                            inner: EncCompositeInnerType::Func(EncFuncType::new(
-                                enc_params,
-                                enc_results,
-                            )),
-                            shared: false,
-                            descriptor: None,
-                            describes: None,
-                        },
-                    }
-                })
-                .collect();
+        CoreType::Rec { types } => {
+            let sub_types: Vec<wasm_encoder::SubType> =
+                types.iter().map(build_encoder_sub_type).collect();
             let (idx, encoder) = b.core_type(None);
             encoder.core().rec(sub_types);
             Ok(idx)
@@ -1644,6 +1612,64 @@ fn emit_core_type(
         CoreType::Module { encoded } | CoreType::PassThrough { encoded } => {
             emit_pass_through_core_type(b, encoded)
         }
+    }
+}
+
+/// Translate an IR `CoreSubType` into a `wasm_encoder::SubType`
+/// suitable for `CoreTypeEncoder::rec`.
+fn build_encoder_sub_type(sub: &crate::ir::CoreSubType) -> wasm_encoder::SubType {
+    use wasm_encoder::{
+        CompositeInnerType as EncCompositeInnerType, CompositeType as EncCompositeType,
+        FuncType as EncFuncType, SubType as EncSubType,
+    };
+    let inner = match &sub.composite {
+        crate::ir::CoreCompositeType::Func(sig) => {
+            let params: Vec<wasm_encoder::ValType> =
+                sig.params.iter().map(|v| translate_core_val_type_writer(*v)).collect();
+            let results: Vec<wasm_encoder::ValType> =
+                sig.results.iter().map(|v| translate_core_val_type_writer(*v)).collect();
+            EncCompositeInnerType::Func(EncFuncType::new(params, results))
+        }
+        crate::ir::CoreCompositeType::Struct(st) => {
+            let fields: Box<[wasm_encoder::FieldType]> = st
+                .fields
+                .iter()
+                .map(build_encoder_field_type)
+                .collect();
+            EncCompositeInnerType::Struct(wasm_encoder::StructType { fields })
+        }
+        crate::ir::CoreCompositeType::Array(field) => {
+            EncCompositeInnerType::Array(wasm_encoder::ArrayType(build_encoder_field_type(field)))
+        }
+        crate::ir::CoreCompositeType::Cont(idx) => {
+            EncCompositeInnerType::Cont(wasm_encoder::ContType(*idx))
+        }
+    };
+    EncSubType {
+        is_final: sub.is_final,
+        supertype_idx: sub.supertype_idx,
+        composite_type: EncCompositeType {
+            inner,
+            shared: sub.shared,
+            descriptor: None,
+            describes: None,
+        },
+    }
+}
+
+fn build_encoder_field_type(
+    ft: &crate::ir::CoreFieldType,
+) -> wasm_encoder::FieldType {
+    let element_type = match ft.element_type {
+        crate::ir::CoreStorageType::I8 => wasm_encoder::StorageType::I8,
+        crate::ir::CoreStorageType::I16 => wasm_encoder::StorageType::I16,
+        crate::ir::CoreStorageType::Val(v) => {
+            wasm_encoder::StorageType::Val(translate_core_val_type_writer(v))
+        }
+    };
+    wasm_encoder::FieldType {
+        element_type,
+        mutable: ft.mutable,
     }
 }
 

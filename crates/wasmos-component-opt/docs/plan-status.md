@@ -57,25 +57,30 @@ see at a glance what's done, what's partial, and what's deferred.
   Reader-side close landed 2026-09-14 with structural widening
   on top the same day: `Payload::CoreTypeSection` decomposes
   each entry via `try_decompose_core_type` into one of four
-  variants — `CoreType::Func { params, results }` for
-  single-entry implicit rec groups carrying a final / non-
-  shared / no-supertype Func-composite; `CoreType::RecFuncs
-  { funcs }` for explicit or multi-entry rec groups whose
-  every sub-type is a Func-composite under the same
-  restrictions; `CoreType::Module { encoded }` for core
-  module type declarations (raw bytes preserved but shape
-  CLASSIFIED so passes can dispatch without inspecting
-  bytes); `CoreType::PassThrough { encoded }` for wider
-  shapes (Struct / Array / Cont composites, GC types with
-  supertype chains, shared composites). Writer emits Func /
-  RecFuncs structurally via `ComponentBuilder::core_type()`
-  + `ComponentCoreTypeEncoder::core().func_type(...)` /
+  variants — `CoreType::Func { params, results }` for the
+  fast-path single-entry implicit rec group carrying a final /
+  non-shared / no-supertype Func-composite; `CoreType::Rec
+  { types: Vec<CoreSubType> }` covering explicit and multi-
+  entry rec groups plus every composite kind (Func / Struct /
+  Array / Cont), including supertype chains, non-final sub-
+  types, and shared composites; `CoreType::Module { encoded }`
+  for core module type declarations (raw bytes preserved but
+  shape CLASSIFIED); `CoreType::PassThrough { encoded }` narrows
+  to entries whose leaf value / storage types contain GC ref
+  shapes outside the modeled `CoreValType` subset (only
+  funcref / externref are structural today), plus rec-group-
+  relative supertype / Cont references that can't be resolved
+  to module indices. The IR side adds `CoreSubType`,
+  `CoreCompositeType`, `CoreStructType`, `CoreFieldType`, and
+  `CoreStorageType` shapes mirroring wasmparser /
+  wasm-encoder. Writer emits Func / Rec structurally via
+  `ComponentBuilder::core_type()` +
+  `ComponentCoreTypeEncoder::core().func_type(...)` /
   `.rec(...)`; Module and PassThrough share the raw-bytes
-  reencoder path
-  (`RoundtripReencoder::parse_component_core_type`). Round-
-  trip fixtures at
-  `tests/roundtrip.rs::component_scope_core_type_func_roundtrips`
-  and `component_scope_core_type_two_funcs_roundtrip`. DONE.
+  reencoder path. Round-trip fixtures at
+  `tests/roundtrip.rs::component_scope_core_type_func_roundtrips`,
+  `component_scope_core_type_two_funcs_roundtrip`, and
+  `component_scope_core_type_struct_roundtrips`. DONE.
 - **§11 Core module representation** — opaque bytes plus metadata
   scaffold. DONE.
 - **§12 Import pipeline** — see §60 below. DONE for the modeled subset.
