@@ -1260,17 +1260,20 @@ pub struct CanonicalLower {
     pub options: Vec<CanonicalOption>,
 }
 
-/// Canonical ABI options. `Memory` and `CoreType` carry raw indices
-/// for now because their target index spaces (core memories, core
-/// types created via aliases) are not fully modeled in the IR yet;
-/// they are preserved verbatim so passes that don't inspect them
-/// aren't broken.
+/// Canonical ABI options. `Memory` carries a typed `AliasId` — the
+/// alias entry that lifted a memory out of a core instance and
+/// placed it in the component's core-memory index space. `CoreType`
+/// still carries a raw index because the reader currently bails on
+/// component-scope core-type sections (see `Payload::CoreTypeSection`
+/// in `src/reader/mod.rs`); once a fixture exercises them and the
+/// core-type index space becomes populated in `ImportContext`, this
+/// arm follows Memory's typed shape.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CanonicalOption {
     Utf8,
     Utf16,
     CompactUtf16,
-    Memory(u32),
+    Memory(AliasId),
     Realloc(CoreFuncId),
     PostReturn(CoreFuncId),
     Async,

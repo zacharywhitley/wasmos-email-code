@@ -139,7 +139,9 @@ fn option_signature(options: &[CanonicalOption]) -> String {
             CanonicalOption::Utf8 => "utf8".to_string(),
             CanonicalOption::Utf16 => "utf16".to_string(),
             CanonicalOption::CompactUtf16 => "compact-utf16".to_string(),
-            CanonicalOption::Memory(idx) => format!("memory({idx})"),
+            CanonicalOption::Memory(aid) => {
+                format!("memory(a{})", crate::ir::AliasId::index(*aid))
+            }
             CanonicalOption::Realloc(cf) => format!("realloc(cf{})", CoreFuncId::index(*cf)),
             CanonicalOption::PostReturn(cf) => {
                 format!("post-return(cf{})", CoreFuncId::index(*cf))

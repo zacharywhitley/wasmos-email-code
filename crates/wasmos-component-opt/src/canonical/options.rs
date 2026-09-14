@@ -36,7 +36,7 @@ pub enum CanonicalFeature {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NormalizedCanonicalOptions {
     pub string_encoding: StringEncoding,
-    pub memory: Option<u32>,
+    pub memory: Option<crate::ir::AliasId>,
     pub realloc: Option<CoreFuncId>,
     pub post_return: Option<CoreFuncId>,
     pub async_: bool,

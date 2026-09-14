@@ -534,10 +534,14 @@ fn queue_option_refs(queue: &mut Vec<Ref>, options: &[CanonicalOption]) {
             CanonicalOption::Realloc(cf)
             | CanonicalOption::PostReturn(cf)
             | CanonicalOption::Callback(cf) => queue.push(Ref::CoreFunc(*cf)),
+            // §10 typed Memory option: keep the backing alias
+            // reachable so DCE compaction can't drop the core-
+            // instance-export alias that populated the core-memory
+            // index space.
+            CanonicalOption::Memory(aid) => queue.push(Ref::Alias(*aid)),
             CanonicalOption::Utf8
             | CanonicalOption::Utf16
             | CanonicalOption::CompactUtf16
-            | CanonicalOption::Memory(_)
             | CanonicalOption::CoreType(_)
             | CanonicalOption::Async
             | CanonicalOption::Gc => {}
@@ -1199,13 +1203,15 @@ fn remap_core_func(
         CoreFunc::Alias(a) => CoreFunc::Alias(look_up(alias_remap, a)),
         CoreFunc::Lower(mut l) => {
             l.func = look_up(compf_remap, l.func);
-            l.options = remap_options(l.options, cf_remap);
+            l.options = remap_options(l.options, cf_remap, alias_remap);
             CoreFunc::Lower(l)
         }
         CoreFunc::ResourceNew(ty) => CoreFunc::ResourceNew(look_up(ct_remap, ty)),
         CoreFunc::ResourceDrop(ty) => CoreFunc::ResourceDrop(look_up(ct_remap, ty)),
         CoreFunc::ResourceRep(ty) => CoreFunc::ResourceRep(look_up(ct_remap, ty)),
-        CoreFunc::Canonical(op) => CoreFunc::Canonical(remap_canonical_op(op, ct_remap, cf_remap)),
+        CoreFunc::Canonical(op) => {
+            CoreFunc::Canonical(remap_canonical_op(op, ct_remap, cf_remap, alias_remap))
+        }
     }
 }
 
@@ -1256,6 +1262,7 @@ fn remap_canonical_op(
     op: crate::ir::CanonicalOp,
     ct_remap: &[Option<ComponentTypeId>],
     cf_remap: &[Option<CoreFuncId>],
+    alias_remap: &[Option<AliasId>],
 ) -> crate::ir::CanonicalOp {
     use crate::ir::CanonicalOp as O;
     let map_ty = |t: ComponentTypeId| look_up(ct_remap, t);
@@ -1263,6 +1270,7 @@ fn remap_canonical_op(
         remap_val_type_in_place(&mut v, ct_remap);
         v
     };
+    let map_opts = |o| remap_options(o, cf_remap, alias_remap);
     match op {
         O::ThreadSpawnRef(t) => O::ThreadSpawnRef(map_ty(t)),
         O::ThreadSpawnIndirect { func_ty, table_index } => O::ThreadSpawnIndirect {
@@ -1271,16 +1279,16 @@ fn remap_canonical_op(
         },
         O::TaskReturn { result, options } => O::TaskReturn {
             result: result.map(map_val),
-            options: remap_options(options, cf_remap),
+            options: map_opts(options),
         },
         O::StreamNew(t) => O::StreamNew(map_ty(t)),
         O::StreamRead { ty, options } => O::StreamRead {
             ty: map_ty(ty),
-            options: remap_options(options, cf_remap),
+            options: map_opts(options),
         },
         O::StreamWrite { ty, options } => O::StreamWrite {
             ty: map_ty(ty),
-            options: remap_options(options, cf_remap),
+            options: map_opts(options),
         },
         O::StreamCancelRead { ty, async_ } => O::StreamCancelRead {
             ty: map_ty(ty),
@@ -1295,11 +1303,11 @@ fn remap_canonical_op(
         O::FutureNew(t) => O::FutureNew(map_ty(t)),
         O::FutureRead { ty, options } => O::FutureRead {
             ty: map_ty(ty),
-            options: remap_options(options, cf_remap),
+            options: map_opts(options),
         },
         O::FutureWrite { ty, options } => O::FutureWrite {
             ty: map_ty(ty),
-            options: remap_options(options, cf_remap),
+            options: map_opts(options),
         },
         O::FutureCancelRead { ty, async_ } => O::FutureCancelRead {
             ty: map_ty(ty),
@@ -1312,10 +1320,10 @@ fn remap_canonical_op(
         O::FutureDropReadable(t) => O::FutureDropReadable(map_ty(t)),
         O::FutureDropWritable(t) => O::FutureDropWritable(map_ty(t)),
         O::ErrorContextNew { options } => O::ErrorContextNew {
-            options: remap_options(options, cf_remap),
+            options: map_opts(options),
         },
         O::ErrorContextDebugMessage { options } => O::ErrorContextDebugMessage {
-            options: remap_options(options, cf_remap),
+            options: map_opts(options),
         },
         O::ThreadNewIndirect { func_ty, table_index } => O::ThreadNewIndirect {
             func_ty: map_ty(func_ty),
@@ -1337,7 +1345,7 @@ fn remap_component_func(
         ComponentFunc::Lift(mut l) => {
             l.core_func = look_up(cf_remap, l.core_func);
             l.ty = look_up(ct_remap, l.ty);
-            l.options = remap_options(l.options, cf_remap);
+            l.options = remap_options(l.options, cf_remap, alias_remap);
             ComponentFunc::Lift(l)
         }
         ComponentFunc::Import(iid) => ComponentFunc::Import(look_up(imp_remap, iid)),
@@ -1348,6 +1356,7 @@ fn remap_component_func(
 fn remap_options(
     options: Vec<CanonicalOption>,
     cf_remap: &[Option<CoreFuncId>],
+    alias_remap: &[Option<AliasId>],
 ) -> Vec<CanonicalOption> {
     options
         .into_iter()
@@ -1355,6 +1364,7 @@ fn remap_options(
             CanonicalOption::Realloc(cf) => CanonicalOption::Realloc(look_up(cf_remap, cf)),
             CanonicalOption::PostReturn(cf) => CanonicalOption::PostReturn(look_up(cf_remap, cf)),
             CanonicalOption::Callback(cf) => CanonicalOption::Callback(look_up(cf_remap, cf)),
+            CanonicalOption::Memory(aid) => CanonicalOption::Memory(look_up(alias_remap, aid)),
             other => other,
         })
         .collect()

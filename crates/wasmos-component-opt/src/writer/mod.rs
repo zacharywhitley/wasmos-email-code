@@ -156,6 +156,7 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
     let mut nested_component_idx: HashMap<NestedComponentId, u32> = HashMap::new();
     let mut instance_idx: HashMap<InstanceId, u32> = HashMap::new();
     let mut value_idx: HashMap<crate::ir::ValueId, u32> = HashMap::new();
+    let mut core_memory_idx: HashMap<crate::ir::AliasId, u32> = HashMap::new();
     let mut import_produced_func_idx: HashMap<ImportId, u32> = HashMap::new();
 
     // Component types come first — imports and canonical operations reference them.
@@ -395,7 +396,13 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                     CoreExternKind::Global => EncExportKind::Global,
                     CoreExternKind::Tag => EncExportKind::Tag,
                 };
-                let _created_idx = b.core_alias_export(None, inst_idx, name.as_str(), enc_kind);
+                let created_idx = b.core_alias_export(None, inst_idx, name.as_str(), enc_kind);
+                // Memory aliases populate the core-memory index
+                // space (§10). Wire the produced binary index so
+                // canonical Memory options resolve.
+                if *kind == CoreExternKind::Memory {
+                    core_memory_idx.insert(aid, created_idx);
+                }
             }
             Alias::InstanceExport {
                 kind,
@@ -527,7 +534,11 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                             lower.func
                         )
                     })?;
-                let options = translate_canonical_options(&lower.options, &core_func_idx)?;
+                let options = translate_canonical_options(
+                    &lower.options,
+                    &core_func_idx,
+                    &core_memory_idx,
+                )?;
                 let produced = b.lower_func(None, comp_func_idx_val, options);
                 core_func_idx.insert(id, produced);
             }
@@ -558,6 +569,7 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                     op,
                     &component_type_idx,
                     &core_func_idx,
+                    &core_memory_idx,
                 )
                 .with_context(|| {
                     format!("emitting canonical op behind core func {id:?}")
@@ -583,7 +595,11 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                         lift.ty
                     )
                 })?;
-                let options = translate_canonical_options(&lift.options, &core_func_idx)?;
+                let options = translate_canonical_options(
+                    &lift.options,
+                    &core_func_idx,
+                    &core_memory_idx,
+                )?;
                 let produced = b.lift_func(None, core_func_encoded, ty_encoded, options);
                 component_func_idx.insert(id, produced);
             }
@@ -715,6 +731,7 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
     let mut nested_component_idx: HashMap<NestedComponentId, u32> = HashMap::new();
     let mut instance_idx: HashMap<InstanceId, u32> = HashMap::new();
     let mut value_idx: HashMap<crate::ir::ValueId, u32> = HashMap::new();
+    let mut core_memory_idx: HashMap<crate::ir::AliasId, u32> = HashMap::new();
     let mut import_produced_func_idx: HashMap<ImportId, u32> = HashMap::new();
 
     for item in &c.section_order {
@@ -907,18 +924,25 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                         };
                         let produced =
                             b.core_alias_export(None, inst_idx, name.as_str(), enc_kind);
-                        if *kind == CoreExternKind::Func {
-                            // Match a CoreFunc::Alias entry to this
-                            // alias if one exists; the source order
-                            // guarantees the alias is emitted before
-                            // its consumer.
-                            for (cf_id, cf) in c.core_funcs.iter() {
-                                if let CoreFunc::Alias(aid) = cf {
-                                    if *aid == id {
-                                        core_func_idx.insert(cf_id, produced);
+                        match *kind {
+                            CoreExternKind::Func => {
+                                // Match a CoreFunc::Alias entry to
+                                // this alias if one exists; source
+                                // order guarantees the alias is
+                                // emitted before its consumer.
+                                for (cf_id, cf) in c.core_funcs.iter() {
+                                    if let CoreFunc::Alias(aid) = cf {
+                                        if *aid == id {
+                                            core_func_idx.insert(cf_id, produced);
+                                        }
                                     }
                                 }
                             }
+                            CoreExternKind::Memory => {
+                                // §10 core-memory index space.
+                                core_memory_idx.insert(id, produced);
+                            }
+                            _ => {}
                         }
                     }
                     Alias::InstanceExport {
@@ -1011,8 +1035,11 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                                     lift.ty
                                 )
                             })?;
-                        let options =
-                            translate_canonical_options(&lift.options, &core_func_idx)?;
+                        let options = translate_canonical_options(
+                            &lift.options,
+                            &core_func_idx,
+                            &core_memory_idx,
+                        )?;
                         let produced =
                             b.lift_func(None, core_func_encoded, ty_encoded, options);
                         component_func_idx.insert(id, produced);
@@ -1043,8 +1070,11 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                                     lower.func
                                 )
                             })?;
-                        let options =
-                            translate_canonical_options(&lower.options, &core_func_idx)?;
+                        let options = translate_canonical_options(
+                            &lower.options,
+                            &core_func_idx,
+                            &core_memory_idx,
+                        )?;
                         let produced = b.lower_func(None, comp_func_idx_val, options);
                         core_func_idx.insert(id, produced);
                     }
@@ -1081,6 +1111,7 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                             op,
                             &component_type_idx,
                             &core_func_idx,
+                            &core_memory_idx,
                         )
                         .with_context(|| {
                             format!("emitting canonical op behind core func {id:?}")
@@ -2585,6 +2616,7 @@ fn other_kind_label(t: &wasmparser::ComponentType<'_>) -> &'static str {
 fn translate_canonical_options(
     options: &[CanonicalOption],
     core_func_idx: &HashMap<CoreFuncId, u32>,
+    core_memory_idx: &HashMap<crate::ir::AliasId, u32>,
 ) -> Result<Vec<EncCanonicalOption>> {
     let mut out = Vec::with_capacity(options.len());
     for o in options {
@@ -2592,7 +2624,15 @@ fn translate_canonical_options(
             CanonicalOption::Utf8 => EncCanonicalOption::UTF8,
             CanonicalOption::Utf16 => EncCanonicalOption::UTF16,
             CanonicalOption::CompactUtf16 => EncCanonicalOption::CompactUTF16,
-            CanonicalOption::Memory(idx) => EncCanonicalOption::Memory(*idx),
+            CanonicalOption::Memory(aid) => EncCanonicalOption::Memory(
+                *core_memory_idx.get(aid).with_context(|| {
+                    format!(
+                        "memory option references core-memory alias {aid:?} that never \
+                         landed in the core-memory index space (missing / dropped \
+                         core-instance-export alias?)"
+                    )
+                })?,
+            ),
             CanonicalOption::Realloc(cf) => EncCanonicalOption::Realloc(
                 *core_func_idx.get(cf).with_context(|| {
                     format!("realloc option references unknown core func {cf:?}")
@@ -2621,6 +2661,7 @@ fn emit_canonical_op(
     op: &crate::ir::CanonicalOp,
     component_type_idx: &HashMap<ComponentTypeId, u32>,
     core_func_idx: &HashMap<CoreFuncId, u32>,
+    core_memory_idx: &HashMap<crate::ir::AliasId, u32>,
 ) -> Result<u32> {
     use crate::ir::CanonicalOp as O;
     use wasm_encoder::ValType as EncValType;
@@ -2632,7 +2673,9 @@ fn emit_canonical_op(
             .with_context(|| format!("canonical op refs unknown component type {t:?}"))
     };
     let val = |v: &ComponentValType| translate_val_type(v);
-    let opts = |o: &[CanonicalOption]| translate_canonical_options(o, core_func_idx);
+    let opts = |o: &[CanonicalOption]| {
+        translate_canonical_options(o, core_func_idx, core_memory_idx)
+    };
     let core_val = |cv: CoreValType| -> EncValType {
         match cv {
             CoreValType::I32 => EncValType::I32,

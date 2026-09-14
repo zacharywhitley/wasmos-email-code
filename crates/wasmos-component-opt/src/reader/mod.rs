@@ -1048,7 +1048,16 @@ fn translate_canonical_options(
             WpCanonicalOption::UTF8 => CanonicalOption::Utf8,
             WpCanonicalOption::UTF16 => CanonicalOption::Utf16,
             WpCanonicalOption::CompactUTF16 => CanonicalOption::CompactUtf16,
-            WpCanonicalOption::Memory(idx) => CanonicalOption::Memory(*idx),
+            WpCanonicalOption::Memory(idx) => {
+                let aid = *ctx.core_memories.get(*idx as usize).with_context(|| {
+                    format!(
+                        "canonical memory option references unknown core memory {idx} \
+                         (index space populated by core-instance-export aliases with \
+                          kind Memory)"
+                    )
+                })?;
+                CanonicalOption::Memory(aid)
+            }
             WpCanonicalOption::Realloc(idx) => {
                 let cf = *ctx.core_funcs.get(*idx as usize).with_context(|| {
                     format!("canonical realloc option references unknown core func {idx}")

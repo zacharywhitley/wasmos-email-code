@@ -501,10 +501,24 @@ fn verify_canonical_options(c: &Component, options: &[CanonicalOption]) -> Resul
             CanonicalOption::Utf8
             | CanonicalOption::Utf16
             | CanonicalOption::CompactUtf16
-            | CanonicalOption::Memory(_)
             | CanonicalOption::CoreType(_)
             | CanonicalOption::Async
             | CanonicalOption::Gc => {}
+            CanonicalOption::Memory(aid) => {
+                let alias = c.aliases.get(*aid).with_context(|| {
+                    format!("canonical memory option references missing alias {aid:?}")
+                })?;
+                match alias {
+                    crate::ir::Alias::CoreInstanceExport {
+                        kind: crate::ir::CoreExternKind::Memory,
+                        ..
+                    } => {}
+                    other => bail!(
+                        "canonical memory option must reference a core-instance-export \
+                         alias with kind Memory, got {other:?}"
+                    ),
+                }
+            }
             CanonicalOption::Realloc(cf)
             | CanonicalOption::PostReturn(cf)
             | CanonicalOption::Callback(cf) => {
