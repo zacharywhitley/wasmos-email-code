@@ -178,9 +178,7 @@ impl Default for ActorHostWasmos {
 /// Returns a diagnostic RuntimeError if the store data isn't
 /// `HostState` — matches the raw_linker_wasmos::AsMutExtractor
 /// diagnostic style.
-fn extract_host_state<'a>(
-    ctx: &'a mut HostCallContext<'_>,
-) -> RuntimeResult<&'a mut HostState> {
+fn extract_host_state<'a>(ctx: &'a mut HostCallContext<'_>) -> RuntimeResult<&'a mut HostState> {
     ctx.consumer_state::<HostState>().ok_or_else(|| {
         RuntimeError::msg(
             "ActorHostWasmos: no HostState in ctx.consumer_state. Install this composite \
@@ -706,7 +704,10 @@ mod tests {
     fn actor_ref_record_round_trip() {
         let original = ActorRef {
             name: "svc-a".to_string(),
-            incarnation: IncarnationId { hi: 0xdead, lo: 0xbeef },
+            incarnation: IncarnationId {
+                hi: 0xdead,
+                lo: 0xbeef,
+            },
         };
         let v = original.to_value();
         let back = ActorRef::from_value(v).unwrap();
@@ -770,12 +771,7 @@ mod tests {
     /// HostState.
     struct EmptyConsumerCtx;
     impl HostCallCtxImpl for EmptyConsumerCtx {
-        fn new_host_resource(
-            &mut self,
-            _: &str,
-            _: &str,
-            _: u32,
-        ) -> RuntimeResult<Value> {
+        fn new_host_resource(&mut self, _: &str, _: &str, _: u32) -> RuntimeResult<Value> {
             unreachable!()
         }
         fn resource_rep(&mut self, _: &Value) -> RuntimeResult<u32> {

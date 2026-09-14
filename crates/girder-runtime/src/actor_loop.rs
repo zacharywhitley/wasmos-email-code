@@ -8,8 +8,8 @@
 use crate::mailbox::{Envelope, MailboxReceiver};
 use girder_core::{ActorName, CallError, ExecMode, IncarnationId, Termination};
 use girder_wasmtime::{
-    wit_message, ActorLimits, GirderEngine, LoopActorInstance, LoopMsg, RoutingCtx,
-    SharedTvmHost, TurnActorInstance, TurnOutcome, TvmTurnActorInstance,
+    wit_message, ActorLimits, GirderEngine, LoopActorInstance, LoopMsg, RoutingCtx, SharedTvmHost,
+    TurnActorInstance, TurnOutcome, TvmTurnActorInstance,
 };
 
 /// Phase 6.5.e Session F+ (2026-09-02): `run_incarnation` takes
@@ -105,7 +105,14 @@ async fn run_turn(
     // wasmos::RuntimeResult; failures classify through
     // classify_wasmos_failure.
     let mut instance = match TurnActorInstance::spawn(
-        engine, compiled, name, incarnation, init_args, limits, routing, wasi,
+        engine,
+        compiled,
+        name,
+        incarnation,
+        init_args,
+        limits,
+        routing,
+        wasi,
     )
     .await
     {
@@ -166,7 +173,14 @@ async fn run_tvm(
     // Phase 6.5.e Session E (2026-09-02): TvmTurnActorInstance
     // migrated to wasmos-native path.
     let mut instance = match TvmTurnActorInstance::spawn(
-        engine, compiled, name, incarnation, init_args, limits, routing, tvm,
+        engine,
+        compiled,
+        name,
+        incarnation,
+        init_args,
+        limits,
+        routing,
+        tvm,
     )
     .await
     {
@@ -223,7 +237,14 @@ async fn run_loop(
     // migrated to wasmos-native path.
     let (loop_tx, loop_rx) = tokio::sync::mpsc::channel::<LoopMsg>(64);
     let mut inst = match LoopActorInstance::spawn(
-        engine, compiled, name, incarnation, init_args, limits, routing, loop_rx,
+        engine,
+        compiled,
+        name,
+        incarnation,
+        init_args,
+        limits,
+        routing,
+        loop_rx,
     )
     .await
     {

@@ -707,9 +707,7 @@ impl GirderEngine {
     /// Snapshot the currently-registered preopens. Used at
     /// actor-spawn time (TurnWasi path only) to seed the
     /// `WasiEnvironment` with. Cloned; safe across awaits.
-    pub(crate) fn extra_wasi_preopens_snapshot(
-        &self,
-    ) -> Vec<wasmos_runtime_api::Preopen> {
+    pub(crate) fn extra_wasi_preopens_snapshot(&self) -> Vec<wasmos_runtime_api::Preopen> {
         self.extra_wasi_preopens.lock().unwrap().clone()
     }
 

@@ -75,33 +75,21 @@ impl ControlCtlHost {
 impl ControlCtlHost {
     /// `restart: func(name: string)` — cycle a named actor's
     /// incarnation. No-op if unknown.
-    fn restart(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-        name: String,
-    ) -> RuntimeResult<()> {
+    fn restart(&self, _ctx: &mut HostCallContext<'_>, name: String) -> RuntimeResult<()> {
         self.driver.restart(&name);
         Ok(())
     }
 
     /// `stop: func(name: string)` — terminal SupervisorKilled,
     /// never restarted. No-op if absent.
-    fn stop(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-        name: String,
-    ) -> RuntimeResult<()> {
+    fn stop(&self, _ctx: &mut HostCallContext<'_>, name: String) -> RuntimeResult<()> {
         self.driver.stop(&name);
         Ok(())
     }
 
     /// `is-up: func(name: string) -> bool` — read-only presence
     /// check on the live topology.
-    fn is_up(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-        name: String,
-    ) -> RuntimeResult<bool> {
+    fn is_up(&self, _ctx: &mut HostCallContext<'_>, name: String) -> RuntimeResult<bool> {
         Ok(self.driver.is_up(&name))
     }
 
@@ -135,11 +123,7 @@ impl ControlCtlHost {
     /// `set-timer: func(interval-ms: u32)` — record the requested
     /// cadence into the shared slot; the runtime reads it after
     /// `spawn` returns. `0` clears any request.
-    fn set_timer(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-        interval_ms: u32,
-    ) -> RuntimeResult<()> {
+    fn set_timer(&self, _ctx: &mut HostCallContext<'_>, interval_ms: u32) -> RuntimeResult<()> {
         let value = (interval_ms > 0).then_some(interval_ms);
         // Poisoned mutex would mean a prior handler panicked; the
         // control actor is trusted policy code so we surface the
@@ -178,8 +162,7 @@ pub fn install_control_ctl_imports<S: Send + 'static>(
     // `impl SyncHostCall for ControlCtlHost` — no HostImports
     // composite needed as an intermediary; hand the handler
     // straight to the wasmos v48 sync bridge.
-    let host: Arc<dyn SyncHostCall> =
-        Arc::new(ControlCtlHost::new(driver, timer_slot));
+    let host: Arc<dyn SyncHostCall> = Arc::new(ControlCtlHost::new(driver, timer_slot));
 
     wasmos_runtime_wasmtime_v48::sync_bridge::install_stateless_host_call(
         engine,
@@ -312,10 +295,11 @@ mod tests {
             self.is_up_response.load(Ordering::SeqCst) == 1
         }
         fn deliver(&self, to: &str, message_type: &str, payload: Vec<u8>) {
-            self.deliver_calls
-                .lock()
-                .unwrap()
-                .push((to.to_string(), message_type.to_string(), payload));
+            self.deliver_calls.lock().unwrap().push((
+                to.to_string(),
+                message_type.to_string(),
+                payload,
+            ));
         }
         fn instantiate(&self, template: &str, name: &str) {
             self.instantiate_calls
@@ -468,13 +452,8 @@ mod tests {
         let (host, slot) = make(Arc::clone(&driver));
         let mut stub = StubCtx;
         let mut ctx = HostCallContext::new(&mut stub);
-        <ControlCtlHost as SyncHostCall>::call(
-            &host,
-            &mut ctx,
-            "set-timer",
-            vec![Value::U32(500)],
-        )
-        .expect("set-timer dispatch");
+        <ControlCtlHost as SyncHostCall>::call(&host, &mut ctx, "set-timer", vec![Value::U32(500)])
+            .expect("set-timer dispatch");
         assert_eq!(*slot.lock().unwrap(), Some(500));
     }
 
@@ -485,13 +464,8 @@ mod tests {
         *slot.lock().unwrap() = Some(999);
         let mut stub = StubCtx;
         let mut ctx = HostCallContext::new(&mut stub);
-        <ControlCtlHost as SyncHostCall>::call(
-            &host,
-            &mut ctx,
-            "set-timer",
-            vec![Value::U32(0)],
-        )
-        .expect("set-timer dispatch");
+        <ControlCtlHost as SyncHostCall>::call(&host, &mut ctx, "set-timer", vec![Value::U32(0)])
+            .expect("set-timer dispatch");
         assert_eq!(*slot.lock().unwrap(), None);
     }
 }
