@@ -3022,6 +3022,37 @@ fn emit_outer_import_wrapper_component(
     }
 
     let bytes = out.finish();
+
+    // Sanity guard: wasmparser-validate the pass-4 wrapper bytes
+    // before returning them.  The pass-4 wrapper reencodes each
+    // participating source's top-level type/import layer onto the
+    // outer world; on real cognition plans with cross-import `use`
+    // resource references (e.g. `wasi:cli/stdin.input-stream`
+    // referencing `wasi:io/streams.input-stream`), wasmparser
+    // rejects the emitted instantiation with "resource types are
+    // not the same".  Prior to this guard the invalid bytes were
+    // returned silently and only failed at consumer wasmparser-
+    // validation (`wasm-tools validate`); with the guard, the
+    // failure surfaces as a slice-2b marker so `compose()` falls
+    // through to v1 → wac-graph.  wac-graph's adapter-synth
+    // detection pass then reports every trap site
+    // (WAC_GRAPH_TRACE_ADAPTER_SYNTH=1); adapter-synth emission
+    // (path A / path B, per wac-fork's
+    // `docs/adapter-synthesis.md`) is the eventual real fix.
+    if let Err(e) = wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+        .validate_all(&bytes)
+    {
+        let mut msg = format!(
+            "native_v2 pass-4 wrapper failed wasmparser validation (slice 2b): {e}",
+        );
+        let mut src: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(&e);
+        while let Some(s) = src {
+            let _ = write!(msg, " — {s}");
+            src = s.source();
+        }
+        return Err(Error::new(ErrorCode::EmitCompositionFailed, msg));
+    }
+
     let mut hasher = Sha256::new();
     hasher.update(&bytes);
     let digest = hasher.finalize().to_vec();

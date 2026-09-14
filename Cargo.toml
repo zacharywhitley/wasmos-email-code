@@ -1116,3 +1116,11 @@ wasm-encoder = { git = "https://github.com/tegmentum/wasm-tools.git", branch = "
 # — otherwise wasmos-component-opt sees two distinct wasmparser crates
 # (crates.io 0.253 and git-checkout 0.253) whose types don't unify.
 wasmparser = { git = "https://github.com/tegmentum/wasm-tools.git", branch = "wasmos/component-instantiate-exports-0.253" }
+# wac-fork carries adapter-synthesis experiments for cognition's
+# multi-consumer resource-identity trap (image-classify-litert plan).
+# Mirrors the patch in ../xet-wasm/Cargo.toml so wasmos-compose's
+# wac-graph fallback path resolves to the same source cognitionc uses.
+# When the impl completes, wasmos-compose's fallback picks up the
+# adapter-synthesis path without further Cargo.toml changes.
+wac-graph = { git = "https://github.com/tegmentum/wac-fork.git", branch = "feat/adapter-synthesis" }
+wac-types = { git = "https://github.com/tegmentum/wac-fork.git", branch = "feat/adapter-synthesis" }
