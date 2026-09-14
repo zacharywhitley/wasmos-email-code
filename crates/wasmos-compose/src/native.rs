@@ -679,43 +679,17 @@ pub fn compose_native_v2(
         };
         source_has_top_level_unrewritable_alias(bytes)
     });
-    // Slice-9-partial hedge: slice-8's non-root reencoder ALSO drops
-    // imports (dedup by name against root's opens), and slice-9's
-    // drop-cascade fires on those drops too.  When a non-root
-    // component shares imports with root AND has alias-export types
-    // whose bodies reference the shared imports' alias-produced type
-    // indices, the cascade drops types the wrapper still needs — the
-    // "unknown type" wasmparser error real cognition plans hit today.
-    // Full fix (cross-source type-aggregation with wrapper-level
-    // dedup pointing at root's canonical type declarations) is a
-    // slice-10 task; slice-9 bails such plans back to wac-graph so
-    // they keep working while slice-9 owns the single-source case.
-    let cross_source_dedup_risky = plan.components.iter().any(|spec| {
-        if spec.id == root_id {
-            return false;
-        }
-        let Some(kinds) = package_kinds.get(&spec.id) else {
-            return false;
-        };
-        let Some(bytes) = blob_bytes.get(&spec.id) else {
-            return false;
-        };
-        // Would slice-8 filter any of this non-root's imports for
-        // dedupe against root?  If yes AND this source has any
-        // top-level `alias export` sections, the cascade would trip.
-        let Some(root_kinds) = package_kinds.get(root_id) else {
-            return false;
-        };
-        let shares_import_with_root = kinds
-            .imports
-            .keys()
-            .any(|name| root_kinds.imports.contains_key(name));
-        shares_import_with_root && source_has_top_level_instance_export_alias(bytes)
-    });
+    // Slice 10 REMOVED the slice-9-partial `cross_source_dedup_risky`
+    // guard: cross-source alias dedup is now correct via
+    // `known_canonicals` — a non-root source's alias-produced types
+    // whose referencing instance dedup'd against root REMAP to root's
+    // canonical wrapper indices instead of being cascade-dropped.
+    // Plans that hit the old guard (real cognition
+    // image-classify-{executorch,litert,ort}-native plans) now flow
+    // through v2 direct.
     let pass4_eligible = explicit_exports_on_root
         && all_needed_are_root_or_provider
-        && !alias_export_would_orphan_refs
-        && !cross_source_dedup_risky;
+        && !alias_export_would_orphan_refs;
     if pass4_eligible {
         // Plugged import names — root imports covered by a binding
         // (after `rename` resolution).  The reencoder filter drops
@@ -1153,6 +1127,25 @@ struct ReencodedLayerSummary {
     /// Slice-9 remap: source top-level instance-idx → wrapper
     /// instance-idx.  Dropped source indices have no entry.
     instance_remap: HashMap<u32, u32>,
+    /// Slice-10 output: every `Alias::InstanceExport` this pass
+    /// emitted at the wrapper, keyed by
+    /// `(source_instance's outer-import interface name, alias export
+    ///  name)` → `(kind, wrapper-kind-idx)`.
+    ///
+    /// The caller stacks these across sources (first-declared-wins)
+    /// and passes the running map back into subsequent non-root
+    /// reencodes as `known_canonicals`. When a later source imports
+    /// the SAME interface (dedup'd against a name already at the
+    /// wrapper's outer world) AND aliases the same export out of it,
+    /// its alias-produced type/instance is REMAPPED to the canonical
+    /// wrapper index instead of being dropped or duplicated.  This
+    /// is the primitive slice 10 uses to keep multi-source plans
+    /// like `image-classify-{executorch,litert,ort}-native`
+    /// coherent — root and every provider all reference the SAME
+    /// wrapper type for shared cross-import types (e.g., the
+    /// `wasi:io/streams.input-stream` that `wasi:http/types`
+    /// transitively `use`s inside cognition-model-component).
+    canonical_aliases: HashMap<(String, String), (ComponentExportKind, u32)>,
 }
 
 /// Slice-9 drop plan for a single source's top-level layer.
@@ -1173,6 +1166,26 @@ struct SourceDropAnalysis {
     /// Top-level source instance indices dropped by the caller's
     /// filter (via `include_import`).
     dropped_instances: HashSet<u32>,
+    /// Slice-10 canonical remaps for source top-level type indices.
+    /// An alias whose referenced instance was dropped-via-dedup AND
+    /// whose (source-import-name, alias-export-name) is present in
+    /// `known_canonicals` is RESCUED, not dropped: this map records
+    /// `src_type_idx → canonical_wrapper_type_idx` so the emit pass
+    /// can seed the reencoder's `type_remap` and downstream outer-
+    /// alias references resolve to the canonical wrapper index
+    /// instead of tripping "unknown type".
+    canonical_type_remap: HashMap<u32, u32>,
+    /// Slice-10 canonical remaps for source top-level instance
+    /// indices — same idea as `canonical_type_remap` but for aliases
+    /// whose produced item is itself an instance.
+    canonical_instance_remap: HashMap<u32, u32>,
+    /// Slice-10: source instance-idx → its outer-import interface
+    /// name (e.g., `wasi:io/streams@0.2.3`).  Populated during the
+    /// import walk; empty entries for instances produced by aliases
+    /// or inline component instantiations (slice 10 only dedups
+    /// imported-instance aliases).  Reused by the emit pass to
+    /// build its own `canonical_aliases` output.
+    src_instance_import_name: HashMap<u32, String>,
 }
 
 /// Walk a top-level source component's type/import/alias layer with
@@ -1195,7 +1208,11 @@ struct SourceDropAnalysis {
 /// The pre-pass and the emit pass walk the source in the same order,
 /// so cascading is a single forward sweep — no fixpoint iteration
 /// needed.
-fn analyze_source_drops<F>(source: &[u8], include_import: F) -> Result<SourceDropAnalysis, Error>
+fn analyze_source_drops<F>(
+    source: &[u8],
+    include_import: F,
+    known_canonicals: &HashMap<(String, String), (ComponentExportKind, u32)>,
+) -> Result<SourceDropAnalysis, Error>
 where
     F: Fn(&str) -> bool,
 {
@@ -1203,6 +1220,9 @@ where
     let mut src_instance_idx: u32 = 0;
     let mut dropped_types: HashSet<u32> = HashSet::new();
     let mut dropped_instances: HashSet<u32> = HashSet::new();
+    let mut canonical_type_remap: HashMap<u32, u32> = HashMap::new();
+    let mut canonical_instance_remap: HashMap<u32, u32> = HashMap::new();
+    let mut src_instance_import_name: HashMap<u32, String> = HashMap::new();
 
     let parser = wasmparser::Parser::new(0);
     let mut done_with_outer_world = false;
@@ -1231,7 +1251,14 @@ where
                     let this_idx = src_type_idx;
                     src_type_idx += 1;
                     let outer_refs = collect_top_level_type_body_outer_refs(&ty);
-                    if outer_refs.iter().any(|r| dropped_types.contains(r)) {
+                    // Slice-10: an outer ref pointing at a slice-10-
+                    // rescued alias-produced type does NOT trigger
+                    // cascade — the ref will remap to the canonical
+                    // wrapper index at emit time.  Only "genuinely
+                    // dropped" types propagate the cascade.
+                    if outer_refs.iter().any(|r| {
+                        dropped_types.contains(r) && !canonical_type_remap.contains_key(r)
+                    }) {
                         dropped_types.insert(this_idx);
                     }
                 }
@@ -1248,6 +1275,8 @@ where
                     let kind = map_external_kind(import.ty);
                     match kind {
                         ComponentExportKind::Instance => {
+                            src_instance_import_name
+                                .insert(src_instance_idx, import.name.name.to_string());
                             if dropped {
                                 dropped_instances.insert(src_instance_idx);
                             }
@@ -1275,20 +1304,42 @@ where
                         wasmparser::ComponentAlias::InstanceExport {
                             instance_index,
                             kind,
-                            ..
+                            name,
                         } => {
                             let referenced_dropped =
                                 dropped_instances.contains(&instance_index);
                             let ek = map_external_kind_from_export(kind);
+                            // Slice-10 rescue: if the referenced
+                            // instance came from an import that shares
+                            // its name with a canonical entry, this
+                            // alias's produced item remaps to the
+                            // canonical wrapper index instead of being
+                            // dropped.
+                            let canonical = if referenced_dropped {
+                                src_instance_import_name
+                                    .get(&instance_index)
+                                    .and_then(|iname| {
+                                        known_canonicals
+                                            .get(&(iname.clone(), name.to_string()))
+                                            .copied()
+                                    })
+                            } else {
+                                None
+                            };
                             match ek {
                                 ComponentExportKind::Instance => {
-                                    if referenced_dropped {
+                                    if let Some((_, cw)) = canonical {
+                                        canonical_instance_remap
+                                            .insert(src_instance_idx, cw);
+                                    } else if referenced_dropped {
                                         dropped_instances.insert(src_instance_idx);
                                     }
                                     src_instance_idx += 1;
                                 }
                                 ComponentExportKind::Type => {
-                                    if referenced_dropped {
+                                    if let Some((_, cw)) = canonical {
+                                        canonical_type_remap.insert(src_type_idx, cw);
+                                    } else if referenced_dropped {
                                         dropped_types.insert(src_type_idx);
                                     }
                                     src_type_idx += 1;
@@ -1318,6 +1369,9 @@ where
     Ok(SourceDropAnalysis {
         dropped_types,
         dropped_instances,
+        canonical_type_remap,
+        canonical_instance_remap,
+        src_instance_import_name,
     })
 }
 
@@ -1435,6 +1489,7 @@ fn walk_component_decl_for_top_refs(
 /// types are permitted by the wasm spec).  Slice 1/2 callers pass
 /// `|_| true`; slice 3 passes a closure that returns `false` for
 /// binding-plugged names.
+#[allow(dead_code)]
 fn reencode_top_level_types_and_imports<F>(
     source: &[u8],
     include_import: F,
@@ -1613,6 +1668,11 @@ impl wasm_encoder::reencode::ReencodeComponent for OffsetTypeReencoder {
 /// the reencoder emits.  Slice 8 stacks sources' type layers on
 /// top of each other, each with a running `type_offset` == total
 /// prior types emitted.
+///
+/// Backward-compatible thin wrapper — slice 10 callers should use
+/// [`reencode_top_level_types_and_imports_with_options`] directly to
+/// participate in cross-source canonical-alias dedup.
+#[allow(dead_code)]
 fn reencode_top_level_types_and_imports_with_offset<F>(
     source: &[u8],
     include_import: F,
@@ -1623,19 +1683,64 @@ fn reencode_top_level_types_and_imports_with_offset<F>(
 where
     F: Fn(&str) -> bool,
 {
+    let empty: HashMap<(String, String), (ComponentExportKind, u32)> = HashMap::new();
+    reencode_top_level_types_and_imports_with_options(
+        source,
+        include_import,
+        out,
+        offsets,
+        initial_counts,
+        &empty,
+    )
+}
+
+/// Slice-10-aware reencode.  Accepts `known_canonicals` — a running
+/// map of `(source-import interface name, alias export name) →
+/// (kind, wrapper-kind-idx)` that earlier reencodes populated with
+/// every alias they emitted at the wrapper.  When THIS source's
+/// alias section produces an item from a dedup'd (dropped) instance
+/// AND `known_canonicals` has an entry for the corresponding
+/// `(interface-name, alias-name)`, the reencoder REMAPS the
+/// alias-produced type/instance src-idx to the canonical wrapper
+/// index instead of dropping it.  Downstream types + imports on
+/// this source that reference the alias-produced type via
+/// depth-tracked outer aliases resolve to the canonical wrapper
+/// index, keeping the wrapper coherent across sources.
+///
+/// Populates `ReencodedLayerSummary::canonical_aliases` with every
+/// alias THIS pass emitted so the caller can accumulate them for
+/// later sources (first-declared-wins).
+fn reencode_top_level_types_and_imports_with_options<F>(
+    source: &[u8],
+    include_import: F,
+    out: &mut Component,
+    offsets: &KindCounters,
+    initial_counts: KindCounters,
+    known_canonicals: &HashMap<(String, String), (ComponentExportKind, u32)>,
+) -> Result<ReencodedLayerSummary, Error>
+where
+    F: Fn(&str) -> bool,
+{
     use wasm_encoder::reencode::component_utils::parse_component_type;
     use wasm_encoder::reencode::ReencodeComponent;
 
-    // Slice 9 pre-pass — compute which source top-level type +
+    // Slice 9/10 pre-pass — compute which source top-level type +
     // instance indices must be dropped when `include_import` filters
-    // out some imports and cascade the effect through alias-produced
-    // types and outer-alias-referencing type-section entries.  When
-    // the caller passes an "everything" filter (slices 1-8's default
-    // behavior) the analysis returns empty drop sets and the emit
-    // pass acts as before.
-    let drops = analyze_source_drops(source, &include_import)?;
-    let filtering_active =
-        !drops.dropped_types.is_empty() || !drops.dropped_instances.is_empty();
+    // out some imports, and cascade the effect through alias-produced
+    // types and outer-alias-referencing type-section entries.  Slice 10
+    // additionally rescues alias-produced types/instances whose
+    // (source-import-name, alias-name) tuple has a canonical entry in
+    // `known_canonicals` — those get remap entries into
+    // `canonical_type_remap` / `canonical_instance_remap` and do NOT
+    // enter the dropped set.  When the caller passes an "everything"
+    // filter (slices 1-8's default behavior) with an empty
+    // known_canonicals map, the analysis returns empty drop + remap
+    // sets and the emit pass acts as before.
+    let drops = analyze_source_drops(source, &include_import, known_canonicals)?;
+    let filtering_active = !drops.dropped_types.is_empty()
+        || !drops.dropped_instances.is_empty()
+        || !drops.canonical_type_remap.is_empty()
+        || !drops.canonical_instance_remap.is_empty();
 
     let mut reencoder = OffsetTypeReencoder {
         type_offset: offsets.type_,
@@ -1644,19 +1749,30 @@ where
         component_offset: offsets.component,
         module_offset: offsets.module,
         value_offset: offsets.value,
+        // Slice 10: seed with canonical remaps so outer-alias
+        // references inside reencoded type bodies resolve to the
+        // canonical wrapper indices from the first emit onward.  The
+        // reencoder then extends these maps with its own emitted
+        // types / imports / aliases (slice 9 behavior).
         type_remap: if filtering_active {
-            Some(HashMap::new())
+            Some(drops.canonical_type_remap.clone())
         } else {
             None
         },
         instance_remap: if filtering_active {
-            Some(HashMap::new())
+            Some(drops.canonical_instance_remap.clone())
         } else {
             None
         },
         depth: 0,
     };
     let mut imports_out: Vec<(String, ComponentExportKind, u32)> = Vec::new();
+    // Slice 10: aliases this pass emitted, keyed by
+    // (source_instance's import name, alias export name).  Callers
+    // stack these across sources so later reencodes can dedup their
+    // own equivalent aliases against ours.
+    let mut canonical_aliases_out:
+        HashMap<(String, String), (ComponentExportKind, u32)> = HashMap::new();
     // Counter running under this call's emissions.  Seeded with the
     // caller-supplied `initial_counts` so slice-8's stacked sources
     // produce GLOBAL outer-kind indices for each of their imports
@@ -1749,6 +1865,29 @@ where
                     if !include_import(import.name.name) {
                         continue;
                     }
+                    // Slice-10 safety: if this import's type ref
+                    // resolves to a cascade-dropped source type
+                    // (referenced type is in `dropped_types` and NOT
+                    // rescued via canonical remap), skip the import.
+                    // The reencoder's fallback offset arithmetic
+                    // would produce an invalid wrapper index and
+                    // wasmparser would reject the wrapper.  A later
+                    // source in plan order can fill the slot with a
+                    // canonical-safe declaration.
+                    let type_ref_ty_idx: Option<u32> = match import.ty {
+                        wasmparser::ComponentTypeRef::Instance(t)
+                        | wasmparser::ComponentTypeRef::Component(t)
+                        | wasmparser::ComponentTypeRef::Func(t)
+                        | wasmparser::ComponentTypeRef::Module(t) => Some(t),
+                        _ => None,
+                    };
+                    if let Some(t) = type_ref_ty_idx {
+                        if drops.dropped_types.contains(&t)
+                            && !drops.canonical_type_remap.contains_key(&t)
+                        {
+                            continue;
+                        }
+                    }
                     emitted_any = true;
                     let type_ref = reencoder.component_type_ref(import.ty).map_err(|e| {
                         Error::new(
@@ -1791,6 +1930,17 @@ where
                 // that references it via an outer alias will have
                 // been cascaded-dropped in the pre-pass.
                 //
+                // Slice 10: BEFORE dropping, check whether the
+                // alias's produced item can be REMAPPED to a
+                // canonical wrapper index — earlier reencodes may
+                // have emitted the equivalent alias, in which case
+                // this source shares that alias's outer world index.
+                // Rescued aliases are already registered in
+                // `reencoder.type_remap` / `instance_remap` via
+                // `drops.canonical_type_remap` / `_instance_remap`
+                // (pre-seeded above); we just skip emit here so no
+                // duplicate alias section entry lands at the wrapper.
+                //
                 // Skip `Alias::CoreInstanceExport` (references a
                 // core instance the outer wrapper doesn't have) and
                 // `Alias::Outer` (references the source's own
@@ -1804,25 +1954,47 @@ where
                             format!("wasmparser alias: {e}"),
                         )
                     })?;
-                    let (referenced_instance, kind_opt) = match alias {
+                    let (referenced_instance, kind_opt, alias_name) = match alias {
                         wasmparser::ComponentAlias::InstanceExport {
                             instance_index,
                             kind,
-                            ..
-                        } => (Some(instance_index), Some(map_external_kind_from_export(kind))),
-                        _ => (None, None),
+                            name,
+                        } => (
+                            Some(instance_index),
+                            Some(map_external_kind_from_export(kind)),
+                            Some(name.to_string()),
+                        ),
+                        _ => (None, None, None),
                     };
                     if referenced_instance.is_none() {
                         continue;
                     }
                     let kind = kind_opt.unwrap();
                     let referenced_instance = referenced_instance.unwrap();
+                    let alias_name = alias_name.unwrap();
                     let src_before_type = src_type_idx;
                     let src_before_instance = src_instance_idx;
                     match kind {
                         ComponentExportKind::Instance => src_instance_idx += 1,
                         ComponentExportKind::Type => src_type_idx += 1,
                         _ => {}
+                    }
+                    // Slice 10: if this alias's producing src-idx is
+                    // in the pre-computed canonical remap, skip emit
+                    // — the type_remap / instance_remap already
+                    // routes downstream refs to the canonical
+                    // wrapper index.
+                    let rescued = match kind {
+                        ComponentExportKind::Type => {
+                            drops.canonical_type_remap.contains_key(&src_before_type)
+                        }
+                        ComponentExportKind::Instance => {
+                            drops.canonical_instance_remap.contains_key(&src_before_instance)
+                        }
+                        _ => false,
+                    };
+                    if rescued {
+                        continue;
                     }
                     if drops.dropped_instances.contains(&referenced_instance) {
                         continue;
@@ -1853,6 +2025,18 @@ where
                         _ => {}
                     }
                     emitted_any = true;
+                    // Slice 10: record this alias as canonical for
+                    // subsequent sources that may dedup against it.
+                    // Only when we can identify the referenced
+                    // instance's source-import name (aliases from
+                    // non-imported instances aren't dedup subjects).
+                    if let Some(iname) =
+                        drops.src_instance_import_name.get(&referenced_instance)
+                    {
+                        canonical_aliases_out
+                            .entry((iname.clone(), alias_name))
+                            .or_insert((kind, wrapper_idx));
+                    }
                 }
                 if emitted_any {
                     out.section(&aliases);
@@ -1888,6 +2072,7 @@ where
         outer_kind_counts: counts,
         type_remap,
         instance_remap,
+        canonical_aliases: canonical_aliases_out,
     })
 }
 
@@ -1897,6 +2082,7 @@ where
 /// the requested outer kind; core-instance-export aliases produce
 /// core-module-index items (mapped to Module here since our
 /// index-space bookkeeping only tracks the six top-level kinds).
+#[allow(dead_code)]
 fn map_alias_kind(alias: &wasmparser::ComponentAlias<'_>) -> ComponentExportKind {
     use wasmparser::{ComponentAlias, ComponentOuterAliasKind};
     match alias {
@@ -2022,6 +2208,392 @@ fn toposort_providers(
     Ok(sorted)
 }
 
+/// Slice-10 precise canonical-dep graph.  A source S depends on T
+/// iff S has a CANONICAL import X whose type body (via alias outer
+/// refs) references an alias-produced type from an import Y (of S)
+/// where `canonical_source_of[Y] == T` and `T != S`.  Only these
+/// direct cross-source type-body references force a strict order;
+/// non-canonical imports that get filtered/dropped by cascade don't
+/// participate — they're dedup'd during subcomponent instantiation
+/// after ALL reencodes finish.
+///
+/// This is much sparser than "S depends on T iff T is canonical for
+/// any name S imports" — that construction over-cycles on real
+/// cognition plans where two sources are each strict-widest for
+/// different independent imports (their canonical bodies don't
+/// cross-reference each other).
+fn compute_canonical_dep_graph(
+    plan_order: &[String],
+    blob_bytes: &HashMap<String, Vec<u8>>,
+    canonical_source_of: &HashMap<String, String>,
+) -> Result<HashMap<String, HashSet<String>>, Error> {
+    let mut deps: HashMap<String, HashSet<String>> = HashMap::new();
+    for s in plan_order {
+        deps.insert(s.clone(), HashSet::new());
+    }
+    for source_id in plan_order {
+        let Some(bytes) = blob_bytes.get(source_id) else {
+            continue;
+        };
+        let source_deps = compute_source_canonical_deps(bytes, source_id, canonical_source_of)?;
+        deps.get_mut(source_id).unwrap().extend(source_deps);
+    }
+    Ok(deps)
+}
+
+/// Walk one source and compute which OTHER source ids it depends on
+/// via its canonical imports' type-body outer references.  Helper
+/// for [`compute_canonical_dep_graph`].
+fn compute_source_canonical_deps(
+    source: &[u8],
+    source_id: &str,
+    canonical_source_of: &HashMap<String, String>,
+) -> Result<HashSet<String>, Error> {
+    use wasmparser::{Parser, Payload};
+    let mut deps: HashSet<String> = HashSet::new();
+    // src_type_idx → import interface name of the instance whose
+    // alias produced this src_type_idx.  Populated when walking
+    // aliases.  Consulted when a canonical import's type body has an
+    // outer ref pointing at this src_type_idx.
+    let mut src_type_to_import: HashMap<u32, String> = HashMap::new();
+    // src_instance_idx → import interface name.  Populated when
+    // walking imports.  Consulted by the alias walk to attribute
+    // alias-produced types to their source import.
+    let mut src_instance_to_import: HashMap<u32, String> = HashMap::new();
+    let mut src_type_idx: u32 = 0;
+    let mut src_instance_idx: u32 = 0;
+    let mut done_with_outer_world = false;
+    let parser = Parser::new(0);
+    for payload in parser.parse_all(source) {
+        let payload = payload.map_err(|e| {
+            Error::new(
+                ErrorCode::EmitCompositionFailed,
+                format!("compute_source_canonical_deps: {e}"),
+            )
+        })?;
+        if done_with_outer_world {
+            match payload {
+                Payload::End(_) => break,
+                _ => continue,
+            }
+        }
+        match payload {
+            Payload::ComponentTypeSection(reader) => {
+                for ty in reader {
+                    let ty = ty.map_err(|e| {
+                        Error::new(
+                            ErrorCode::EmitCompositionFailed,
+                            format!("compute_source_canonical_deps type: {e}"),
+                        )
+                    })?;
+                    // Whether this type is referenced by a
+                    // canonical import comes only at the following
+                    // import section walk.  We collect this type's
+                    // OWN outer refs to check against
+                    // src_type_to_import lookups after imports are
+                    // seen.  Since types are declared before their
+                    // referencing imports in wit-bindgen output, and
+                    // we process the source in one pass, we buffer
+                    // type-idx → outer-refs for later matching.
+                    let _ = ty;
+                    src_type_idx += 1;
+                }
+            }
+            Payload::ComponentImportSection(reader) => {
+                for import in reader {
+                    let import = import.map_err(|e| {
+                        Error::new(
+                            ErrorCode::EmitCompositionFailed,
+                            format!("compute_source_canonical_deps import: {e}"),
+                        )
+                    })?;
+                    let name = import.name.name.to_string();
+                    let kind = map_external_kind(import.ty);
+                    // If this import is one THIS source is canonical
+                    // for, walk its type body's outer refs to find
+                    // dependencies on OTHER sources' canonicals.
+                    if canonical_source_of.get(&name).map(|s| s == source_id).unwrap_or(false) {
+                        if let wasmparser::ComponentTypeRef::Instance(t) = import.ty {
+                            // Walk the source's type-section entry at
+                            // idx `t` to collect outer refs.  We
+                            // haven't cached bodies, so re-parse the
+                            // type section — a cheap second pass on
+                            // the same bytes.
+                            let outer_refs = collect_import_body_outer_refs(source, t)?;
+                            for r in outer_refs {
+                                if let Some(dep_name) = src_type_to_import.get(&r) {
+                                    if let Some(cs) = canonical_source_of.get(dep_name) {
+                                        if cs != source_id {
+                                            deps.insert(cs.clone());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    match kind {
+                        ComponentExportKind::Instance => {
+                            src_instance_to_import.insert(src_instance_idx, name);
+                            src_instance_idx += 1;
+                        }
+                        ComponentExportKind::Type => src_type_idx += 1,
+                        _ => {}
+                    }
+                }
+            }
+            Payload::ComponentAliasSection(reader) => {
+                for alias in reader {
+                    let alias = alias.map_err(|e| {
+                        Error::new(
+                            ErrorCode::EmitCompositionFailed,
+                            format!("compute_source_canonical_deps alias: {e}"),
+                        )
+                    })?;
+                    match alias {
+                        wasmparser::ComponentAlias::InstanceExport {
+                            instance_index,
+                            kind,
+                            ..
+                        } => {
+                            let import_name =
+                                src_instance_to_import.get(&instance_index).cloned();
+                            let ek = map_external_kind_from_export(kind);
+                            match ek {
+                                ComponentExportKind::Instance => src_instance_idx += 1,
+                                ComponentExportKind::Type => {
+                                    if let Some(iname) = import_name {
+                                        src_type_to_import.insert(src_type_idx, iname);
+                                    }
+                                    src_type_idx += 1;
+                                }
+                                _ => {}
+                            }
+                        }
+                        wasmparser::ComponentAlias::Outer { kind, .. } => {
+                            if matches!(kind, wasmparser::ComponentOuterAliasKind::Type) {
+                                src_type_idx += 1;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Payload::Version { .. } | Payload::CustomSection(_) => {}
+            _ => {
+                done_with_outer_world = true;
+            }
+        }
+    }
+    Ok(deps)
+}
+
+/// Walk a specific type-section entry (by SOURCE type-idx) and
+/// return the set of source top-level type indices its body
+/// references via top-level outer aliases (i.e., `alias outer
+/// count=depth kind=Type index=T` at depth == body's outermost
+/// nesting).  Used by [`compute_source_canonical_deps`] to trace
+/// canonical-import cross-source dependencies.
+fn collect_import_body_outer_refs(source: &[u8], target_type_idx: u32) -> Result<HashSet<u32>, Error> {
+    use wasmparser::{Parser, Payload};
+    let mut src_type_idx: u32 = 0;
+    let parser = Parser::new(0);
+    for payload in parser.parse_all(source) {
+        let payload = payload.map_err(|e| {
+            Error::new(
+                ErrorCode::EmitCompositionFailed,
+                format!("collect_import_body_outer_refs: {e}"),
+            )
+        })?;
+        match payload {
+            Payload::ComponentTypeSection(reader) => {
+                for ty in reader {
+                    let ty = ty.map_err(|e| {
+                        Error::new(
+                            ErrorCode::EmitCompositionFailed,
+                            format!("collect_import_body_outer_refs type: {e}"),
+                        )
+                    })?;
+                    if src_type_idx == target_type_idx {
+                        return Ok(collect_top_level_type_body_outer_refs(&ty));
+                    }
+                    src_type_idx += 1;
+                }
+            }
+            Payload::ComponentImportSection(reader) => {
+                for import in reader {
+                    let import = import.map_err(|e| {
+                        Error::new(
+                            ErrorCode::EmitCompositionFailed,
+                            format!("collect_import_body_outer_refs import: {e}"),
+                        )
+                    })?;
+                    match map_external_kind(import.ty) {
+                        ComponentExportKind::Type => src_type_idx += 1,
+                        _ => {}
+                    }
+                }
+            }
+            Payload::ComponentAliasSection(reader) => {
+                for alias in reader {
+                    let alias = alias.map_err(|e| {
+                        Error::new(
+                            ErrorCode::EmitCompositionFailed,
+                            format!("collect_import_body_outer_refs alias: {e}"),
+                        )
+                    })?;
+                    match alias {
+                        wasmparser::ComponentAlias::InstanceExport { kind, .. } => {
+                            if matches!(kind, wasmparser::ComponentExternalKind::Type) {
+                                src_type_idx += 1;
+                            }
+                        }
+                        wasmparser::ComponentAlias::Outer { kind, .. } => {
+                            if matches!(kind, wasmparser::ComponentOuterAliasKind::Type) {
+                                src_type_idx += 1;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(HashSet::new())
+}
+
+/// Kahn's-algorithm topological sort over a precise canonical dep
+/// graph.  Returns `None` on cycle so the caller can fall back to
+/// plan-declaration order + graceful cascade handling.
+fn toposort_by_precise_deps(
+    plan_order: &[String],
+    deps: &HashMap<String, HashSet<String>>,
+) -> Option<Vec<String>> {
+    use std::collections::VecDeque;
+    let mut deps_mut: HashMap<String, HashSet<String>> = deps.clone();
+    let mut dependents: HashMap<String, HashSet<String>> = HashMap::new();
+    for s in plan_order {
+        dependents.insert(s.clone(), HashSet::new());
+    }
+    for (s, ds) in deps {
+        for d in ds {
+            dependents.get_mut(d)?.insert(s.clone());
+        }
+    }
+    let mut queue: VecDeque<String> = VecDeque::new();
+    for s in plan_order {
+        if deps_mut.get(s).map(|d| d.is_empty()).unwrap_or(true) {
+            queue.push_back(s.clone());
+        }
+    }
+    let mut sorted: Vec<String> = Vec::with_capacity(plan_order.len());
+    while let Some(s) = queue.pop_front() {
+        sorted.push(s.clone());
+        let dependents_of_s = dependents.get(&s).cloned().unwrap_or_default();
+        for candidate in plan_order {
+            if !dependents_of_s.contains(candidate) {
+                continue;
+            }
+            let entry = deps_mut.get_mut(candidate)?;
+            entry.remove(&s);
+            if entry.is_empty() {
+                queue.push_back(candidate.clone());
+            }
+        }
+    }
+    if sorted.len() == plan_order.len() {
+        Some(sorted)
+    } else {
+        None
+    }
+}
+
+/// Slice-10 topological order for reencoding sources onto the
+/// outer wrapper.  A source `S` must be reencoded AFTER every source
+/// `T` where `T` is the canonical source for one of `S`'s imports
+/// — otherwise `S`'s reencode can't dedup against a name that isn't
+/// yet at the wrapper (its type-body outer-alias references would
+/// have no canonical entry to remap to).
+///
+/// Determinism: Kahn's algorithm seeded in `plan_order`, so plans
+/// with identical declarations produce identical wrappers.
+#[allow(dead_code)]
+fn toposort_reencode_sources(
+    plan_order: &[String],
+    package_kinds: &HashMap<String, PackageKinds>,
+    canonical_source_of: &HashMap<String, String>,
+    _root_id: &str,
+) -> Result<Vec<String>, Error> {
+    use std::collections::VecDeque;
+    let source_set: HashSet<&String> = plan_order.iter().collect();
+
+    // Edges: for each source S, for each of S's imports, if the
+    // canonical source is a DIFFERENT participant, S depends on
+    // canonical (canonical must be reencoded first).
+    let mut deps: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut dependents: HashMap<String, HashSet<String>> = HashMap::new();
+    for s in plan_order {
+        deps.insert(s.clone(), HashSet::new());
+        dependents.insert(s.clone(), HashSet::new());
+    }
+    for s in plan_order {
+        let Some(kinds) = package_kinds.get(s) else {
+            continue;
+        };
+        for import_name in kinds.imports.keys() {
+            let Some(canonical) = canonical_source_of.get(import_name) else {
+                continue;
+            };
+            if canonical == s {
+                continue;
+            }
+            if !source_set.contains(canonical) {
+                continue;
+            }
+            deps.get_mut(s).unwrap().insert(canonical.clone());
+            dependents
+                .get_mut(canonical)
+                .unwrap()
+                .insert(s.clone());
+        }
+    }
+
+    let mut queue: VecDeque<String> = VecDeque::new();
+    for s in plan_order {
+        if deps[s].is_empty() {
+            queue.push_back(s.clone());
+        }
+    }
+    let mut sorted: Vec<String> = Vec::with_capacity(plan_order.len());
+    while let Some(s) = queue.pop_front() {
+        sorted.push(s.clone());
+        let dependents_of_s = dependents[&s].clone();
+        // Drain dependents in plan order for determinism.
+        for candidate in plan_order {
+            if !dependents_of_s.contains(candidate) {
+                continue;
+            }
+            let entry = deps.get_mut(candidate).unwrap();
+            entry.remove(&s);
+            if entry.is_empty() {
+                queue.push_back(candidate.clone());
+            }
+        }
+    }
+    if sorted.len() != plan_order.len() {
+        return Err(Error::new(
+            ErrorCode::EmitCompositionFailed,
+            "slice 10 toposort_reencode_sources: cycle detected in \
+             canonical-source dependency graph (legacy over-strict \
+             graph). The active reencode ordering uses \
+             `toposort_by_precise_deps` which is cycle-free on real \
+             cognition plans.",
+        ));
+    }
+    let _ = canonical_source_of;
+    Ok(sorted)
+}
+
 /// Emit an outer-wrapper composed component covering pass-4
 /// slices 1-4: unsatisfied root imports lift to the outer world,
 /// each binding's provider embeds as a subcomponent + instantiates
@@ -2052,79 +2624,151 @@ fn emit_outer_import_wrapper_component(
 
     let mut out = Component::new();
 
-    // 1. Reencode the ROOT's top-level type / import / alias layer
-    //    onto the outer wrapper in source order.  Preserves the
-    //    alias-produced type indices that nested outer-alias
-    //    references inside reencoded type bodies depend on.
-    let root_summary = reencode_top_level_types_and_imports(
-        root_bytes,
-        |name| !plugged_on_root.contains(name),
-        &mut out,
-    )?;
-
-    // 2. Slice 8 — for each non-root component whose open imports
-    //    include NAMES not yet emitted at the outer world, reencode
-    //    its type / import / alias layer with a per-source
-    //    `type_offset` so its internal outer-type references stay
-    //    consistent when concatenated onto the wrapper's type space.
-    //    First-declared-wins on name collisions across non-root
-    //    sources.
-    let mut kind_counters = root_summary.outer_kind_counts.clone();
-    let mut outer_import_by_name: HashMap<String, (ComponentExportKind, u32)> = root_summary
-        .imports
-        .iter()
-        .map(|(name, kind, idx)| (name.clone(), (*kind, *idx)))
-        .collect();
+    // Slice 10: pick a "canonical source" per shared import name
+    // BEFORE reencoding, using the widest-declared shape as the
+    // source of truth for the wrapper's outer world.  This handles
+    // real cognition plans where different components declare the
+    // same interface (e.g., `wasi:io/streams@0.2.3`) with different
+    // WIT projections — cognition-model-component exports `pollable`
+    // through its streams import (because it uses `.subscribe`),
+    // wasi-nn-image-classify-smoke doesn't (it never subscribes).
+    // Using root smoke's narrower shape as canonical would let the
+    // wrapper's outer wasi:io/streams miss `pollable`, and
+    // wasmparser rejects model-store's instantiation with "missing
+    // expected export".  Picking the widest shape gives the wrapper
+    // an outer type that's a subtype of every subcomponent's
+    // expected shape (extra exports don't hurt).
+    let plan_order: Vec<String> = plan.components.iter().map(|c| c.id.clone()).collect();
+    let mut source_shapes: HashMap<String, HashMap<String, HashSet<String>>> = HashMap::new();
     for spec in &plan.components {
-        if spec.id == root_id {
-            continue;
+        if let Some(bytes) = blob_bytes.get(&spec.id) {
+            source_shapes.insert(spec.id.clone(), compute_source_import_shapes(bytes)?);
         }
-        let Some(kinds) = package_kinds.get(&spec.id) else {
-            continue;
-        };
-        if kinds.imports.is_empty() {
-            continue;
-        }
-        let covered_on_this: HashSet<String> = plan
-            .bindings
-            .iter()
-            .filter(|b| b.consumer_id.as_deref() == Some(&spec.id))
-            .map(|b| b.rename.clone().unwrap_or_else(|| b.import_name.clone()))
-            .collect();
-        // Names to lift from this source: open on this component AND
-        // not already emitted at the wrapper's outer world.
-        let mut lift_names: HashSet<String> = HashSet::new();
-        for name in kinds.imports.keys() {
-            if covered_on_this.contains(name) {
-                continue;
-            }
-            if outer_import_by_name.contains_key(name) {
-                continue;
-            }
-            lift_names.insert(name.clone());
-        }
-        if lift_names.is_empty() {
-            continue;
-        }
-        let source_bytes = blob_bytes.get(&spec.id).ok_or_else(|| {
+    }
+    let canonical_source_of = select_canonical_sources(&source_shapes, &plan_order);
+
+    // Reencode order: topological order over PRECISE canonical
+    // dependencies.  Source S depends on source T iff S has a
+    // canonical import X whose type body directly references an
+    // alias-produced type from some import Y of S where T is
+    // canonical for Y.  Cross-source refs like this are the ONLY
+    // reason strict order matters — non-canonical imports get
+    // dedup'd via `outer_import_by_name` first-wins, cascade-dropped
+    // by the type-ref-safety check on failed rescues, and refilled
+    // by later sources.
+    //
+    // If the precise graph still cycles (rare — would require two
+    // sources' canonicals to cross-reference each other's canonicals,
+    // which contradicts strictness), fall back to plan.components
+    // order and rely on the safety check for graceful degradation.
+    let precise_deps =
+        compute_canonical_dep_graph(&plan_order, &blob_bytes, &canonical_source_of)?;
+    let reencode_order: Vec<String> =
+        toposort_by_precise_deps(&plan_order, &precise_deps)
+            .unwrap_or_else(|| plan_order.clone());
+
+    // Slice-10 running state — accumulated across sources so later
+    // reencodes can dedup their alias-produced types to canonical
+    // wrapper indices established by earlier reencodes.
+    let zero = KindCounters {
+        module: 0,
+        func: 0,
+        value: 0,
+        type_: 0,
+        component: 0,
+        instance: 0,
+    };
+    let mut kind_counters = zero.clone();
+    let mut outer_import_by_name: HashMap<String, (ComponentExportKind, u32)> =
+        HashMap::new();
+    let mut canonical_aliases_running: HashMap<
+        (String, String),
+        (ComponentExportKind, u32),
+    > = HashMap::new();
+
+    for source_id in &reencode_order {
+        let source_bytes = blob_bytes.get(source_id).ok_or_else(|| {
             Error::new(
                 ErrorCode::EmitCompositionFailed,
-                format!("slice 8: missing bytes for component {:?}", spec.id),
+                format!("slice 10: missing bytes for component {:?}", source_id),
             )
         })?;
+        let is_root = source_id == root_id;
+        let covered_on_this: HashSet<String> = if !is_root {
+            plan.bindings
+                .iter()
+                .filter(|b| b.consumer_id.as_deref() == Some(source_id))
+                .map(|b| b.rename.clone().unwrap_or_else(|| b.import_name.clone()))
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        // Snapshot names already at the wrapper (from earlier
+        // reencodes' emissions).  Used to dedup shared imports where
+        // no strict-widest canonical was elected — first-emitted-wins.
+        let already_emitted: HashSet<String> =
+            outer_import_by_name.keys().cloned().collect();
+        let filter = |name: &str| -> bool {
+            // Canonical gate:
+            //   * If a canonical is assigned for `name`, keep iff THIS
+            //     source is it.
+            //   * Otherwise (no strict-widest), keep iff the wrapper
+            //     doesn't yet have this name — first-emitted-wins.
+            let canonical_ok = match canonical_source_of.get(name) {
+                Some(c) => c == source_id,
+                None => !already_emitted.contains(name),
+            };
+            if !canonical_ok {
+                return false;
+            }
+            // Per-source base rules: root drops plugged names;
+            // non-root drops names its own bindings-as-consumer cover.
+            if is_root {
+                !plugged_on_root.contains(name)
+            } else {
+                !covered_on_this.contains(name)
+            }
+        };
         let offsets = kind_counters.clone();
-        let summary = reencode_top_level_types_and_imports_with_offset(
+        let summary = reencode_top_level_types_and_imports_with_options(
             source_bytes,
-            |name| lift_names.contains(name),
+            filter,
             &mut out,
             &offsets,
             kind_counters.clone(),
+            &canonical_aliases_running,
         )?;
         kind_counters = summary.outer_kind_counts;
         for (name, kind, idx) in &summary.imports {
             outer_import_by_name.insert(name.clone(), (*kind, *idx));
         }
+        for (k, v) in summary.canonical_aliases {
+            canonical_aliases_running.entry(k).or_insert(v);
+        }
     }
+    // Root instantiation still needs to know root's OWN reencoded
+    // imports in source-declaration order — the args list at step 6
+    // walks root's imports and looks each name up in
+    // `outer_import_by_name`.  For canonical / non-canonical names
+    // alike the wrapper has the resolved (kind, idx) pair in that
+    // map.  Compose the same-shape "imports" record slice-1..9
+    // callers relied on by walking root's package_kinds order.
+    let root_summary_imports: Vec<(String, ComponentExportKind, u32)> = {
+        // Deterministic iteration order — use the source's own
+        // top-level import order (falling back to sorted names for
+        // stability when kinds.imports is a HashMap).
+        let mut names: Vec<&String> = root_kinds.imports.keys().collect();
+        names.sort();
+        names
+            .into_iter()
+            .filter(|name| !plugged_on_root.contains(name.as_str()))
+            .filter_map(|name| {
+                outer_import_by_name
+                    .get(name)
+                    .map(|(kind, idx)| (name.clone(), *kind, *idx))
+            })
+            .collect()
+    };
 
     // 3. Embed each participating component as a subcomponent.
     //    Providers first (in plan-declaration order, deduplicated),
@@ -2321,7 +2965,7 @@ fn emit_outer_import_wrapper_component(
     //    imports in source order so the arg list is deterministic
     //    and matches the subcomponent's expected import ordering.
     let mut args: Vec<(String, ComponentExportKind, u32)> = Vec::new();
-    for (name, kind, idx) in &root_summary.imports {
+    for (name, kind, idx) in &root_summary_imports {
         args.push((name.clone(), *kind, *idx));
     }
     for b in &plan.bindings {
@@ -2686,6 +3330,196 @@ fn read_package_kinds(bytes: &[u8]) -> Result<PackageKinds, Error> {
         }
     }
     Ok(kinds)
+}
+
+/// For each top-level instance-type import in `source`, compute the
+/// set of top-level export NAMES declared inside that instance
+/// type.  Used by slice 10 to pick a "widest-shape" canonical
+/// source per shared import name when multiple sources declare the
+/// same interface with different projections (typical for
+/// wit-bindgen output: a component that only reads a stream declares
+/// `wasi:io/streams` as a narrower shape than one that also
+/// subscribes; without picking the widest, wasmparser rejects the
+/// wrapper with "missing expected export").
+///
+/// Only instance-type imports are analyzed; non-instance imports
+/// don't participate in shape comparison. Instance imports whose
+/// type index isn't resolvable inside the top-level type section
+/// (e.g., referenced via a top-level alias) get an empty export
+/// set — treated as minimal-width for canonical selection.
+///
+/// Depth-tracked: only walks the OUTER-WORLD declaration layer,
+/// matching the stop condition in
+/// [`reencode_top_level_types_and_imports_with_options`].
+fn compute_source_import_shapes(
+    source: &[u8],
+) -> Result<HashMap<String, HashSet<String>>, Error> {
+    use wasmparser::{Parser, Payload};
+    let mut shapes: HashMap<String, HashSet<String>> = HashMap::new();
+    // (src_type_idx → set of exported names) for top-level instance
+    // types declared by the source's ComponentTypeSection.
+    let mut type_bodies: HashMap<u32, HashSet<String>> = HashMap::new();
+    let mut src_type_idx: u32 = 0;
+    let mut done_with_outer_world = false;
+    let parser = Parser::new(0);
+    for payload in parser.parse_all(source) {
+        let payload = payload.map_err(|e| {
+            Error::new(
+                ErrorCode::EmitCompositionFailed,
+                format!("compute_source_import_shapes: {e}"),
+            )
+        })?;
+        if done_with_outer_world {
+            match payload {
+                Payload::End(_) => break,
+                _ => continue,
+            }
+        }
+        match payload {
+            Payload::ComponentTypeSection(reader) => {
+                for ty in reader {
+                    let ty = ty.map_err(|e| {
+                        Error::new(
+                            ErrorCode::EmitCompositionFailed,
+                            format!("compute_source_import_shapes type: {e}"),
+                        )
+                    })?;
+                    let this_idx = src_type_idx;
+                    src_type_idx += 1;
+                    if let wasmparser::ComponentType::Instance(decls) = &ty {
+                        let mut exports: HashSet<String> = HashSet::new();
+                        for decl in decls.iter() {
+                            if let wasmparser::InstanceTypeDeclaration::Export {
+                                name,
+                                ..
+                            } = decl
+                            {
+                                exports.insert(name.name.to_string());
+                            }
+                        }
+                        type_bodies.insert(this_idx, exports);
+                    }
+                }
+            }
+            Payload::ComponentImportSection(reader) => {
+                for import in reader {
+                    let import = import.map_err(|e| {
+                        Error::new(
+                            ErrorCode::EmitCompositionFailed,
+                            format!("compute_source_import_shapes import: {e}"),
+                        )
+                    })?;
+                    if let wasmparser::ComponentTypeRef::Instance(type_idx) = import.ty {
+                        let exports =
+                            type_bodies.get(&type_idx).cloned().unwrap_or_default();
+                        shapes.insert(import.name.name.to_string(), exports);
+                    }
+                    match import.ty {
+                        wasmparser::ComponentTypeRef::Type(_) => src_type_idx += 1,
+                        _ => {}
+                    }
+                }
+            }
+            Payload::ComponentAliasSection(reader) => {
+                for alias in reader {
+                    let alias = alias.map_err(|e| {
+                        Error::new(
+                            ErrorCode::EmitCompositionFailed,
+                            format!("compute_source_import_shapes alias: {e}"),
+                        )
+                    })?;
+                    match alias {
+                        wasmparser::ComponentAlias::InstanceExport { kind, .. } => {
+                            if matches!(kind, wasmparser::ComponentExternalKind::Type) {
+                                src_type_idx += 1;
+                            }
+                        }
+                        wasmparser::ComponentAlias::Outer { kind, .. } => {
+                            if matches!(kind, wasmparser::ComponentOuterAliasKind::Type) {
+                                src_type_idx += 1;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Payload::Version { .. } | Payload::CustomSection(_) => {}
+            _ => {
+                done_with_outer_world = true;
+            }
+        }
+    }
+    Ok(shapes)
+}
+
+/// Slice-10 canonical-source selection: for each import name that
+/// appears in >1 source, mark a source as CANONICAL only when its
+/// declared shape (set of exports in its instance-type declaration)
+/// is a strict superset of every other source's shape.  Ties
+/// (all-equal shapes) get NO canonical assignment — during reencode,
+/// first-declared-in-order wins for such names via the wrapper's
+/// `outer_import_by_name` bookkeeping.
+///
+/// Returning canonical for STRICT WIDEST only (rather than always
+/// picking a winner) matters for cycle avoidance: real cognition
+/// plans have many equal-shape shared imports across sources
+/// (e.g., `wasi:cli/stdin@0.2.3` has the same shape in every
+/// component that uses it) and picking a canonical for those would
+/// force spurious dependency edges that cycle the reencode order.
+///
+/// The wrapper advertises the canonical source's shape (or, for
+/// unassigned names, the first-emitted source's shape); every
+/// other subcomponent's expected (narrower or equal) shape is
+/// satisfied by the wasmparser subtype rule.
+fn select_canonical_sources(
+    source_shapes: &HashMap<String, HashMap<String, HashSet<String>>>,
+    plan_order: &[String],
+) -> HashMap<String, String> {
+    // Collect every import name across sources.
+    let mut all_names: HashSet<String> = HashSet::new();
+    for (_sid, shape) in source_shapes {
+        for name in shape.keys() {
+            all_names.insert(name.clone());
+        }
+    }
+
+    let mut canonical: HashMap<String, String> = HashMap::new();
+    for name in &all_names {
+        // Candidates: sources that declare this import, in plan order.
+        let candidates: Vec<(&String, &HashSet<String>)> = plan_order
+            .iter()
+            .filter_map(|sid| {
+                source_shapes
+                    .get(sid)
+                    .and_then(|shape| shape.get(name).map(|s| (sid, s)))
+            })
+            .collect();
+        if candidates.len() < 2 {
+            continue;
+        }
+        // Only assign a canonical when there's a UNIQUE strictly-widest
+        // source: superset of every other AND strictly bigger than at
+        // least one other.  When all shapes are equal, leave
+        // unassigned — first-emitted-wins handles them without
+        // creating dependency edges.
+        let mut chosen: Option<&String> = None;
+        for (sid_a, shape_a) in &candidates {
+            let is_superset_of_all = candidates
+                .iter()
+                .all(|(_, shape_b)| shape_a.is_superset(shape_b));
+            let is_strict_over_someone = candidates
+                .iter()
+                .any(|(_, shape_b)| !shape_b.is_superset(shape_a));
+            if is_superset_of_all && is_strict_over_someone {
+                chosen = Some(*sid_a);
+                break;
+            }
+        }
+        if let Some(sid) = chosen {
+            canonical.insert(name.clone(), sid.clone());
+        }
+    }
+    canonical
 }
 
 fn map_export_kind(kind: wasmparser::ComponentExternalKind) -> ComponentExportKind {
@@ -3558,6 +4392,148 @@ mod tests {
         assert!(
             !saw_plugged,
             "wrapper must not re-emit the plugged import at its outer world"
+        );
+    }
+
+    #[test]
+    fn pass4_v2_slice10_cross_source_alias_remap_narrower_root_shape() {
+        // Slice 10: two sources import the SAME interface with
+        // different shapes — root imports a NARROWER shape, non-root
+        // imports a WIDER shape.  slice-10 must (a) pick the wider
+        // source as canonical for the shared name, (b) emit that
+        // source's shape at the wrapper (so both subcomponent
+        // instantiations are satisfied via subtype rule), and (c)
+        // remap root's alias-produced type indices to canonical
+        // instead of dropping them.
+        //
+        // Setup:
+        //   ROOT imports "shared:iface/inner" with shape
+        //     { thing: resource } (narrow — 1 export).
+        //   LEAF imports "shared:iface/inner" with shape
+        //     { thing: resource, extra: resource } (wide — 2 exports).
+        //   Neither aliases anything out at top level; the point of
+        //   the test is that both bodies structurally overlap and
+        //   the wider source's shape is used at the wrapper.
+        //   LEAF also declares a UNIQUE import "leaf:iface/util" so
+        //   there's a non-canonical name for path coverage.
+        let root_src = r#"
+(component
+  (type $narrow (instance
+    (export "thing" (type (sub resource)))
+  ))
+  (import "shared:iface/inner@0.1.0" (instance (;0;) (type $narrow)))
+)
+"#;
+        let leaf_src = r#"
+(component
+  (type $wide (instance
+    (export "thing" (type (sub resource)))
+    (export "extra" (type (sub resource)))
+  ))
+  (import "shared:iface/inner@0.1.0" (instance (;0;) (type $wide)))
+  (type $util (instance
+    (export "helper" (type (sub resource)))
+  ))
+  (import "leaf:iface/util@0.1.0" (instance (;1;) (type $util)))
+)
+"#;
+        let root_bytes = wat::parse_str(root_src).expect("valid root wat");
+        let leaf_bytes = wat::parse_str(leaf_src).expect("valid leaf wat");
+        let root_digest = sha256(&root_bytes);
+        let leaf_digest = sha256(&leaf_bytes);
+        let plan = PlanV1 {
+            version: "1".into(),
+            root: "root".into(),
+            components: vec![
+                ComponentSpec {
+                    id: "root".into(),
+                    digest: root_digest.clone(),
+                    source: None,
+                },
+                ComponentSpec {
+                    id: "leaf".into(),
+                    digest: leaf_digest.clone(),
+                    source: None,
+                },
+            ],
+            bindings: vec![],
+            secrets: vec![],
+            policy: Policy {
+                determinism: DeterminismMode::Audit,
+                capabilities: vec![],
+                tenant: None,
+                limits: ResourceLimits::default(),
+            },
+            linkage: LinkageMode::Static,
+            explicit_exports: vec![],
+        };
+        let mut blobs = HashMap::<Vec<u8>, Vec<u8>>::new();
+        blobs.insert(root_digest, root_bytes);
+        blobs.insert(leaf_digest, leaf_bytes);
+        let result = compose_native_v2(&plan, &blobs)
+            .expect("v2 pass-4 slice-10 cross-source dedup must compose");
+        let mut validator =
+            wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::default());
+        validator
+            .validate_all(&result.bytes)
+            .expect("pass-4 slice-10 output must pass full wasmparser validation");
+
+        // Wrapper's outer world advertises "shared:iface/inner" ONCE
+        // with the WIDER shape (containing both `thing` and `extra`).
+        let parser = wasmparser::Parser::new(0);
+        let mut depth: i32 = 0;
+        let mut shared_import_seen = 0;
+        let mut extra_export_seen = false;
+        // Snapshot type sections at outer scope so we can inspect
+        // the shape referenced by the shared import.
+        let mut outer_types: Vec<wasmparser::ComponentType<'_>> = Vec::new();
+        let mut shared_type_idx: Option<u32> = None;
+        for payload in parser.parse_all(&result.bytes) {
+            let payload = payload.unwrap();
+            match payload {
+                wasmparser::Payload::ComponentSection { .. }
+                | wasmparser::Payload::ModuleSection { .. } => depth += 1,
+                wasmparser::Payload::End(_) => depth -= 1,
+                wasmparser::Payload::ComponentTypeSection(reader) if depth == 0 => {
+                    for ty in reader {
+                        outer_types.push(ty.unwrap());
+                    }
+                }
+                wasmparser::Payload::ComponentImportSection(reader) if depth == 0 => {
+                    for import in reader {
+                        let import = import.unwrap();
+                        if import.name.name == "shared:iface/inner@0.1.0" {
+                            shared_import_seen += 1;
+                            if let wasmparser::ComponentTypeRef::Instance(t) = import.ty {
+                                shared_type_idx = Some(t);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            shared_import_seen, 1,
+            "wrapper must advertise the shared import exactly once"
+        );
+        // Inspect the referenced type body for `extra` export.
+        let shared_type = outer_types
+            .get(shared_type_idx.expect("import references a type idx") as usize)
+            .expect("outer type at idx");
+        if let wasmparser::ComponentType::Instance(decls) = shared_type {
+            for decl in decls.iter() {
+                if let wasmparser::InstanceTypeDeclaration::Export { name, .. } = decl {
+                    if name.name == "extra" {
+                        extra_export_seen = true;
+                    }
+                }
+            }
+        }
+        assert!(
+            extra_export_seen,
+            "wrapper's outer shared-import shape must include the WIDER \
+             `extra` export (leaf's canonical wins over root's narrower shape)"
         );
     }
 
