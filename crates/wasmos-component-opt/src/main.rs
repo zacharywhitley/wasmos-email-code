@@ -1180,7 +1180,9 @@ struct OptimizeArgs {
 /// path — takes bytes in, returns bytes out.
 fn optimize_bytes(bytes: &[u8], args: &OptimizeArgs) -> Result<Vec<u8>> {
     use wasmos_component_opt::core_opt::{CoreOptConfig, CoreOptimizer, ExternalCoreOptimizer};
-    use wasmos_component_opt::passes::{RetainExports, RetainImports, StripCustom, StripCustomConfig};
+    use wasmos_component_opt::passes::{
+        NarrowInstanceExports, RetainExports, RetainImports, StripCustom, StripCustomConfig,
+    };
     use std::collections::HashSet;
 
     let mut component = parse(bytes)?;
@@ -1209,6 +1211,10 @@ fn optimize_bytes(bytes: &[u8], args: &OptimizeArgs) -> Result<Vec<u8>> {
         if !args.retain_export.is_empty() {
             let keep: HashSet<String> = args.retain_export.iter().cloned().collect();
             p.add(RetainExports { keep });
+            let narrow = NarrowInstanceExports::from_retain_list(args.retain_export.iter());
+            if !narrow.keep.is_empty() {
+                p.add(narrow);
+            }
         }
         if !args.retain_import.is_empty() {
             let keep: HashSet<String> = args.retain_import.iter().cloned().collect();
@@ -1269,7 +1275,9 @@ fn optimize_bytes(bytes: &[u8], args: &OptimizeArgs) -> Result<Vec<u8>> {
 
 fn cmd_optimize(args: OptimizeArgs) -> Result<()> {
     use wasmos_component_opt::core_opt::{CoreOptConfig, CoreOptimizer, ExternalCoreOptimizer};
-    use wasmos_component_opt::passes::{RetainExports, RetainImports, StripCustom, StripCustomConfig};
+    use wasmos_component_opt::passes::{
+        NarrowInstanceExports, RetainExports, RetainImports, StripCustom, StripCustomConfig,
+    };
     use std::collections::HashSet;
     use std::fmt::Write as _;
 
@@ -1309,6 +1317,10 @@ fn cmd_optimize(args: OptimizeArgs) -> Result<()> {
         if !args.retain_export.is_empty() {
             let keep: HashSet<String> = args.retain_export.iter().cloned().collect();
             p.add(RetainExports { keep });
+            let narrow = NarrowInstanceExports::from_retain_list(args.retain_export.iter());
+            if !narrow.keep.is_empty() {
+                p.add(narrow);
+            }
         }
         if !args.retain_import.is_empty() {
             let keep: HashSet<String> = args.retain_import.iter().cloned().collect();

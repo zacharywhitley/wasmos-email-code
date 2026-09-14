@@ -27,6 +27,7 @@ pub mod dce;
 pub mod dead_instance_elim;
 pub mod dead_nested_component_elim;
 pub mod module_dedup;
+pub mod narrow_instance_exports;
 pub mod retain_exports;
 pub mod retain_imports;
 pub mod strip_custom;
@@ -43,6 +44,7 @@ pub use dce::DeadEntityElimination;
 pub use dead_instance_elim::DeadInstanceElimination;
 pub use dead_nested_component_elim::DeadNestedComponentElimination;
 pub use module_dedup::DuplicateModuleElimination;
+pub use narrow_instance_exports::NarrowInstanceExports;
 pub use retain_exports::RetainExports;
 pub use retain_imports::RetainImports;
 pub use strip_custom::{StripCustom, StripCustomConfig};
@@ -202,6 +204,9 @@ pub fn registered_passes() -> Vec<PassInfo> {
         }),
         info(&retain_imports::RetainImports {
             keep: std::collections::HashSet::new(),
+        }),
+        info(&narrow_instance_exports::NarrowInstanceExports {
+            keep: std::collections::HashMap::new(),
         }),
         info(&strip_custom::StripCustom(
             strip_custom::StripCustomConfig::default(),

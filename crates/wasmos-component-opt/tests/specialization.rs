@@ -5,8 +5,8 @@ use std::collections::HashSet;
 
 use wasmos_component_opt::ir::{ArenaId, Component, CustomSection};
 use wasmos_component_opt::passes::{
-    DeadEntityElimination, Pass, PassContext, Pipeline, RetainExports, RetainImports,
-    StripCustom, StripCustomConfig, UnusedImportElimination,
+    DeadEntityElimination, NarrowInstanceExports, Pass, PassContext, Pipeline, RetainExports,
+    RetainImports, StripCustom, StripCustomConfig, UnusedImportElimination,
 };
 use wasmos_component_opt::verify::verify_ir;
 use wasmos_component_opt::{encode, parse, validate_binary};
@@ -125,6 +125,154 @@ fn retain_imports_reach_through_prefix_keeps_named_instance() {
         ir.imports[wasmos_component_opt::ir::ImportId(0)].name,
         "keep-import"
     );
+}
+
+#[test]
+fn narrow_instance_exports_drops_unlisted_inner_exports() {
+    // Build a component carrying one Export whose ascribed_type
+    // points at a structural Instance type with three inner
+    // `Export` decls. Narrowing should drop the two unlisted ones.
+    use wasmos_component_opt::ir::{
+        ComponentExportTarget, ComponentExternKind, ComponentType, ComponentTypeRef,
+        Export, ExportId, InstanceDecl, InstanceExportDecl, InstanceType,
+    };
+    let mut c = Component::new();
+    let ct = c.component_types.push(ComponentType::Instance(InstanceType {
+        decls: vec![
+            InstanceDecl::Export {
+                name: "keep-me".to_string(),
+                kind: ComponentExternKind::Func,
+                local_target: 0,
+                type_bounds_sub_resource: false,
+            },
+            InstanceDecl::Export {
+                name: "drop-me".to_string(),
+                kind: ComponentExternKind::Func,
+                local_target: 0,
+                type_bounds_sub_resource: false,
+            },
+            InstanceDecl::Export {
+                name: "drop-me-too".to_string(),
+                kind: ComponentExternKind::Func,
+                local_target: 0,
+                type_bounds_sub_resource: false,
+            },
+        ],
+        exports: vec![
+            InstanceExportDecl {
+                name: "keep-me".to_string(),
+                kind: ComponentExternKind::Func,
+            },
+            InstanceExportDecl {
+                name: "drop-me".to_string(),
+                kind: ComponentExternKind::Func,
+            },
+            InstanceExportDecl {
+                name: "drop-me-too".to_string(),
+                kind: ComponentExternKind::Func,
+            },
+        ],
+        has_outer_alias_refs: false,
+        has_deep_outer_alias_refs: false,
+    }));
+    c.exports.push(Export {
+        name: "wasi:cli/env@0.2.0".to_string(),
+        kind: ComponentExternKind::Instance,
+        target: ComponentExportTarget::Raw {
+            kind: ComponentExternKind::Instance,
+            index: 0,
+        },
+        ascribed_type: Some(ComponentTypeRef::Instance(ct)),
+    });
+
+    let mut narrow = NarrowInstanceExports::from_retain_list([
+        "wasi:cli/env@0.2.0#keep-me",
+    ]);
+    let mut ctx = PassContext::default();
+    let res = narrow.run(&mut c, &mut ctx).unwrap();
+    assert!(res.changed);
+    assert!(res.stats.removed_entities > 0);
+
+    let ComponentType::Instance(it) = &c.component_types[ct] else {
+        panic!("component type should still be Instance");
+    };
+    assert_eq!(it.decls.len(), 1);
+    assert!(matches!(
+        &it.decls[0],
+        InstanceDecl::Export { name, .. } if name == "keep-me"
+    ));
+    assert_eq!(it.exports.len(), 1);
+    assert_eq!(it.exports[0].name, "keep-me");
+    let _ = ExportId(0);
+}
+
+#[test]
+fn narrow_instance_exports_no_op_when_no_reach_through() {
+    let narrow = NarrowInstanceExports::from_retain_list([
+        "wasi:cli/env@0.2.0", // no `#item`
+    ]);
+    assert!(narrow.keep.is_empty(), "no `#item` entries → nothing to narrow");
+}
+
+#[test]
+fn narrow_instance_exports_skips_shared_instance_type() {
+    // Two exports both point at the same InstanceType — narrowing
+    // one would clobber the other, so the pass must skip.
+    use wasmos_component_opt::ir::{
+        ComponentExportTarget, ComponentExternKind, ComponentType, ComponentTypeRef,
+        Export, InstanceDecl, InstanceExportDecl, InstanceType,
+    };
+    let mut c = Component::new();
+    let ct = c.component_types.push(ComponentType::Instance(InstanceType {
+        decls: vec![
+            InstanceDecl::Export {
+                name: "keep-me".to_string(),
+                kind: ComponentExternKind::Func,
+                local_target: 0,
+                type_bounds_sub_resource: false,
+            },
+            InstanceDecl::Export {
+                name: "drop-me".to_string(),
+                kind: ComponentExternKind::Func,
+                local_target: 0,
+                type_bounds_sub_resource: false,
+            },
+        ],
+        exports: vec![
+            InstanceExportDecl {
+                name: "keep-me".to_string(),
+                kind: ComponentExternKind::Func,
+            },
+            InstanceExportDecl {
+                name: "drop-me".to_string(),
+                kind: ComponentExternKind::Func,
+            },
+        ],
+        has_outer_alias_refs: false,
+        has_deep_outer_alias_refs: false,
+    }));
+    for name in ["export-a", "export-b"] {
+        c.exports.push(Export {
+            name: name.to_string(),
+            kind: ComponentExternKind::Instance,
+            target: ComponentExportTarget::Raw {
+                kind: ComponentExternKind::Instance,
+                index: 0,
+            },
+            ascribed_type: Some(ComponentTypeRef::Instance(ct)),
+        });
+    }
+
+    let mut narrow =
+        NarrowInstanceExports::from_retain_list(["export-a#keep-me", "export-b#keep-me"]);
+    let mut ctx = PassContext::default();
+    let res = narrow.run(&mut c, &mut ctx).unwrap();
+    assert!(!res.changed, "shared instance-type must not be narrowed");
+    assert_eq!(res.stats.removed_entities, 0);
+    let ComponentType::Instance(it) = &c.component_types[ct] else {
+        panic!();
+    };
+    assert_eq!(it.decls.len(), 2);
 }
 
 #[test]

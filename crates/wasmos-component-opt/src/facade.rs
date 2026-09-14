@@ -23,8 +23,8 @@ use anyhow::{Context, Result};
 use crate::core_opt::{CoreOptConfig, CoreOptLevel, CoreOptimizer, ExternalCoreOptimizer};
 use crate::ir::Component;
 use crate::passes::{
-    PassContext, Pipeline, RetainExports, RetainImports, StripCustom, StripCustomConfig,
-    pipeline_boxes_for_level,
+    NarrowInstanceExports, PassContext, Pipeline, RetainExports, RetainImports, StripCustom,
+    StripCustomConfig, pipeline_boxes_for_level,
 };
 use crate::{encode, parse, validate_binary};
 
@@ -454,6 +454,14 @@ impl Optimizer {
             p.add(RetainExports {
                 keep: self.retain_exports.clone(),
             });
+            // Follow retain-exports with structural interface
+            // narrowing whenever the retain list carries `#item`
+            // reach-through prefixes (§19). The pass is a no-op
+            // when no `#item` entries are present.
+            let narrow = NarrowInstanceExports::from_retain_list(self.retain_exports.iter());
+            if !narrow.keep.is_empty() {
+                p.add(narrow);
+            }
         }
         if !self.retain_imports.is_empty() {
             p.add(RetainImports {
