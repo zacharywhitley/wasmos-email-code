@@ -37,6 +37,7 @@ Each RFC is a Markdown file in this directory, numbered `FC-NNNN`.
 | FC-0026 | [External-System Integration Bridges](./FC-0026-external-integration-bridges.md) — v0.1 | Reference |
 | FC-0027 | [JWT / OAuth Bridge](./FC-0027-jwt-oauth-bridge.md) — v0.1                          | Reference |
 | FC-0028 | [OPA / Rego Bridge](./FC-0028-opa-rego-bridge.md) — v0.1                            | Reference |
+| FC-0029 | [Deferred Authorization and Human Response](./FC-0029-deferred-authorization-and-human-response.md) — v0.1 | Proposed |
 
 ## Statuses
 
