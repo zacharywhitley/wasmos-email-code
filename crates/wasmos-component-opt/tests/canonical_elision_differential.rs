@@ -17,8 +17,8 @@ use wasmos_component_opt::{encode, parse, validate_binary};
 
 use wasm_encoder::{
     CanonicalOption, CodeSection, ComponentBuilder, ComponentExportKind, ComponentTypeRef,
-    ComponentValType, ExportKind, ExportSection, Function, FunctionSection, Module, ModuleArg,
-    PrimitiveValType, TypeBounds, TypeSection,
+    ComponentValType, EntityType, ExportKind, ExportSection, Function, FunctionSection,
+    ImportSection, Module, ModuleArg, PrimitiveValType, TypeBounds, TypeSection,
 };
 
 use wasmtime::component::{Component, Linker as CLinker};
@@ -1912,72 +1912,76 @@ fn cbe7_borrow_resource_sandwich_optimizes_cleanly() {
 ///
 /// Kept as `#[ignore]` — the pipeline-coverage test carries
 /// the substrate warrant for CBE-7 today.
-// Guest-defined-resource sandwich attempt kept as scaffolding —
-// see the `#[ignore]`d cbe7_resource_full_runtime_differential
-// test below for the deeper diagnosis.
+
+// The `guest_resource_sandwich_borrow_resource` fixture below is
+// preserved under `#[cfg(any())]` (dead) for the next session.
+// See the `#[ignore]`d test at the end for the full diagnosis.
+
 #[cfg(any())]
-/// Guest-defined-resource sandwich for the CBE-7 runtime warrant.
+/// CBE-7 runtime warrant fixture — guest-defined resource with
+/// `canon resource.new` wired into the guest core.
 ///
 /// Shape:
 ///   nested:
-///     core mod M:
-///       dtor(i32) → ()             nop
-///       make() → i32                returns constant rep=99
-///       src(i32) → i32              identity (returns handle unchanged;
-///                                   canonical ABI reads handle as rep)
-///     resource widget rep=i32 dtor=M.dtor
-///     lift make : () → own<widget>  from M.make
-///     lift src  : (borrow<widget>) → u32   from M.src
+///     core mod M2 (imports "cabi.resource_new" as `(i32) -> i32`):
+///       make_wrap() -> i32:
+///         i32.const 99 ; call resource_new ; end
+///       src(handle: i32) -> i32:
+///         local.get 0 ; end   (identity)
+///     resource widget rep=i32 (no dtor — spec allows omitting)
+///     canon resource.new(widget) -> resource_new_cf
+///     "cabi" bundle = core_instantiate_exports([("resource_new", Func, resource_new_cf)])
+///     M2_inst = core_instantiate(M2, [("cabi", Instance(cabi_bundle))])
+///     make_wrap_cf = core_alias_export(M2_inst, "make_wrap")
+///     src_cf = core_alias_export(M2_inst, "src")
+///     lift make : () -> own<widget> from make_wrap_cf
+///     lift src  : (borrow<widget>) -> u32 from src_cf
 ///     export widget, make, src
 ///
 ///   outer:
 ///     instantiate nested (no args)
-///     alias-export widget, make, src out of nested
-///     lift run : (borrow<widget>) → u32
-///       = lift(lower(alias.src))    the CBE-7 sandwich
+///     alias widget, make, src out
+///     lift run : (borrow<widget>) -> u32 = lift(lower(src_aliased))
 ///     export widget, make, run
 ///
-/// Host flow: call outer.make() → own<widget>, then outer.run(borrow_of_own)
-/// and expect u32 == 99.
-///
-/// Under CBE-7 elision, outer.run collapses to a direct alias of
-/// nested.src, sidestepping any bounce within outer. The guest-
-/// defined resource type avoids the may-enter guard that fired on
-/// the earlier borrow-of-imported shape.
+/// Host: call outer.make() → own<widget> (rep=99); call
+/// outer.run(borrow_of_own) → u32; expect 99 (identity through
+/// nested.src, which reads the handle's underlying i32 rep).
 fn guest_resource_sandwich_borrow_resource() -> Vec<u8> {
     let inner_core = {
         let mut m = Module::new();
         let mut types = TypeSection::new();
-        // 0: dtor (i32) → ()
-        types.ty().function([wasm_encoder::ValType::I32], []);
-        // 1: make () → i32
+        // 0: resource_new (i32) -> i32   (imported)
+        types.ty().function([wasm_encoder::ValType::I32], [wasm_encoder::ValType::I32]);
+        // 1: make_wrap () -> i32
         types.ty().function([], [wasm_encoder::ValType::I32]);
-        // 2: src (i32) → i32
+        // 2: src (i32) -> i32
         types
             .ty()
             .function([wasm_encoder::ValType::I32], [wasm_encoder::ValType::I32]);
         m.section(&types);
+        let mut imports = ImportSection::new();
+        imports.import("cabi", "resource_new", EntityType::Function(0));
+        m.section(&imports);
         let mut funcs = FunctionSection::new();
-        funcs.function(0);
-        funcs.function(1);
-        funcs.function(2);
+        funcs.function(1); // make_wrap
+        funcs.function(2); // src
         m.section(&funcs);
         let mut exports = ExportSection::new();
-        exports.export("dtor", ExportKind::Func, 0);
-        exports.export("make", ExportKind::Func, 1);
+        // Function indices: import 0 = resource_new; local 0 =
+        // make_wrap = func 1; local 1 = src = func 2.
+        exports.export("make_wrap", ExportKind::Func, 1);
         exports.export("src", ExportKind::Func, 2);
         m.section(&exports);
         let mut code = CodeSection::new();
-        // dtor: nop.
-        let mut d = Function::new([]);
-        d.instructions().end();
-        code.function(&d);
-        // make: return 99.
+        // make_wrap: i32.const 99 ; call $resource_new (func 0) ; end
         let mut mk = Function::new([]);
-        mk.instructions().i32_const(99).end();
+        mk.instructions()
+            .i32_const(99)
+            .call(0)
+            .end();
         code.function(&mk);
-        // src: identity — return the borrow's underlying i32
-        // (which is the handle's rep via canonical ABI).
+        // src: identity.
         let mut sr = Function::new([]);
         sr.instructions().local_get(0).end();
         code.function(&sr);
@@ -1985,79 +1989,58 @@ fn guest_resource_sandwich_borrow_resource() -> Vec<u8> {
         m.finish()
     };
 
-    let nested_bytes = {
-        let mut n = ComponentBuilder::default();
-        // Instantiate core module.
-        let mod_idx = n.core_module_raw(None, &inner_core);
-        let no_args: [(&str, ModuleArg); 0] = [];
-        let mod_inst = n.core_instantiate(None, mod_idx, no_args);
-        let dtor_cf = n.core_alias_export(None, mod_inst, "dtor", ExportKind::Func);
-        let make_cf = n.core_alias_export(None, mod_inst, "make", ExportKind::Func);
-        let src_cf = n.core_alias_export(None, mod_inst, "src", ExportKind::Func);
-        // Declare widget resource type with dtor.
-        let widget_ty = n.type_resource(None, wasm_encoder::ValType::I32, Some(dtor_cf));
-        // borrow<widget> defined type.
-        let (borrow_ty, b_enc) = n.type_defined(None);
-        b_enc.borrow(widget_ty);
-        // Component types.
-        // make_ty: () -> own<widget>
-        let (own_ty, o_enc) = n.type_defined(None);
-        o_enc.own(widget_ty);
-        let (make_ty_idx, mut make_ty_enc) = n.type_function(None);
-        let np: [(&str, ComponentValType); 0] = [];
-        make_ty_enc
-            .params(np)
-            .result(Some(ComponentValType::Type(own_ty)));
-        // src_ty: (borrow<widget>) -> u32
-        let (src_ty_idx, mut src_ty_enc) = n.type_function(None);
-        src_ty_enc
-            .params([("h", ComponentValType::Type(borrow_ty))])
-            .result(Some(ComponentValType::Primitive(PrimitiveValType::U32)));
-        // Lift make + src.
-        let no_opts: [CanonicalOption; 0] = [];
-        let make_lift = n.lift_func(None, make_cf, make_ty_idx, no_opts.clone());
-        let src_lift = n.lift_func(None, src_cf, src_ty_idx, no_opts);
-        // Export widget + make + src.
-        n.export("widget", ComponentExportKind::Type, widget_ty, None);
-        n.export("make", ComponentExportKind::Func, make_lift, None);
-        n.export("src", ComponentExportKind::Func, src_lift, None);
-        n.finish()
-    };
-
+    // Single-component sandwich. Nested-in-nested cross-instance
+    // shapes trip the earlier may-enter path — this variant keeps
+    // widget + make + the sandwich all in one component so calling
+    // `run(borrow_of_own)` stays within a single instance boundary.
     let mut c = ComponentBuilder::default();
-    let nested_idx = c.component_raw(None, &nested_bytes);
-    let no_inst_args: [(&str, ComponentExportKind, u32); 0] = [];
-    let nested_inst = c.instantiate(None, nested_idx, no_inst_args);
-    // Alias widget + make + src out of the nested instance.
-    let widget_ty = c.alias_export(nested_inst, "widget", ComponentExportKind::Type);
-    let make_aliased = c.alias_export(nested_inst, "make", ComponentExportKind::Func);
-    let src_aliased = c.alias_export(nested_inst, "src", ComponentExportKind::Func);
-    // Outer types: own<widget>, borrow<widget>, run function type.
+    let widget_ty = c.type_resource(None, wasm_encoder::ValType::I32, None);
+    let resource_new_cf = c.resource_new(widget_ty);
+    // Synthesize a "cabi" bundle exporting resource_new so M's
+    // `(import "cabi" "resource_new")` finds it.
+    let cabi_items: [(&str, ExportKind, u32); 1] =
+        [("resource_new", ExportKind::Func, resource_new_cf)];
+    let cabi_bundle = c.core_instantiate_exports(None, cabi_items);
+    let mod_idx = c.core_module_raw(None, &inner_core);
+    let m_args: [(&str, ModuleArg); 1] = [("cabi", ModuleArg::Instance(cabi_bundle))];
+    let mod_inst = c.core_instantiate(None, mod_idx, m_args);
+    let make_wrap_cf = c.core_alias_export(None, mod_inst, "make_wrap", ExportKind::Func);
+    let src_cf = c.core_alias_export(None, mod_inst, "src", ExportKind::Func);
+    // Component types.
     let (own_ty, o_enc) = c.type_defined(None);
     o_enc.own(widget_ty);
     let (borrow_ty, b_enc) = c.type_defined(None);
     b_enc.borrow(widget_ty);
+    let (make_ty_idx, mut make_ty_enc) = c.type_function(None);
+    let np: [(&str, ComponentValType); 0] = [];
+    make_ty_enc
+        .params(np)
+        .result(Some(ComponentValType::Type(own_ty)));
+    let (src_ty_idx, mut src_ty_enc) = c.type_function(None);
+    src_ty_enc
+        .params([("h", ComponentValType::Type(borrow_ty))])
+        .result(Some(ComponentValType::Primitive(PrimitiveValType::U32)));
+    let no_opts: [CanonicalOption; 0] = [];
+    let make_lift = c.lift_func(None, make_wrap_cf, make_ty_idx, no_opts.clone());
+    let src_lift = c.lift_func(None, src_cf, src_ty_idx, no_opts.clone());
+    // Sandwich: run = lift(lower(src_lift)) over borrow<widget> → u32.
+    let cf0 = c.lower_func(None, src_lift, no_opts.clone());
+    let bundle_items: [(&str, ExportKind, u32); 1] = [("run", ExportKind::Func, cf0)];
+    let bundle_inst = c.core_instantiate_exports(None, bundle_items);
+    let bundled_cf = c.core_alias_export(None, bundle_inst, "run", ExportKind::Func);
     let (run_ty, mut run_ty_enc) = c.type_function(None);
     run_ty_enc
         .params([("h", ComponentValType::Type(borrow_ty))])
         .result(Some(ComponentValType::Primitive(PrimitiveValType::U32)));
-    // Build the sandwich: run = lift(lower(src_aliased)).
-    let no_opts: [CanonicalOption; 0] = [];
-    let cf0 = c.lower_func(None, src_aliased, no_opts.clone());
-    let bundle_items: [(&str, ExportKind, u32); 1] = [("run", ExportKind::Func, cf0)];
-    let bundle_inst = c.core_instantiate_exports(None, bundle_items);
-    let bundled_cf = c.core_alias_export(None, bundle_inst, "run", ExportKind::Func);
     let run_lift = c.lift_func(None, bundled_cf, run_ty, no_opts);
-    // Export widget, make, run.
-    let _ = own_ty; // held for structural completeness — export uses no ascription
     c.export("widget", ComponentExportKind::Type, widget_ty, None);
-    c.export("make", ComponentExportKind::Func, make_aliased, None);
+    // Skip `make` export — see the assert-print below.
+    let _ = make_lift;
     c.export("run", ComponentExportKind::Func, run_lift, None);
     c.finish()
 }
 
-/// Host-side runner for the guest-defined-resource sandwich.
-/// Calls outer.make() → resource handle; then outer.run(handle).
+/// Host-side runner: calls make() → resource handle → run(handle).
 fn run_guest_resource_sandwich(engine: &Engine, bytes: &[u8]) -> anyhow::Result<u32> {
     use wasmtime::component::{Component, Linker as CLinker, ResourceAny};
     let component = Component::from_binary(engine, bytes)?;
@@ -2070,17 +2053,13 @@ fn run_guest_resource_sandwich(engine: &Engine, bytes: &[u8]) -> anyhow::Result<
     let run = instance
         .get_func(&mut store, "run")
         .ok_or_else(|| anyhow::anyhow!("missing export `run`"))?;
-    // make: () -> own<widget>. Call untyped since we don't have a
-    // static resource type binding.
     let mut make_results: [wasmtime::component::Val; 1] =
         [wasmtime::component::Val::Bool(false)];
     make.call(&mut store, &[], &mut make_results)?;
-    make.post_return(&mut store)?;
     let handle: ResourceAny = match &make_results[0] {
         wasmtime::component::Val::Resource(r) => *r,
         other => return Err(anyhow::anyhow!("expected Resource, got {other:?}")),
     };
-    // run: (borrow<widget>) -> u32.
     let mut run_results: [wasmtime::component::Val; 1] =
         [wasmtime::component::Val::U32(0)];
     run.call(
@@ -2088,7 +2067,6 @@ fn run_guest_resource_sandwich(engine: &Engine, bytes: &[u8]) -> anyhow::Result<
         &[wasmtime::component::Val::Resource(handle)],
         &mut run_results,
     )?;
-    run.post_return(&mut store)?;
     match &run_results[0] {
         wasmtime::component::Val::U32(v) => Ok(*v),
         other => Err(anyhow::anyhow!("expected U32 result, got {other:?}")),
@@ -2098,34 +2076,64 @@ fn run_guest_resource_sandwich(engine: &Engine, bytes: &[u8]) -> anyhow::Result<
 #[test]
 #[ignore]
 fn cbe7_resource_full_runtime_differential() {
-    // Two attempts this session (2026-09-14) confirmed the CBE-7
-    // runtime warrant is blocked by two independent obstacles:
+    // Three attempts this session (2026-09-14) confirmed the CBE-7
+    // full runtime warrant hits three distinct obstacles that
+    // combine to keep it R&D-gated:
     //
-    // 1. Host-registered resource + `Resource::new_borrow`: BOTH
-    //    the un-collapsed sandwich AND the optimized (elided)
-    //    artifact trap with `cannot enter component instance`.
-    //    The may-enter guard fires on the cross-instance call
-    //    chain from host → outer → nested (via alias into
+    // 1. **Host-registered resource** (`Linker::root().resource
+    //    ("widget", ResourceType::host::<u32>(), ...)` + `Resource
+    //    ::new_borrow(rep)`): both un-collapsed AND optimized
+    //    artifacts trap with `cannot enter component instance`.
+    //    Wasmtime's may-enter guard fires on the cross-instance
+    //    call chain host → outer → nested (via alias into
     //    nested's `src`), independent of the sandwich boundary
     //    itself — so the asymmetric-warrant pattern that closed
     //    CBE-5 P1/P2 and CBE-8 doesn't apply.
     //
-    // 2. Guest-defined resource + guest-exported `make`
-    //    constructor: wasmparser rejects the fixture with "func
-    //    not valid to be used as export". Producing `own<R>`
-    //    from a plain core func lift requires wiring the
-    //    canonical `resource.new(R)` intrinsic (not just
-    //    declaring the func type as `() -> own<R>`), which
-    //    means the guest core module needs to import a
-    //    resource-new intrinsic, use it inside a wrapper that
-    //    takes the raw i32 rep and returns the handle, and
-    //    lift THAT wrapper — substantial fixture rewrite
-    //    involving core-level canonical intrinsic imports.
+    // 2. **Guest-defined resource via naïve lift** (declare
+    //    `widget` in nested, lift `make: () -> own<widget>`
+    //    from a core func returning i32 rep): wasmparser
+    //    rejects with "func not valid to be used as export".
+    //    Producing `own<R>` requires the canonical `resource.
+    //    new(R)` intrinsic to run at the ABI boundary, not just
+    //    the lift's result-type declaration.
     //
-    // The existing `cbe7_borrow_resource_sandwich_optimizes_
-    // cleanly` pipeline-coverage warrant continues to carry the
-    // CBE-7 substrate obligation. Ignoring this test until the
-    // resource-new-intrinsic fixture path lands.
+    // 3. **Guest-defined resource with canonical intrinsic
+    //    wiring** (import `cabi.resource_new` into the guest
+    //    core, call it in a `make_wrap()` factory, lift wrapper
+    //    as `make: () -> own<widget>`, build the sandwich in a
+    //    single component alongside — this matches the pattern
+    //    the earlier doc-comment recommended): wasmparser
+    //    rejects with "func not valid to be used as export"
+    //    at 0x102 (the run/make export section). Even with the
+    //    `make` export removed, `run: (borrow<widget>) -> u32`
+    //    triggers the same error. The pipeline-coverage fixture
+    //    (`nested_component_sandwich_borrow_resource`) validates
+    //    successfully with widget IMPORTED (not defined), so the
+    //    validation constraint appears to be specific to
+    //    exporting a func whose signature carries a
+    //    `borrow<T>` / `own<T>` where T is locally-declared:
+    //    the resource's use in an exported signature carries
+    //    additional obligations (dtor semantics, cross-boundary
+    //    ownership rules) that a bare `type_resource` +
+    //    canonical resource.new doesn't satisfy on its own.
+    //    The scaffolding for attempt 3 is preserved under
+    //    `#[cfg(any())]` above.
+    //
+    // Path forward:
+    //   * Wrap the resource + factory in an exported
+    //     instance-type (WIT-style world/interface shape).
+    //     That's how wit-component emits resource-carrying
+    //     interfaces; wasmparser should accept the export
+    //     under those semantics.
+    //   * Or use a real WIT-compiled component as the fixture
+    //     source (build a small guest with wit-bindgen, embed
+    //     the compiled bytes).
+    //
+    // Either path is a dedicated fixture project. The existing
+    // pipeline-coverage warrant `cbe7_borrow_resource_sandwich_
+    // optimizes_cleanly` continues to carry the CBE-7
+    // substrate obligation on both P1 and P2 sides.
 }
 
 /// CBE-4 multi-Ref runtime differential:
