@@ -53,6 +53,15 @@ exclude = [
     # tests/fixtures/e2e-{node,browser}-to-wasmtime/package.json via
     # `file:../../../wasmos-host-js`.
     "wasmos-host-js",
+    # Nested workspace — elena-wasm/ has its own [workspace] block
+    # (~20 crates covering the Vela reactive-UI substrate, identity
+    # providers, and the wasmos-rich-text-doc CRDT surface). Outward
+    # path deps retargeted on import:
+    #   wasmos-capability (in-tree)       ../../../wasmos/crates/…  →  ../../../crates/…
+    #   wasm-continuity (in-tree)         no change — self-repairs, ../../../wasm-continuity/… now resolves to wasmos/wasm-continuity/
+    #   wasmos-crdt / jwt-wasm /
+    #     passkey-server (external)       ../../../<repo>/…  →  ../../../../<repo>/…
+    "elena-wasm",
     # Nested workspace — browser-wit/ has its own [workspace] block
     # (one member: browser-webgpu-host). Primarily a WIT-contract
     # repository — the .wit files at browser-wit/{fetch,fetch-async,

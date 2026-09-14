@@ -28,10 +28,10 @@ wasmos-rich-text-doc = { path = "../wasmos-rich-text-doc" }
 #   ln -s $HOME/git/wasmos-crdt .claude/worktrees/wasmos-crdt
 # See `README.md` §"Sibling checkout requirement" for the layout
 # and PLAN.md §14.12 for the design context.
-wasmos-crdt-types         = { path = "../../../wasmos-crdt/crates/wasmos-crdt-types" }
-wasmos-crdt-provider      = { path = "../../../wasmos-crdt/crates/wasmos-crdt-provider" }
-wasmos-crdt-registry      = { path = "../../../wasmos-crdt/crates/wasmos-crdt-registry" }
-wasmos-crdt-loro-provider = { path = "../../../wasmos-crdt/crates/wasmos-crdt-loro-provider" }
+wasmos-crdt-types         = { path = "../../../../wasmos-crdt/crates/wasmos-crdt-types" }
+wasmos-crdt-provider      = { path = "../../../../wasmos-crdt/crates/wasmos-crdt-provider" }
+wasmos-crdt-registry      = { path = "../../../../wasmos-crdt/crates/wasmos-crdt-registry" }
+wasmos-crdt-loro-provider = { path = "../../../../wasmos-crdt/crates/wasmos-crdt-loro-provider" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util", "macros"] }

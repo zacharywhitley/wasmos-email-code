@@ -11,7 +11,7 @@ description = "UI capability provider for WasmOS. Registers wasmos:ui/{reactive-
 crate-type = ["rlib"]
 
 [dependencies]
-wasmos-capability = { path = "../../../wasmos/crates/wasmos-capability" }
+wasmos-capability = { path = "../../../crates/wasmos-capability" }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

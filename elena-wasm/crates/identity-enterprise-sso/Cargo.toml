@@ -25,7 +25,7 @@ saml-rs = "0.3.0"
 # adapter mints internal session tokens using the same JWT crate the
 # OIDC provider (PR 5) uses to verify inbound id-tokens — one signature
 # stack across the identity fleet, no separate transitive picks.
-jwt-wasm    = { path = "../../../jwt-wasm" }
+jwt-wasm    = { path = "../../../../jwt-wasm" }
 wasmos-auth = { path = "../wasmos-auth" }
 
 axum        = { version = "0.8", features = [] }

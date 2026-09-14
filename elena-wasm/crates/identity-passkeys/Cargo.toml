@@ -18,7 +18,7 @@ wasmos-auth      = { path = "../wasmos-auth" }
 # Worktrees need a symlink at .claude/worktrees/passkey-server so the same
 # path resolves both ways:
 #   ln -s $HOME/git/passkey-server .claude/worktrees/passkey-server
-passkey-server   = { path = "../../../passkey-server" }
+passkey-server   = { path = "../../../../passkey-server" }
 axum             = { version = "0.8", features = [] }
 
 # --- optional deps ---------------------------------------------------
