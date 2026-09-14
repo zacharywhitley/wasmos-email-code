@@ -156,7 +156,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 # `~/git/zenoh-wasm/crates/wasmos-zenoh-consumer` when both repos are
 # cloned next to each other in `~/git/`. That's the wasmos development
 # convention; production builds inline this facade into their own tree.
-wasmos-zenoh-consumer = { path = "../../../zenoh-wasm/crates/wasmos-zenoh-consumer", default-features = false, features = ["native", "transport_tcp", "unstable"] }
+wasmos-zenoh-consumer = { path = "../../../../zenoh-wasm/crates/wasmos-zenoh-consumer", default-features = false, features = ["native", "transport_tcp", "unstable"] }
 # `futures::future::join_all` — used by the ZenohBackend batch
 # operations to fan out N single-key ops concurrently on the
 # dedicated Zenoh runtime. `futures` is already listed above for the
@@ -171,7 +171,7 @@ wasmos-zenoh-consumer = { path = "../../../zenoh-wasm/crates/wasmos-zenoh-consum
 # range that would collide with our own wasmtime 47 if we took
 # `compose-host-wasmtime`. compose-core has no wasmtime deps of its
 # own — that's the whole reason it exists.
-compose-core = { path = "../../../webassembly-component-orchestration/libs/compose-core", optional = true }
+compose-core = { path = "../../../../webassembly-component-orchestration/libs/compose-core", optional = true }
 # Used only to hex-encode SHA-256 digests for user-facing output.
 # compose-core internally depends on `hex 0.4` transitively — we
 # name it here so the compose subcommand's own call sites stay

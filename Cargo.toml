@@ -53,6 +53,15 @@ exclude = [
     # tests/fixtures/e2e-{node,browser}-to-wasmtime/package.json via
     # `file:../../../wasmos-host-js`.
     "wasmos-host-js",
+    # Nested workspace — wasmos-httpd/ has its own [workspace] block
+    # (9 members: app-{axum,proxy,static,kv}, cli, registry, spike-*).
+    # The 4 app-* members target wasm32-wasip2 and produce empty
+    # native artifacts by design — build them with the -p <name>
+    # --target wasm32-wasip2 recipe in the crate. Outward path deps
+    # in crates/cli into still-sibling zenoh-wasm/ and
+    # webassembly-component-orchestration/ got +1 ../ on import
+    # (3 → 4 levels from crates/cli/).
+    "wasmos-httpd",
     # Nested workspace — fortunecookie/runtime/ has its own [workspace]
     # block (crates/fc-*, ~40 members). Note fortunecookie is
     # unusual: the workspace root is at fortunecookie/runtime/, not
