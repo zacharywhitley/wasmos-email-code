@@ -1,0 +1,26 @@
+[package]
+name = "wasmos-crdt-automerge-provider"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Automerge backend for the wasmos-crdt capability. Third provider per design §11 rollout; covers doc / map / array / text / counter. Counter is where this provider shines — Automerge has a native integer-typed counter CRDT, unlike Loro's f64-based one."
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-crdt-types = { path = "../wasmos-crdt-types" }
+wasmos-crdt-provider = { path = "../wasmos-crdt-provider" }
+automerge = "0.10"
+semver = { workspace = true }
+thiserror = { workspace = true }
+rand = "0.8"
+tracing = "0.1"
+
+[dev-dependencies]
+tracing-test = "0.2"
+
+[lints]
+workspace = true

@@ -1,0 +1,55 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/wasmos-crdt-types",
+    "crates/wasmos-crdt-provider",
+    "crates/wasmos-crdt-loro-provider",
+    "crates/wasmos-crdt-yrs-provider",
+    "crates/wasmos-crdt-automerge-provider",
+    "crates/wasmos-crdt-crdts-provider",
+    "crates/wasmos-crdt-registry",
+    "crates/wasmos-crdt-host",
+    "crates/wasmos-crdt-bench",
+    "crates/wasmos-crdt-interop",
+]
+exclude = [
+    # `wasmos-crdt-guest-example` builds ONLY for wasm32-wasip1/wasip2
+    # under cargo-component. It pulls in `wit-bindgen-rt` which does
+    # not compile against the host toolchain, and it exists solely to
+    # produce a `.wasm` for the host crate's `guest_integration.rs`
+    # test. Excluded here so `cargo build --workspace` / `cargo test
+    # --workspace` on a plain host toolchain do not try to compile
+    # it. The nested `[workspace]` stub in its own Cargo.toml
+    # completes the isolation.
+    "crates/wasmos-crdt-guest-example",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+authors = ["Tegmentum"]
+repository = "https://github.com/tegmentum/wasmos-crdt"
+description = "Portable CRDT capability for wasmos — provider-neutral WIT interface with Loro / yrs / Automerge backends."
+
+[workspace.dependencies]
+thiserror = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+semver = "1.0"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# wasmos family convention — brand nouns are not rustdoc-linkable
+# items, and per-crate module names deliberately share their parent
+# names.
+module_name_repetitions = "allow"
+doc_markdown = "allow"
+# Every fallible fn in this crate returns `CrdtError`; individual
+# `/// # Errors` sections would repeat the trait-level contract 30+
+# times without adding information. The single doc line on each
+# variant of `CrdtError` is where the error semantics live.
+missing_errors_doc = "allow"
+# `FramedDelta::encode` panics on a >65535-byte provider-id which is
+# a programming error, not a runtime condition — the panic message
+# documents this in place.
+missing_panics_doc = "allow"

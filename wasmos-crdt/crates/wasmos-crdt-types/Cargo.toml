@@ -1,0 +1,24 @@
+[package]
+name = "wasmos-crdt-types"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Shared value / error / config / framing types for the wasmos-crdt capability. Provider crates and host glue depend on this."
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+thiserror = { workspace = true }
+serde = { workspace = true, optional = true }
+
+[features]
+default = []
+# Enable serde derives on the shared types for host-side persistence
+# through the continuity substrate.
+serde = ["dep:serde"]
+
+[lints]
+workspace = true

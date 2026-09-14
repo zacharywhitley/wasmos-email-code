@@ -1,0 +1,67 @@
+[package]
+name = "wasmos-crdt-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "wasmtime host-side WIT bindings for the wasmos-crdt capability. Wires a CrdtRegistry into a wasmtime Linker so components importing wasmos:crdt/doc + typed sub-interfaces get their calls dispatched to the registered provider."
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+# Guest-component integration tests split by WASI ABI. Two axes:
+#
+# * `guest-wasip2` — the shipped shape today. Wires the host CRDT
+#   bindings alongside `wasmtime_wasi::p2::add_to_linker_sync` so a
+#   guest .wasm produced by cargo-component targeting
+#   `wasm32-wasip1` (or `wasm32-wasip2`) can be instantiated with
+#   its wasi:cli 0.2 / wasi:io 0.2 imports satisfied. Locked by
+#   `tests/guest_integration.rs`.
+# * `guest-wasip3` — scaffolded plumbing for wasip3, the newer
+#   async-native ABI. Wires `wasmtime_wasi::p3::add_to_linker`
+#   against the same `WasiView` trait; the p3 add_to_linker
+#   surface is shared across both WASI versions. The corresponding
+#   test (`tests/guest_integration_wasip3.rs`) is `#[ignore]d`
+#   until either a `wasm32-wasip3` rustc target or a wasip3
+#   wit-bindgen adapter is available — see the test module doc
+#   for the full block. Enabling this feature also flips on
+#   `wasmtime/component-model-async` + `wasmtime/component-model-
+#   bytes` because the p3 host bindings depend on both.
+#
+# `guest = ["guest-wasip2"]` keeps the pre-split `--features guest`
+# call site and `make guest-test` recipe working without change.
+# New callers wanting the wasip3 wiring path opt in explicitly.
+#
+# Both features are additive; enabling both under
+# `cargo test --workspace --all-features` links both linker paths
+# into the same binary and each test's `#[cfg(feature = ...)]`
+# picks the matching one.
+guest = ["guest-wasip2"]
+guest-wasip2 = ["dep:wasmtime-wasi", "wasmtime-wasi/p2"]
+guest-wasip3 = [
+    "dep:wasmtime-wasi",
+    "wasmtime-wasi/p3",
+    "wasmtime/component-model-async",
+    "wasmtime/component-model-bytes",
+]
+
+[dependencies]
+wasmos-crdt-types = { path = "../wasmos-crdt-types" }
+wasmos-crdt-provider = { path = "../wasmos-crdt-provider" }
+wasmos-crdt-registry = { path = "../wasmos-crdt-registry" }
+wasmtime = { version = "47", default-features = false, features = ["component-model", "runtime", "cranelift", "std"] }
+# Only ever compiled in when at least one of the `guest-wasip2` /
+# `guest-wasip3` features is on. `default-features = false` because
+# the crate's own default enables both `p1` and `p2` — leaving that
+# on would pull `p2` in even when only `guest-wasip3` was requested,
+# blurring the "which ABI is wired" split the features encode.
+wasmtime-wasi = { version = "47", optional = true, default-features = false }
+
+[dev-dependencies]
+semver = { workspace = true }
+wasmos-crdt-loro-provider = { path = "../wasmos-crdt-loro-provider" }
+
+[lints]
+workspace = true

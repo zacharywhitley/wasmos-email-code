@@ -1,0 +1,25 @@
+[package]
+name = "wasmos-crdt-registry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Host-side registry + resolver for the wasmos-crdt capability. Holds registered CrdtProvider values, picks one covering a requested sub-cap set, and produces the explanation surface consumed by wasmos-graph's Phase 6 pick-explanation."
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-crdt-types = { path = "../wasmos-crdt-types" }
+wasmos-crdt-provider = { path = "../wasmos-crdt-provider" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+semver = { workspace = true }
+wasmos-crdt-loro-provider = { path = "../wasmos-crdt-loro-provider" }
+wasmos-crdt-yrs-provider = { path = "../wasmos-crdt-yrs-provider" }
+wasmos-crdt-crdts-provider = { path = "../wasmos-crdt-crdts-provider" }
+
+[lints]
+workspace = true

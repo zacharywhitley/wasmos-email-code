@@ -1,0 +1,55 @@
+[package]
+name = "wasmos-crdt-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Criterion-based throughput and sync-cost benchmarks across every registered wasmos-crdt backend (Loro, yrs, Automerge, rust-crdt). Not wired into CI — consumers pick a backend for their workload by running `cargo bench -p wasmos-crdt-bench` and reading the generated criterion reports."
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# The shared-helpers library depends on the trait surface + shared
+# types so the workload generators can hand `Value`s to any provider.
+# Provider crates are dev-only — the benches instantiate them, the
+# library helpers do not.
+wasmos-crdt-types = { path = "../wasmos-crdt-types" }
+wasmos-crdt-provider = { path = "../wasmos-crdt-provider" }
+
+[dev-dependencies]
+wasmos-crdt-types = { path = "../wasmos-crdt-types" }
+wasmos-crdt-provider = { path = "../wasmos-crdt-provider" }
+wasmos-crdt-loro-provider = { path = "../wasmos-crdt-loro-provider" }
+wasmos-crdt-yrs-provider = { path = "../wasmos-crdt-yrs-provider" }
+wasmos-crdt-automerge-provider = { path = "../wasmos-crdt-automerge-provider" }
+wasmos-crdt-crdts-provider = { path = "../wasmos-crdt-crdts-provider" }
+# criterion 0.5 is the current stable line; `html_reports` writes
+# the per-benchmark HTML pages we point consumers at from the crate
+# README.
+criterion = { version = "0.5", features = ["html_reports"] }
+
+[lints]
+workspace = true
+
+# One [[bench]] entry per operation group. Each file lives under
+# `benches/` and registers its own criterion `main!` — running
+# `cargo bench -p wasmos-crdt-bench` iterates every entry. Split by
+# operation (rather than by provider) keeps the criterion reports
+# grouped the way a consumer reasons: "which backend is fastest at X".
+[[bench]]
+name = "map"
+harness = false
+
+[[bench]]
+name = "text"
+harness = false
+
+[[bench]]
+name = "counter"
+harness = false
+
+[[bench]]
+name = "sync"
+harness = false

@@ -1,0 +1,19 @@
+[package]
+name = "wasmos-crdt-provider"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Provider trait and container-handle traits for the wasmos-crdt capability. Backend crates (loro, yrs, automerge, crdts) implement these; the wasmos ProviderRegistry ranks them."
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-crdt-types = { path = "../wasmos-crdt-types" }
+thiserror = { workspace = true }
+semver = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,29 @@
+// Guest example world for the wasmos-crdt host integration test.
+//
+// This is a *separate* WIT package (`example:crdt-guest`) that imports
+// the wasmos:crdt sub-interfaces and exports a single `run` function
+// the host-side test invokes. The whole point is proving that a
+// component built against `wasmos:crdt/*` links against the host
+// bindings from `wasmos-crdt-host::add_to_linker` and round-trips a
+// real CRDT open + write + read.
+//
+// Scope kept intentionally minimal — one exported function, one
+// path in, one summary string out.
+package example:crdt-guest;
+
+world runner {
+  // Baseline consumer surface — the same six interfaces the
+  // `crdt-consumer` world in wasmos:crdt imports.
+  import wasmos:crdt/doc@0.1.0;
+  import wasmos:crdt/map-ops@0.1.0;
+  import wasmos:crdt/array-ops@0.1.0;
+  import wasmos:crdt/text-ops@0.1.0;
+  import wasmos:crdt/counter-ops@0.1.0;
+  import wasmos:crdt/set-ops@0.1.0;
+
+  /// Open a document under `document-id`, write a couple of values
+  /// into a `["config"]` map and a `["stats"]` counter, read them
+  /// back, and return a compact JSON-ish summary the host can
+  /// assert against.
+  export run: func(document-id: string) -> string;
+}

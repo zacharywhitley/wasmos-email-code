@@ -1,0 +1,439 @@
+// wasmos-crdt — portable CRDT capability for wasmos.
+//
+// Three-layer interface (design §5):
+//   * `types`     — shared record / variant / enum shapes.
+//   * `doc`       — core document surface every provider implements.
+//   * `map-ops`, `array-ops`, `text-ops`, `counter-ops`, `set-ops` —
+//                   typed sub-interfaces; providers opt in per sub-cap.
+//   * `tree-ops`, `movable-list-ops`, `awareness-ops` — extension
+//                   sub-interfaces; only provider-supported ones are
+//                   grantable.
+//
+// The `-ops` suffix is a naming discipline, not semantic — it avoids
+// collisions with the WIT-reserved `map` / `set` type keywords and
+// keeps every sub-interface named uniformly ("operations for a T
+// container").
+//
+// See docs/design/wasmos-crdt-design.md for the full contract.
+
+package wasmos:crdt@0.1.0;
+
+interface types {
+  /// Path into a document, expressed as a sequence of container keys
+  /// from the root. Empty list denotes the document root itself.
+  /// Chosen over a `/`-separated string so keys containing separators
+  /// or escape characters do not become ambiguous (design §12.2).
+  type path = list<string>;
+
+  /// Universal value type crossing typed sub-interfaces. Kept to the
+  /// JSON-shape LCD of the four candidate backends (design §5.4).
+  variant value {
+    null,
+    %bool(bool),
+    %s64(s64),
+    %f64(f64),
+    %string(string),
+    bytes(list<u8>),
+    container(container-ref),
+  }
+
+  record container-ref {
+    path: path,
+    kind: container-kind,
+  }
+
+  enum container-kind {
+    %map,
+    %array,
+    %text,
+    %counter,
+    %set,
+    %tree,
+    movable-list,
+  }
+
+  /// Uniform error type. Provider-mismatch and already-open are the
+  /// two typed errors documented in the design; the rest surface
+  /// caller-supplied argument problems.
+  variant crdt-error {
+    /// Delta or restored state came from a different provider than
+    /// this document was opened with (design §7).
+    provider-mismatch(provider-mismatch-detail),
+    /// The document-id is already open in this instance (design
+    /// §12.5). Providers must return this on the second open.
+    already-open(string),
+    /// The requested handle path falls outside the caller's granted
+    /// path-prefix scope (design §8).
+    path-out-of-scope(string),
+    /// Attempt to mutate through a read-only handle.
+    read-only-violation(string),
+    /// Sub-cap needed for this operation was not granted.
+    missing-grant(string),
+    /// Path syntactically valid but not present, or references a
+    /// container of the wrong kind.
+    invalid-path(string),
+    /// Delta bytes could not be decoded by the provider.
+    invalid-delta(string),
+    /// Storage / continuity substrate error carrying the substrate's
+    /// own message.
+    io(string),
+  }
+
+  record provider-mismatch-detail {
+    expected: string,
+    observed: string,
+  }
+
+  /// Open-time configuration.
+  record doc-config {
+    /// Logical document identity. Free-form; providers may intern as
+    /// UUIDv5 under the `wasmos:crdt:document` namespace but that is
+    /// not observable at the WIT layer (design §12.3).
+    document-id: string,
+    /// Pin a specific provider by id (`"loro"`, `"yrs"`, …). When
+    /// absent the resolver's pick is stamped in at open time.
+    provider-id: option<string>,
+    /// Persistent peer identity. When absent the provider mints one
+    /// on first open (design §12.4). Continuity restore round-trips
+    /// the stamped value; a peer-id supplied here that disagrees
+    /// with the stored one is a `provider-mismatch`.
+    peer-id: option<list<u8>>,
+    /// Caller's declared bootstrap posture (design §7.1). Advisory —
+    /// providers where root-container identity depends on op order
+    /// (Automerge today) log a warning when a peer opens with
+    /// `join` on a fresh document; providers whose root-container
+    /// identity is name-derived (Loro, yrs, crdts) accept the field
+    /// and ignore it. Defaults to `auto` (no advice, no warning).
+    bootstrap: bootstrap-mode,
+  }
+
+  /// Caller's declared bootstrap posture. See `doc-config.bootstrap`.
+  enum bootstrap-mode {
+    /// Default: no advice supplied. Providers behave exactly as
+    /// they did before the flag existed.
+    auto,
+    /// This peer is planting the initial document shape. No
+    /// concurrent-plant warning fires — the caller has committed to
+    /// being the seeder.
+    seed,
+    /// This peer is joining an existing document and expects to
+    /// sync in before making local edits. Providers where
+    /// concurrent-plant creates real trouble (Automerge) warn when
+    /// this posture is combined with a fresh document.
+    join,
+  }
+}
+
+interface doc {
+  use types.{doc-config, crdt-error, path, container-kind};
+
+  /// A live CRDT document handle. One handle per
+  /// (instance, document-id); a second open returns
+  /// `crdt-error::already-open` (design §12.5).
+  resource document {
+    constructor(config: doc-config);
+
+    /// The document-id this handle was opened with.
+    document-id: func() -> string;
+
+    /// The provider stamped into this document. Set at open time
+    /// (from `doc-config.provider-id` or the resolver's pick) and
+    /// immutable thereafter.
+    provider-id: func() -> string;
+
+    /// This peer's identity for the lifetime of the handle. Minted
+    /// by the provider on first open unless supplied via
+    /// `doc-config.peer-id`.
+    peer-id: func() -> list<u8>;
+
+    /// Apply a peer's framed delta into this document. The framing
+    /// (design §7) carries the source provider-id; a mismatch returns
+    /// `provider-mismatch`.
+    apply-delta: func(bytes: list<u8>) -> result<_, crdt-error>;
+
+    /// Export the current state as a self-contained snapshot the
+    /// continuity substrate can persist and a new peer can bootstrap
+    /// from. Framed with the provider-id per design §7.
+    export-state: func() -> list<u8>;
+
+    /// Framed delta advancing a peer holding `state-vector` to the
+    /// current state. Empty result means the peer is already caught
+    /// up.
+    export-delta-since: func(state-vector: list<u8>) -> list<u8>;
+
+    /// This peer's current version vector, for handing to peers
+    /// so they can ask for a differential update.
+    state-vector: func() -> list<u8>;
+
+    /// Drain and return every change observed since the last call.
+    /// Polling shape chosen for 0.1 (design §12.1); revisit once
+    /// `wasi:io/streams` stabilises across all three adapters.
+    take-pending-changes: func() -> list<change-event>;
+  }
+
+  /// A single observable change. Coarse-grained on purpose — the
+  /// interface promises "something at this path changed" and the
+  /// caller decides whether to re-read.
+  record change-event {
+    path: path,
+    kind: change-kind,
+  }
+
+  variant change-kind {
+    map-set(string),
+    map-delete(string),
+    array-insert(u32),
+    array-delete(u32),
+    text-splice(text-splice-detail),
+    counter-delta(s64),
+    set-add(string),
+    set-delete(string),
+    container-created(container-kind),
+    container-destroyed,
+    /// A tree node was created; carries the new node id and its
+    /// parent (absent when the node is a tree root).
+    tree-create-node(tree-create-node-detail),
+    /// A tree node was moved; carries the node id and its new parent
+    /// (absent when the node was moved to the tree root).
+    tree-move-node(tree-move-node-detail),
+    /// A tree node — and, transitively, its subtree — was deleted.
+    /// Payload is the deleted node id.
+    tree-delete-node(string),
+  }
+
+  record text-splice-detail {
+    at: u32,
+    deleted: u32,
+    inserted-len: u32,
+  }
+
+  record tree-create-node-detail {
+    node: string,
+    parent: option<string>,
+  }
+
+  record tree-move-node-detail {
+    node: string,
+    new-parent: option<string>,
+  }
+}
+
+interface map-ops {
+  use types.{value, path, crdt-error};
+  use doc.{document};
+
+  resource map-handle {
+    open: static func(d: borrow<document>, at: path) -> result<map-handle, crdt-error>;
+    get: func(key: string) -> option<value>;
+    set: func(key: string, val: value) -> result<_, crdt-error>;
+    delete: func(key: string) -> result<_, crdt-error>;
+    keys: func() -> list<string>;
+    len: func() -> u32;
+  }
+}
+
+interface array-ops {
+  use types.{value, path, crdt-error};
+  use doc.{document};
+
+  resource array-handle {
+    open: static func(d: borrow<document>, at: path) -> result<array-handle, crdt-error>;
+    get: func(index: u32) -> option<value>;
+    insert: func(index: u32, val: value) -> result<_, crdt-error>;
+    delete: func(index: u32) -> result<_, crdt-error>;
+    push: func(val: value) -> result<_, crdt-error>;
+    len: func() -> u32;
+  }
+}
+
+interface text-ops {
+  use types.{path, crdt-error};
+  use doc.{document};
+
+  resource text-handle {
+    open: static func(d: borrow<document>, at: path) -> result<text-handle, crdt-error>;
+    insert: func(at: u32, s: string) -> result<_, crdt-error>;
+    delete: func(at: u32, len: u32) -> result<_, crdt-error>;
+    to-string: func() -> string;
+    len: func() -> u32;
+  }
+}
+
+interface counter-ops {
+  use types.{path, crdt-error};
+  use doc.{document};
+
+  resource counter-handle {
+    open: static func(d: borrow<document>, at: path) -> result<counter-handle, crdt-error>;
+    increment: func(by: s64) -> result<_, crdt-error>;
+    decrement: func(by: s64) -> result<_, crdt-error>;
+    val: func() -> s64;
+  }
+}
+
+interface set-ops {
+  use types.{path, crdt-error};
+  use doc.{document};
+
+  resource set-handle {
+    open: static func(d: borrow<document>, at: path) -> result<set-handle, crdt-error>;
+    add: func(element: string) -> result<_, crdt-error>;
+    remove: func(element: string) -> result<_, crdt-error>;
+    contains: func(element: string) -> bool;
+    len: func() -> u32;
+    elements: func() -> list<string>;
+  }
+}
+
+// --- Extensions ------------------------------------------------------
+//
+// Providers opt into these individually. Consuming these interfaces
+// without a matching sub-cap grant is a resolver-time failure, not a
+// runtime `unimplemented!()`.
+
+interface tree-ops {
+  use types.{path, crdt-error};
+  use doc.{document};
+
+  /// Movable tree with cycle prevention. Node identities are opaque
+  /// strings minted by the provider; use them in `move-node` and
+  /// `delete-node` calls.
+  resource tree-handle {
+    open: static func(d: borrow<document>, at: path) -> result<tree-handle, crdt-error>;
+    create-node: func(parent: option<string>) -> result<string, crdt-error>;
+    move-node: func(node: string, new-parent: option<string>) -> result<_, crdt-error>;
+    delete-node: func(node: string) -> result<_, crdt-error>;
+    parent: func(node: string) -> option<string>;
+    children: func(node: string) -> list<string>;
+    roots: func() -> list<string>;
+  }
+}
+
+interface movable-list-ops {
+  use types.{value, path, crdt-error};
+  use doc.{document};
+
+  /// Order-preserving list under concurrent moves. Each element gets
+  /// a stable id; use it to move or delete without racing with
+  /// insertions elsewhere.
+  resource movable-list-handle {
+    open: static func(d: borrow<document>, at: path) -> result<movable-list-handle, crdt-error>;
+    get: func(index: u32) -> option<value>;
+    insert: func(index: u32, val: value) -> result<string, crdt-error>;
+    delete: func(item-id: string) -> result<_, crdt-error>;
+    move-item: func(item-id: string, to: u32) -> result<_, crdt-error>;
+    len: func() -> u32;
+  }
+}
+
+interface awareness-ops {
+  use types.{crdt-error};
+  use doc.{document};
+
+  /// Ephemeral presence state. Not part of the CRDT proper — updates
+  /// do not participate in `export-state` / `apply-delta`.
+  resource awareness-handle {
+    open: static func(d: borrow<document>) -> result<awareness-handle, crdt-error>;
+    set-local: func(key: string, val: list<u8>) -> result<_, crdt-error>;
+    get: func(peer-id: list<u8>, key: string) -> option<list<u8>>;
+    peers: func() -> list<list<u8>>;
+    keys: func(peer-id: list<u8>) -> list<string>;
+  }
+}
+
+interface interop-ops {
+  use types.{crdt-error, container-kind, path};
+  use doc.{document};
+
+  /// A caller-supplied entry point into the source document. The 0.1
+  /// bridge has no listing API on the provider trait, so the caller
+  /// enumerates the roots it wants copied. See design §7.1
+  /// (interop-ops) for the rationale.
+  record bridge-root {
+    path: path,
+    kind: container-kind,
+  }
+
+  /// Per-root skip surfaced when a root could not be bridged. `path`
+  /// is the source-side path, rendered as a stable component string
+  /// (`"a/b/c"`). `reason` is a human-readable explanation.
+  record bridge-skip {
+    path: string,
+    reason: string,
+  }
+
+  /// Result of a bridge call. Counters are per-container-kind copy
+  /// tallies; `errors` collects the per-root skips.
+  record bridge-report {
+    maps: u32,
+    arrays: u32,
+    texts: u32,
+    counters: u32,
+    sets: u32,
+    errors: list<bridge-skip>,
+  }
+
+  /// Bridge one live document's content into another live document.
+  /// Both documents must be open on this instance. Neither is
+  /// modified except the target, which receives the source's
+  /// container-level state.
+  ///
+  /// This is a one-time snapshot migration — history, causal
+  /// ordering, and per-peer attribution do not survive the hop.
+  /// Documented shape at §7.1 of the design.
+  ///
+  /// The `roots` list names every root container the caller wants
+  /// bridged. Tree and movable-list roots surface as `bridge-skip`
+  /// entries in 0.1 rather than error out — the "translate between
+  /// backends" story does not apply when neither of those container
+  /// kinds has more than one implementing backend.
+  bridge: func(
+    source: borrow<document>,
+    target: borrow<document>,
+    roots: list<bridge-root>,
+  ) -> result<bridge-report, crdt-error>;
+}
+
+// --- Standard worlds -------------------------------------------------
+
+/// Baseline consumer world — every provider implements these.
+world crdt-consumer {
+  import doc;
+  import map-ops;
+  import array-ops;
+  import text-ops;
+  import counter-ops;
+  import set-ops;
+}
+
+/// Full consumer world — extensions included. A component importing
+/// this world resolves only when the picked provider covers every
+/// extension.
+world crdt-consumer-full {
+  import doc;
+  import map-ops;
+  import array-ops;
+  import text-ops;
+  import counter-ops;
+  import set-ops;
+  import tree-ops;
+  import movable-list-ops;
+  import awareness-ops;
+  import interop-ops;
+}
+
+/// Provider-side world — exports the interfaces a provider component
+/// makes available. Providers not implementing an extension simply
+/// export a smaller subset.
+world crdt-provider {
+  export doc;
+  export map-ops;
+  export array-ops;
+  export text-ops;
+  export counter-ops;
+  export set-ops;
+  export tree-ops;
+  export movable-list-ops;
+  export awareness-ops;
+  export interop-ops;
+}

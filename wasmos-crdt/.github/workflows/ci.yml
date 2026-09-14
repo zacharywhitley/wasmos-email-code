@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  # Cancel superseded runs on the same ref, but let main and PR runs
+  # exist independently.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # Not setting RUSTFLAGS=-Dwarnings globally — that would also deny
+  # warnings from transitive deps (Loro / yrs / …) whose upstream
+  # deprecations we do not control. The clippy step below promotes
+  # warnings to errors only for the workspace crates it lints.
+
+jobs:
+  test:
+    name: fmt + clippy + tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo artifacts
+        # Skip under act — rust-cache expects a real GHA cache
+        # backend that act does not provide, and its node runner may
+        # not be on PATH in every container image act supports.
+        # Local iteration lives on the Docker layer cache instead.
+        if: ${{ !env.ACT }}
+        uses: Swatinem/rust-cache@v2
+
+      - name: cargo fmt --check
+        run: cargo fmt --all --check
+
+      - name: cargo clippy (workspace, all targets)
+        # `-D warnings` on the clippy invocation itself catches any
+        # lints the workspace-pedantic settings surface.
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo test (workspace)
+        run: cargo test --workspace --all-features
+
+      - name: cargo build --example shared_config
+        # The example is under a crate's examples/, so `cargo test`
+        # doesn't compile it. Build it explicitly so a broken example
+        # can't sneak past CI.
+        run: cargo build -p wasmos-crdt-registry --example shared_config
+
+  wit:
+    name: WIT validation
+    runs-on: ubuntu-latest
+    env:
+      WASM_TOOLS_VERSION: "1.251.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install wasm-tools
+        # Direct download rather than taiki-e/install-action so the
+        # binary's architecture matches the actual container (via
+        # `uname -m`). Under act on Apple Silicon the container is
+        # emulated x86_64 while `RUNNER_ARCH` still says ARM64, and
+        # install-action trusts RUNNER_ARCH — it downloads the
+        # aarch64 binary that can't execute in the emulated shell.
+        # Reading `uname -m` locally avoids the mismatch and is
+        # equally fast on real GitHub-hosted runners.
+        run: |
+          set -euo pipefail
+          arch="$(uname -m)"
+          case "$arch" in
+            x86_64|aarch64) ;;
+            *) echo "unsupported arch: $arch" >&2 ; exit 1 ;;
+          esac
+          tarball="wasm-tools-${WASM_TOOLS_VERSION}-${arch}-linux.tar.gz"
+          url="https://github.com/bytecodealliance/wasm-tools/releases/download/v${WASM_TOOLS_VERSION}/${tarball}"
+          curl --fail --silent --show-error --location "$url" -o /tmp/wasm-tools.tar.gz
+          tar xzf /tmp/wasm-tools.tar.gz -C /tmp
+          sudo install -m 0755 "/tmp/wasm-tools-${WASM_TOOLS_VERSION}-${arch}-linux/wasm-tools" /usr/local/bin/wasm-tools
+          wasm-tools --version
+
+      - name: wasm-tools component wit
+        run: wasm-tools component wit wit/wasmos-crdt.wit > /dev/null

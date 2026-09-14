@@ -1,0 +1,18 @@
+# Configuration for nektos/act — run this repo's GitHub Actions
+# workflows locally in a Docker container. Consumed automatically by
+# every `act` invocation from the repo root.
+#
+# See docs/CI.md for the full "run CI locally" story.
+
+# GitHub Actions runners are amd64. On Apple Silicon, act needs an
+# explicit architecture flag to run the amd64 images under QEMU
+# emulation.
+--container-architecture linux/amd64
+
+# Map `ubuntu-latest` to catthehacker's `act-latest` image (~4 GB).
+# Not the "micro" variant — that's stripped down and missing tools
+# (git, curl, ca-certs) that dtolnay/rust-toolchain and
+# taiki-e/install-action expect. The "act-latest" image is what
+# GitHub Actions itself is closest to.
+-P ubuntu-latest=catthehacker/ubuntu:act-latest
+
