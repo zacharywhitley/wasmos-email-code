@@ -404,8 +404,20 @@ open are:
      return sandwich traps in Wasmtime, elided artifact runs).
      Result-side memory-based signatures continue to fail per
      the narrowed gate.
-   * Remaining R&D-gated: CBE-5 memory-based runtime warrant
-     (canonical-ABI asymmetry), CBE-7 full runtime warrant
-     (Wasmtime may-enter guard on borrow-of-imported-resource),
-     CBE-9 callback-carrying async. Negative-fixture coverage
-     pins the correct barrier for each.
+   * CBE-5 memory-based runtime warrant — closed on the param-
+     side slice 2026-09-13. `tests/canonical_elision_
+     differential.rs::cbe5_string_param_optimized_runs_correctly`
+     builds a `func(s: string) -> u32` sandwich (both LIFT and
+     LOWER flatten to `(i32,i32) -> i32` — symmetric at the
+     encoder level, unlike the result-side `() -> string`
+     shape which is spec-level blocked). Warrant mirrors the
+     P2 / CBE-8 asymmetric pattern: un-collapsed sandwich
+     traps in Wasmtime (may-enter guard), pass at
+     `Milestone::Cbe5` fires, optimized runs and returns
+     `len(input)`. Result-side runtime coverage remains
+     deferred pending encoder-level path.
+   * Remaining R&D-gated: CBE-7 full runtime warrant (Wasmtime
+     may-enter guard on borrow-of-imported-resource — pipeline-
+     coverage warrant lands on both P1 and P2 sides), CBE-9
+     callback-carrying async. Negative-fixture coverage pins
+     the correct barrier for each.

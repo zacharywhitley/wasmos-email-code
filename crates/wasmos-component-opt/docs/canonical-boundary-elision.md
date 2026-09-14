@@ -1832,6 +1832,35 @@ Do not merely compare options syntactically.
 
 Gate with allocation/memory tracing.
 
+**§30 runtime warrant (landed 2026-09-13, param-side):**
+`tests/canonical_elision_differential.rs::
+cbe5_string_param_optimized_runs_correctly`. The result-side
+warrant on `() -> string` is spec-level blocked because
+`canon lift` and `canon lower` produce asymmetric core signatures
+(callee-alloc `() -> i32` vs caller-alloc `(i32) -> ()`) — no
+valid `lift(lower(F))` sandwich exists for that shape at the
+encoder level.
+
+The param direction sidesteps the asymmetry. For
+`func(s: string) -> u32`, both LIFT and LOWER flatten to the
+same core signature `(i32, i32) -> i32` — string flattens to
+`(ptr, len)` on both sides, u32 is a direct-core-type. So the
+sandwich validates through wasmparser and CBE-5 has a real
+memory-based shape to rewrite. Warrant mirrors the P2 / CBE-8
+asymmetric pattern: original validates but Wasmtime traps on
+the un-collapsed sandwich (`cannot enter component instance`,
+the may-enter guard); the pass at `Milestone::Cbe5` reports
+`changed = true`; optimized validates + runs in Wasmtime,
+returning `len(input)` (ground truth: nested core is
+`local.get 1`, the len arg).
+
+Result-side runtime coverage is deferred until wasm-encoder or
+a hand-crafted encoder path lets us build the asymmetric shape
+in a form wasmparser accepts — or until we accept that no such
+sandwich exists in real components (WAC-composed artifacts
+never emit it, per the canonical-ABI signature-flattening
+rules).
+
 ### CBE-6 — Cross-Instance Analysis
 
 Investigate whether some same-component-domain instance boundaries

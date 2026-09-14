@@ -1484,6 +1484,268 @@ fn instantiate_and_call_run_string(engine: &Engine, bytes: &[u8]) -> anyhow::Res
 /// signatures without non-transparent resources — the existing
 /// CBE-9 test covers the proof machinery. Kept as `#[ignore]`
 /// scaffolding for a future turn.
+/// CBE-5 param-side runtime warrant fixture: sandwich signature
+/// `func(s: string) -> u32`. Both LIFT and LOWER of this signature
+/// flatten to the SAME core type `(i32, i32) -> i32`:
+///   - Params: `string` flattens to `(ptr, len)` on both sides.
+///   - Result: `u32` is a direct-core-type, no return-area needed.
+/// So the sandwich `lift(lower(F))` builds as a valid binary that
+/// wasmparser typechecks, sidestepping the result-side asymmetry
+/// that blocks the `() -> string` warrant above.
+///
+/// Semantic: the core function returns the string's byte length
+/// (`local.get 1`, the second flat-form i32 arg). Sandwich-
+/// invariant: the u32 result is identical pre- and post-elision.
+fn nested_component_sandwich_string_param() -> Vec<u8> {
+    let nested_core = {
+        let mut m = Module::new();
+        let mut types = TypeSection::new();
+        types.ty().function(
+            [wasm_encoder::ValType::I32, wasm_encoder::ValType::I32],
+            [wasm_encoder::ValType::I32],
+        );
+        types.ty().function(
+            [
+                wasm_encoder::ValType::I32,
+                wasm_encoder::ValType::I32,
+                wasm_encoder::ValType::I32,
+                wasm_encoder::ValType::I32,
+            ],
+            [wasm_encoder::ValType::I32],
+        );
+        m.section(&types);
+        let mut funcs = FunctionSection::new();
+        funcs.function(0);
+        funcs.function(1);
+        m.section(&funcs);
+        let mut mems = wasm_encoder::MemorySection::new();
+        mems.memory(wasm_encoder::MemoryType {
+            minimum: 1,
+            maximum: None,
+            memory64: false,
+            shared: false,
+            page_size_log2: None,
+        });
+        m.section(&mems);
+        let mut exports = ExportSection::new();
+        exports.export("mem", ExportKind::Memory, 0);
+        exports.export("src", ExportKind::Func, 0);
+        exports.export("cabi_realloc", ExportKind::Func, 1);
+        m.section(&exports);
+        let mut code = CodeSection::new();
+        let mut f = Function::new([]);
+        f.instructions().local_get(1).end();
+        code.function(&f);
+        let mut r = Function::new([]);
+        r.instructions().i32_const(1024).end();
+        code.function(&r);
+        m.section(&code);
+        m.finish()
+    };
+
+    let nested_bytes = {
+        let mut n = ComponentBuilder::default();
+        let (ty_idx, mut ty_enc) = n.type_function(None);
+        let params: [(&str, ComponentValType); 1] = [(
+            "s",
+            ComponentValType::Primitive(PrimitiveValType::String),
+        )];
+        ty_enc
+            .params(params)
+            .result(Some(ComponentValType::Primitive(PrimitiveValType::U32)));
+        let mod_idx = n.core_module_raw(None, &nested_core);
+        let no_args: [(&str, ModuleArg); 0] = [];
+        let mod_inst = n.core_instantiate(None, mod_idx, no_args);
+        let mem_alias = n.core_alias_export(None, mod_inst, "mem", ExportKind::Memory);
+        let src_cf = n.core_alias_export(None, mod_inst, "src", ExportKind::Func);
+        let realloc_cf =
+            n.core_alias_export(None, mod_inst, "cabi_realloc", ExportKind::Func);
+        let opts = [
+            CanonicalOption::UTF8,
+            CanonicalOption::Memory(mem_alias),
+            CanonicalOption::Realloc(realloc_cf),
+        ];
+        let f_inner = n.lift_func(None, src_cf, ty_idx, opts);
+        n.export("src", ComponentExportKind::Func, f_inner, None);
+        n.finish()
+    };
+
+    let outer_core = {
+        let mut m = Module::new();
+        let mut types = TypeSection::new();
+        types.ty().function(
+            [
+                wasm_encoder::ValType::I32,
+                wasm_encoder::ValType::I32,
+                wasm_encoder::ValType::I32,
+                wasm_encoder::ValType::I32,
+            ],
+            [wasm_encoder::ValType::I32],
+        );
+        m.section(&types);
+        let mut funcs = FunctionSection::new();
+        funcs.function(0);
+        m.section(&funcs);
+        let mut mems = wasm_encoder::MemorySection::new();
+        mems.memory(wasm_encoder::MemoryType {
+            minimum: 1,
+            maximum: None,
+            memory64: false,
+            shared: false,
+            page_size_log2: None,
+        });
+        m.section(&mems);
+        let mut exports = ExportSection::new();
+        exports.export("mem", ExportKind::Memory, 0);
+        exports.export("cabi_realloc", ExportKind::Func, 0);
+        m.section(&exports);
+        let mut code = CodeSection::new();
+        let mut r = Function::new([]);
+        r.instructions().i32_const(1024).end();
+        code.function(&r);
+        m.section(&code);
+        m.finish()
+    };
+
+    let mut c = ComponentBuilder::default();
+    let nested_idx = c.component_raw(None, &nested_bytes);
+    let no_inst_args: [(&str, ComponentExportKind, u32); 0] = [];
+    let nested_inst = c.instantiate(None, nested_idx, no_inst_args);
+    let f_aliased = c.alias_export(nested_inst, "src", ComponentExportKind::Func);
+
+    let outer_mod_idx = c.core_module_raw(None, &outer_core);
+    let no_args: [(&str, ModuleArg); 0] = [];
+    let outer_mod_inst = c.core_instantiate(None, outer_mod_idx, no_args);
+    let outer_mem =
+        c.core_alias_export(None, outer_mod_inst, "mem", ExportKind::Memory);
+    let outer_realloc =
+        c.core_alias_export(None, outer_mod_inst, "cabi_realloc", ExportKind::Func);
+
+    let (ty_idx, mut ty_enc) = c.type_function(None);
+    let params: [(&str, ComponentValType); 1] = [(
+        "s",
+        ComponentValType::Primitive(PrimitiveValType::String),
+    )];
+    ty_enc
+        .params(params)
+        .result(Some(ComponentValType::Primitive(PrimitiveValType::U32)));
+
+    let opts = [
+        CanonicalOption::UTF8,
+        CanonicalOption::Memory(outer_mem),
+        CanonicalOption::Realloc(outer_realloc),
+    ];
+    let cf0 = c.lower_func(None, f_aliased, opts.clone());
+    let bundle_items: [(&str, ExportKind, u32); 1] = [("run", ExportKind::Func, cf0)];
+    let bundle_inst = c.core_instantiate_exports(None, bundle_items);
+    let bundled_cf = c.core_alias_export(None, bundle_inst, "run", ExportKind::Func);
+    let f_outer = c.lift_func(None, bundled_cf, ty_idx, opts);
+    c.export("run", ComponentExportKind::Func, f_outer, None);
+    c.finish()
+}
+
+fn instantiate_and_call_run_string_to_u32(
+    engine: &Engine,
+    bytes: &[u8],
+    input: &str,
+) -> anyhow::Result<u32> {
+    let component = Component::from_binary(engine, bytes)?;
+    let mut store: Store<()> = Store::new(engine, ());
+    let linker: CLinker<()> = CLinker::new(engine);
+    let instance = linker.instantiate(&mut store, &component)?;
+    let func = instance
+        .get_func(&mut store, "run")
+        .ok_or_else(|| anyhow::anyhow!("missing export `run`"))?;
+    let typed = func.typed::<(&str,), (u32,)>(&store)?;
+    let (v,) = typed.call(&mut store, (input,))?;
+    Ok(v)
+}
+
+/// §30 CBE-5 memory-based runtime warrant — param-side.
+///
+/// The pre-existing `cbe5_string_return_...` fixture is spec-level
+/// blocked: `() -> string` has asymmetric lift/lower core signatures
+/// (callee-alloc `() -> i32` vs caller-alloc `(i32) -> ()`), so no
+/// `lift(lower(F))` sandwich for that shape can be built as a
+/// validating binary at all.
+///
+/// The param direction sidesteps that at the encoder level. For
+/// `func(s: string) -> u32` both LIFT and LOWER produce core
+/// `(i32,i32) -> i32` — string flattens to (ptr,len) on both sides,
+/// u32 is a direct-core-type. So the sandwich validates through
+/// wasmparser and CBE-5's proof machinery has a real memory-based
+/// shape to check parity against.
+///
+/// At runtime the un-collapsed sandwich hits Wasmtime's may-enter
+/// guard (`cannot enter component instance`) — the same asymmetric-
+/// warrant pattern §53 P2 and CBE-8 use. Post CBE-5 elision the
+/// outer sandwich collapses to a direct alias of the nested export;
+/// Wasmtime runs it and observes the nested core's return.
+///
+/// Warrant:
+///   - original validates in wasmparser (CBE-5 memory-based domain
+///     is buildable for param-side signatures),
+///   - Wasmtime traps on the un-collapsed sandwich,
+///   - the pass elides,
+///   - optimized validates + runs, returning the nested core's
+///     ground-truth value (`len(input_string)`).
+#[test]
+fn cbe5_string_param_optimized_runs_correctly() {
+    let original = nested_component_sandwich_string_param();
+    validate_binary(&original).expect("param-side sandwich validates as input");
+
+    // First confirm the pass fires directly (not just at pipeline
+    // level), so a size-equal artifact tells us "CBE decided the
+    // rewrite is a no-op post-DCE" rather than "the gate rejected".
+    let mut ir = parse(&original).expect("parse");
+    let mut pass = wasmos_component_opt::passes::CanonicalBoundaryElision::new(
+        wasmos_component_opt::passes::Milestone::Cbe5,
+    );
+    let mut ctx = wasmos_component_opt::passes::PassContext::new();
+    let r = pass.run(&mut ir, &mut ctx).expect("cbe pass");
+    assert!(
+        r.changed,
+        "CBE-5 must fire on the memory-based (string-param) sandwich"
+    );
+
+    // Then run the full -O2 pipeline for the runtime warrant.
+    let opt = wasmos_component_opt::Optimizer::new()
+        .level(wasmos_component_opt::OptLevel::O2);
+    let optimized = opt.optimize(&original).expect("optimize");
+    validate_binary(&optimized).expect("optimized validates");
+
+    let mut cfg = Config::new();
+    cfg.wasm_component_model(true);
+    let engine = Engine::new(&cfg).expect("engine");
+
+    let input = "hello, world";
+    match instantiate_and_call_run_string_to_u32(&engine, &original, input) {
+        Ok(v) => panic!(
+            "expected may-enter trap on the un-collapsed CBE-5 sandwich, got Ok({v})"
+        ),
+        Err(e) => {
+            let mut full = format!("{e}");
+            let mut cur: Option<&(dyn std::error::Error + 'static)> = e.source();
+            while let Some(s) = cur {
+                use std::fmt::Write as _;
+                let _ = write!(full, " | {s}");
+                cur = s.source();
+            }
+            assert!(
+                full.contains("cannot enter") || full.contains("may-enter"),
+                "expected may-enter guard on the original, got {full}"
+            );
+        }
+    }
+    let b = instantiate_and_call_run_string_to_u32(&engine, &optimized, input)
+        .expect("optimized runs");
+    assert_eq!(
+        b,
+        input.len() as u32,
+        "CBE-5-optimized artifact must return nested core's len(s) (§30 warrant)"
+    );
+}
+
 #[test]
 #[ignore]
 fn cbe5_string_return_optimized_runs_correctly() {
