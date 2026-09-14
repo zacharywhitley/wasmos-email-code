@@ -623,14 +623,39 @@ pub fn compose_native_v2(
     //     type spaces) stay in `check_unsatisfied_imports`'s
     //     slice-2b bail territory below until pass-4 grows to cover
     //     them.
-    // Slice 4 eligibility: every non-root participating component's
-    // imports must be fully covered by bindings where the consumer
-    // is that component itself. Providers can now have their own
-    // imports as long as another binding satisfies each — the
-    // toposort-and-instantiate loop in
-    // `emit_outer_import_wrapper_component` handles the transitive
-    // plug chain.  Consumers can be root OR any provider.
-    let providers_fully_plugged = plan.components.iter().all(|spec| {
+    // Slice 7 eligibility: non-root components CAN have unsatisfied
+    // imports as long as every such import's name AND kind match a
+    // root open import — those non-root imports get wired to the
+    // wrapper's outer-import indices at instantiation time, reusing
+    // root's declared types.  No cross-source type-space merging
+    // (which is genuinely the deep hard case — different components
+    // may declare structurally-equivalent-but-nominally-different
+    // types for the same interface).  A first cut that unlocks
+    // plans where non-root providers' opens are a NAME-SUBSET of
+    // root's opens.  Broader coverage is a follow-on slice.
+    //
+    // Note: slice 4's `providers_fully_plugged` is retained via
+    // this looser check — a provider whose imports are ALL plugged
+    // trivially satisfies "opens match root's opens" (empty set
+    // matches anything).
+    let root_opens: HashSet<String> = package_kinds
+        .get(root_id)
+        .map(|kinds| {
+            let plugged_on_root: HashSet<String> = plan
+                .bindings
+                .iter()
+                .filter(|b| b.consumer_id.as_deref().unwrap_or(root_id) == root_id)
+                .map(|b| b.rename.clone().unwrap_or_else(|| b.import_name.clone()))
+                .collect();
+            kinds
+                .imports
+                .keys()
+                .filter(|name| !plugged_on_root.contains(*name))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let providers_opens_align_with_root = plan.components.iter().all(|spec| {
         if spec.id == root_id {
             return true;
         }
@@ -646,7 +671,10 @@ pub fn compose_native_v2(
             .filter(|b| b.consumer_id.as_deref() == Some(&spec.id))
             .map(|b| b.rename.clone().unwrap_or_else(|| b.import_name.clone()))
             .collect();
-        kinds.imports.keys().all(|name| covered.contains(name))
+        kinds
+            .imports
+            .keys()
+            .all(|name| covered.contains(name) || root_opens.contains(name))
     });
     let explicit_exports_on_root = plan
         .explicit_exports
@@ -655,7 +683,7 @@ pub fn compose_native_v2(
     let all_needed_are_root_or_provider = needed
         .iter()
         .all(|id| id == root_id || plan.bindings.iter().any(|b| &b.provider_id == id));
-    let pass4_eligible = providers_fully_plugged
+    let pass4_eligible = providers_opens_align_with_root
         && explicit_exports_on_root
         && all_needed_are_root_or_provider;
     if pass4_eligible {
@@ -1384,18 +1412,32 @@ fn emit_outer_import_wrapper_component(
     component_indexes.insert(root_id.to_string(), root_component_idx);
 
     // 4. Instantiate each provider in topological order. For each
-    //    provider P: gather bindings where consumer=P, emit an
-    //    alias for each such binding's provider export (advancing
-    //    kind_counters accordingly), then instantiate P with those
-    //    aliased args as the arg values. Providers with no imports
-    //    of their own — leaves — see an empty binding set and
-    //    instantiate with no args (slice-1/2/3 behavior).
+    //    provider P:
+    //    - Gather bindings where consumer=P; emit an alias for each
+    //      such binding's provider export (advancing `kind_counters`
+    //      accordingly), then include the aliased arg.
+    //    - Gather P's open imports (imports NOT covered by a binding
+    //      with consumer=P); look each up in `summary.imports` by
+    //      name and include the outer-import arg (slice 7).  If a
+    //      name doesn't resolve, that's an eligibility invariant
+    //      violation — the pass-4 gate rejects such plans upstream.
+    //    - Instantiate P with the combined args.
+    //
+    //    Providers with no imports and no bindings-as-consumer see
+    //    an empty arg set and instantiate cleanly (slice-1/2/3
+    //    behavior preserved).
+    let outer_import_by_name: HashMap<String, (ComponentExportKind, u32)> = summary
+        .imports
+        .iter()
+        .map(|(name, kind, idx)| (name.clone(), (*kind, *idx)))
+        .collect();
     let sorted_providers = toposort_providers(&provider_order, &plan.bindings)?;
     let mut provider_instance_idx: HashMap<String, u32> = HashMap::new();
     for provider_id in &sorted_providers {
         let comp_idx = component_indexes[provider_id];
-        // Emit aliases + collect args for this provider's bindings.
         let mut args: Vec<(String, ComponentExportKind, u32)> = Vec::new();
+        let mut consumed_names: HashSet<String> = HashSet::new();
+        // 4a. Bindings that consume from THIS provider.
         for b in &plan.bindings {
             let Some(consumer) = b.consumer_id.as_deref() else {
                 continue;
@@ -1438,7 +1480,33 @@ fn emit_outer_import_wrapper_component(
             out.section(&aliases);
             let alias_idx = kind_counters.bump(kind);
             let arg_name = b.rename.clone().unwrap_or_else(|| b.import_name.clone());
+            consumed_names.insert(arg_name.clone());
             args.push((arg_name, kind, alias_idx));
+        }
+        // 4b. Slice 7 — open imports on this provider get wired to
+        //     the outer wrapper's outer imports (deduplicated by
+        //     name against root's opens).
+        if let Some(provider_kinds) = package_kinds.get(provider_id) {
+            let mut open_names: Vec<&String> = provider_kinds
+                .imports
+                .keys()
+                .filter(|name| !consumed_names.contains(*name))
+                .collect();
+            open_names.sort();
+            for name in open_names {
+                let (kind, outer_idx) = outer_import_by_name.get(name).ok_or_else(|| {
+                    Error::new(
+                        ErrorCode::EmitCompositionFailed,
+                        format!(
+                            "slice 7: provider {:?} has open import {:?} but no \
+                             matching root outer-import found — pass-4 \
+                             eligibility invariant violated",
+                            provider_id, name,
+                        ),
+                    )
+                })?;
+                args.push((name.clone(), *kind, *outer_idx));
+            }
         }
         let mut instances = ComponentInstanceSection::new();
         instances.instantiate(
@@ -2958,6 +3026,108 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn pass4_v2_slice7_provider_opens_lift_via_root_dedup() {
+        // Slice 7: a provider with an OPEN import whose name matches
+        // a ROOT open import gets wired to the wrapper's outer
+        // world at instantiation time — the provider reuses root's
+        // type declaration.  No cross-source type-space merging;
+        // the dedupe is by name and both consumers reuse the
+        // canonical outer-import type.
+        //
+        // Plan: root imports "shared:i/x@0.1.0" (open, no binding);
+        //       provider imports "shared:i/x@0.1.0" (also open).
+        // v2 slice-7 machinery must lift root's import onto the
+        // wrapper and pass the same outer-index to BOTH root and
+        // provider at their instantiations.
+        let root_src = r#"
+(component
+  (import "shared:i/x@0.1.0" (instance $x))
+  (import "root:local/binding@0.1.0" (instance $r))
+)
+"#;
+        let provider_src = r#"
+(component
+  (import "shared:i/x@0.1.0" (instance $x))
+  (component $sub)
+  (instance $i (instantiate $sub))
+  (export "root:local/binding@0.1.0" (instance $i))
+)
+"#;
+        let root_bytes = wat::parse_str(root_src).expect("valid root wat");
+        let provider_bytes = wat::parse_str(provider_src).expect("valid provider wat");
+        let root_digest = sha256(&root_bytes);
+        let provider_digest = sha256(&provider_bytes);
+        let plan = PlanV1 {
+            version: "1".into(),
+            root: "root".into(),
+            components: vec![
+                ComponentSpec {
+                    id: "root".into(),
+                    digest: root_digest.clone(),
+                    source: None,
+                },
+                ComponentSpec {
+                    id: "provider".into(),
+                    digest: provider_digest.clone(),
+                    source: None,
+                },
+            ],
+            bindings: vec![crate::plan::ImportBinding {
+                consumer_id: None,
+                import_name: "root:local/binding@0.1.0".into(),
+                provider_id: "provider".into(),
+                export_name: "root:local/binding@0.1.0".into(),
+                rename: None,
+            }],
+            secrets: vec![],
+            policy: Policy {
+                determinism: DeterminismMode::Audit,
+                capabilities: vec![],
+                tenant: None,
+                limits: ResourceLimits::default(),
+            },
+            linkage: LinkageMode::Static,
+            explicit_exports: vec![],
+        };
+        let mut blobs = HashMap::<Vec<u8>, Vec<u8>>::new();
+        blobs.insert(root_digest, root_bytes);
+        blobs.insert(provider_digest, provider_bytes);
+        let result = compose_native_v2(&plan, &blobs).expect("v2 pass-4 slice-7 must compose");
+        let mut validator =
+            wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::default());
+        validator
+            .validate_all(&result.bytes)
+            .expect("pass-4 slice-7 output must pass full wasmparser validation");
+
+        // Wrapper outer world advertises "shared:i/x" exactly once
+        // even though two components import it.
+        let mut outer_import_count = 0usize;
+        let mut depth: i32 = 0;
+        let parser = wasmparser::Parser::new(0);
+        for payload in parser.parse_all(&result.bytes) {
+            let payload = payload.unwrap();
+            match payload {
+                wasmparser::Payload::ComponentSection { .. }
+                | wasmparser::Payload::ModuleSection { .. } => depth += 1,
+                wasmparser::Payload::End(_) => depth -= 1,
+                wasmparser::Payload::ComponentImportSection(reader) if depth == 0 => {
+                    for import in reader {
+                        if import.unwrap().name.name == "shared:i/x@0.1.0" {
+                            outer_import_count += 1;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            outer_import_count, 1,
+            "wrapper must dedupe the shared outer import (root + provider \
+             both see the same outer-index)",
+        );
     }
 
     #[test]
