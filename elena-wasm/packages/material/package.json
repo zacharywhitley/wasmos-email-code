@@ -1,0 +1,42 @@
+{
+  "name": "@vela/material",
+  "version": "0.1.0",
+  "description": "Material Web adapter for WasmOS. Second third-party design-system adapter for the Vela Styling IR (Phase 2 per docs/vela-styling-ir.md). Maps Material Web components (md-filled-button, md-outlined-text-field, md-dialog, ...) onto Vela roles, so an <md-filled-button> rendered under an active Vela theme resolves to the same accent surface + on-accent content as a <vela-button variant=\"primary\">. D-007 Tier 2 (partial fit) — Material's ::part() surface is limited to a few decorative sub-components (focus-ring, ripple, elevation, plus field/menu on select), so the adapter reaches most atoms via Material's per-component --md-<component>-* custom properties instead. Peer-depends on @material/web (consumers pick their version).",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./mapping": {
+      "types": "./dist/mapping.d.ts",
+      "default": "./dist/mapping.js"
+    }
+  },
+  "files": ["dist", "src"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "lint": "echo 'no lint yet'"
+  },
+  "dependencies": {
+    "@wasmos/styling": "workspace:*",
+    "@wasmos/styling-css": "workspace:*"
+  },
+  "peerDependencies": {
+    "@material/web": ">=2.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@material/web": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "happy-dom": "^20.11.1",
+    "vitest": "^4.1.10"
+  }
+}

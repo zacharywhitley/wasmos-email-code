@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Vela auth showcase — identity-local</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: system-ui, -apple-system, sans-serif;
+      }
+      body {
+        max-width: 44rem;
+        margin: 2rem auto;
+        padding: 0 1rem;
+        line-height: 1.5;
+      }
+      section {
+        border: 1px solid currentColor;
+        border-radius: 0.375rem;
+        padding: 1rem 1.25rem;
+        margin: 1rem 0;
+      }
+      h2 {
+        margin-top: 0;
+      }
+      form label {
+        display: block;
+        margin-top: 0.5rem;
+      }
+      input {
+        font: inherit;
+        padding: 0.375rem 0.5rem;
+        width: 16rem;
+        max-width: 100%;
+      }
+      button {
+        font: inherit;
+        padding: 0.5rem 1rem;
+        cursor: pointer;
+        margin-top: 0.75rem;
+        margin-right: 0.5rem;
+      }
+      pre {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.875rem;
+        background: color-mix(in srgb, currentColor 8%, transparent);
+        padding: 0.5rem 0.75rem;
+        border-radius: 0.25rem;
+        overflow: auto;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      #status {
+        margin-top: 1rem;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        min-height: 1.2em;
+      }
+      #status[data-kind="error"] {
+        color: crimson;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Vela auth showcase — <code>@vela/identity-local</code></h1>
+    <p>
+      Local username / password identity provider — the dev-friendly
+      baseline for <code>vela init</code>. The backend is a small axum
+      server (<code>crates/identity-local/examples/auth_local_server.rs</code>)
+      that mounts <code>install_local(...)</code> on a
+      <code>wasmos_auth::SessionLayer</code> and exposes a protected demo
+      route guarded by the <code>require!</code> macro.
+    </p>
+
+    <section id="unauth-panel">
+      <h2>Sign in</h2>
+      <p>
+        A default user <code>alice</code> / <code>sekret</code> is seeded
+        at server startup.
+      </p>
+      <form id="login-form">
+        <label>
+          Username
+          <input
+            id="login-username"
+            name="username"
+            value="alice"
+            autocomplete="username"
+          />
+        </label>
+        <label>
+          Password
+          <input
+            id="login-password"
+            name="password"
+            type="password"
+            value="sekret"
+            autocomplete="current-password"
+          />
+        </label>
+        <button type="submit" data-testid="btn-sign-in">Sign in with local</button>
+      </form>
+
+      <details style="margin-top: 1rem">
+        <summary>Register a new user (dev-mode only)</summary>
+        <form id="register-form">
+          <label>
+            Username
+            <input
+              id="register-username"
+              name="username"
+              autocomplete="username"
+            />
+          </label>
+          <label>
+            Password
+            <input
+              id="register-password"
+              name="password"
+              type="password"
+              autocomplete="new-password"
+            />
+          </label>
+          <button type="submit" data-testid="btn-register">Register</button>
+        </form>
+      </details>
+
+      <p style="margin-top: 1rem">
+        Or short-circuit the login as the seeded user via the
+        <code>vela dev --as alice</code> equivalent:
+      </p>
+      <button id="dev-login" data-testid="btn-dev-login-as">
+        vela dev --as alice
+      </button>
+    </section>
+
+    <section id="auth-panel" hidden>
+      <h2>Signed in</h2>
+      <p>
+        The session middleware set a
+        <code>vela.sid</code> cookie signed with the runtime HMAC secret.
+        Every request from this page now flows through the session layer
+        so the <code>Principal</code> extractor is populated on the
+        server.
+      </p>
+      <dl>
+        <dt>Principal</dt>
+        <dd><pre id="principal-json" data-testid="principal-json"></pre></dd>
+      </dl>
+      <button id="btn-protected" data-testid="btn-protected">
+        Call GET /demo/protected (require!-gated)
+      </button>
+      <button id="btn-sign-out" data-testid="btn-sign-out">Sign out</button>
+      <div>
+        <h3>Protected response</h3>
+        <pre id="protected-response" data-testid="protected-response"></pre>
+      </div>
+    </section>
+
+    <p id="status" data-testid="status" role="status" aria-live="polite">
+      booting…
+    </p>
+
+    <script type="module" src="/src/main.mjs"></script>
+  </body>
+</html>

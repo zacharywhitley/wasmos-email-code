@@ -1,0 +1,25 @@
+{
+  "name": "@wasmos-examples/counter-htmx",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Counter demo, HTMX skin. Uses HTMX 2.x's attribute idiom (hx-ext=\"wasmos\", hx-wasmos-component, hx-wasmos-command) but routes effects through @wasmos/sdk instead of HTTP. Same wasm component + same substrate as the other counter examples.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "start": "vite --host",
+    "dev": "vite --host",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@tegmentum/wasmos-browser": "link:../../../wit-js-bindgen/examples/wasmos-browser",
+    "@wasmos/dom-patcher": "workspace:*",
+    "@wasmos/elena": "workspace:*",
+    "@wasmos/htmx": "workspace:*",
+    "@wasmos/sdk": "workspace:*",
+    "htmx.org": "^2.0.0"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}

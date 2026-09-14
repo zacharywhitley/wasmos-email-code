@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Vela auth showcase — identity-enterprise-sso</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: system-ui, -apple-system, sans-serif;
+      }
+      body {
+        max-width: 44rem;
+        margin: 2rem auto;
+        padding: 0 1rem;
+        line-height: 1.5;
+      }
+      section {
+        border: 1px solid currentColor;
+        border-radius: 0.375rem;
+        padding: 1rem 1.25rem;
+        margin: 1rem 0;
+      }
+      h2 {
+        margin-top: 0;
+      }
+      button {
+        font: inherit;
+        padding: 0.5rem 1rem;
+        cursor: pointer;
+        margin: 0.5rem 0.5rem 0 0;
+      }
+      pre {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.875rem;
+        background: color-mix(in srgb, currentColor 8%, transparent);
+        padding: 0.5rem 0.75rem;
+        border-radius: 0.25rem;
+        overflow: auto;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      #status {
+        margin-top: 1rem;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        min-height: 1.2em;
+      }
+      #status[data-kind="error"] {
+        color: crimson;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Vela auth showcase — <code>@vela/identity-enterprise-sso</code></h1>
+    <p>
+      SAML 2.0 SP-initiated Web SSO against a small in-process mock
+      IdP running alongside the backend on port 8193. The mock IdP
+      signs assertions with the fixture RSA keypair (XML-DSIG via the
+      pure-Rust <code>bergshamra</code> stack), so the showcase runs
+      fully offline. See <code>examples/auth-enterprise-sso/README.md</code>
+      for the notes on swapping in real Okta / Entra ID / PingID /
+      ADFS metadata.
+    </p>
+
+    <section id="unauth-panel">
+      <h2>Sign in with an enterprise SAML IdP</h2>
+      <p>
+        Click below for a full-page redirect through the mock IdP.
+        The mock's "IdP" page has a single "Sign in as
+        <code>alice@example.com</code>" button; on click the IdP
+        auto-posts a signed SAMLResponse to
+        <code>/identity/saml/mock/acs</code>, the SP verifies it, and
+        mints a session.
+      </p>
+      <button
+        data-testid="btn-sign-in-mock"
+        id="btn-sign-in-mock"
+      >
+        Sign in with corporate SSO (mock IdP)
+      </button>
+      <button
+        data-testid="btn-sign-in-okta"
+        disabled
+        title="disabled — replace SamlConfig::idp_metadata_xml with real Okta metadata to enable (see README)"
+      >
+        Sign in with Okta (needs config)
+      </button>
+    </section>
+
+    <section id="auth-panel" hidden>
+      <h2>Signed in</h2>
+      <p>
+        The SAML ACS route set a <code>vela.sid</code> cookie signed
+        with the runtime HMAC secret. Every request from this page
+        now flows through the session layer so the
+        <code>Principal</code> extractor is populated on the server.
+      </p>
+      <dl>
+        <dt>Principal</dt>
+        <dd><pre id="principal-json" data-testid="principal-json"></pre></dd>
+      </dl>
+      <button id="btn-protected" data-testid="btn-protected">
+        Call POST /demo/protected (require!-gated)
+      </button>
+      <button id="btn-sign-out" data-testid="btn-sign-out">Sign out</button>
+      <div>
+        <h3>Protected response</h3>
+        <pre id="protected-response" data-testid="protected-response"></pre>
+      </div>
+    </section>
+
+    <p id="status" data-testid="status" role="status" aria-live="polite">
+      booting…
+    </p>
+
+    <script type="module" src="/src/main.mjs"></script>
+  </body>
+</html>

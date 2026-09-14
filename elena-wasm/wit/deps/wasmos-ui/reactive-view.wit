@@ -1,0 +1,482 @@
+package wasmos:ui@0.1.0;
+
+/// Reactive UI protocol — types + view-provider surface in one
+/// interface.
+///
+/// Merged into a single interface deliberately: wasm-cm's runtime-guest
+/// (which is how the browser executes the counter guest today) has a
+/// cross-interface type-projection limitation — its
+/// `project_instance_body_type_export_inlined_inner` cannot rewrite
+/// inner `Ref`s when a record in one interface references types from
+/// another interface via `use`. Keeping everything in one interface
+/// side-steps that limitation without weakening the wire shape. Any
+/// future split back into `types` + `reactive-view-provider` blocks on
+/// wasm-cm landing the cross-scope inliner fix (Stage 2 in the earlier
+/// diagnostic uplift; see wasm-cm's `resolve_canon_opts` diagnostic).
+///
+/// # Design commitments this file encodes
+///
+/// - **Node identity is a string, not a handle.** IDs cross the JS
+///   boundary, survive server projection, survive Continuity transfer,
+///   and appear in audit records. A resource handle would not.
+/// - **Patches address logical node IDs, never DOM paths.** Reordered
+///   siblings or a browser DevTools inspection must not invalidate a
+///   pending patch.
+/// - **View trees are flat, not recursive.** `element-node.children`
+///   holds `node-id`s, not nested `view-node`s. A `subtree` bundles
+///   a `root` id with a flat `list<view-node>` for insertions and
+///   replacements. The recursive-tree shape would be more ergonomic
+///   but WIT does not currently permit recursive types (Component
+///   Model tracking issue #154). Consumers on both sides reconstruct
+///   the tree via a small children-by-id lookup.
+/// - **Inserted nodes use `view-node`, never raw HTML.** Raw HTML
+///   would let a compromised guest inject `<script>` or inline
+///   handlers past the JS-side patch validator.
+/// - **Command payloads are typed flat maps, not opaque bytes.**
+///   `ui-command.payload` is `list<payload-field>` — one level of
+///   key/value nesting, values are scalar `leaf-value`s. Projections
+///   that need deeper structure embed it as `leaf-value::bytes(...)`.
+/// - **`u64` version numbers.** JS bindings surface as `BigInt`.
+/// - **`idempotency-key` is mandatory.** Commands cross reconnects,
+///   Continuity migrations, and transport failovers.
+/// - **Streams for patches.** `subscribe-patches` returns
+///   `stream<patch-set>` — wit-js-bindgen surfaces this as
+///   `AsyncIterable<PatchSet>` on the JS side.
+/// - **View sessions are resources.** Lifecycle via
+///   `[Symbol.dispose]` / Rust `Drop`.
+interface reactive-view {
+    // ------------------------------------------------------------------
+    // Identity
+    // ------------------------------------------------------------------
+
+    /// Opaque identifier of one view session. Assigned by the runtime
+    /// on `mount`; stable for the session's lifetime; distinct from
+    /// the application-instance identifier because the same instance
+    /// may host many concurrent view sessions.
+    type view-id = string;
+
+    /// Opaque identifier of one logical node inside a view. Assigned
+    /// by the projection; MUST be stable across server projection,
+    /// initial DOM attachment, incremental patches, and Continuity
+    /// transfer.
+    type node-id = string;
+
+    /// Monotonic version counter for one view. The runtime increments
+    /// on every patch it emits; the initial snapshot carries the
+    /// current value.
+    type version = u64;
+
+    // ------------------------------------------------------------------
+    // Scalar values
+    // ------------------------------------------------------------------
+
+    /// A scalar value carried across the UI protocol boundary. Used
+    /// by `payload-field.value` in `ui-command.payload`. Nested
+    /// structure is intentionally NOT expressible: WIT does not
+    /// permit recursive types. Projections that need deeper
+    /// structure embed via `bytes(...)` — an explicit opt-out.
+    ///
+    /// - `integer` is `s64`, `BigInt` on the JS side.
+    /// - `number` is `f64`. NaN and ±Infinity are valid wire values;
+    ///   projections that want to reject them do so application-side.
+    variant leaf-value {
+        null-value,
+        boolean(bool),
+        integer(s64),
+        number(f64),
+        text(string),
+        bytes(list<u8>),
+    }
+
+    /// A DOM property value. Narrower than `leaf-value` — the type
+    /// refuses list/bytes shapes at the boundary rather than relying
+    /// on a runtime check inside the adapter.
+    variant property-value {
+        null-value,
+        boolean(bool),
+        integer(s64),
+        number(f64),
+        text(string),
+    }
+
+    // ------------------------------------------------------------------
+    // Mount
+    // ------------------------------------------------------------------
+
+    /// One parameter passed to a view on mount. Values are strings so
+    /// custom-element attributes round-trip losslessly. Guests parse
+    /// into their own types.
+    record view-parameter {
+        name:  string,
+        value: string,
+    }
+
+    /// A request to mount a view.
+    ///
+    /// `continuation` is an opaque, capsule-defined descriptor that
+    /// asks the guest to re-attach an existing view session instead
+    /// of minting a fresh one. `none` means "mint a new session"
+    /// (the normal path); `some(desc)` means "resolve the descriptor
+    /// to a live instance in my capability domain and attach me to
+    /// it." The runtime plumbs the value through verbatim; guests
+    /// decide the descriptor shape (Phase 1 test components accept
+    /// `resume:<instance-name>`; a real capsule verifies a signed
+    /// Continuity descriptor here, Phase 4).
+    ///
+    /// Guests that don't recognize a descriptor MUST return
+    /// `invalid-continuation`; SDK callers surface that as a
+    /// distinct error so adapters can distinguish "capsule refused"
+    /// from "capsule unreachable".
+    record mount-request {
+        component:    string,
+        projection:   string,
+        parameters:   list<view-parameter>,
+        continuation: option<string>,
+        /// D-006: caller-supplied logical instance name. The capsule
+        /// scopes it under the calling session's capability domain
+        /// and resolves `(instance-name, scope)` to a capsule-side
+        /// instance. First attach on an unknown name creates the
+        /// instance; subsequent attaches return the same instance.
+        /// `none` means "give me a fresh anonymous instance" (the
+        /// pre-D-006 default).
+        instance-name: option<string>,
+    }
+
+    /// Metadata attached to a live view session.
+    ///
+    /// `placement` records where execution physically lives at query
+    /// time (`"browser"`, `"server:<node>"`, `"split:<summary>"`) and
+    /// is advisory — telemetry only.
+    record view-metadata {
+        id:                   view-id,
+        application-instance: string,
+        version:              version,
+        placement:            string,
+    }
+
+    // ------------------------------------------------------------------
+    // View tree (flat)
+    // ------------------------------------------------------------------
+
+    /// One key/value on an element. Values are strings so the wire
+    /// shape matches the DOM's attribute contract. Properties travel
+    /// via `patch-operation::set-property`.
+    record attribute {
+        name:  string,
+        value: string,
+    }
+
+    /// An element in a view tree.
+    ///
+    /// `children` holds `node-id`s referring to entries in the
+    /// containing `subtree.nodes` list.
+    record element-node {
+        id:         node-id,
+        namespace:  option<string>,
+        tag:        string,
+        attributes: list<attribute>,
+        children:   list<node-id>,
+    }
+
+    /// A text node in a view tree.
+    record text-node {
+        id:    node-id,
+        value: string,
+    }
+
+    /// One node in a view tree.
+    variant view-node {
+        element(element-node),
+        text(text-node),
+    }
+
+    /// A bundle of nodes and one designated root — the flat
+    /// representation of a subtree.
+    record subtree {
+        root:  node-id,
+        nodes: list<view-node>,
+    }
+
+    /// Complete view tree at one version.
+    record view-snapshot {
+        view:    view-id,
+        version: version,
+        tree:    subtree,
+    }
+
+    // ------------------------------------------------------------------
+    // Patches
+    // ------------------------------------------------------------------
+
+    /// Replace one text node's value.
+    record set-text-op {
+        node:  node-id,
+        value: string,
+    }
+
+    /// Set one attribute on one element to a new value.
+    record set-attribute-op {
+        node:      node-id,
+        attribute: string,
+        value:     string,
+    }
+
+    /// Remove one attribute from one element.
+    record remove-attribute-op {
+        node:      node-id,
+        attribute: string,
+    }
+
+    /// Set one JS property (as distinct from an HTML attribute) on
+    /// one element. `value` is a typed scalar; the WIT rules out
+    /// list/bytes shapes.
+    record set-property-op {
+        node:     node-id,
+        property: string,
+        value:    property-value,
+    }
+
+    /// Insert a subtree as a child of `parent`, before `before`.
+    /// `before` = none means append at the end.
+    record insert-before-op {
+        parent: node-id,
+        insert: subtree,
+        before: option<node-id>,
+    }
+
+    /// Append a subtree as the last child of `parent`.
+    record append-child-op {
+        parent: node-id,
+        insert: subtree,
+    }
+
+    /// Remove one node from its parent. Its subtree is also removed.
+    record remove-node-op {
+        node: node-id,
+    }
+
+    /// Replace one node (and its subtree) with a new subtree.
+    record replace-node-op {
+        old:     node-id,
+        replace: subtree,
+    }
+
+    /// Move an existing node from its current position to be a child
+    /// of `parent`, before `before`. Preserves the node's identity
+    /// and browser-local state (focus, IME, media playback).
+    record move-node-op {
+        node:   node-id,
+        parent: node-id,
+        before: option<node-id>,
+    }
+
+    /// Add one token to an element's class list.
+    record set-class-token-op {
+        node:  node-id,
+        token: string,
+    }
+
+    /// Remove one token from an element's class list.
+    record remove-class-token-op {
+        node:  node-id,
+        token: string,
+    }
+
+    /// Set or clear a lifecycle-marker attribute on the view root.
+    record set-state-marker-op {
+        marker:  string,
+        present: bool,
+    }
+
+    /// One structured mutation.
+    variant patch-operation {
+        set-text(set-text-op),
+        set-attribute(set-attribute-op),
+        remove-attribute(remove-attribute-op),
+        set-property(set-property-op),
+        insert-before(insert-before-op),
+        append-child(append-child-op),
+        remove-node(remove-node-op),
+        replace-node(replace-node-op),
+        move-node(move-node-op),
+        set-class-token(set-class-token-op),
+        remove-class-token(remove-class-token-op),
+        set-state-marker(set-state-marker-op),
+    }
+
+    /// Ordered batch of operations moving the view from
+    /// `from-version` to `to-version`. `to-version` MUST equal
+    /// `from-version + 1` for now.
+    record patch-set {
+        view:         view-id,
+        from-version: version,
+        to-version:   version,
+        operations:   list<patch-operation>,
+    }
+
+    // ------------------------------------------------------------------
+    // Commands
+    // ------------------------------------------------------------------
+
+    /// One field in a command payload. Ordered.
+    record payload-field {
+        name:  string,
+        value: leaf-value,
+    }
+
+    /// A typed command dispatched from the browser to the projection.
+    ///
+    /// `payload` is an ordered list of typed key/value pairs. One
+    /// level of key/value nesting only.
+    ///
+    /// `expected-version` supports optimistic updates.
+    ///
+    /// `idempotency-key` deduplicates retries; runtime remembers keys
+    /// per session for a bounded window.
+    record ui-command {
+        view:             view-id,
+        name:             string,
+        target:           option<node-id>,
+        payload:          list<payload-field>,
+        expected-version: option<version>,
+        idempotency-key:  string,
+    }
+
+    /// The command was accepted; its authoritative effect will
+    /// appear in a subsequent `patch-set`.
+    record command-accepted-result {
+        command-id: string,
+    }
+
+    /// The command was rejected.
+    record command-rejected-result {
+        code:    string,
+        message: string,
+    }
+
+    /// Outcome of one command. `conflict(v)` carries the version the
+    /// projection actually saw.
+    variant command-result {
+        accepted(command-accepted-result),
+        rejected(command-rejected-result),
+        conflict(version),
+    }
+
+    // ------------------------------------------------------------------
+    // Errors
+    // ------------------------------------------------------------------
+
+    /// Payload for `view-error::patch-gap`.
+    record patch-gap-info {
+        have: version,
+        next: version,
+    }
+
+    /// Collapsed guest-visible error surface.
+    variant view-error {
+        /// The requested component identity does not resolve.
+        component-not-found(string),
+        /// The component exists but does not expose the requested
+        /// projection.
+        projection-not-found(string),
+        /// A mount parameter was missing or malformed.
+        invalid-parameter(string),
+        /// A `continuation` descriptor was invalid, expired, or
+        /// issued for a different audience.
+        invalid-continuation(string),
+        /// Patch delivery got out of order; caller SHOULD
+        /// `resynchronize`.
+        patch-gap(patch-gap-info),
+        /// The capability layer refused.
+        authority-denied(string),
+        /// The view session was detached.
+        detached,
+        /// Anything else — diagnostic string.
+        internal(string),
+    }
+
+    // ------------------------------------------------------------------
+    // View provider — mount + view-session resource
+    // ------------------------------------------------------------------
+
+    /// One live view session. Instantiated by `mount`; released by
+    /// dropping the handle (`[Symbol.dispose]` in JS, `Drop` in
+    /// Rust) or by explicit `detach`.
+    resource view-session {
+        /// Session metadata. Caller MUST NOT cache beyond the
+        /// current turn (version and placement may advance).
+        metadata: func() -> view-metadata;
+
+        /// Complete view tree at the session's current version.
+        snapshot: func() -> view-snapshot;
+
+        /// Stream of ordered patches, starting from the version the
+        /// snapshot was taken at. Consumers SHOULD treat stream end
+        /// as terminal.
+        subscribe-patches: func() -> stream<patch-set>;
+
+        /// Dispatch one command against this view. The runtime
+        /// deduplicates by `ui-command.idempotency-key`.
+        command: async func(cmd: ui-command) -> command-result;
+
+        /// Request a full snapshot at the current version, restarting
+        /// patch delivery from that point.
+        ///
+        /// `since` is advisory — the caller's current version. Named
+        /// `since` (not `from`) because `from` is a WIT keyword.
+        resynchronize: func(since: version) -> view-snapshot;
+
+        /// Best-effort cancel of an in-flight `command` call.
+        ///
+        /// The addressable unit is the caller-supplied
+        /// `ui-command.idempotency-key`. That key is already the
+        /// runtime's de-dup handle for retries — reusing it here
+        /// keeps the wire narrow (no cmd-id counter to synchronise,
+        /// no ambiguity if two commands share a key mid-flight since
+        /// the second is already a dedup no-op).
+        ///
+        /// Returns `true` if the guest observed the flag and unwound
+        /// (or the key matched a queued command it discarded).
+        /// Returns `false` if the key is unknown to the guest —
+        /// commonly because the command already completed, the guest
+        /// has no cancellation support, or the key was never used.
+        ///
+        /// Independent of the guest's return, the runtime resolves
+        /// the caller's pending `command()` future with
+        /// `command-result::rejected { code = "cancelled" }` so the
+        /// SDK caller sees a definite outcome rather than a stuck
+        /// promise. The guest's own return value (if any) is
+        /// discarded once the cancellation has been reported.
+        ///
+        /// Declared `async` for the same wire reason `command` is:
+        /// wasmtime's `call_concurrent` (which our host runtime
+        /// drives from inside `run_concurrent`) requires all params
+        /// be `'static`, and only the async wrapper owns its
+        /// arguments. Guest-side, wit-bindgen 0.60's spawn_local
+        /// pump serialises method bodies within one resource, so a
+        /// cooperating guest's `cancel-command` runs on the same
+        /// task-set as `command` and reads / writes the same
+        /// per-key cancel flag without cross-thread synchronisation.
+        cancel-command: async func(idempotency-key: string) -> bool;
+
+        /// Tear down the session. Idempotent.
+        detach: func();
+    }
+
+    /// Mount a projection. The returned `view-session` is at
+    /// `snapshot().version`.
+    ///
+    /// `async` because mount may resolve capabilities, load a
+    /// component, or (in Phase 4+) restore continuity state.
+    mount: async func(request: mount-request) -> result<view-session, view-error>;
+
+    /// D-006 diagnostic: list every logical instance-name the
+    /// capsule currently has registered under the caller's
+    /// security scope. Empty list if no named instances exist
+    /// (only anonymous ones). Order is unspecified.
+    ///
+    /// Behind a diagnostic capability per D-006's "capsule
+    /// internals belong behind a diagnostic capability" — Phase 1
+    /// grants it unconditionally; Phase 3+ will gate it.
+    list-instances: func() -> list<string>;
+}

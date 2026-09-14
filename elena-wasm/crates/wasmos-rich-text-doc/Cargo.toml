@@ -1,0 +1,31 @@
+[package]
+name = "wasmos-rich-text-doc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "DuckDB-dataset-backed reference implementation of the wasmos:rich-text-doc WIT ABI. Rust-side counterpart to wasmos:rich-text-doc/rich-text-doc — `DatasetBackedStore` implements the six-verb `RichTextDoc` trait (list-documents / create-document / delete-document + document.get-metadata / load / apply-patch / subscribe) on top of `wasmos_dataset_duckdb::DuckDbDataset`, storing documents as rows in a `rich_text_documents` table with an optimistic-concurrency `version` column and a per-document `tokio::sync::broadcast` fan-out. A future CRDT-backed provider satisfies the same trait."
+
+[lib]
+
+[dependencies]
+async-trait          = "0.1"
+thiserror            = "2"
+tokio                = { version = "1", features = ["sync", "rt", "macros"] }
+tracing              = "0.1"
+uuid                 = { version = "1", features = ["v4"] }
+wasmos-dataset-duckdb = { path = "../wasmos-dataset-duckdb" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util", "macros"] }
+
+[lints.clippy]
+pedantic                = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown            = "allow"
+missing_errors_doc      = "allow"
+missing_panics_doc      = "allow"
+# Small callers that don't consume their argument still hand ownership
+# so their signature mirrors the trait's Send-ready shape.
+needless_pass_by_value  = "allow"

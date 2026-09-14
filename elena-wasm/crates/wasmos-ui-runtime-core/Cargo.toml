@@ -1,0 +1,25 @@
+[package]
+name = "wasmos-ui-runtime-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Shared engine/linker/component-cache substrate for wasmos:ui hosts. Both wasmos-ui-runtime (session actor) and wasmos-ui-ssr (one-shot render actor) depend on this so a process hosting both pays engine startup exactly once. Owns the wasmtime::component::bindgen! invocation for the browser-ui world, HostState, ComponentResolver / CapabilityChecker traits, error types, and the moka component cache."
+
+[lib]
+
+[dependencies]
+wasmtime    = { version = "47.0.2", features = ["component-model-bytes"] }
+tokio       = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
+moka        = { version = "0.12", features = ["future"] }
+bytes       = "1"
+anyhow      = "1"
+thiserror   = "2"
+tracing     = "0.1"
+async-trait = "0.1"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown = "allow"

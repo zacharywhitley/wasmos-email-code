@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>@vela/rich-text demo</title>
+        <style>
+            :root {
+                color-scheme: dark;
+                font-family: system-ui, -apple-system, sans-serif;
+                --bg: #0d1117;
+                --fg: #c9d1d9;
+                --muted: #8b949e;
+                --panel: #161b22;
+                --border: #30363d;
+                --accent: #58a6ff;
+                --warning-bg: rgba(210, 153, 34, 0.18);
+                --warning-fg: #f2cc60;
+            }
+
+            body {
+                background: var(--bg);
+                color: var(--fg);
+                margin: 0;
+                min-height: 100vh;
+                display: grid;
+                grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+                gap: 1rem;
+                padding: 1rem;
+            }
+
+            @media (max-width: 60rem) {
+                body {
+                    grid-template-columns: 1fr;
+                }
+            }
+
+            header {
+                grid-column: 1 / -1;
+                display: flex;
+                justify-content: space-between;
+                align-items: baseline;
+                gap: 1rem;
+                border-bottom: 1px solid var(--border);
+                padding-bottom: 0.5rem;
+            }
+            h1 {
+                font-size: 1.25rem;
+                margin: 0;
+            }
+            .subtitle {
+                color: var(--muted);
+                font-size: 0.85rem;
+                margin: 0;
+            }
+            .shortcuts {
+                color: var(--muted);
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.75rem;
+                text-align: right;
+            }
+            .shortcuts code {
+                background: #22272e;
+                padding: 0 4px;
+                border-radius: 3px;
+                color: var(--fg);
+            }
+
+            .panel {
+                border: 1px solid var(--border);
+                border-radius: 6px;
+                background: var(--panel);
+                overflow: hidden;
+                display: flex;
+                flex-direction: column;
+            }
+
+            .panel-title {
+                padding: 0.5rem 0.75rem;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.8rem;
+                color: var(--muted);
+                background: var(--bg);
+                border-bottom: 1px solid var(--border);
+                display: flex;
+                justify-content: space-between;
+                align-items: baseline;
+            }
+            .panel-title button {
+                background: var(--panel);
+                border: 1px solid var(--border);
+                color: var(--fg);
+                font-family: inherit;
+                font-size: inherit;
+                padding: 2px 8px;
+                border-radius: 3px;
+                cursor: pointer;
+            }
+            .panel-title button:hover {
+                background: #22272e;
+            }
+            .panel-title button + button {
+                margin-left: 4px;
+            }
+
+            #editor {
+                padding: 1rem;
+                min-height: 70vh;
+                outline: none;
+                line-height: 1.5;
+            }
+            #editor:focus-within {
+                background: rgba(88, 166, 255, 0.04);
+            }
+
+            /* Vela block classes emitted by the default theme. */
+            .vela-rich-text-paragraph { margin: 0 0 0.75em 0; }
+            .vela-rich-text-heading-h1 { font-size: 1.6em; margin: 0.4em 0; }
+            .vela-rich-text-heading-h2 { font-size: 1.4em; margin: 0.4em 0; }
+            .vela-rich-text-heading-h3 { font-size: 1.2em; margin: 0.4em 0; }
+            .vela-rich-text-heading-h4 { font-size: 1.05em; margin: 0.4em 0; }
+            .vela-rich-text-quote {
+                margin: 0.5em 0;
+                padding-left: 0.75em;
+                border-left: 3px solid var(--accent);
+                color: var(--muted);
+            }
+            .vela-rich-text-list-ul, .vela-rich-text-list-ol {
+                margin: 0.5em 0;
+                padding-left: 1.5em;
+            }
+            .vela-rich-text-list-item { margin: 0.25em 0; }
+            .vela-rich-text-bold { font-weight: 700; }
+            .vela-rich-text-italic { font-style: italic; }
+            .vela-rich-text-underline { text-decoration: underline; }
+            .vela-rich-text-strikethrough { text-decoration: line-through; }
+            .vela-rich-text-inline-code {
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                background: #22272e;
+                padding: 0 4px;
+                border-radius: 3px;
+            }
+            .vela-rich-text-code {
+                display: block;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                background: #0b0f14;
+                border: 1px solid var(--border);
+                padding: 0.5em 0.75em;
+                border-radius: 4px;
+                margin: 0.5em 0;
+                white-space: pre;
+                overflow-x: auto;
+            }
+            .vela-rich-text-code-block {
+                background: #0b0f14;
+                border: 1px solid var(--border);
+                padding: 0.5em 0.75em;
+                border-radius: 4px;
+                margin: 0.5em 0;
+                overflow-x: auto;
+            }
+            [data-vela-block="callout"] {
+                margin: 0.5em 0;
+                padding: 0.5em 0.75em;
+                border-left: 4px solid var(--accent);
+                background: rgba(88, 166, 255, 0.08);
+                border-radius: 3px;
+            }
+            [data-vela-block="callout"][data-color-role="warning"] {
+                border-left-color: var(--warning-fg);
+                background: var(--warning-bg);
+            }
+            .vela-callout-icon {
+                display: inline-block;
+                margin-right: 0.4em;
+                user-select: none;
+            }
+            [data-vela-block="image"] {
+                margin: 0.75em 0;
+            }
+            [data-vela-block="image"] img {
+                max-width: 100%;
+                border-radius: 4px;
+                display: block;
+            }
+            [data-vela-block="embed"] {
+                padding: 0.5em 0.75em;
+                margin: 0.5em 0;
+                background: #22272e;
+                border: 1px solid var(--border);
+                border-radius: 4px;
+                color: var(--muted);
+                font-style: italic;
+            }
+            [data-vela-block="horizontal-rule"] {
+                border: none;
+                border-top: 1px solid var(--border);
+                margin: 1em 0;
+            }
+
+            #state-json {
+                padding: 0.75rem;
+                overflow: auto;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.75rem;
+                white-space: pre;
+                max-height: 70vh;
+            }
+
+            .status {
+                grid-column: 1 / -1;
+                color: var(--muted);
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.75rem;
+                padding: 0.5rem 0.25rem;
+            }
+        </style>
+    </head>
+    <body>
+        <header>
+            <div>
+                <h1>@vela/rich-text demo</h1>
+                <p class="subtitle">
+                    Lexical vanilla core + Vela block registry, wired to an
+                    in-memory <code>wasmos:rich-text-doc</code> document store
+                    with a debounced auto-save.
+                </p>
+            </div>
+            <div class="shortcuts">
+                Shortcuts: <code>Ctrl+B</code> bold ·
+                <code>Ctrl+I</code> italic · <code>#</code> heading ·
+                <code>-</code> bullet · <code>&gt;</code> quote ·
+                <code>```</code> code
+            </div>
+        </header>
+
+        <section class="panel">
+            <div class="panel-title">
+                <span><code>editor</code> - <code>createEditor()</code></span>
+                <span>
+                    <button id="save">Save</button>
+                    <button id="load">Reload</button>
+                </span>
+            </div>
+            <div id="editor" contenteditable="true" spellcheck="false"></div>
+        </section>
+
+        <section class="panel">
+            <div class="panel-title">
+                <span><code>editor.stateCell()</code> live JSON</span>
+                <span id="version">v0</span>
+            </div>
+            <pre id="state-json">loading&hellip;</pre>
+        </section>
+
+        <p class="status" id="status">booting&hellip;</p>
+
+        <script type="module" src="/src/main.mjs"></script>
+    </body>
+</html>

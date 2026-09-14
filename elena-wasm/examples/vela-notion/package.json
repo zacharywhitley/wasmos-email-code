@@ -1,0 +1,28 @@
+{
+    "name": "@wasmos/example-vela-notion",
+    "version": "0.1.0",
+    "private": true,
+    "description": "Phase-3 Notion collaborative rewrite — the sixth Phase-3 rewrite per docs/vela-phase-3-notion.md. Row B2 of the rich-text plan. Composes @vela/rich-text (A2) with @wasmos/rich-text-doc-loro (browser-side Loro-backed provider of wasmos:rich-text-doc). Two-tab real-time collaboration via BroadcastChannel; presence sidebar; policy-gated edit mode. Cross-node peer transport (WebRTC / WebTransport per D-010) is a future landing.",
+    "license": "(MIT OR Apache-2.0)",
+    "type": "module",
+    "scripts": {
+        "start": "vite --host --port 5320 --strictPort",
+        "dev": "vite --host --port 5320 --strictPort",
+        "build": "vite build",
+        "preview": "vite preview --port 5320 --strictPort",
+        "typecheck": "echo 'vela-notion example has no typescript sources'"
+    },
+    "dependencies": {
+        "@vela/reactive": "workspace:*",
+        "@vela/rich-text": "workspace:*",
+        "@vela/router": "workspace:*",
+        "@wasmos/rich-text-doc": "workspace:*",
+        "@wasmos/rich-text-doc-loro": "workspace:*",
+        "lexical": "^0.24.0"
+    },
+    "devDependencies": {
+        "vite": "^6.4.3",
+        "vite-plugin-top-level-await": "^1.6.0",
+        "vite-plugin-wasm": "^3.6.0"
+    }
+}

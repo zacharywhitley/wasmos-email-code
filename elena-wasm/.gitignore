@@ -1,0 +1,31 @@
+# Rust
+/target
+**/*.rs.bk
+Cargo.lock
+
+# Node
+node_modules/
+dist/
+.pnpm-store/
+*.log
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Generated bindings are committed — regenerable via `just gen-protocol` /
+# `just gen-bindings`. Committed so consumers don't need the Rust
+# toolchain / wit-js-bindgen to build.
+
+# Playwright
+/test-results/
+/playwright-report/
+/blob-report/
+tests/**/test-results/
+tests/**/playwright-report/
+tests/**/blob-report/
+
+# Claude Code agent worktree scratch space
+/.claude/

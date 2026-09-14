@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>WasmOS shared-instance demo</title>
+        <style>
+            :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+            body { max-width: 60rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
+            h1 { margin-bottom: 0.25rem; }
+            .lead { color: gray; margin-top: 0; }
+            .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; margin-top: 1.5rem; }
+            .view { border: 1px solid currentColor; padding: 1rem; border-radius: 0.5rem; }
+            .view h2 { margin-top: 0; font-size: 1rem; letter-spacing: 0.05em; text-transform: uppercase; color: #58a6ff; }
+            .wasmos-counter { display: inline-flex; gap: 0.5rem; align-items: baseline; font-size: 1.5rem; padding: 0.75rem 1rem; border: 1px solid currentColor; border-radius: 0.375rem; min-width: 6rem; }
+            .wasmos-counter__value { font-weight: 700; font-variant-numeric: tabular-nums; }
+            .controls { margin-top: 1rem; display: flex; gap: 0.5rem; }
+            button { font: inherit; padding: 0.5rem 1rem; cursor: pointer; }
+            #status { margin-top: 1rem; font-family: ui-monospace, monospace; }
+        </style>
+    </head>
+    <body>
+        <h1>Shared-instance demo</h1>
+        <p class="lead">
+            Two views, one wasm counter instance. Both attach with
+            <code>instance-name = "shared"</code>. The counter guest's D-006
+            registry hands them the same shared state, and the guest's
+            broadcast list fans each command's <code>SetText</code> patch
+            to every attached writer. Click Increment on either side —
+            both counters tick.
+        </p>
+
+        <p id="status" data-testid="status">booting…</p>
+
+        <div class="grid">
+            <div class="view">
+                <h2>View A</h2>
+                <div id="counter-a" data-testid="counter-a"></div>
+                <div class="controls">
+                    <button data-testid="btn-a-increment">A: +1</button>
+                    <button data-testid="btn-a-reset">A: reset</button>
+                </div>
+            </div>
+            <div class="view">
+                <h2>View B</h2>
+                <div id="counter-b" data-testid="counter-b"></div>
+                <div class="controls">
+                    <button data-testid="btn-b-increment">B: +1</button>
+                    <button data-testid="btn-b-reset">B: reset</button>
+                </div>
+            </div>
+        </div>
+
+        <script type="module" src="./src/main.mjs"></script>
+    </body>
+</html>

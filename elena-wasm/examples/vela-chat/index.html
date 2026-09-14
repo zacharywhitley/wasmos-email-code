@@ -1,0 +1,454 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>chat — Vela chat demo</title>
+        <style>
+            :root {
+                color-scheme: light dark;
+                font-family: system-ui, -apple-system, sans-serif;
+            }
+            body {
+                max-width: 88rem;
+                margin: 1rem auto;
+                padding: 0 1rem 4rem;
+                line-height: 1.4;
+            }
+            h1 {
+                margin: 0 0 0.25rem 0;
+            }
+            .subtitle {
+                color: gray;
+                margin: 0 0 1.25rem 0;
+            }
+            fieldset {
+                border: 1px solid rgba(128, 128, 128, 0.4);
+                border-radius: 0.375rem;
+                padding: 0.75rem 1rem;
+                margin-bottom: 1rem;
+            }
+            legend {
+                font-weight: 600;
+                padding: 0 0.5rem;
+            }
+            .row {
+                display: flex;
+                gap: 0.5rem;
+                align-items: baseline;
+                flex-wrap: wrap;
+                margin: 0.25rem 0;
+            }
+            button {
+                font: inherit;
+                padding: 0.35rem 0.75rem;
+                border: 1px solid currentColor;
+                border-radius: 0.25rem;
+                background: transparent;
+                cursor: pointer;
+            }
+            .badge {
+                display: inline-flex;
+                gap: 0.5rem;
+                align-items: baseline;
+                padding: 0.35rem 0.65rem;
+                border: 1px dashed currentColor;
+                border-radius: 0.25rem;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.85rem;
+            }
+            #chat {
+                display: grid;
+                grid-template-columns: 14rem minmax(22rem, 1fr) 16rem;
+                gap: 0.75rem;
+                margin-top: 0.75rem;
+                min-height: 30rem;
+            }
+            .pane {
+                border: 1px solid rgba(128, 128, 128, 0.35);
+                border-radius: 0.375rem;
+                padding: 0.6rem;
+                background: rgba(128, 128, 128, 0.05);
+                display: flex;
+                flex-direction: column;
+                gap: 0.4rem;
+                min-height: 0;
+            }
+            .pane-header {
+                font-weight: 600;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.8rem;
+                text-transform: uppercase;
+                letter-spacing: 0.05em;
+                color: gray;
+                padding: 0 0.15rem;
+            }
+            .channel-list {
+                display: flex;
+                flex-direction: column;
+                gap: 0.15rem;
+            }
+            .channel-row {
+                display: flex;
+                justify-content: space-between;
+                align-items: baseline;
+                padding: 0.35rem 0.5rem;
+                border-radius: 0.25rem;
+                cursor: pointer;
+                user-select: none;
+                border: 1px solid transparent;
+            }
+            .channel-row:hover {
+                background: rgba(128, 128, 128, 0.1);
+            }
+            .channel-row[data-active="true"] {
+                border-color: currentColor;
+                background: rgba(128, 128, 128, 0.12);
+                font-weight: 600;
+            }
+            .channel-row[data-forbidden="true"] {
+                color: gray;
+                font-style: italic;
+            }
+            .channel-name {
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.9rem;
+            }
+            .channel-name::before {
+                content: "#";
+                opacity: 0.5;
+                margin-right: 0.15rem;
+            }
+            .unread-badge {
+                background: SteelBlue;
+                color: white;
+                border-radius: 999px;
+                padding: 0 0.5rem;
+                font-size: 0.75rem;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                min-width: 1.25rem;
+                text-align: center;
+            }
+            .unread-badge[data-count="0"] {
+                display: none;
+            }
+            .stream-pane {
+                flex: 1;
+                min-height: 0;
+            }
+            .messages {
+                flex: 1;
+                overflow-y: auto;
+                display: flex;
+                flex-direction: column;
+                gap: 0.35rem;
+                padding: 0.25rem 0.1rem;
+                min-height: 12rem;
+                max-height: 26rem;
+            }
+            .message {
+                border-radius: 0.25rem;
+                padding: 0.35rem 0.5rem;
+                background: Canvas;
+                border: 1px solid rgba(128, 128, 128, 0.25);
+            }
+            .message-meta {
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.7rem;
+                color: gray;
+                display: flex;
+                justify-content: space-between;
+                margin-bottom: 0.1rem;
+            }
+            .message-author {
+                font-weight: 600;
+                color: SteelBlue;
+            }
+            .message-body {
+                font-size: 0.9rem;
+                white-space: pre-wrap;
+                word-break: break-word;
+            }
+            .compose {
+                display: flex;
+                flex-direction: column;
+                gap: 0.35rem;
+            }
+            .compose textarea {
+                font: inherit;
+                min-height: 3rem;
+                padding: 0.35rem 0.5rem;
+                border: 1px solid rgba(128, 128, 128, 0.4);
+                border-radius: 0.25rem;
+                resize: vertical;
+                background: Canvas;
+                color: CanvasText;
+            }
+            .compose-row {
+                display: flex;
+                gap: 0.5rem;
+                align-items: center;
+                justify-content: space-between;
+            }
+            .presence-list, .typing-list {
+                display: flex;
+                flex-direction: column;
+                gap: 0.25rem;
+            }
+            .presence-row {
+                display: flex;
+                gap: 0.5rem;
+                align-items: baseline;
+                padding: 0.2rem 0.35rem;
+                border-radius: 0.25rem;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.85rem;
+            }
+            .presence-dot {
+                display: inline-block;
+                width: 0.55rem;
+                height: 0.55rem;
+                border-radius: 50%;
+                background: gray;
+                flex: 0 0 auto;
+            }
+            .presence-row[data-online="true"] .presence-dot {
+                background: mediumseagreen;
+            }
+            .typing-row {
+                font-style: italic;
+                color: gray;
+                font-size: 0.85rem;
+                padding: 0.15rem 0.35rem;
+            }
+            .typing-empty {
+                color: transparent;
+                font-size: 0.85rem;
+                padding: 0.15rem 0.35rem;
+            }
+            #toast {
+                position: fixed;
+                bottom: 1.5rem;
+                left: 50%;
+                transform: translateX(-50%);
+                background: rgba(20, 20, 20, 0.9);
+                color: white;
+                padding: 0.6rem 1rem;
+                border-radius: 0.375rem;
+                font-size: 0.9rem;
+                box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+                pointer-events: none;
+                opacity: 0;
+                transition: opacity 200ms ease;
+                z-index: 100;
+                max-width: min(90vw, 30rem);
+                text-align: center;
+            }
+            #toast[data-visible="true"] {
+                opacity: 1;
+            }
+            .notif-wrap {
+                position: relative;
+                display: inline-flex;
+                align-items: center;
+                margin-left: auto;
+            }
+            .notif-bell {
+                position: relative;
+                padding: 0.35rem 0.65rem;
+                font-size: 0.9rem;
+                line-height: 1;
+                border: 1px solid currentColor;
+                border-radius: 0.25rem;
+                background: transparent;
+                cursor: pointer;
+            }
+            .notif-badge {
+                position: absolute;
+                top: -0.35rem;
+                right: -0.35rem;
+                background: crimson;
+                color: white;
+                border-radius: 999px;
+                padding: 0 0.35rem;
+                min-width: 1rem;
+                font-size: 0.7rem;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                text-align: center;
+            }
+            .notif-badge[data-count="0"] {
+                display: none;
+            }
+            .notif-panel {
+                display: none;
+                position: absolute;
+                top: 100%;
+                right: 0;
+                margin-top: 0.4rem;
+                width: 24rem;
+                max-height: 26rem;
+                overflow-y: auto;
+                border: 1px solid rgba(128, 128, 128, 0.4);
+                border-radius: 0.375rem;
+                background: Canvas;
+                color: CanvasText;
+                box-shadow: 0 6px 18px rgba(0, 0, 0, 0.15);
+                padding: 0.4rem;
+                z-index: 90;
+            }
+            .notif-panel[data-open="true"] {
+                display: block;
+            }
+            .notif-panel-header {
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.75rem;
+                color: gray;
+                text-transform: uppercase;
+                letter-spacing: 0.04em;
+                padding: 0.2rem 0.4rem 0.4rem;
+                border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+            }
+            .notif-list {
+                display: flex;
+                flex-direction: column;
+                gap: 0.3rem;
+                padding-top: 0.3rem;
+            }
+            .notif-row {
+                border: 1px solid rgba(128, 128, 128, 0.35);
+                border-left: 3px solid SteelBlue;
+                border-radius: 0.25rem;
+                padding: 0.4rem 0.55rem;
+                display: flex;
+                flex-direction: column;
+                gap: 0.15rem;
+                background: rgba(128, 128, 128, 0.04);
+            }
+            .notif-row.unread {
+                background: rgba(70, 130, 180, 0.09);
+            }
+            .notif-title {
+                font-weight: 600;
+                font-size: 0.85rem;
+            }
+            .notif-body {
+                font-size: 0.8rem;
+                color: gray;
+                white-space: pre-wrap;
+                word-break: break-word;
+            }
+            .notif-meta {
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.7rem;
+                color: gray;
+            }
+            .notif-actions {
+                display: flex;
+                justify-content: flex-end;
+                margin-top: 0.15rem;
+            }
+            .notif-actions a {
+                color: SteelBlue;
+                text-decoration: none;
+                border: 1px solid rgba(128, 128, 128, 0.4);
+                border-radius: 0.25rem;
+                padding: 0.1rem 0.4rem;
+                font-size: 0.75rem;
+            }
+            .notif-actions a:hover {
+                background: rgba(128, 128, 128, 0.15);
+            }
+            .notif-empty {
+                color: gray;
+                font-style: italic;
+                padding: 0.4rem;
+                margin: 0;
+                font-size: 0.85rem;
+            }
+        </style>
+    </head>
+    <body>
+        <h1>Vela chat demo</h1>
+        <p class="subtitle">
+            Phase-3 Vela chat demo. Send messages; watch them fan across
+            tabs via <code>BroadcastChannel</code>. Typing indicator + presence
+            heartbeat exercise <code>@wasmos/dataset</code> upserts. Membership
+            rule denies non-member sends per the policy DSL.
+        </p>
+
+        <fieldset>
+            <legend>Auth (fake — no real IdP)</legend>
+            <div class="row">
+                Signed in as
+                <span class="badge">
+                    <span id="badge-principal" data-testid="badge-principal">(anonymous)</span>
+                    <span id="badge-role" data-testid="badge-role">no role</span>
+                </span>
+                <span class="notif-wrap">
+                    <button
+                        id="notif-bell"
+                        class="notif-bell"
+                        type="button"
+                        data-testid="notif-bell"
+                        aria-label="Notifications"
+                        aria-expanded="false"
+                    >
+                        <span aria-hidden="true">Mentions</span>
+                        <span id="notif-badge" class="notif-badge" data-testid="notif-badge" data-count="0">0</span>
+                    </button>
+                    <div id="notif-panel" class="notif-panel" data-testid="notif-panel" data-open="false" role="region" aria-label="Notifications">
+                        <div class="notif-panel-header">Recent mentions</div>
+                        <div id="notif-list" class="notif-list" data-testid="notif-list"></div>
+                    </div>
+                </span>
+            </div>
+            <div class="row">
+                <button id="login-alice" data-testid="login-alice">Sign in as alice (member)</button>
+                <button id="login-bob" data-testid="login-bob">Sign in as bob (member)</button>
+                <button id="login-carol" data-testid="login-carol">Sign in as carol (admin)</button>
+                <button id="logout" data-testid="logout">Sign out</button>
+            </div>
+        </fieldset>
+
+        <div id="chat" data-testid="chat">
+            <section class="pane" aria-label="channels">
+                <div class="pane-header">Channels</div>
+                <div id="channels" class="channel-list" data-testid="channel-list"></div>
+            </section>
+
+            <section class="pane stream-pane" aria-label="messages">
+                <div class="pane-header">
+                    <span id="stream-title" data-testid="stream-title">#general</span>
+                </div>
+                <div id="messages" class="messages" data-testid="messages"></div>
+                <div class="compose">
+                    <textarea
+                        id="compose"
+                        data-testid="compose"
+                        placeholder="Message #general"
+                        aria-label="Compose message"
+                    ></textarea>
+                    <div class="compose-row">
+                        <span id="compose-typing-hint" style="color:gray;font-size:0.8rem"></span>
+                        <button id="send" data-testid="send">Send</button>
+                    </div>
+                </div>
+            </section>
+
+            <section class="pane" aria-label="presence and typing">
+                <div class="pane-header">Presence</div>
+                <div id="presence" class="presence-list" data-testid="presence"></div>
+                <div class="pane-header" style="margin-top:0.5rem">Typing</div>
+                <div id="typing" class="typing-list" data-testid="typing"></div>
+            </section>
+        </div>
+
+        <div id="toast" data-testid="toast" role="status" aria-live="polite"></div>
+
+        <p id="status" data-testid="status" style="color:gray;font-family:ui-monospace,SFMono-Regular,Menlo,monospace">
+            booting&hellip;
+        </p>
+
+        <script type="module" src="/src/main.mjs"></script>
+    </body>
+</html>

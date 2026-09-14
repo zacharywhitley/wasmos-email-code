@@ -1,0 +1,32 @@
+{
+    "name": "@wasmos/example-vela-cms",
+    "version": "0.1.0",
+    "private": true,
+    "description": "Phase-3 CMS end-to-end demo — the fifth Phase-3 rewrite per docs/vela-phase-3-cms.md, row A3 of docs/vela-rich-text-editor.md. Article list + block-based editor + drag-drop image upload + publish workflow. First landing that composes @vela/rich-text + @wasmos/rich-text-doc + @wasmos/blob-store + @wasmos/dataset + D-017 policy DSL in a single shell.",
+    "license": "(MIT OR Apache-2.0)",
+    "type": "module",
+    "scripts": {
+        "start": "vite --host --port 5319 --strictPort",
+        "dev": "vite --host --port 5319 --strictPort",
+        "build": "vite build",
+        "preview": "vite preview --port 5319 --strictPort",
+        "typecheck": "echo 'vela-cms example has no typescript sources'"
+    },
+    "dependencies": {
+        "@vela/auth-reactive": "workspace:*",
+        "@vela/code-render": "workspace:*",
+        "@vela/identity-local": "workspace:*",
+        "@vela/reactive": "workspace:*",
+        "@vela/rich-text": "workspace:*",
+        "@vela/router": "workspace:*",
+        "@wasmos/auth": "workspace:*",
+        "@wasmos/blob-store": "workspace:*",
+        "@wasmos/dataset": "workspace:*",
+        "@wasmos/notifications": "workspace:*",
+        "@wasmos/rich-text-doc": "workspace:*",
+        "lexical": "^0.24.0"
+    },
+    "devDependencies": {
+        "vite": "^6.4.3"
+    }
+}

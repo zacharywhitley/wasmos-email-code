@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>wasmos-terminal demo</title>
+        <style>
+            :root {
+                color-scheme: dark;
+                font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+            }
+            body {
+                margin: 0;
+                min-height: 100vh;
+                background: #0e1116;
+                color: #e6e6e6;
+                display: flex;
+                flex-direction: column;
+            }
+            header {
+                padding: 1rem 1.5rem;
+                border-bottom: 1px solid #22272e;
+                background: #161b22;
+            }
+            header h1 {
+                margin: 0;
+                font-size: 1.05rem;
+                font-weight: 600;
+                letter-spacing: 0.01em;
+            }
+            header p {
+                margin: 0.25rem 0 0;
+                font-size: 0.85rem;
+                color: #8b949e;
+            }
+            #status {
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.75rem;
+                color: #58a6ff;
+                margin-top: 0.35rem;
+            }
+            #term-container {
+                flex: 1;
+                padding: 0.75rem;
+                background: #0e1116;
+                min-height: 0;
+            }
+            #term {
+                width: 100%;
+                height: 100%;
+            }
+            .xterm-viewport {
+                background: transparent !important;
+            }
+        </style>
+    </head>
+    <body>
+        <header>
+            <h1>wasmos-terminal</h1>
+            <p>
+                Every command runs entirely inside a wasm component. The
+                filesystem lives in the component's own state — no host
+                access. Try
+                <code>help</code>,
+                <code>ls /</code>,
+                <code>cat /README</code>.
+            </p>
+            <div id="status">initializing…</div>
+        </header>
+        <div id="term-container">
+            <div id="term" data-testid="terminal"></div>
+        </div>
+        <script type="module" src="./src/main.mjs"></script>
+    </body>
+</html>

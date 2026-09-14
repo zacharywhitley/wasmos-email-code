@@ -1,0 +1,30 @@
+{
+  "name": "@wasmos-examples/form-workspace",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Phase 3 Vela-native showcase. A form-recovery workspace: the capsule owns every field of a multi-field form, per-keystroke commands run through the reactive-view WIT, freeze/restore round-trip envelope bytes through IndexedDB. Demonstrates the vision-doc's 'applications resume execution rather than reconstruct it' story on top of the existing Vela plumbing (no wasm-continuity substrate dependency — see README for corner cuts).",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "start": "vite --host",
+    "dev": "vite --host",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@tegmentum/wasmos-browser": "link:../../../wit-js-bindgen/examples/wasmos-browser",
+    "@vela/components-core": "workspace:*",
+    "@vela/theme-dark": "workspace:*",
+    "@vela/theme-high-contrast": "workspace:*",
+    "@vela/theme-light": "workspace:*",
+    "@wasmos/dom-patcher": "workspace:*",
+    "@wasmos/elena": "workspace:*",
+    "@wasmos/protocol": "workspace:*",
+    "@wasmos/sdk": "workspace:*",
+    "@wasmos/styling": "workspace:*",
+    "@wasmos/styling-css": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}

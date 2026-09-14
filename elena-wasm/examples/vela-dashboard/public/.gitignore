@@ -1,0 +1,6 @@
+# The DuckLink core wasip2 component is copied into this directory
+# at build time by `scripts/build-dashboard.mjs` from a sibling
+# `~/git/ducklink` checkout (or wherever `DUCKLINK_DIR` points).
+# The wasm is ~43 MB — a build artifact, not source. Regenerate
+# via `pnpm run build:dashboard`.
+ducklink_core.wasm

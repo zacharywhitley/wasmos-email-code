@@ -1,0 +1,21 @@
+{
+    "name": "@wasmos/example-code-render-demo",
+    "version": "0.1.0",
+    "private": true,
+    "description": "Worked example for @vela/code-render — a two-panel page. Left panel: a syntax-highlighted TypeScript file (Shiki, github-dark). Right panel: a word-diff between two versions of that file (jsdiff-driven hunks, Shiki-highlighted lines). Small enough to reason about at a glance; large enough to prove the API composes.",
+    "license": "(MIT OR Apache-2.0)",
+    "type": "module",
+    "scripts": {
+        "start": "vite --host --port 5316 --strictPort",
+        "dev": "vite --host --port 5316 --strictPort",
+        "build": "vite build",
+        "preview": "vite preview --port 5316 --strictPort",
+        "typecheck": "echo 'code-render-demo has no typescript sources'"
+    },
+    "dependencies": {
+        "@vela/code-render": "workspace:*"
+    },
+    "devDependencies": {
+        "vite": "^6.4.3"
+    }
+}

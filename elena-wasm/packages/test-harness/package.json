@@ -1,0 +1,27 @@
+{
+  "name": "@wasmos/test-harness",
+  "version": "0.1.0",
+  "description": "Playwright fixtures for wasmos:ui integration tests. Browser startup, mock command server, patch-injection helpers, focus/keyboard drivers.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "private": true,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": ["dist", "src"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "echo 'no tests yet'",
+    "lint": "echo 'no lint yet'"
+  },
+  "dependencies": {
+    "@wasmos/sdk": "workspace:*",
+    "@wasmos/protocol": "workspace:*"
+  }
+}

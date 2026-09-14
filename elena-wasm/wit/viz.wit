@@ -1,0 +1,42 @@
+// The `package` declaration lives in `browser-ui.wit` — WIT requires
+// one package declaration per directory, and every .wit file in
+// `wit/` shares the `elena-wasm:worlds@0.1.0` package. This file
+// declares an additional world in that package (a sibling of
+// `browser-ui`, `browser-ui-continuity`, and `auth`).
+
+/// D-018 world — a Vela host that consumes the portable
+/// visualization ABI so a renderer component (whether Wasm or the
+/// `<vela-chart>` JS reference renderer) can drop in behind the
+/// same generated bindings. Composes the single
+/// `wasmos:viz@0.1.0/visualization` interface so JS bindings flow
+/// through the same wit-js-bindgen pipeline as `browser-ui` and
+/// `auth`. Orthogonal to those worlds — a guest component MAY
+/// consume this world alongside or independently.
+///
+/// The interface is `import`ed here because Phase-1's host-driven
+/// scenario is: the host owns the dataset + selection state and
+/// drives the renderer through the four verbs. The mirror world
+/// (`export visualization`) is declared inside
+/// `wit/deps/wasmos-viz/visualization.wit` as
+/// `visualization-implementer` for a Wasm renderer to satisfy.
+///
+/// # Package layout
+///
+/// Interface lives under `wit/deps/wasmos-viz/`
+/// (`wasmos:viz@0.1.0`); this world file lives here in
+/// `elena-wasm:worlds@0.1.0` alongside the other worlds. Same
+/// split as `wasmos:ui` + `browser-ui` and `wasmos:auth` + `auth`
+/// — the interface package stays a reusable library.
+///
+/// # Consumer wiring
+///
+/// The Phase-1 landing (D-018 §"Follows-from") ships the WIT
+/// interface + the `<vela-chart>` reference renderer that consumes
+/// it. The Phase-2 `dataset` interface (`query` + `subscribe`) and
+/// the Phase-3 DBSP delta subscription land in subsequent PRs and
+/// compose additively — a renderer that only binds to
+/// `visualization` stays portable across those additions without a
+/// WIT bump.
+world viz {
+    import wasmos:viz/visualization@0.1.0;
+}

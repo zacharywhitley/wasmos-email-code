@@ -1,0 +1,177 @@
+package wasmos:log@0.1.0;
+
+/// Portable diagnostic-log ABI per [D-019] Phase-1 — the minimal WIT
+/// world the JS-host-component runtime binds against in its worked
+/// example.
+///
+/// # Central position
+///
+/// D-019 property 1 makes the component registry polymorphic:
+/// `ComponentImplementation::{Wasm, Host, Remote}` all satisfy the
+/// same WIT world. Phase-1 needs one small, obviously-portable
+/// interface to prove the JS-host-component path end-to-end without
+/// dragging in a bigger surface's ambiguities (dataset shape, viz
+/// rendering, auth capability plumbing). `wasmos:log` is that
+/// interface — every runtime already knows what "emit a log line at
+/// a level" means, and the wire shape stays trivial across every
+/// implementation strategy.
+///
+/// The interface is deliberately synchronous. Async WIT surfaces
+/// (`future` / `pollable` / JSPI plumbing) are Phase-4+ per
+/// [PLAN §14.7]; a Phase-1 example does not exercise the async
+/// path, so keeping `write` synchronous means the loader + adapter
+/// stay simple and the whole slice fits in one landing.
+///
+/// # Design commitments this file encodes
+///
+/// - **Levels are a closed enum, not free strings.** `enum level`
+///   picks the four levels every host runtime + browser
+///   `console.*` method agrees on (`debug` / `info` / `warning` /
+///   `error`). Free-form strings would push level normalisation
+///   into every consumer and force a fallback branch in the adapter
+///   for "unknown level". The enum's ordering is deliberately
+///   ascending in severity so a consumer that filters by
+///   `severity >= info` can compare tag indices directly.
+/// - **`write` is fire-and-forget.** No return value, no error
+///   channel. A log implementation that rejects a write MUST
+///   trap — the caller cannot recover from a failed log call in a
+///   meaningful way, and encoding an error variant would push
+///   ceremony onto every call site. This mirrors the way
+///   `wasi:logging/logging` and `tracing::event!` behave.
+/// - **Two companion worlds.** `log-consumer` imports the interface
+///   (a Wasm guest — or a JS host component in the D-019 §"Three
+///   deployment modes" `trusted-realm` / `worker` / `portable-wasm`
+///   sense — that calls out to the host to emit a line);
+///   `log-implementer` exports the interface (a component that
+///   satisfies the log-writing contract, whether Wasm or a JS host
+///   component). The split mirrors the `wasmos:viz` /
+///   `wasmos:auth` / `wasmos:dataset` shape so `wit-js-bindgen`'s
+///   `--role consumer,implementer` emits the same
+///   `log.client.mjs` + `log.impl.mjs` pair.
+///
+/// # Ambiguity resolution
+///
+/// - **`warning` vs `warn`.** WIT enum members use kebab-case-ish
+///   identifiers; `warning` is the spelled-out form that maps to
+///   `console.warn` on the JS side and `tracing::Level::WARN` on
+///   the Rust side. `warn` was rejected because it collides with
+///   the `warn` keyword in some target-language emitters
+///   (Zig / older JS bindings) and needing to `%warn` the escape
+///   form would be a papercut.
+/// - **Structured fields.** Not in Phase-1. A `write-structured:
+///   func(level: level, message: string, fields:
+///   list<tuple<string, string>>)` extension is reserved for a
+///   follow-up landing when a caller has a concrete use case;
+///   Phase-1's worked example (`examples/js-host-log/`) does not
+///   need it.
+///
+/// [D-019]: ../../../docs/decisions.md#d-019
+/// [PLAN §14.7]: ../../../PLAN.md
+interface log {
+    /// Severity level for a `write` call. Ordering is ascending in
+    /// severity — `debug` is the least severe, `error` the most.
+    /// Consumers that filter by minimum severity may compare tag
+    /// indices directly.
+    enum level {
+        debug,
+        info,
+        warning,
+        error,
+    }
+
+    /// Emit a log line at the given severity. Fire-and-forget — no
+    /// return value, no error channel. A log implementation that
+    /// cannot record the write (e.g. an out-of-memory ring buffer)
+    /// MUST trap; encoding an error variant would push ceremony
+    /// onto every call site for no recoverable outcome.
+    write: func(level: level, message: string);
+}
+
+/// World for consumers of the log ABI — a component that CALLS
+/// `write` to emit a diagnostic line. Imports the interface because
+/// the log destination is host-provided (or provider-provided).
+///
+/// The Phase-1 worked example (`examples/js-host-log/`) does not
+/// ship a Wasm consumer — the consumer is `consumer.mjs`, which
+/// invokes the log implementation through the JS-side
+/// `HostComponentRegistry`. This world exists so a Wasm consumer
+/// CAN be added later against the same interface without a WIT
+/// bump.
+world log-consumer {
+    import log;
+}
+
+/// World for implementers of the log ABI — a component that
+/// SATISFIES `write` by persisting or forwarding the line (a ring
+/// buffer, a `console.*` call, a network sink). Exports the
+/// interface because this world IS the log destination.
+///
+/// The Phase-1 worked example's `extension.mjs` implements this
+/// world as a JS host component — a plain ES module whose shape the
+/// `@wasmos/host-component` adapter validates against the
+/// `log-implementer` surface, then registers under
+/// `HostComponentRegistry` so a consumer can invoke `write` through
+/// the registry lookup.
+world log-implementer {
+    export log;
+}
+
+/// Companion sink for audit-mode log implementations. Purpose-built
+/// as the worked example of D-019's cross-worker capability-granting
+/// flow (shipped 2026-08-07 alongside the sibling `log-with-audit`
+/// world below): a JS log extension running inside a `Worker`
+/// receives an `audit-sink` implementation from the parent as a
+/// granted capability, and every `write` on the extension reverses
+/// through `postMessage` to invoke `sink` on the parent-side
+/// implementation.
+///
+/// Kept deliberately narrow — one function, one string argument. The
+/// D-019 follow-up landing needed a plausibly-shaped capability to
+/// exercise the reverse-invoke wire without dragging in the full
+/// audit-record shape a production audit sink would define; a real
+/// audit interface (structured fields, timestamps, principal /
+/// resource / action columns) is a separate WIT interface a future
+/// landing may introduce alongside the D-015 auth model. The
+/// worked-example sink treats `entry` as an opaque line the receiver
+/// records — no schema, no parsing.
+///
+/// Like `log.write`, `sink` is fire-and-forget: the caller cannot
+/// recover from a failed audit write in a meaningful way, and
+/// encoding an error variant would push ceremony onto every call
+/// site (the extension writes a log line hundreds of times per
+/// session; making each one branch on `Result<_, _>` is not the
+/// ergonomic the interface should optimise for).
+interface audit-sink {
+    /// Append an opaque line to the audit log. Fire-and-forget — no
+    /// return value, no error channel. An audit implementation that
+    /// cannot persist the entry MUST trap; the caller has no
+    /// recovery path.
+    sink: func(entry: string);
+}
+
+/// World for an audit-mode implementer of the log ABI. EXPORTS `log`
+/// (same surface as `log-implementer` above) and IMPORTS
+/// `audit-sink` — the extension writes each log line into its own
+/// buffer AND forwards a rendered copy to the granted audit sink.
+///
+/// This is the D-019 cross-worker capability-granting worked example
+/// (`examples/js-host-log-audit/`, shipped 2026-08-07): a JS
+/// extension running inside a `Worker` implements this world, the
+/// parent grants a JS `audit-sink` implementation at load time via
+/// `loadHostComponent(..., { grants })`, and every parent-invoked
+/// `write` triggers a REVERSE invoke from the worker back to the
+/// parent's audit sink through the sibling
+/// `WorkerReverseRequest` / `WorkerReverseResponse` envelope frames.
+/// The parent's audit-sink implementation runs in the parent's
+/// realm; the extension's `write` runs in the worker.
+///
+/// The world stays a demonstration companion — production log
+/// implementations would compose narrower capabilities (a
+/// timestamp source, a request-id lookup, a per-request scope
+/// projection). Named `log-with-audit` rather than `audited-log`
+/// so the "log implementer + audit sink" reading stays legible in
+/// the world's identifier.
+world log-with-audit {
+    import audit-sink;
+    export log;
+}

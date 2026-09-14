@@ -1,0 +1,31 @@
+{
+  "name": "@wasmos/angular",
+  "version": "0.1.0",
+  "description": "Angular adapter for WasmOS. Peer to @wasmos/react, @wasmos/vue, @wasmos/svelte, @wasmos/elena. Exposes an injectable WasmosSessionService that mounts a wasmos:ui view; wraps @wasmos/sdk's Projection<T> as an Angular signal via projectionSignal(). Proves the ecosystem-strategy claim that one substrate drives any adapter (per D-003 + docs/wasmos-ecosystem-strategy.md).",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": ["dist", "src"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "echo 'no tests yet'",
+    "lint": "echo 'no lint yet'"
+  },
+  "peerDependencies": {
+    "@angular/core": "^17.0.0 || ^18.0.0 || ^19.0.0 || ^20.0.0"
+  },
+  "dependencies": {
+    "@wasmos/dom-patcher": "workspace:*",
+    "@wasmos/elena": "workspace:*",
+    "@wasmos/protocol": "workspace:*",
+    "@wasmos/sdk": "workspace:*"
+  }
+}

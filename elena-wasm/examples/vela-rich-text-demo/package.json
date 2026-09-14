@@ -1,0 +1,25 @@
+{
+    "name": "@wasmos/example-vela-rich-text-demo",
+    "version": "0.1.0",
+    "private": true,
+    "description": "Worked example for @vela/rich-text - a full-page Lexical-driven block editor mounted against an in-memory @wasmos/rich-text-doc document store, plus a live sidebar rendering the reactive stateCell as pretty JSON. Demonstrates the plan-doc's Phase A 'What a developer sees' walk-through: create editor, bind to document, watch state cell, wire an image block via a seed blob-store entry.",
+    "license": "(MIT OR Apache-2.0)",
+    "type": "module",
+    "scripts": {
+        "start": "vite --host --port 5318 --strictPort",
+        "dev": "vite --host --port 5318 --strictPort",
+        "build": "vite build",
+        "preview": "vite preview --port 5318 --strictPort",
+        "typecheck": "echo 'vela-rich-text-demo has no typescript sources'"
+    },
+    "dependencies": {
+        "@vela/rich-text": "workspace:*",
+        "@vela/code-render": "workspace:*",
+        "@wasmos/rich-text-doc": "workspace:*",
+        "@wasmos/blob-store": "workspace:*",
+        "lexical": "^0.24.0"
+    },
+    "devDependencies": {
+        "vite": "^6.4.3"
+    }
+}

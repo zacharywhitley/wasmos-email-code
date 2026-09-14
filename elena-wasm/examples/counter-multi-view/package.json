@@ -1,0 +1,23 @@
+{
+  "name": "@wasmos-examples/counter-multi-view",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Two views of the SAME counter instance. Both attach with instance-name='shared'; the counter guest's D-006 registry hands them the same shared state; both writers land in the guest's broadcast list; either view's button click propagates to the other view via the shared subscribePatches stream. Proves D-006's 'capsule owns activity, multiple views share it' claim end-to-end.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "start": "vite --host",
+    "dev": "vite --host",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@tegmentum/wasmos-browser": "link:../../../wit-js-bindgen/examples/wasmos-browser",
+    "@wasmos/dom-patcher": "workspace:*",
+    "@wasmos/elena": "workspace:*",
+    "@wasmos/sdk": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}

@@ -1,0 +1,181 @@
+==================
+Or expression
+==================
+
+policy "p" {
+    allow document.read(id)
+        if principal.role == "editor" or principal.role == "admin"
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (binary_expression
+            left: (facet_access
+              facet: (facet)
+              field: (identifier))
+            right: (string (string_content)))
+          right: (binary_expression
+            left: (facet_access
+              facet: (facet)
+              field: (identifier))
+            right: (string (string_content))))))))
+
+==================
+And expression
+==================
+
+policy "p" {
+    allow document.write(id)
+        if principal.role == "editor" and resource.owner == principal.id
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (binary_expression
+            left: (facet_access
+              facet: (facet)
+              field: (identifier))
+            right: (string (string_content)))
+          right: (binary_expression
+            left: (facet_access
+              facet: (facet)
+              field: (identifier))
+            right: (facet_access
+              facet: (facet)
+              field: (identifier))))))))
+
+==================
+Not expression
+==================
+
+policy "p" {
+    deny document.write(id) if not resource.owner == principal.id
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (unary_expression
+          operand: (binary_expression
+            left: (facet_access
+              facet: (facet)
+              field: (identifier))
+            right: (facet_access
+              facet: (facet)
+              field: (identifier))))))))
+
+==================
+Parenthesized expression precedence
+==================
+
+policy "p" {
+    allow document.write(id)
+        if principal.role == "admin"
+        or (principal.role == "editor" and resource.owner == principal.id)
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (binary_expression
+            left: (facet_access
+              facet: (facet)
+              field: (identifier))
+            right: (string (string_content)))
+          right: (parenthesized_expression
+            (binary_expression
+              left: (binary_expression
+                left: (facet_access
+                  facet: (facet)
+                  field: (identifier))
+                right: (string (string_content)))
+              right: (binary_expression
+                left: (facet_access
+                  facet: (facet)
+                  field: (identifier))
+                right: (facet_access
+                  facet: (facet)
+                  field: (identifier))))))))))
+
+==================
+Precedence: and binds tighter than or
+==================
+
+policy "p" {
+    allow document.read(id)
+        if principal.role == "admin"
+        or principal.role == "editor" and resource.owner == principal.id
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (binary_expression
+            left: (facet_access
+              facet: (facet)
+              field: (identifier))
+            right: (string (string_content)))
+          right: (binary_expression
+            left: (binary_expression
+              left: (facet_access
+                facet: (facet)
+                field: (identifier))
+              right: (string (string_content)))
+            right: (binary_expression
+              left: (facet_access
+                facet: (facet)
+                field: (identifier))
+              right: (facet_access
+                facet: (facet)
+                field: (identifier)))))))))

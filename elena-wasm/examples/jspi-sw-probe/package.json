@@ -1,0 +1,21 @@
+{
+  "name": "@wasmos-examples/jspi-sw-probe",
+  "version": "0.1.0",
+  "private": true,
+  "description": "PLAN.md §14.1 Gate 1 empirical probe — spawn a SharedWorker, boot the runtime-guest inside it with JSPI enabled, call a suspending export, and report whether JSPI-in-SharedWorker works on the Playwright-bundled Chromium. Used by tests/browser/jspi-in-shared-worker.spec.ts.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "build": "echo 'jspi-sw-probe is a dev-only probe (Playwright gate check); no production build'",
+    "start": "vite --host",
+    "dev": "vite --host",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@tegmentum/wasmos-browser": "link:../../../wit-js-bindgen/examples/wasmos-browser",
+    "@wasmos/sdk": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}

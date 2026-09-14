@@ -1,0 +1,453 @@
+package wasmos:dataset@0.1.0;
+
+/// Portable dataset ABI per [D-018] property 2 (outline idea #2 —
+/// "datasets are WIT-declared") and the D-018 §"Follows-from" Phase-2
+/// candidate: **`dataset` WIT interface + DuckDB reference**.
+///
+/// # Central position
+///
+/// The Phase-1 `wasmos:viz/visualization` interface ships the four
+/// renderer verbs (`set-data` / `apply-delta` / `set-selection` /
+/// `resize`) but is deliberately silent on where a dataset comes
+/// from — a Phase-1 host hard-codes the payload and drives the
+/// renderer directly.
+///
+/// This interface is the seam a host consumes when the dataset is
+/// live: query a data source, subscribe to changes, and hand each
+/// update to `wasmos:viz/visualization`'s `set-data` /
+/// `apply-delta`. Renderers stay unaware of the source (DuckDB,
+/// DBSP, Zenoh, CRDT, remote WasmOS instance) — the Phase-2 wire is
+/// the only surface they see.
+///
+/// # Design commitments this file encodes
+///
+/// - **Payload shape mirrors `wasmos:viz`.** `query` returns a
+///   `viz-dataset` (aliased from `wasmos:viz/visualization#dataset`);
+///   `subscription-update::initial` carries the same shape; deltas
+///   are `wasmos:viz/visualization#delta`. A caller wiring
+///   `dataset` → `visualization` copies the payloads through
+///   verbatim, no schema translation.
+/// - **Subscription is a first-class resource.** Ownership +
+///   lifecycle is explicit — the caller drops the handle (or calls
+///   `close`) to unsubscribe. Every implementer's memory / poller /
+///   background task attaches to the handle, not to a global
+///   subscription registry.
+/// - **Polling, not callbacks.** WIT does not have first-class
+///   function values, and this file deliberately does not pretend
+///   otherwise — `subscription` exposes `next`, and JS-side +
+///   Rust-side wrappers adapt polling to their preferred callback
+///   idiom. This keeps the WIT wire trivially portable across every
+///   language + async runtime.
+/// - **Parameters are provider-neutral.** `parameter-value`
+///   enumerates the primitives DuckDB / SQLite / DBSP / Zenoh all
+///   agree on. The Phase-3 landing adds `list-value` / `blob-value` /
+///   `decimal-value` so a query round-trips arrays, opaque bytes,
+///   and precision-preserving fixed-point numbers without a
+///   `string-value` fallback. Struct-typed bind parameters remain
+///   deferred — providers disagree too much on nested-struct wire
+///   shape to freeze one this early.
+/// - **Bind by position OR by name.** `query-params` is a variant —
+///   `positional(list<parameter-value>)` matches `?` / `?N`
+///   placeholders in order; `named(list<named-parameter>)` matches
+///   `$name` / `:name` placeholders by name. A single query is one
+///   or the other — DuckDB accepts both, but mixing is a source of
+///   bugs; the WIT rejects it at the type layer.
+/// - **Errors are structured.** `dataset-error` splits parse /
+///   execution / unsupported so callers surface the right message
+///   without string-matching. `execution-error` is deliberately
+///   opaque — providers stuff their driver-specific detail into the
+///   string; verifier layers may parse it downstream.
+///
+/// # Ambiguity resolution
+///
+/// - **`subscribe` cadence + delta granularity.** The interface
+///   does not prescribe how often a subscription yields deltas, or
+///   what constitutes one delta unit. The DuckDB reference
+///   implementation polls the query on a fixed cadence and diffs
+///   snapshots; a DBSP-native provider (Phase-3) yields deltas as
+///   the incremental dataflow emits them; a Zenoh subscription
+///   yields deltas as messages arrive. Callers that need
+///   latency guarantees compose them with an out-of-band signal
+///   (D-011 / D-013 style capability).
+/// - **Initial vs delta ordering.** `subscription-update::initial`
+///   is delivered exactly once, before any `subscription-update::delta-update`.
+///   The interface encodes this in comment + variant order; a
+///   verifier layer MAY reject implementations that deliver a
+///   delta before an initial or a second initial.
+/// - **Cross-package `use`.** This interface `use`s
+///   `wasmos:viz/visualization@0.1.0.{dataset, delta}` — a real
+///   cross-package dependency wit-parser resolves via the sibling
+///   `wit/deps/wasmos-viz/` package. If a downstream toolchain
+///   rejects the cross-package `use`, the mitigation is to inline
+///   `viz-dataset` + `delta` here; the wire shape does not change.
+///
+/// [D-018]: ../../../docs/decisions.md#d-018
+interface dataset {
+    use wasmos:viz/visualization@0.1.0.{
+        dataset as viz-dataset,
+        delta,
+        decimal-payload,
+        row,
+    };
+
+    /// A scalar bind parameter — the shape a `list-value` carries in
+    /// its elements. Kept as its own variant so `parameter-value`'s
+    /// `list-value` can carry a list of scalars without pulling in
+    /// WIT's self-recursion restriction: `variant parameter-value
+    /// { … list-value(list<parameter-value>) }` is rejected by
+    /// wit-parser as a self-cycle, so lists carry `scalar-parameter`
+    /// instead. Nested lists (`LIST(LIST(...))`) are a Phase-4
+    /// concern; the DuckDB reference rejects a nested list at the
+    /// provider layer, not the wire.
+    variant scalar-parameter {
+        string-value(string),
+        number-value(f64),
+        boolean-value(bool),
+        /// Epoch-millis timestamp — matches the temporal-cell
+        /// convention `wasmos:viz/visualization#cell` documents.
+        temporal-value(u64),
+        null-value,
+        blob-value(list<u8>),
+        decimal-value(decimal-payload),
+    }
+
+    /// One bind parameter for a `query`.
+    ///
+    /// The Phase-3 landing extends the scalar quartet
+    /// (string / number / boolean / temporal / null) with three
+    /// richer shapes DuckDB (and every provider likely to satisfy
+    /// this ABI) supports natively:
+    ///
+    /// - **`list-value(list<scalar-parameter>)`** — a list literal;
+    ///   binds to DuckDB `LIST` parameters and SQL `ANY (?)` shapes.
+    ///   Elements are `scalar-parameter` (nested lists deferred; see
+    ///   `scalar-parameter`).
+    /// - **`blob-value(list<u8>)`** — opaque bytes; DuckDB `BLOB`.
+    ///   Binaries stay bytes on the wire — the WIT `list<u8>` maps
+    ///   to `Uint8Array` in JS and `Vec<u8>` in Rust. Duplicated on
+    ///   `scalar-parameter` so a list of blobs is expressible.
+    /// - **`decimal-value(decimal-payload)`** — DuckDB `DECIMAL(p,s)`.
+    ///   The payload is string-encoded (see
+    ///   `wasmos:viz/visualization#decimal-payload`) to preserve
+    ///   precision across the wire; an `f64` payload would silently
+    ///   truncate at values a fixed-point column can distinguish.
+    ///   Duplicated on `scalar-parameter` so a list of decimals is
+    ///   expressible.
+    variant parameter-value {
+        string-value(string),
+        number-value(f64),
+        boolean-value(bool),
+        /// Epoch-millis timestamp — matches the temporal-cell
+        /// convention `wasmos:viz/visualization#cell` documents.
+        temporal-value(u64),
+        null-value,
+        list-value(list<scalar-parameter>),
+        blob-value(list<u8>),
+        decimal-value(decimal-payload),
+    }
+
+    /// One entry in a `query-params::named` binding — the placeholder
+    /// name (without the `$` / `:` prefix providers use in SQL) and
+    /// the parameter value that fills it. Names appearing more than
+    /// once in the same list are provider-defined behavior; the DuckDB
+    /// reference takes the LAST binding for each name (mirroring
+    /// DuckDB's own last-write-wins for named-parameter maps).
+    record named-parameter {
+        name: string,
+        value: parameter-value,
+    }
+
+    /// Bind-parameter shape for `query-spec`. A single query binds
+    /// EITHER positionally OR by name — providers that natively allow
+    /// mixing (DuckDB does) reject the mix at the WIT boundary to
+    /// keep the wire portable across providers that don't.
+    variant query-params {
+        /// Positional bind parameters. The ordinal matches the
+        /// ordinal of the `?` / `?N` placeholder in `query.sql`.
+        /// Empty for parameterless queries.
+        positional(list<parameter-value>),
+        /// Named bind parameters. Each entry's `name` matches a
+        /// `$name` / `:name` placeholder in `query.sql`. Empty for
+        /// parameterless queries authored in the named idiom.
+        named(list<named-parameter>),
+    }
+
+    /// A query descriptor. Simple SQL for Phase-2 (SELECT-only —
+    /// mutation is out of scope; write-side authority lives with
+    /// D-015 / D-016).
+    ///
+    /// The record is named `query-spec` rather than `query`
+    /// because WIT shares one identifier namespace between types
+    /// and functions within an interface; the verbs `query` and
+    /// `subscribe` need the noun-shape to have a distinct name.
+    /// The JS + Rust wrappers surface this shape as `Query`
+    /// (dropping the `-spec` suffix) since their language-level
+    /// namespaces separate types from methods.
+    ///
+    /// The Phase-3 `parameters` field is a `query-params` variant
+    /// rather than a bare `list<parameter-value>` so callers pick
+    /// positional or named binding at the type layer; the Phase-2
+    /// `list<parameter-value>` shape is the `positional(...)` arm
+    /// of the new variant, so a mechanical port from Phase-2 wraps
+    /// each old parameter list in `query-params::positional(...)`.
+    record query-spec {
+        sql: string,
+        parameters: query-params,
+    }
+
+    /// Why a `query`, `subscribe`, or `apply` call failed. Distinct
+    /// from a `subscription` that legitimately yields no rows — an
+    /// error means the call never reached execution or the
+    /// underlying engine refused it.
+    ///
+    /// # Phase-3 write-side extensions (2026-08-08)
+    ///
+    /// The write-side landing adds three variants surfaced only by
+    /// `apply`:
+    ///
+    /// - **`write-conflict(string)`** — a unique / primary-key
+    ///   constraint refused an insert or the conflict target of an
+    ///   upsert. The string carries the driver's diagnostic (which
+    ///   column, which value); callers surface it or retry with a
+    ///   different key.
+    /// - **`write-forbidden(string)`** — a wrapping provider
+    ///   propagated a policy denial from the route boundary above
+    ///   (D-016 / D-017 policy DSL). The DuckDB reference does NOT
+    ///   itself enforce policy — this variant exists so a policy-aware
+    ///   proxy can bubble a structured denial through the dataset
+    ///   ABI without collapsing into `execution-error`.
+    /// - **`unknown-table(string)`** — the `apply-spec.table` names a
+    ///   table the provider does not know. Writes require an explicit
+    ///   target name; reads pass the table through the SQL and see a
+    ///   parse / execution error instead.
+    variant dataset-error {
+        /// The SQL failed to parse. Callers surface the string to
+        /// the user; the shape is opaque so provider vocabulary
+        /// (line + column, tree-sitter node path) can vary.
+        parse-error(string),
+        /// The query parsed but the engine could not execute it —
+        /// unknown table, type mismatch on a bind parameter,
+        /// permission denied at the storage layer. The string
+        /// carries the engine's diagnostic.
+        execution-error(string),
+        /// The query used a feature this provider does not
+        /// implement. Callers that see this SHOULD fall back to a
+        /// simpler shape or route to a more capable provider.
+        unsupported(string),
+        /// An `apply` mutation failed a uniqueness / primary-key
+        /// constraint. The string carries the driver diagnostic.
+        write-conflict(string),
+        /// An `apply` mutation was denied by a policy layer wrapping
+        /// this provider (D-016 / D-017). The DuckDB reference does
+        /// not itself emit this; it exists so a policy-aware wrapping
+        /// provider CAN propagate a denial through the ABI.
+        write-forbidden(string),
+        /// The `apply-spec.table` names a table the provider does
+        /// not know. Only surfaced by `apply` — reads pass the table
+        /// name through the SQL and surface a parse / execution
+        /// error instead.
+        unknown-table(string),
+    }
+
+    /// One update yielded from a `subscription`. `initial` fires
+    /// exactly once, before any `delta-update`; `delta-update`
+    /// fires 0..N times thereafter.
+    variant subscription-update {
+        /// The full dataset at subscription time. Callers wiring
+        /// to `wasmos:viz/visualization#set-data` pass this
+        /// payload through unchanged.
+        initial(viz-dataset),
+        /// An incremental delta on top of the last seen dataset.
+        /// Callers wiring to
+        /// `wasmos:viz/visualization#apply-delta` pass this
+        /// payload through unchanged.
+        delta-update(delta),
+    }
+
+    /// A subscription handle. Owner drops it (or calls `close`) to
+    /// stop receiving updates.
+    ///
+    /// The intended usage pattern is:
+    ///
+    /// 1. `let sub = dataset.subscribe(q)?;`
+    /// 2. Loop: `match sub.next() { some(update) => ..., none => wait/back-off }`
+    /// 3. On teardown, drop `sub` (or call `sub.close()` early).
+    ///
+    /// A JS or Rust wrapper adapts this polling shape to a
+    /// callback / async-iterator / stream idiom without exposing
+    /// the loop.
+    resource subscription {
+        /// Return the next pending update, or `none` if no update
+        /// is available at this instant. Implementers SHOULD be
+        /// non-blocking; callers that want to sleep between polls
+        /// do so themselves (or use the JS wrapper's cadence
+        /// timer). The Phase-3 revision may replace this with a
+        /// `stream<subscription-update>` once wit-parser +
+        /// wit-js-bindgen fully support Component-Model streams
+        /// end-to-end.
+        next: func() -> option<subscription-update>;
+
+        /// Close the subscription early. Idempotent — calling
+        /// `close` on an already-closed subscription is a no-op.
+        /// Dropping the handle without calling `close` MUST have
+        /// the same effect on the underlying provider.
+        close: func();
+    }
+
+    /// One-shot query. Returns the full result set as a viz-shaped
+    /// dataset so the caller can hand it directly to
+    /// `wasmos:viz/visualization#set-data`.
+    query: func(q: query-spec) -> result<viz-dataset, dataset-error>;
+
+    /// Subscribe to a live query. Returns a `subscription` handle
+    /// the caller polls for updates. The first update is always
+    /// `subscription-update::initial(viz-dataset)`; subsequent
+    /// updates are `subscription-update::delta-update(delta)`.
+    /// Backend decides delta granularity + latency (see the module
+    /// doc's "Ambiguity resolution" note).
+    subscribe: func(q: query-spec) -> result<subscription, dataset-error>;
+
+    // ---------------------------------------------------------------
+    // Phase-3 write side — `apply` + `apply-spec` + `apply-result`
+    // Landed 2026-08-08 per D-018 §Follows-from Phase-3 write-side
+    // candidate. See the module doc's "Design commitments" note on
+    // "Deltas emitted by writes are indistinguishable from deltas
+    // discovered by polling" — a single apply call fans a delta
+    // through the existing subscribe machinery, so subscribers see
+    // one code path.
+    // ---------------------------------------------------------------
+
+    /// One `SET <col> = <value>` pair for an `apply-op::update`.
+    /// The name matches a column in the target table; the value is
+    /// the same `parameter-value` shape a bind parameter carries so
+    /// `list-value` / `blob-value` / `decimal-value` round-trip
+    /// through updates identically to reads.
+    record column-value {
+        name: string,
+        value: parameter-value,
+    }
+
+    /// Body of an `insert` mutation — the rows to append. Uniqueness
+    /// / primary-key conflict on any row surfaces as
+    /// `dataset-error::write-conflict`; the mutation is atomic per
+    /// call, so a conflict rolls back every row inserted by the
+    /// call.
+    record insert-spec {
+        rows: list<row>,
+    }
+
+    /// Body of an `upsert` mutation — rows to insert-or-update,
+    /// keyed by `key-columns`. Semantics: for each row, if a row
+    /// exists in the target table with the same values across every
+    /// key column, the existing row's non-key columns are
+    /// overwritten with the new row's non-key columns; otherwise
+    /// the row is inserted. `key-columns` MUST match a unique index
+    /// on the target table (a `PRIMARY KEY` or `UNIQUE (...)`
+    /// constraint) — providers may reject an upsert whose key
+    /// columns don't match any declared unique index with a
+    /// `dataset-error::execution-error`.
+    ///
+    /// Idempotence — issuing the same `upsert-spec` twice against a
+    /// stable table produces the same table state (one row per
+    /// key), whereas the same `insert-spec` twice conflicts on the
+    /// second call.
+    record upsert-spec {
+        rows: list<row>,
+        key-columns: list<string>,
+    }
+
+    /// Body of an `update` mutation — `SET <name> = <value>` pairs
+    /// under an optional WHERE relation. The `where` field is a
+    /// `query-spec` so the WHERE clause reuses the same bind-parameter
+    /// vocabulary as `query`/`subscribe` — a caller can write
+    /// `UPDATE t SET x = ? WHERE y = ?` by passing the SET column-
+    /// values in `set` and the WHERE clause in `where.sql` /
+    /// `where.parameters`. When `where.sql` is empty, the update
+    /// applies to every row in the target table (a caller who wants
+    /// a guard should pass an explicit `WHERE 1 = 1` or a non-empty
+    /// predicate).
+    record update-spec {
+        set: list<column-value>,
+        where: query-spec,
+    }
+
+    /// Body of a `delete` mutation — the `where` clause is a
+    /// `query-spec` so the delete's WHERE clause reuses the same
+    /// bind-parameter vocabulary as `query`/`subscribe`. An empty
+    /// `where.sql` deletes every row in the target table (a caller
+    /// who wants a guard should pass an explicit non-empty
+    /// predicate).
+    ///
+    /// A delete that matches zero rows is NOT an error — the
+    /// resulting `apply-result.affected-rows` is `0` and the
+    /// `apply-result.delta` is empty.
+    record delete-spec {
+        where: query-spec,
+    }
+
+    /// Which mutation an `apply-spec` performs. The variant tag
+    /// selects the mutation shape; the payload carries the
+    /// mutation's body.
+    ///
+    /// A single `apply` call = one atomic mutation from the caller's
+    /// POV; multiple `apply` calls have no atomic grouping.
+    /// Multi-statement transactions land later if a use case demands.
+    variant apply-op {
+        insert(insert-spec),
+        upsert(upsert-spec),
+        update(update-spec),
+        delete(delete-spec),
+    }
+
+    /// A mutation descriptor. `table` identifies the target; `op`
+    /// carries the mutation body. Writes always target one table —
+    /// multi-table mutations decompose into multiple `apply` calls
+    /// (the Phase-3 landing does not include transactions).
+    record apply-spec {
+        table: string,
+        op: apply-op,
+    }
+
+    /// The result of a successful `apply`. `affected-rows` counts
+    /// the rows the mutation touched (inserted / upserted / updated
+    /// / deleted); `delta` is the DBSP-shaped delta a subscriber
+    /// against the mutated table would observe from this mutation
+    /// — the same shape `subscription-update::delta-update` carries,
+    /// so a caller can compose an apply result with viz's
+    /// `apply-delta` verbatim.
+    ///
+    /// The delta is computed by the provider (the DuckDB reference
+    /// diffs pre-mutation and post-mutation snapshots against the
+    /// current subscription queries and fans the delta through the
+    /// existing subscribe channel — writes are indistinguishable
+    /// from poll-observed changes).
+    record apply-result {
+        affected-rows: u64,
+        delta: delta,
+    }
+
+    /// Apply a mutation. Returns the affected-row count + the delta
+    /// a subscriber against the target table would observe from
+    /// this mutation. Errors surface as `dataset-error` variants —
+    /// `write-conflict` for a unique-constraint refusal,
+    /// `unknown-table` for a missing target, `execution-error` for
+    /// everything else the driver refused, and `write-forbidden`
+    /// for a wrapping policy denial (the DuckDB reference does not
+    /// itself emit `write-forbidden`).
+    apply: func(spec: apply-spec) -> result<apply-result, dataset-error>;
+}
+
+/// World for consumers of the dataset ABI (a host that DRIVES a
+/// visualization from a live source — `<vela-chart>`'s host, a
+/// notebook cell, a remote-view proxy). Imports the interface
+/// because the provider is host-provided.
+world dataset-consumer {
+    import dataset;
+}
+
+/// World for implementers of the dataset ABI (a DuckDB / DBSP /
+/// Zenoh provider). Exports the interface because this world IS
+/// the data source.
+world dataset-implementer {
+    export dataset;
+}

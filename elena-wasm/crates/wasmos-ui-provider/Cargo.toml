@@ -1,0 +1,19 @@
+[package]
+name = "wasmos-ui-provider"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "UI capability provider for WasmOS. Registers wasmos:ui/{reactive-view-provider, types} as capabilities in the WasmOS ProviderRegistry, backed by the wasmos-ui-runtime crate. No Wasmtime or WAMR wiring — this crate is runtime-agnostic; the concrete host bindings live in wasmos-ui-runtime."
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-capability = { path = "../../../wasmos/crates/wasmos-capability" }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown = "allow"

@@ -1,0 +1,180 @@
+[
+    {
+        "sha": "vela-c001",
+        "repo_id": "wasmos/vela",
+        "parent_sha": "",
+        "author_id": "alice",
+        "message": "chore: initial commit — README + license",
+        "ts": "2026-07-01T09:00:00Z"
+    },
+    {
+        "sha": "vela-c002",
+        "repo_id": "wasmos/vela",
+        "parent_sha": "vela-c001",
+        "author_id": "alice",
+        "message": "feat(component): sketch host-component adapter shape",
+        "ts": "2026-07-03T14:20:00Z"
+    },
+    {
+        "sha": "vela-c003",
+        "repo_id": "wasmos/vela",
+        "parent_sha": "vela-c002",
+        "author_id": "bob",
+        "message": "feat(reactive): derive + effect scheduler",
+        "ts": "2026-07-08T11:12:00Z"
+    },
+    {
+        "sha": "vela-c004",
+        "repo_id": "wasmos/vela",
+        "parent_sha": "vela-c003",
+        "author_id": "alice",
+        "message": "refactor(greet): template literal over string concat",
+        "ts": "2026-07-15T10:04:00Z"
+    },
+    {
+        "sha": "vela-c005",
+        "repo_id": "wasmos/vela",
+        "parent_sha": "vela-c004",
+        "author_id": "carol",
+        "message": "feat(auth): identity WIT interface",
+        "ts": "2026-07-20T15:33:00Z"
+    },
+    {
+        "sha": "vela-c006",
+        "repo_id": "wasmos/vela",
+        "parent_sha": "vela-c005",
+        "author_id": "bob",
+        "message": "docs(readme): add Phase-3 rewrite roadmap",
+        "ts": "2026-07-28T09:47:00Z"
+    },
+    {
+        "sha": "vela-c007",
+        "repo_id": "wasmos/vela",
+        "parent_sha": "vela-c006",
+        "author_id": "alice",
+        "message": "feat(router): pattern parse + compiled cache",
+        "ts": "2026-08-01T13:08:00Z"
+    },
+    {
+        "sha": "vela-c008",
+        "repo_id": "wasmos/vela",
+        "parent_sha": "vela-c007",
+        "author_id": "carol",
+        "message": "feat(code-render): syntax + diff renderer (jsdiff + shiki)",
+        "ts": "2026-08-09T11:15:00Z"
+    },
+
+    {
+        "sha": "kernel-c001",
+        "repo_id": "wasmos/kernel",
+        "parent_sha": "",
+        "author_id": "bob",
+        "message": "chore: initial kernel scaffold",
+        "ts": "2026-06-15T08:00:00Z"
+    },
+    {
+        "sha": "kernel-c002",
+        "repo_id": "wasmos/kernel",
+        "parent_sha": "kernel-c001",
+        "author_id": "bob",
+        "message": "feat(components): bridge world sketch",
+        "ts": "2026-06-20T14:22:00Z"
+    },
+    {
+        "sha": "kernel-c003",
+        "repo_id": "wasmos/kernel",
+        "parent_sha": "kernel-c002",
+        "author_id": "carol",
+        "message": "feat(capabilities): mount-time policy check",
+        "ts": "2026-07-02T10:11:00Z"
+    },
+    {
+        "sha": "kernel-c004",
+        "repo_id": "wasmos/kernel",
+        "parent_sha": "kernel-c003",
+        "author_id": "alice",
+        "message": "docs(readme): capability grant lifecycle",
+        "ts": "2026-07-11T09:30:00Z"
+    },
+    {
+        "sha": "kernel-c005",
+        "repo_id": "wasmos/kernel",
+        "parent_sha": "kernel-c004",
+        "author_id": "carol",
+        "message": "feat(revocation): cross-node transport trait",
+        "ts": "2026-07-19T16:44:00Z"
+    },
+    {
+        "sha": "kernel-c006",
+        "repo_id": "wasmos/kernel",
+        "parent_sha": "kernel-c005",
+        "author_id": "bob",
+        "message": "test(revocation): loop-detection under echo topology",
+        "ts": "2026-07-26T12:20:00Z"
+    },
+    {
+        "sha": "kernel-c007",
+        "repo_id": "wasmos/kernel",
+        "parent_sha": "kernel-c006",
+        "author_id": "carol",
+        "message": "feat(dataset): apply verb + delta fan-out",
+        "ts": "2026-08-04T14:00:00Z"
+    },
+    {
+        "sha": "kernel-c008",
+        "repo_id": "wasmos/kernel",
+        "parent_sha": "kernel-c007",
+        "author_id": "alice",
+        "message": "feat(blob-store): six-verb reference implementation",
+        "ts": "2026-08-07T10:33:00Z"
+    },
+    {
+        "sha": "kernel-c009",
+        "repo_id": "wasmos/kernel",
+        "parent_sha": "kernel-c008",
+        "author_id": "bob",
+        "message": "docs(readme): kernel Phase-3 checkpoint",
+        "ts": "2026-08-09T09:12:00Z"
+    },
+
+    {
+        "sha": "priv-c001",
+        "repo_id": "wasmos/private-tools",
+        "parent_sha": "",
+        "author_id": "carol",
+        "message": "chore: initial commit — release scripts",
+        "ts": "2026-06-01T10:00:00Z"
+    },
+    {
+        "sha": "priv-c002",
+        "repo_id": "wasmos/private-tools",
+        "parent_sha": "priv-c001",
+        "author_id": "carol",
+        "message": "feat(migrations): schema-v1 diff generator",
+        "ts": "2026-06-08T11:20:00Z"
+    },
+    {
+        "sha": "priv-c003",
+        "repo_id": "wasmos/private-tools",
+        "parent_sha": "priv-c002",
+        "author_id": "carol",
+        "message": "chore(release): pin toolchain",
+        "ts": "2026-06-15T09:40:00Z"
+    },
+    {
+        "sha": "priv-c004",
+        "repo_id": "wasmos/private-tools",
+        "parent_sha": "priv-c003",
+        "author_id": "carol",
+        "message": "test(fixtures): private test corpus for auth-oidc",
+        "ts": "2026-07-01T15:00:00Z"
+    },
+    {
+        "sha": "priv-c005",
+        "repo_id": "wasmos/private-tools",
+        "parent_sha": "priv-c004",
+        "author_id": "carol",
+        "message": "docs(readme): private-tools overview",
+        "ts": "2026-07-20T13:45:00Z"
+    }
+]

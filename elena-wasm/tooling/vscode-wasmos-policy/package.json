@@ -1,0 +1,143 @@
+{
+  "name": "vscode-wasmos-policy",
+  "displayName": "Vela wasmos-policy",
+  "description": "Syntax highlighting + LSP client for the Vela wasmos-policy DSL (D-017 Phase-5 — indexed facet access with facet-key wildcards, predicate references with arguments, LSP diagnostics + autocomplete + hover + goto-def + code actions + workspace-wide alias rename + format-on-save + range formatting + configurable formatter + semantic tokens).",
+  "version": "0.5.0",
+  "publisher": "vela",
+  "license": "(MIT OR Apache-2.0)",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "main": "./out/extension.js",
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "keywords": [
+    "wasmos",
+    "wasmos-policy",
+    "vela",
+    "policy",
+    "authorization",
+    "authz",
+    "dsl",
+    "lsp"
+  ],
+  "activationEvents": [
+    "onLanguage:wasmos-policy"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://example.invalid/vela/elena-wasm.git",
+    "directory": "tooling/vscode-wasmos-policy"
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "wasmos-policy",
+        "aliases": [
+          "wasmos-policy",
+          "WasmOS Policy",
+          "Vela Policy"
+        ],
+        "extensions": [
+          ".policy"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "wasmos-policy",
+        "scopeName": "source.wasmos-policy",
+        "path": "./syntaxes/wasmos-policy.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "type": "object",
+      "title": "wasmos-policy",
+      "properties": {
+        "wasmos-policy.languageServer.path": {
+          "type": "string",
+          "default": "wasmos-policy-lsp",
+          "description": "Path to the wasmos-policy-lsp binary. Defaults to `wasmos-policy-lsp` on PATH — install with `cargo install --path crates/wasmos-policy-lsp` from the elena-wasm workspace root."
+        },
+        "wasmos-policy.languageServer.args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "--stdio"
+          ],
+          "description": "Command-line arguments passed to the language-server binary. The default `--stdio` is the only transport wasmos-policy-lsp supports today."
+        },
+        "wasmos-policy.languageServer.log": {
+          "type": "string",
+          "default": "info",
+          "enum": [
+            "error",
+            "warn",
+            "info",
+            "debug",
+            "trace"
+          ],
+          "description": "Log verbosity for the language server — passed through as the `WASMOS_POLICY_LSP_LOG` environment variable."
+        },
+        "wasmos-policy.formatter.blankLinesBetweenRules": {
+          "type": "number",
+          "default": 1,
+          "minimum": 0,
+          "maximum": 8,
+          "description": "How many blank lines the formatter inserts between successive rules inside a policy body (D-017 Phase-5). Clamped to 0..=8 server-side."
+        },
+        "wasmos-policy.formatter.operatorSpacing": {
+          "type": "string",
+          "default": "standard",
+          "enum": [
+            "standard",
+            "compact"
+          ],
+          "enumDescriptions": [
+            "One space on each side of `==` / `!=` (default).",
+            "No spaces around `==` / `!=` — matches a compact house style."
+          ],
+          "description": "Whitespace the formatter places around comparison operators (D-017 Phase-5). `and` / `or` / `not` always keep one space around them regardless."
+        },
+        "wasmos-policy.formatter.importAlignment": {
+          "type": "string",
+          "default": "left",
+          "enum": [
+            "none",
+            "left",
+            "aligned"
+          ],
+          "enumDescriptions": [
+            "Never drop the default alias, no column padding.",
+            "Drop the default alias when it matches the path's trailing segment (Phase-4 shape).",
+            "Never drop the default alias, and pad path strings so every `as <alias>` clause lines up in the same column."
+          ],
+          "description": "How the formatter renders `import` lines (D-017 Phase-5)."
+        },
+        "wasmos-policy.formatter.trailingNewline": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether the formatted output ends with a `\\n` (D-017 Phase-5). Default true (POSIX convention)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.75.0",
+    "typescript": "^5.3.3"
+  }
+}

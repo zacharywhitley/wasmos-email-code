@@ -1,0 +1,32 @@
+{
+  "name": "@vela/identity-oidc",
+  "version": "0.1.0",
+  "description": "OpenID Connect identity provider (Authorization Code + PKCE, OAuth 2.1 baseline) for Vela's @wasmos/auth surface. Browser-side JS peer to the identity-oidc Rust crate that installs the server routes and mints sessions; this package implements the IdentityProvider contract by driving a full-page redirect through /identity/oidc/{provider}/authorize and reading the seeded principal after the callback populates the session. Per D-015 §Enforcement at every boundary the authoritative sign-in happens server-side; this package only wires the browser lifecycle.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "lint": "echo 'no lint yet'"
+  },
+  "dependencies": {
+    "@wasmos/auth": "workspace:*"
+  },
+  "devDependencies": {
+    "happy-dom": "^20.11.1",
+    "vitest": "^4.1.10"
+  }
+}

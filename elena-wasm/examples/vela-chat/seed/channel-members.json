@@ -1,0 +1,9 @@
+[
+    { "channel_id": "general",     "user_id": "alice" },
+    { "channel_id": "general",     "user_id": "bob"   },
+    { "channel_id": "general",     "user_id": "carol" },
+    { "channel_id": "engineering", "user_id": "alice" },
+    { "channel_id": "engineering", "user_id": "bob"   },
+    { "channel_id": "engineering", "user_id": "carol" },
+    { "channel_id": "admins",      "user_id": "carol" }
+]

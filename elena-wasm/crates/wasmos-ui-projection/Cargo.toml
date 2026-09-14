@@ -1,0 +1,13 @@
+[package]
+name = "wasmos-ui-projection"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Projection-actor helpers for wasmos:ui. Girder-shaped SpawnSpec builder plus a two-lane mailbox convention (commands / upstream events)."
+
+[lib]
+
+[dependencies]
+wasmos-ui-types = { path = "../wasmos-ui-types" }

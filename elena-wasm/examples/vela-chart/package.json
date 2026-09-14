@@ -1,0 +1,21 @@
+{
+  "name": "@vela-examples/vela-chart",
+  "version": "0.1.0",
+  "private": true,
+  "description": "D-018 Phase-1 <vela-chart> reference-component demo. Mounts a bar chart over a hard-coded (category, value) dataset, exercises apply-delta via a 'toggle' button that adds one bar, and demonstrates selection-as-relation: clicking a bar dispatches a vela-chart-selection event and highlights the row.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "start": "vite --host",
+    "dev": "vite --host",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@wasmos/dataset": "workspace:*",
+    "@wasmos/visualization": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}

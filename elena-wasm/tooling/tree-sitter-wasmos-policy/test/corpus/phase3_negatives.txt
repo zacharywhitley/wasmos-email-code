@@ -1,0 +1,142 @@
+==================
+Phase-3 negative: indexed facet key must be a string, not an identifier
+==================
+
+policy "p" {
+    allow document.read(id) if principal.claim[role] == "editor"
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (facet_access
+            facet: (facet)
+            field: (identifier))
+          (ERROR
+            (identifier))
+          right: (string (string_content)))))))
+
+==================
+Phase-3 negative: indexed facet requires a closing bracket
+==================
+
+policy "p" {
+    allow document.read(id) if principal.claim["role" == "editor"
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (binary_expression
+          left: (indexed_facet
+            base: (facet_access
+              facet: (facet)
+              field: (identifier))
+            key: (string
+              (string_content))
+            (MISSING "]"))
+          right: (string (string_content)))))))
+
+==================
+Phase-3 negative: predicate arg list with trailing comma is rejected
+==================
+
+policy "p" {
+    allow document.read(id) if roles.has(principal.id,)
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (predicate_ref
+          alias: (identifier)
+          name: (identifier)
+          arguments: (predicate_arguments
+            argument: (facet_access
+              facet: (facet)
+              field: (identifier))
+            (ERROR)))))))
+
+==================
+Phase-3 negative: index bracket cannot appear on a bare identifier
+==================
+
+policy "p" {
+    allow document.read(id) if role["editor"] == "editor"
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        (ERROR
+          (identifier))
+        predicate: (binary_expression
+          left: (string (string_content))
+          (ERROR)
+          right: (string (string_content)))))))
+
+==================
+Phase-3 negative: predicate arg list requires closing paren
+==================
+
+policy "p" {
+    allow document.read(id) if roles.has(principal.id
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier))
+      clause: (condition_clause
+        predicate: (predicate_ref
+          alias: (identifier)
+          name: (identifier)
+          arguments: (predicate_arguments
+            argument: (facet_access
+              facet: (facet)
+              field: (identifier))
+            (MISSING ")")))))))

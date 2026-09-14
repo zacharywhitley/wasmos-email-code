@@ -1,0 +1,6 @@
+policy "shared-library" version "1.0.0" {
+  # This file is imported by main.policy as `lib`.
+  # LSP go-to-definition on `lib.is_reviewer` should land on the
+  # `policy` header above.
+  allow document.read(id) if principal.role == "reviewer"
+}

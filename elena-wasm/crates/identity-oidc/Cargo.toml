@@ -1,0 +1,64 @@
+[package]
+name = "identity-oidc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Vela's @vela/identity-oidc provider — server-side OpenID Connect Authorization Code + PKCE (OAuth 2.1 baseline) that installs routes on an axum::Router and signs successful callers into the wasmos_auth session store. Implements OIDC discovery + PKCE S256 + id_token signature verification via the sibling tegmentum:jwt/tokens crate (jwt-wasm, RustCrypto — no `ring` in the JWT path). Reference-tested against Google + Auth0 metadata shapes."
+
+[lib]
+
+[dependencies]
+axum         = { version = "0.8", features = [] }
+tokio        = { version = "1", features = ["sync", "time", "rt", "macros"] }
+tracing      = "0.1"
+thiserror    = "2"
+serde        = { version = "1", features = ["derive", "rc"] }
+serde_json   = "1"
+url          = "2"
+base64       = "0.22"
+async-trait  = "0.1"
+reqwest      = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
+rand         = "0.8"
+
+# Verify path — mirrors the RustCrypto stack the sibling
+# `tegmentum:jwt/tokens@0.1.0` component (`jwt-wasm`) uses. No `ring`,
+# no `native-tls` shim in the JWT crypto — same primitives, same
+# encodings. The direct dep here (vs a path-dep on the jwt-wasm crate)
+# is a Cargo workspace-symlink-resolution workaround; see
+# `src/jwt.rs` for the docstring + checkpoint note. The `sha2`, `hmac`,
+# and `base64` primitives are already pulled by `wasmos-auth`; taking
+# them explicitly here so a version bump elsewhere doesn't yank them
+# out from under us.
+sha2         = { version = "0.10", features = ["oid"] }
+rsa          = "0.9"
+p256         = { version = "0.13", features = ["ecdsa"] }
+ed25519-dalek = "2"
+
+# In-tree deps
+wasmos-auth  = { path = "../wasmos-auth" }
+
+[dev-dependencies]
+axum         = { version = "0.8", features = ["macros"] }
+axum-test    = "17"
+tokio        = { version = "1", features = ["full", "test-util", "macros"] }
+tower        = { version = "0.5", features = ["util"] }
+wiremock     = "0.6"
+# Dev deps needed by `examples/auth_oidc_server.rs` — mirrors the
+# identity-local example's tower-http + tracing-subscriber setup and
+# adds `ed25519-dalek` at test-support level (already present in the
+# main [dependencies]; re-listed here is unnecessary).
+tower-http           = { version = "0.6", features = ["cors"] }
+tracing-subscriber   = { version = "0.3", features = ["env-filter"] }
+
+[[example]]
+name = "auth-oidc-server"
+path = "examples/auth_oidc_server.rs"
+
+[lints.clippy]
+pedantic                = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown            = "allow"
+missing_errors_doc      = "allow"
+missing_panics_doc      = "allow"

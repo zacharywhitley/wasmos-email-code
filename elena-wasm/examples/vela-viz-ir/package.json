@@ -1,0 +1,21 @@
+{
+  "name": "@vela-examples/vela-viz-ir",
+  "version": "0.1.0",
+  "private": true,
+  "description": "D-018 Phase-3 visualization-IR end-to-end demo. A .viz source declaring source / marks / interactions / style compiles at page-load via @wasmos/visualization-ir; the compiled shape drives a <vela-chart> via setVisualization. Illustrates the multi-backend design: swap the renderer (canvas / WebGL / terminal per D-018 §Consequences) and the SAME compiled shape drives it.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "start": "vite --host",
+    "dev": "vite --host",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@wasmos/visualization": "workspace:*",
+    "@wasmos/visualization-ir": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}

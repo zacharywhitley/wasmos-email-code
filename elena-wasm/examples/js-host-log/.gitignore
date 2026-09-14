@@ -1,0 +1,7 @@
+# D-019 Phase-3 pack-portable outputs. Regenerable via
+# `pnpm pack:portable` after installing
+# @bytecodealliance/componentize-js. Not checked in — the .wasm
+# component is ~12 MB, and the .built.json is a derived form of
+# wasmos-extension.portable.json.
+dist/
+wasmos-extension.portable.built.json

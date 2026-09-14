@@ -1,0 +1,32 @@
+{
+  "name": "@vela/identity-enterprise-sso",
+  "version": "0.1.0",
+  "description": "SAML 2.0 enterprise SSO identity provider for Vela. JS-side companion of the `identity-enterprise-sso` Rust crate that owns the SP surface (AuthnRequest, ACS, SP metadata, XML-DSIG assertion verification). This package is the browser-facing adapter that implements `@wasmos/auth`'s `IdentityProvider` contract: `authenticate({method:\"saml\", payload:{provider}})` triggers a full-page navigation to `/identity/saml/{provider}/login` (same redirect-flow constraint OIDC has — a SAML AuthnRequest is a top-level browser navigation, not a fetch); `currentPrincipal()` reads the state the runtime seeded from the ACS-mint session cookie; `logout()` POSTs `/identity/saml/logout` to trigger the server-side session clear (IdP-side SLO is optional and lands in a follow-up).",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "lint": "echo 'no lint yet'"
+  },
+  "dependencies": {
+    "@wasmos/auth": "workspace:*"
+  },
+  "devDependencies": {
+    "happy-dom": "^20.11.1",
+    "vitest": "^4.1.10"
+  }
+}

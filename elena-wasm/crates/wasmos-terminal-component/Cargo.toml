@@ -1,0 +1,15 @@
+[package]
+name = "wasmos-terminal-component"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Guest wasm component implementing wasmos:terminal/terminal. Owns an in-memory filesystem + command dispatch; exposes `open` + a session resource per docs/vela-strategy.md's terminal demo."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen    = { version = "0.60", features = ["async-spawn"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags", "async"] }

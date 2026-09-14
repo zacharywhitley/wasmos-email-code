@@ -1,0 +1,27 @@
+{
+  "name": "@wasmos-examples/shoelace-parity",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Phase 2 Styling IR acceptance — cross-vendor visual parity. Renders a <vela-button variant=\"primary\"> alongside a <sl-button variant=\"primary\">, both under the active Vela theme. Proves the third-party design-system adapter (@vela/shoelace) resolves the same tokens through both surfaces.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "start": "vite --host",
+    "dev": "vite --host",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@shoelace-style/shoelace": "^2.20.1",
+    "@vela/components-core": "workspace:*",
+    "@vela/shoelace": "workspace:*",
+    "@vela/theme-dark": "workspace:*",
+    "@vela/theme-high-contrast": "workspace:*",
+    "@vela/theme-light": "workspace:*",
+    "@wasmos/styling": "workspace:*",
+    "@wasmos/styling-css": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}

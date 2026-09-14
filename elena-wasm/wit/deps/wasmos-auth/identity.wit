@@ -1,0 +1,207 @@
+package wasmos:auth@0.1.0;
+
+/// Identity as a host service — the Vela WIT surface a component
+/// depends on to answer "who is making this request?" without
+/// binding itself to any specific identity provider.
+///
+/// # Central position
+///
+/// Per [D-015](../../../docs/decisions.md#d-015), identity is a
+/// runtime service exposed through a stable WIT interface — not a
+/// library each application assembles. Applications depend on this
+/// contract; providers (`@vela/identity-local`,
+/// `@vela/identity-passkeys`, `@vela/identity-oidc`,
+/// `@vela/identity-enterprise-sso`, …) implement it. Swapping
+/// providers is a wiring change, not an application rewrite.
+///
+/// # Design commitments this file encodes
+///
+/// - **`principal` is more general than "user".** `principal-kind`
+///   covers human users, services, devices, applications, workloads,
+///   and delegated agents in one shape. A grant issued to a
+///   background service is the same shape as one issued to a person.
+/// - **Identity is separate from profile data.** `principal` does
+///   NOT carry display name, preferences, org metadata, or email
+///   inline. Applications that need those fetch them from a directory
+///   service; policy that needs a specific attribute reads it via the
+///   opt-in `claims` list keyed by claim URI. See D-016 §"Authority
+///   is separate from identity profile data".
+/// - **Identity is separate from authority.** The FortuneCookie /
+///   grant machinery lives in `wasmos:auth/authorization-provider`.
+///   A `principal` answers WHO; `authority` answers WHAT-THEY-MAY-DO.
+///   The two flow together at the boundary but are shaped
+///   separately (per D-016).
+/// - **`auth-request` is provider-neutral.** `method` names the
+///   scheme (`"passkey"`, `"oidc-authorization-code"`, `"local"`,
+///   …); `payload` is opaque bytes packed by the provider SDK. The
+///   interface deliberately does not enumerate flows — new providers
+///   ship without a WIT revision.
+/// - **Authentication state participates in reactive state.** Per
+///   D-015 §"Authentication state is ordinary reactive state",
+///   `current-principal` is intended to be polled or bound from the
+///   D-014 reactive tier (`vela.derive("identity.current")`). This
+///   file defines the wire shape only; the reactive binding lives in
+///   `@vela/reactive`.
+interface identity {
+    /// The kind of principal an identity refers to. Broader than
+    /// "user" so services, devices, applications, workloads, and
+    /// delegated agents all pass through the same authority
+    /// machinery. Per D-015 §"Five separate concerns" table +
+    /// §"Authentication as a host service" tree.
+    variant principal-kind {
+        /// A human authenticated via one of the interactive flows
+        /// (passkeys, OIDC, SSO, local dev identity, …).
+        human-user,
+        /// A background service or daemon acting on its own behalf.
+        service,
+        /// A hardware device (client cert, device certificate,
+        /// TPM-bound key, …). Distinct from `service` so device
+        /// posture can gate authority independently of what runs on
+        /// the device.
+        device,
+        /// A first-class application identity — an installed app or
+        /// browser origin authenticating in its own name.
+        application,
+        /// A workload identity — a scheduled task, migrated
+        /// WasmOS instance, or ephemeral compute unit. Distinct
+        /// from `service` because workloads carry migration and
+        /// lifecycle caveats a long-lived service does not.
+        workload,
+        /// A principal acting on behalf of another principal via a
+        /// delegated grant. The `delegation` chain lives on the
+        /// `authority`, not the `principal`; this variant marks
+        /// that the current identity is exercising delegated
+        /// authority so audit sinks can distinguish it from a
+        /// direct-actor request.
+        delegated-agent,
+    }
+
+    /// One claim about a principal, keyed by a claim URI (e.g.
+    /// `"https://schemas.vela.dev/email"` or an OIDC standard claim
+    /// URI). Values are strings so the wire shape stays uniform;
+    /// applications parse into their own types. Optional and
+    /// opt-in — providers MUST NOT populate `claims` with data
+    /// the caller did not explicitly request from the identity
+    /// provider. Per D-016 §"Authority is separate from identity
+    /// profile data".
+    record principal-claim {
+        uri:   string,
+        value: string,
+    }
+
+    /// An authenticated identity. Stable for the duration of the
+    /// session the identity represents; a fresh authentication
+    /// mints a new `principal` even if the underlying human /
+    /// service / device is the same.
+    ///
+    /// `id` is the provider-scoped opaque identifier — unique
+    /// within the issuer, not globally. Callers that need a
+    /// globally-unique key use `(issuer, id)`.
+    ///
+    /// `claims` is `none` by default. Providers populate it only
+    /// when the identity flow explicitly requested profile
+    /// attributes (per D-016's identity/authority split). An empty
+    /// `some([])` means "the flow requested claims but the
+    /// provider returned none"; `none` means "the flow did not
+    /// request claims at all".
+    record principal {
+        id:     string,
+        kind:   principal-kind,
+        issuer: string,
+        claims: option<list<principal-claim>>,
+    }
+
+    /// A request to authenticate. Provider-neutral by design:
+    /// `method` names the flow (`"passkey"`, `"oidc-authorization-code"`,
+    /// `"oidc-refresh"`, `"local"`, `"saml"`, `"client-cert"`, …);
+    /// `payload` is opaque bytes the provider SDK packs. The
+    /// interface refuses to enumerate flows so new providers land
+    /// without a WIT bump.
+    ///
+    /// Applications do not construct `auth-request` directly. The
+    /// provider adapter (`@vela/identity-*`) exposes a typed API
+    /// that lowers to this record just before the WIT call.
+    record auth-request {
+        method:  string,
+        payload: list<u8>,
+    }
+
+    /// Why an authentication attempt failed. The shape distinguishes
+    /// the outcomes callers actually branch on (re-prompt, re-login,
+    /// escalate to admin, retry-with-backoff) rather than
+    /// enumerating every possible upstream error.
+    variant auth-error {
+        /// The presented credential did not verify. Covers wrong
+        /// password, tampered assertion, signature mismatch. The
+        /// string is a diagnostic — providers MUST NOT include
+        /// the presented credential itself.
+        invalid-credentials(string),
+        /// The presented credential verified but names a principal
+        /// the provider does not recognize. Distinct from
+        /// `invalid-credentials` so admin tooling can distinguish
+        /// "wrong password" from "user was deleted".
+        unknown-principal(string),
+        /// The credential is well-formed and names a known principal
+        /// but has expired (token TTL, session lifetime, grant
+        /// expiry). Callers typically respond by driving the
+        /// provider's `refresh` flow or re-prompting.
+        expired(string),
+        /// The credential was explicitly revoked (logout on another
+        /// device, admin revocation, key rotation). Distinct from
+        /// `expired` because callers MUST NOT auto-refresh — the
+        /// revocation is authoritative.
+        revoked(string),
+        /// The method is not implemented by this provider. Providers
+        /// return this when `auth-request.method` names a flow they
+        /// do not handle (an OIDC-only provider receiving a
+        /// `"saml"` request).
+        unsupported-method(string),
+        /// The provider itself is unreachable — the upstream IdP
+        /// timed out, the discovery document is unavailable, the
+        /// signing key set could not be fetched. Callers may retry.
+        provider-unavailable(string),
+        /// The operation requires an authenticated caller and none
+        /// is present. Returned by `refresh` / `logout` when
+        /// `current-principal` is `none`. Distinct so callers do
+        /// not treat "no session" as a hard error.
+        not-authenticated,
+        /// Anything else — diagnostic string. New recurring shapes
+        /// SHOULD get their own variant in a `0.2` revision rather
+        /// than reusing `internal`.
+        internal(string),
+    }
+
+    /// Begin an authentication flow with `request` and return the
+    /// resulting `principal`. Providers whose flows are inherently
+    /// multi-step (OIDC authorization-code, WebAuthn challenge +
+    /// assertion) drive the intermediate steps through their own
+    /// SDK surface and call `authenticate` only for the terminal
+    /// step that produces a principal.
+    authenticate: func(request: auth-request) -> result<principal, auth-error>;
+
+    /// Return the caller's current principal, or `none` if the
+    /// caller is unauthenticated. MUST NOT drive I/O — this is a
+    /// hot-path lookup called from route handlers, reactive
+    /// derivations, and audit sinks. Providers cache the result
+    /// server-side; refresh happens through `refresh`.
+    current-principal: func() -> option<principal>;
+
+    /// Refresh the current principal's credential, extending its
+    /// lifetime. Returns the (possibly-renewed) `principal`. On
+    /// `not-authenticated` the caller MUST drive a full
+    /// `authenticate` flow rather than retrying `refresh`.
+    ///
+    /// Providers that do not support refresh (client-cert,
+    /// dev-local) return the current principal unchanged rather
+    /// than `unsupported-method` — refresh is idempotent from the
+    /// application's perspective.
+    refresh: func() -> result<principal, auth-error>;
+
+    /// End the current principal's session. Idempotent — calling
+    /// `logout` when no principal is authenticated returns
+    /// `ok(_)`, not `not-authenticated`. Providers coordinate
+    /// with `authorization-provider` implementations to revoke
+    /// active grants (per D-015 §"Five separate concerns" —
+    /// revocation is its own concern that logout participates in).
+    logout: func() -> result<_, auth-error>;
+}

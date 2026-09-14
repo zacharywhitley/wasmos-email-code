@@ -1,0 +1,57 @@
+[
+    {
+        "id": "art-001",
+        "slug": "welcome-to-vela",
+        "title": "Welcome to Vela",
+        "doc_id": "doc-001",
+        "author_id": "alice",
+        "status": "published",
+        "category_id": "general",
+        "created_at_ms": 1754697600000,
+        "published_at_ms": 1754784000000
+    },
+    {
+        "id": "art-002",
+        "slug": "block-registry-tour",
+        "title": "Block registry tour",
+        "doc_id": "doc-002",
+        "author_id": "bob",
+        "status": "published",
+        "category_id": "engineering",
+        "created_at_ms": 1754697600000,
+        "published_at_ms": 1754784000000
+    },
+    {
+        "id": "art-003",
+        "slug": "notes-on-crdt-provider",
+        "title": "Notes on the CRDT provider",
+        "doc_id": "doc-003",
+        "author_id": "alice",
+        "status": "draft",
+        "category_id": "engineering",
+        "created_at_ms": 1754870400000,
+        "published_at_ms": 0
+    },
+    {
+        "id": "art-004",
+        "slug": "product-notes-q3",
+        "title": "Product notes Q3",
+        "doc_id": "doc-004",
+        "author_id": "alice",
+        "status": "draft",
+        "category_id": "product",
+        "created_at_ms": 1754870400000,
+        "published_at_ms": 0
+    },
+    {
+        "id": "art-005",
+        "slug": "editor-scratchpad",
+        "title": "Editor scratchpad",
+        "doc_id": "doc-005",
+        "author_id": "bob",
+        "status": "draft",
+        "category_id": "general",
+        "created_at_ms": 1754870400000,
+        "published_at_ms": 0
+    }
+]

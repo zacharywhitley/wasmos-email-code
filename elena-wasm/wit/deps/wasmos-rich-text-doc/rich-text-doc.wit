@@ -1,0 +1,336 @@
+package wasmos:rich-text-doc@0.1.0;
+
+/// Portable rich-text-document ABI — the WIT boundary between a
+/// rich-text editor (Lexical-based `@vela/rich-text` in Phase A;
+/// a Yjs CRDT overlay in Phase B) and a document persistence
+/// provider (dataset-backed reference here; a CRDT-native provider
+/// as a Phase-B sibling landing). Landed as the row A1 landing of
+/// the block-based rich-text editor plan
+/// ([`docs/vela-rich-text-editor.md`]) that unblocks the CMS
+/// Phase-3 rewrite (row A3) and the multi-user Notion Phase-3
+/// rewrite (rows B1 + B2).
+///
+/// # Central position
+///
+/// The block-based editor's DOM-facing interaction (contenteditable
+/// selection, IME, keyboard shortcuts, undo/redo) stays JS-side —
+/// no benefit crosses a WIT ABI for the editing surface itself
+/// (same reasoning as [`@vela/code-render`], shipped 2026-08-09).
+/// The document STATE is different — it is serializable,
+/// subscribable, and composes with dataset writes + blob-store
+/// attachments + policy DSL gates + cross-tab / CRDT sync.
+///
+/// This interface is the seam a rich-text editor consumes for that
+/// state: load a document snapshot, apply a serialized state-delta,
+/// subscribe to concurrent edits. The editor stays unaware of the
+/// backing store (dataset row, in-memory map, filesystem, CRDT
+/// document, remote WasmOS instance) — this ABI is the only
+/// surface it sees.
+///
+/// # Design commitments this file encodes
+///
+/// - **Patches are opaque bytes.** `patch = list<u8>` is a
+///   serialized state-delta whose meaning is decided by the
+///   editor + provider pair, not by this WIT. The Phase A
+///   reference carries Lexical's `SerializedEditorState`-shaped
+///   delta bytes; a Phase B CRDT-backed provider carries Yjs
+///   update bytes over the same wire. Same interface, different
+///   delta encoding — the editor package registers which shape it
+///   speaks; the provider preserves the bytes verbatim.
+/// - **`serialized-state` is UTF-8 bytes, not a `string`.** The
+///   canonical serialization is Lexical's `SerializedEditorState`
+///   JSON, encoded as UTF-8. Kept as `list<u8>` (not `string`) so
+///   a future provider that swaps encoding — a binary Yjs snapshot,
+///   MessagePack, a compact CRDT state vector — does not force a
+///   WIT bump. Callers TREAT the bytes as UTF-8 JSON in Phase A;
+///   the wire says opaque.
+/// - **Optimistic concurrency via `expected-version`.**
+///   `apply-patch` accepts `option<version>`. `none` is a force
+///   update (apply unconditionally, bump version). `some(v)`
+///   applies only if the current version equals `v`; else the
+///   provider returns `conflict(document-id)` and the caller
+///   reconciles (typically by reloading, merging, retrying). This
+///   is the classical CAS shape; providers that use CRDTs
+///   internally still surface `conflict` when a serialized-patch
+///   caller passes a stale `expected-version`.
+/// - **Subscription is per-document.** `document.subscribe()`
+///   returns a `subscription` handle scoped to THIS document; the
+///   store does not expose a global subscribe. Cross-document
+///   fan-out (a "list changed" event stream) is a follow-up
+///   landing when a use case demands it; the two Phase-A demos
+///   (CMS + single-user Notion) do not.
+/// - **`permission-denied` exists in the enum, but the reference
+///   does not emit it.** The variant is here so a wrapping
+///   provider integrated with D-016 / D-017 policy can bubble a
+///   structured authorization denial through the ABI without
+///   collapsing into `internal(string)`. The reference impl
+///   (`crates/wasmos-rich-text-doc`) trusts its caller —
+///   authorization sits at the route boundary above, same split
+///   the dataset write side + blob-store committed to.
+/// - **Empty-title rejection.** `title` must be non-empty and
+///   ≤256 bytes UTF-8. A violation surfaces as
+///   `invalid-title(string)` — the string carries the specific
+///   rule that fired so callers can surface a legible message.
+/// - **No history / undo across sessions.** The `version` counter
+///   is monotonic; the row is overwritten. Ephemeral in-editor
+///   undo/redo lives in the editor's memory only. Time-travel is
+///   a Phase C landing (a separate `wasmos:rich-text-doc-history`
+///   package builds on top rather than complicating this one).
+///
+/// # Ambiguity resolution
+///
+/// - **What counts as a "patch"?** Deliberately unspecified at the
+///   wire. The Phase A reference stores the full serialized state
+///   on each `apply-patch` (the patch bytes ARE the new state,
+///   modulo the version bump); a Phase B CRDT provider stores a
+///   CRDT update and merges it with the prior snapshot. Both
+///   satisfy the same six-verb wire.
+/// - **`version` semantics.** Monotonically increasing per
+///   document. Providers MUST start at `0` for a
+///   freshly-`create-document`'d document and bump by exactly `1`
+///   on every accepted `apply-patch`. The value is opaque to
+///   callers beyond CAS comparison; a caller that persists the
+///   version across sessions can round-trip it.
+/// - **Timestamp units.** Epoch-millis (`u64`) — matches the
+///   `wasmos:blob-store` + `wasmos:viz` conventions. A provider
+///   without a wall clock (deterministic tests, in-memory
+///   fixtures) may inject a monotonically-increasing counter
+///   satisfying `created-at-ms ≤ updated-at-ms`.
+/// - **`delete-document` on subscribers.** Providers MUST close
+///   every open `subscription` for a deleted document; the
+///   subscription's `next` returns `not-found(document-id)` on
+///   the next call so downstream editors tear down cleanly. This
+///   is the mirror of the D-013 grant-revocation flow — a
+///   subscription's lifetime ends at the document's lifetime.
+/// - **List ordering.** `list-documents` returns metadata sorted
+///   by document `id` in ASCII byte order, ascending. Callers who
+///   need a different order (created-at desc, title asc) sort
+///   client-side.
+///
+/// [`docs/vela-rich-text-editor.md`]: ../../../docs/vela-rich-text-editor.md
+/// [`@vela/code-render`]: ../../../packages/code-render/
+interface rich-text-doc {
+    /// Opaque, non-empty UTF-8 string ≤256 bytes identifying one
+    /// document. Callers pick a shape that fits their application
+    /// (UUID, slug, path-shape); the store does NOT interpret the
+    /// bytes beyond validity + equality.
+    ///
+    /// Aliased as `type document-id = string;` so the resource
+    /// constructor + verb signatures read the same as their JS +
+    /// Rust counterparts (an arbitrary `string` vs a resource
+    /// identifier).
+    type document-id = string;
+
+    /// A serialized state-delta produced by the editor + consumed
+    /// by the provider. Opaque bytes at the wire — the Phase A
+    /// reference carries Lexical `SerializedEditorState` JSON
+    /// deltas; a Phase B CRDT-backed provider carries Yjs update
+    /// bytes over the same wire.
+    type patch = list<u8>;
+
+    /// The canonical serialized state of the document, as a byte
+    /// array. In Phase A this is Lexical `SerializedEditorState`
+    /// JSON encoded as UTF-8; providers that later swap encoding
+    /// (binary Yjs snapshot, MessagePack) satisfy the same wire.
+    /// Callers that need the JSON payload decode via
+    /// `TextDecoder("utf-8")` (JS) or `std::str::from_utf8`
+    /// (Rust).
+    type serialized-state = list<u8>;
+
+    /// Monotonically increasing version counter. Starts at `0` for
+    /// a freshly-`create-document`'d document; bumps by `1` on
+    /// every accepted `apply-patch`. Used by `expected-version`
+    /// for the optimistic-concurrency check.
+    type version = u64;
+
+    /// Metadata describing one stored document. Returned by
+    /// `get-metadata`, `list-documents`, and `create-document`.
+    /// `title` is caller-supplied on `create-document` and mutable
+    /// via a future `set-title` verb (deferred — the Phase A
+    /// landing does not include title editing at the WIT layer;
+    /// consumers author against a fixed initial title, and a
+    /// follow-up verb lands when a demo demands it).
+    record document-metadata {
+        id: document-id,
+        title: string,
+        version: version,
+        created-at-ms: u64,
+        updated-at-ms: u64,
+        /// Principal id of the last writer, per D-015. A store
+        /// wired to authenticated identity records the current
+        /// principal on every accepted `apply-patch`; a store
+        /// without a principal (in-memory fixture, unauthenticated
+        /// harness) records the empty string.
+        updated-by: string,
+    }
+
+    /// Why a document verb failed. Distinct from `list-documents`
+    /// legitimately returning zero rows — an error means the call
+    /// never reached its intended effect.
+    variant doc-error {
+        /// The requested document does not exist. Surfaced by
+        /// `document.get-metadata`, `document.load`,
+        /// `document.apply-patch`, `document.subscribe.next` (for
+        /// a document deleted mid-subscription), and
+        /// `delete-document`. `create-document` never surfaces
+        /// this — it creates.
+        not-found(document-id),
+        /// A wrapping provider (D-016 / D-017 policy layer)
+        /// refused the call for the given document. The reference
+        /// impl does NOT itself emit this — a wrapping policy
+        /// provider does.
+        permission-denied(document-id),
+        /// The `apply-patch` failed the optimistic-concurrency
+        /// check — the caller's `expected-version` did not match
+        /// the provider's current version. The caller reconciles
+        /// (typically by reloading, merging, retrying) and
+        /// re-issues.
+        conflict(document-id),
+        /// The `apply-patch` payload violated the provider's
+        /// patch-encoding contract — malformed bytes, unsupported
+        /// version, unrecognized shape. The payload string carries
+        /// the provider's diagnostic; callers surface it or log
+        /// it.
+        invalid-patch(string),
+        /// The `title` on `create-document` (or a future
+        /// `set-title`) violated the title format contract —
+        /// empty string, exceeds 256-byte UTF-8 limit, etc. The
+        /// exact rule that fired lives in the payload string.
+        invalid-title(string),
+        /// Anything the backend refused that doesn't fit the more
+        /// specific variants — driver-level I/O failure,
+        /// serialization error, lock-contention timeout. The
+        /// payload string carries the backend's diagnostic;
+        /// callers surface it or log it.
+        internal(string),
+    }
+
+    /// A live-document handle. Constructed with a `document-id`;
+    /// every verb targets that document. Owner drops the handle
+    /// to release it.
+    resource document {
+        /// Bind the handle to `id`. The constructor does NOT
+        /// verify the document exists — subsequent verbs surface
+        /// `not-found(id)` if it doesn't. This mirrors
+        /// `wasmos:blob-store`'s "keys are opaque, verbs check on
+        /// use" shape rather than eagerly probing.
+        constructor(id: document-id);
+
+        /// Fetch the current metadata. Returns
+        /// `not-found(document-id)` if the document does not
+        /// exist.
+        get-metadata: func() -> result<document-metadata, doc-error>;
+
+        /// Load the current serialized state. Returns
+        /// `not-found(document-id)` if the document does not
+        /// exist. The bytes are the canonical serialization
+        /// (Phase A: Lexical `SerializedEditorState` JSON as
+        /// UTF-8; providers that swap encoding satisfy the same
+        /// wire).
+        load: func() -> result<serialized-state, doc-error>;
+
+        /// Apply a patch to the document. If `expected-version`
+        /// is `some(v)`, the patch applies only when the
+        /// provider's current version equals `v`; else the
+        /// provider returns `conflict(document-id)` and the
+        /// caller reconciles. `none` is a force update — apply
+        /// unconditionally.
+        ///
+        /// Returns the NEW version on success (the pre-mutation
+        /// version + 1). Fans the patch through every open
+        /// `subscription` for this document so peer editors see
+        /// the change.
+        apply-patch: func(patch: patch, expected-version: option<version>) -> result<version, doc-error>;
+
+        /// Subscribe to concurrent edits on this document.
+        /// Returns a `subscription` handle whose `next` yields
+        /// each accepted patch (from any writer — this writer, a
+        /// peer editor, a cross-tab BroadcastChannel replay).
+        /// The returned handle is scoped to the calling `document`
+        /// handle; dropping either the document or the
+        /// subscription closes the subscription.
+        subscribe: func() -> subscription;
+    }
+
+    /// A subscription handle. Analogous to
+    /// `wasmos:dataset/dataset#subscription` — owner drives it
+    /// via `next` and drops it (or calls `close`) to unsubscribe.
+    ///
+    /// The intended usage pattern is:
+    ///
+    /// 1. `let sub = doc.subscribe();`
+    /// 2. Loop: `match sub.next() { ok(patch) => ..., err(...) => break }`
+    /// 3. On teardown, drop `sub` (or call `sub.close()` early).
+    ///
+    /// A JS or Rust wrapper adapts this polling shape to a
+    /// callback / async-iterator / stream idiom without exposing
+    /// the loop.
+    resource subscription {
+        /// Return the next patch delivered to the subscribed
+        /// document, blocking (from the caller's POV) until one is
+        /// available or the subscription is drained. Returns
+        /// `not-found(document-id)` when the subscribed document
+        /// has been deleted while the subscription was open — the
+        /// caller unwinds cleanly on that terminal signal.
+        next: func() -> result<patch, doc-error>;
+
+        /// Close the subscription early. Idempotent — calling
+        /// `close` on an already-closed subscription is a no-op.
+        /// Dropping the handle without calling `close` MUST have
+        /// the same effect on the underlying provider.
+        close: func();
+    }
+
+    /// Enumerate every document's metadata. Sorted by document
+    /// `id` in ASCII byte order, ascending; callers who need a
+    /// different order (created-at desc, title asc) sort
+    /// client-side. No pagination in v0.1.0 — a caller with
+    /// hundreds of thousands of documents either filters
+    /// client-side or waits for a Phase-2 paginated revision.
+    ///
+    /// Named `list-documents` rather than `list` because `list` is
+    /// a reserved keyword in WIT (the built-in list type). The
+    /// JS + Rust wrappers surface this verb as `listDocuments` /
+    /// `list_documents` since neither language uses `list` as a
+    /// reserved word.
+    list-documents: func() -> result<list<document-metadata>, doc-error>;
+
+    /// Create a new document with the given `title`. The provider
+    /// generates a fresh `document-id` (implementer-defined shape
+    /// — the reference uses a UUID-shaped string), initializes
+    /// `version = 0`, records `created-at-ms == updated-at-ms`,
+    /// and returns the metadata. The initial `serialized-state`
+    /// is provider-defined — the reference stores empty bytes
+    /// (`b""`), and the editor package fills it with the canonical
+    /// empty-editor `SerializedEditorState` on the first
+    /// `apply-patch`.
+    ///
+    /// Fails with `invalid-title(string)` if the title violates
+    /// the format contract (empty, exceeds 256 UTF-8 bytes).
+    create-document: func(title: string) -> result<document-metadata, doc-error>;
+
+    /// Remove a document. Returns `not-found(document-id)` if the
+    /// document was not present. Every open `subscription` for
+    /// the deleted document is closed; the next `subscription.next`
+    /// call returns `not-found(document-id)` so downstream editors
+    /// tear down cleanly.
+    delete-document: func(id: document-id) -> result<_, doc-error>;
+}
+
+/// World for CONSUMERS of the rich-text-doc ABI — a component or
+/// host that CALLS `document.load` / `document.apply-patch` /
+/// `list-documents` / etc. Imports the interface because storage
+/// is provider-supplied (dataset-backed reference here; a
+/// CRDT-native provider as a Phase-B sibling landing).
+world rich-text-doc-consumer {
+    import rich-text-doc;
+}
+
+/// World for IMPLEMENTERS of the rich-text-doc ABI — a component
+/// that SATISFIES the verbs against some backing store. Exports
+/// the interface because this world IS the storage. Mirrors the
+/// `dataset-implementer` / `blob-store-implementer` /
+/// `viz-implementer` / `log-implementer` shape.
+world rich-text-doc-implementer {
+    export rich-text-doc;
+}

@@ -1,0 +1,37 @@
+[package]
+name = "wasmos-ui-ssr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Server-side render pass for wasmos:ui. One-shot render actor (mount → snapshot → serialize HTML + ResumeDescriptor → detach) mirroring wasmos-ui-runtime's session pattern. Emits HTML with data-wnid element attributes and comment-bracketed text nodes per D-008; JSON resume descriptor carries D-006 instanceName + view version so the browser can hydrate without a fresh snapshot fetch. Includes the render-cli binary (framed JSON stdio bridge) that packages/ssr drives from Node."
+
+[lib]
+
+[[bin]]
+name = "wasmos-ui-ssr-render-cli"
+path = "src/bin/render_cli.rs"
+
+[dependencies]
+# Shared substrate: engine, linker, component cache, bindings, HostState,
+# resolver, capability. Per D-008 §3 the SSR crate and wasmos-ui-runtime
+# depend on the same core so a co-hosted process shares one engine.
+wasmos-ui-runtime-core = { path = "../wasmos-ui-runtime-core" }
+
+wasmtime    = { version = "47.0.2", features = ["component-model-bytes"] }
+tokio       = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "io-std"] }
+serde       = { version = "1", features = ["derive"] }
+serde_json  = "1"
+sha2        = "0.10"
+hex         = "0.4"
+bytes       = "1"
+anyhow      = "1"
+thiserror   = "2"
+tracing     = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown = "allow"

@@ -1,0 +1,5 @@
+[
+    { "id": "engineering", "name": "Engineering" },
+    { "id": "product",     "name": "Product"     },
+    { "id": "general",     "name": "General"     }
+]

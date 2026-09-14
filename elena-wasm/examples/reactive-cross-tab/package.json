@@ -1,0 +1,21 @@
+{
+  "name": "@vela-examples/reactive-cross-tab",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Two-tab manual test for @vela/reactive's D-014 Phase-2 syncAcrossDocuments helper. Opening two browser tabs to the same served URL demonstrates BroadcastChannel-backed cell sync: typing into either tab updates the other in real time via the reactive graph.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "start": "vite --host --port 5311 --strictPort",
+    "dev": "vite --host --port 5311 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --port 5311 --strictPort",
+    "typecheck": "echo 'reactive-cross-tab example has no typescript sources'"
+  },
+  "dependencies": {
+    "@vela/reactive": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}

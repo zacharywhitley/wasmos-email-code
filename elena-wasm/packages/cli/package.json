@@ -1,0 +1,37 @@
+{
+  "name": "@vela/cli",
+  "version": "0.1.0",
+  "private": false,
+  "description": "The `vela` command-line interface. Ships `vela create` (scaffold from a template), `vela add` (append canonical Vela deps to package.json), `vela dev` (thin wrapper around vite dev), `vela inspect` (text ASCII component graph), `vela version`, and `vela init` (legacy auth-showcase scaffold, PLAN.md §14.4.B). See PLAN.md §14.17 for the surrounding architecture.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "bin": {
+    "vela": "./dist/bin.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "lint": "echo 'no lint yet'"
+  },
+  "dependencies": {
+    "@clack/prompts": "^0.11.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0",
+    "vitest": "^4.1.10"
+  }
+}

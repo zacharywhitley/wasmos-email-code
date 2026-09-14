@@ -1,0 +1,253 @@
+package wasmos:blob-store@0.1.0;
+
+/// Portable blob-storage ABI — one interface, six verbs, all
+/// synchronous, no runtime dependency beyond a key-addressable byte
+/// store. Landed as shared infrastructure enabling the later Phase-3
+/// rewrites called out in [`docs/vela-strategy.md §3`] (Notion /
+/// CMS / GitHub-viewer), each of which needs somewhere to put
+/// binaries (embedded images + PDFs for Notion, uploaded files +
+/// media for the CMS, attachments + review artefacts for the
+/// GitHub-viewer).
+///
+/// # Central position
+///
+/// Phase-1 through Phase-3 shipped a portable dataset ABI
+/// (`wasmos:dataset/dataset`) — SQL over rows. That interface is
+/// deliberately silent on binaries: a `BLOB` column exists (a
+/// `parameter-value::blob-value(list<u8>)` payload) but it is not
+/// designed to carry the multi-megabyte attachments a real
+/// application shovels around. `wasmos:blob-store/blob-store` is
+/// the peer surface for that shape — key-addressable, content-typed,
+/// size-metadata-carrying, and portable across every backend a
+/// deployment might swap in (in-memory reference here; filesystem
+/// and S3-shaped backends land as sibling crates).
+///
+/// # Design commitments this file encodes
+///
+/// - **Six verbs, no more.** `put` / `put-strict` / `get` / `head` /
+///   `delete` / `list`. Every verb maps 1:1 to what a caller wanted
+///   to do; there are no compound verbs (no `move` — a caller does
+///   `get` + `put` + `delete` — no `copy`, no `batch-put`). Fewer
+///   verbs = fewer implementations to keep consistent across
+///   backends.
+/// - **Non-streaming payloads.** `bytes` is `list<u8>` — the payload
+///   materialises in memory on both sides of the call. This bounds
+///   the interface's complexity budget: no `stream<u8>` half-shape
+///   waiting on Component-Model streams to stabilise, no chunked
+///   upload state machine. A Phase-4 revision may add a streaming
+///   surface once wit-parser + wit-js-bindgen ship end-to-end
+///   support; the six verbs stay portable across the addition.
+/// - **No versioning.** One key = one blob. `put` overwrites; the
+///   overwritten bytes are gone. `put-strict` is the alternate arm
+///   for callers who need "insert if not present" (idempotent-safe
+///   uploads, conflict detection). Object versioning is a Phase-4
+///   story — a separate `wasmos:blob-store-versioning` package
+///   builds on top rather than complicating this one.
+/// - **No pagination on `list`.** The v0.1.0 shape returns every
+///   matching metadata record; a caller with millions of keys
+///   filters client-side. Pagination is a Phase-4 revision — its
+///   shape (opaque cursor? offset + limit? key-after?) is best
+///   picked once a real backend surfaces a preference.
+/// - **`permission-denied` exists in the error enum, but the
+///   reference doesn't emit it.** The variant is here so a wrapping
+///   provider integrated with D-016 / D-017 policy can bubble a
+///   structured authorization denial through the ABI without
+///   collapsing it into `internal(string)`. The reference impl
+///   (`crates/wasmos-blob-store`) trusts its caller — authorization
+///   sits at the route boundary above, per the same split the
+///   dataset write side committed to (D-018 §Phase-3 write-side
+///   note on "no authorization at this layer").
+/// - **Keys are opaque strings.** Any non-empty UTF-8 string
+///   ≤1024 bytes. Slashes are allowed — a caller who wants
+///   path-shaped keys (`"user/12/avatar.png"`) is fine. The store
+///   does NOT interpret slashes as directory separators; `list`
+///   filters by exact-prefix over the raw string, so
+///   `list(some "user/12/")` returns every key whose bytes begin
+///   with `user/12/` regardless of what follows. URL-encoding is a
+///   caller concern.
+/// - **Metadata is minimal.** `blob-metadata` carries key, byte
+///   length, optional content-type, created-at + updated-at
+///   timestamps. No ETag, no custom user metadata dictionary, no
+///   ACL — those are backend-specific projections a wrapping
+///   provider layers on. The six-verb wire stays portable across
+///   any backend by keeping the metadata shape narrow.
+///
+/// # Ambiguity resolution
+///
+/// - **`put` semantics on existing key.** `put` overwrites in place,
+///   bumps `updated-at-ms`, keeps `created-at-ms`. `put-strict`
+///   fails with `key-conflict` if the key exists. A caller who
+///   wants "upsert and know whether it was a create or an update"
+///   composes `head` (probe) + `put` (write) explicitly rather
+///   than adding a third verb.
+/// - **Timestamp units.** Every timestamp is epoch-millis (`u64`) —
+///   the same unit `wasmos:viz/visualization#cell::temporal-cell`
+///   uses. A backend without a wall clock (in-memory tests using a
+///   fixed clock, deterministic reference impls) may inject a
+///   monotonically-increasing counter that satisfies "created-at
+///   ≤ updated-at" without matching real wall time; consumers that
+///   care about wall-time semantics get them from the backend they
+///   pick.
+/// - **`delete` on missing key.** Returns `not-found` — deleting a
+///   key that isn't there is an error, not a no-op. This mirrors
+///   the dataset ABI's `unknown-table` shape (structural probes
+///   are `head` / `list`, not `delete`).
+/// - **`list` ordering.** Sorted by key in ASCII byte order,
+///   ascending. Callers who need a different order sort client-side.
+/// - **Max blob size.** Not enumerated in the WIT — a caller who
+///   exceeds the backend's configured limit sees
+///   `storage-full(string)`. Enumerating a limit at the wire would
+///   pretend every backend agrees on one (S3 caps at 5 TB per
+///   object, filesystem at whatever the FS allows, an in-memory
+///   backend at RAM). Reference impl exposes a builder
+///   (`with_max_blob_size`) so tests + examples can pick their own.
+///
+/// [`docs/vela-strategy.md §3`]: ../../../docs/vela-strategy.md
+interface blob-store {
+    /// Opaque, non-empty UTF-8 string ≤1024 bytes. Slashes allowed;
+    /// the store treats keys as opaque byte strings (no path
+    /// interpretation). Empty keys are rejected with
+    /// `invalid-key("empty key")` at the wire.
+    ///
+    /// Aliased as `type key = string;` so the six verb signatures
+    /// read the same as their JS + Rust counterparts, where the
+    /// key parameter's name reinforces intent (an arbitrary
+    /// `string` versus a resource identifier).
+    type key = string;
+
+    /// Metadata describing one stored blob. Returned by every verb
+    /// that touches storage. `content-type` is caller-supplied on
+    /// `put` and echoed back — the store does NOT sniff MIME types.
+    /// `created-at-ms` and `updated-at-ms` are epoch-millis; a
+    /// freshly-put blob has `created-at-ms == updated-at-ms`, and a
+    /// subsequent `put` (or `put-strict` that succeeded on the
+    /// insert path — it fails on the update path) bumps
+    /// `updated-at-ms` while keeping `created-at-ms` stable.
+    record blob-metadata {
+        key: key,
+        content-type: option<string>,
+        byte-length: u64,
+        created-at-ms: u64,
+        updated-at-ms: u64,
+    }
+
+    /// Payload for `put` / `put-strict`. Grouping key + bytes +
+    /// content-type into one record so the two verbs share their
+    /// signature; a future `put-with-metadata` extension gains a
+    /// second record shape rather than a fourth positional arg.
+    record put-request {
+        key: key,
+        bytes: list<u8>,
+        content-type: option<string>,
+    }
+
+    /// Why a `put` / `put-strict` / `get` / `head` / `delete` /
+    /// `list` call failed. Distinct from a successful `list` that
+    /// returns zero matches — an error means the call never reached
+    /// its intended effect.
+    variant blob-store-error {
+        /// The requested key does not exist. Surfaced by `get`,
+        /// `head`, and `delete`. `put` never surfaces this
+        /// (it creates on absence); `put-strict` surfaces
+        /// `key-conflict` instead when the key IS present, and
+        /// succeeds on absence.
+        not-found(key),
+        /// A `put-strict` refused because the key already exists.
+        /// Only surfaced by `put-strict`. Distinct from
+        /// `not-found` so the caller doesn't need to invert the
+        /// probe (a plain `put` handles the "overwrite is fine"
+        /// case; `put-strict` handles "conflict IS the signal").
+        key-conflict(key),
+        /// Backend cannot store more bytes — the in-memory
+        /// reference hits `with_max_blob_size` per-blob or an
+        /// aggregate cap; a filesystem backend hits ENOSPC; an
+        /// S3-shaped backend hits its quota. Payload string
+        /// carries the driver's diagnostic (which limit, what
+        /// magnitude).
+        storage-full,
+        /// A wrapping provider (D-016 / D-017 policy layer)
+        /// refused the call for the given key. The reference impl
+        /// does NOT itself emit this — it exists so a policy-aware
+        /// wrapping provider CAN propagate a denial through the
+        /// ABI without collapsing into `internal(string)`.
+        permission-denied(key),
+        /// The key violates the format contract — empty string,
+        /// UTF-8 length >1024 bytes, contains a NUL byte, etc.
+        /// The exact rule that fired lives in the payload string
+        /// so callers can surface a legible message.
+        invalid-key(string),
+        /// Anything the backend refused that doesn't fit the more
+        /// specific variants — a driver-level I/O error, a
+        /// serialisation failure, a lock-contention timeout. The
+        /// payload string carries the backend's diagnostic;
+        /// callers surface it or log it.
+        internal(string),
+    }
+
+    /// Store `request.bytes` under `request.key`. Creates on
+    /// absence; overwrites on presence (the overwritten bytes are
+    /// gone — there is no versioning). Returns the resulting
+    /// metadata (with the caller-supplied `content-type` echoed,
+    /// `byte-length = request.bytes.length`, timestamps updated).
+    ///
+    /// `put` NEVER surfaces `not-found` — the whole point is to
+    /// create on absence. It DOES surface `invalid-key` (empty /
+    /// too long), `storage-full`, and `internal`.
+    put: func(request: put-request) -> result<blob-metadata, blob-store-error>;
+
+    /// Store `request.bytes` under `request.key` IF AND ONLY IF the
+    /// key does not already exist. Fails with `key-conflict` if it
+    /// does. Use this for idempotent-safe uploads where the caller
+    /// wants a hard error rather than an overwrite when they
+    /// double-fire a request.
+    put-strict: func(request: put-request) -> result<blob-metadata, blob-store-error>;
+
+    /// Fetch a blob's metadata + bytes in one round-trip. Returns
+    /// `not-found(key)` if the key isn't present. A caller who only
+    /// wants the metadata uses `head` — this verb materialises the
+    /// full byte payload.
+    get: func(key: key) -> result<tuple<blob-metadata, list<u8>>, blob-store-error>;
+
+    /// Fetch a blob's metadata without its bytes. Cheap probe for
+    /// existence + size + content-type + timestamps. Returns
+    /// `not-found(key)` if the key isn't present.
+    head: func(key: key) -> result<blob-metadata, blob-store-error>;
+
+    /// Remove a blob. Returns `not-found(key)` if the key wasn't
+    /// present — deleting a missing key is an error, not a no-op
+    /// (callers who want "delete-if-exists" probe with `head` first
+    /// or ignore the `not-found` return themselves).
+    delete: func(key: key) -> result<_, blob-store-error>;
+
+    /// Enumerate blob metadata. When `prefix` is `none`, returns
+    /// every blob's metadata; when `prefix` is `some(p)`, returns
+    /// every blob whose key begins with the exact byte sequence
+    /// `p`. Result is sorted by key in ASCII byte order, ascending.
+    ///
+    /// No pagination in v0.1.0 (see the module doc); a caller with
+    /// millions of keys either filters client-side or waits for the
+    /// Phase-4 paginated revision.
+    ///
+    /// Named `list-blobs` rather than `list` because `list` is a
+    /// reserved keyword in WIT (the built-in list type). The JS +
+    /// Rust wrappers surface this verb as `list` since neither
+    /// language uses `list` as a reserved word.
+    list-blobs: func(prefix: option<string>) -> result<list<blob-metadata>, blob-store-error>;
+}
+
+/// World for CONSUMERS of the blob-store ABI — a component or host
+/// that CALLS `put` / `get` / etc. Imports the interface because
+/// the storage is provider-supplied (in-memory reference here,
+/// filesystem or S3-shaped backends as follow-up crates).
+world blob-store-consumer {
+    import blob-store;
+}
+
+/// World for IMPLEMENTERS of the blob-store ABI — a component that
+/// SATISFIES the six verbs against some backing store. Exports the
+/// interface because this world IS the storage. Mirrors the
+/// `dataset-implementer` / `viz-implementer` / `log-implementer`
+/// shape.
+world blob-store-implementer {
+    export blob-store;
+}

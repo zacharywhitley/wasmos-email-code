@@ -1,0 +1,46 @@
+[package]
+name = "wasmos-policy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Vela's declarative policy DSL. Parses `policy \"...\" { allow ...(...) if ... }` source into an AST, compiles the AST to `wasmos_auth::Authority` records (the FortuneCookie grant shape per D-016), and ships a tree-walking runtime evaluator that implements `wasmos_auth::provider::RuntimeAuth`. Purpose-built for Vela's role/capability/attribute mix per D-017. Hand-rolled recursive-descent parser (no `nom`, no `pest`); errors carry line + column."
+
+[lib]
+
+[dependencies]
+async-trait = "0.1"
+thiserror   = "2"
+serde       = { version = "1", features = ["derive", "rc"] }
+serde_json  = "1"
+semver      = "1"
+
+# In-tree deps
+wasmos-auth = { path = "../wasmos-auth" }
+
+[dev-dependencies]
+axum        = { version = "0.8", features = ["macros"] }
+axum-test   = "17"
+tokio       = { version = "1", features = ["full", "test-util", "macros"] }
+tower       = { version = "0.5", features = ["util"] }
+tower-http  = { version = "0.6", features = ["cors"] }
+tracing     = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+identity-local = { path = "../identity-local" }
+serde_json  = "1"
+
+[[example]]
+name = "authz-policy-server"
+path = "examples/authz_policy_server.rs"
+
+[[example]]
+name = "authz-policy-v2-server"
+path = "examples/authz_policy_v2_server.rs"
+
+[lints.clippy]
+pedantic                = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown            = "allow"
+missing_errors_doc      = "allow"
+missing_panics_doc      = "allow"

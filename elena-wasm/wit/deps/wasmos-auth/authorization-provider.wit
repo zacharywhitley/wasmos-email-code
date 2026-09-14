@@ -1,0 +1,396 @@
+/// Provider-neutral authorization interface — the Vela WIT surface a
+/// component depends on to answer "may this principal perform this
+/// action on this resource?" without binding itself to a specific
+/// authority representation.
+///
+/// # Central position
+///
+/// Per [D-016](../../../docs/decisions.md#d-016), Vela defines a
+/// provider-neutral `authorization-provider` interface and adopts
+/// FortuneCookie as the canonical implementation. Applications write
+/// declarative `require capability(resource)`; the runtime translates
+/// that to an `authorize()` call on the active provider.
+/// FortuneCookie ships as `@vela/authz-fortunecookie`; an in-process
+/// `@vela/authz-dev` provider ships alongside; enterprise policy
+/// engines, host-provided authorization, and custom providers plug
+/// into the same interface.
+///
+/// The `authority` record IS the FortuneCookie grant shape as of
+/// the D-015 + D-016 landing (2026-08-06). Its fields are a
+/// superset of D-013's `CapabilityGrant` (audience / expires-at /
+/// projection-scope); the additional fields
+/// (`delegation-constraints`, `revocation-id`, `issuer`,
+/// `provenance`, `caveats`) layer on additively so the D-013
+/// mount-time surface continues to work while gaining access to
+/// the deeper capability model.
+///
+/// # Design commitments this file encodes
+///
+/// - **Delegation is shaped from day one.** Per D-015 + D-016
+///   closed alternatives ("Delegation is a Phase-2 concern" was
+///   rejected), the `authority` record carries
+///   `delegation-constraints` even though runtime enforcement lands
+///   with Citadel in Phase 3. Retrofitting delegation into a
+///   capability model that never planned for it is architectural
+///   pain.
+/// - **Decisions are explainable.** `authorization-decision`
+///   carries `policy`, `reason`, and `obligations` — not just
+///   allow/deny — so audit sinks record WHY, presentation code
+///   can surface the reason to the user, and policy authors can
+///   diff decisions against expectations. Per D-015 §"Policy
+///   model".
+/// - **Attenuation is a first-class operation.** `derive` mints a
+///   narrower `authority` from a broader one under a
+///   `restriction`; the runtime uses this to shrink session
+///   authority (`project.admin:alpha`) to component authority
+///   (`document.write:doc-123`) at every component boundary per
+///   D-016 §"Attenuated grants across component boundaries".
+/// - **Identity is separate from authority.** The `principal` this
+///   interface reasons about comes from `wasmos:auth/identity`;
+///   authority itself never carries profile fields. Policy that
+///   needs a claim reads it via the identity interface's opt-in
+///   `claims`, not via the grant.
+/// - **Context is a flat typed map.** WIT does not have maps;
+///   `context` is `list<context-entry>` — one level of key/value,
+///   values as strings — mirroring the reactive-view precedent for
+///   `list<view-parameter>` / `list<payload-field>`. Providers that
+///   need richer context embed it via a URI-scheme'd key
+///   (`json:review-state` → JSON-stringified value). See
+///   "Ambiguity resolution" below.
+///
+/// # Ambiguity resolution
+///
+/// The design docs (vela-auth.md, vela-fortunecookie-integration.md)
+/// specify `authorize(principal, action, resource, context)` without
+/// pinning `context`'s WIT type. This file uses
+/// `list<context-entry>` (a flat `{key, value}` list) because:
+/// (a) the same flat-map shape is already used across the codebase
+/// (`list<view-parameter>`, `list<payload-field>`,
+/// `list<principal-claim>`);
+/// (b) provider-neutral means the interface MUST NOT prescribe a
+/// specific ABAC / ReBAC / caveat schema — the flat map is the
+/// smallest thing that lets each provider define its own without a
+/// WIT bump; and
+/// (c) providers that need richer structure can encode it in the
+/// value under a URI-scheme'd key. Revisit in 0.2 if a specific
+/// provider's shape argues for a variant.
+interface authorization-provider {
+    use identity.{principal};
+
+    // ------------------------------------------------------------------
+    // Delegation
+    // ------------------------------------------------------------------
+
+    /// Constraints on how an `authority` may be re-delegated
+    /// through `derive`. Shipped from day one even though runtime
+    /// enforcement lands with Citadel in Phase 3 — retrofitting
+    /// delegation is architectural pain (D-015 + D-016 closed
+    /// alternatives).
+    ///
+    /// A grant with `delegable = false` refuses `derive` outright.
+    /// A grant with `delegable = true` may still restrict downstream
+    /// grants via `attenuation-only`, `max-depth`, `allowed-audiences`,
+    /// and `max-expires-at`.
+    record delegation-constraints {
+        /// Whether the grant may be re-delegated at all.
+        delegable: bool,
+        /// If `true`, `derive` MUST produce a strictly narrower
+        /// grant (a proper subset of resource / operation / scope /
+        /// audience / expires-at). Prevents identity-preserving
+        /// re-issuance.
+        attenuation-only: bool,
+        /// Maximum remaining depth for the delegation chain. Each
+        /// `derive` decrements the delegated grant's `max-depth`
+        /// by one; a grant with `some(0)` refuses `derive`.
+        /// `none` = no depth limit.
+        max-depth: option<u32>,
+        /// If `some`, delegated grants MUST be issued to an
+        /// audience in this list. `none` = any audience allowed.
+        allowed-audiences: option<list<string>>,
+        /// If `some`, delegated grants MUST expire at or before
+        /// this epoch-millis timestamp. `none` = the delegator's
+        /// own `expires-at` is the only upper bound.
+        max-expires-at: option<u64>,
+    }
+
+    // ------------------------------------------------------------------
+    // Authority (grant)
+    // ------------------------------------------------------------------
+
+    /// One free-form caveat on an `authority` — a runtime-environment
+    /// restriction the provider's verifier enforces. The interface
+    /// deliberately does not enumerate caveat kinds: per D-016
+    /// §"Bind grants to their intended environment", the caveat
+    /// vocabulary is provider-specific (WasmOS-instance binding,
+    /// bounded-offline-interval, authenticated-channel-only,
+    /// non-delegable, delegable-only-with-reduced-scope, …).
+    /// Providers document their supported caveat keys; the interface
+    /// carries them opaquely.
+    record caveat {
+        key:   string,
+        value: string,
+    }
+
+    /// A grant of authority. The FortuneCookie grant shape as of the
+    /// D-015 + D-016 landing; also the shape D-013's runtime
+    /// `CapabilityGrant` is a proper subset of (see the module
+    /// doc comment).
+    ///
+    /// Fields track the D-015 §"Capabilities are the native model"
+    /// bullet list one-for-one:
+    /// subject / resource / operation / scope / expires-at /
+    /// delegation-constraints / issuer / audience / revocation-id /
+    /// provenance. `caveats` is D-016's "contextual caveats"
+    /// concern.
+    record authority {
+        /// The principal this grant is issued to. Matches
+        /// `principal.id` scoped by `issuer`.
+        subject: string,
+        /// The resource the grant is over — a resource URI, an
+        /// application-defined resource key, or a wildcard the
+        /// provider recognizes. `%resource` uses WIT's keyword-escape
+        /// syntax; the wire name and JS binding name are both
+        /// `resource`.
+        %resource: string,
+        /// The permitted operation on the resource (`read`,
+        /// `write`, `admin`, `invoke`, …). Provider-specific
+        /// vocabulary.
+        operation: string,
+        /// Additional scope qualifier — a tenant, a project, a
+        /// projection name. Combines with `resource` and
+        /// `operation` to form the full capability.
+        /// TODO(0.2): callers have asked for a structured
+        /// scope-tree here; deferred until a real caller
+        /// exercises the need.
+        scope: option<string>,
+        /// Epoch-millis expiration. `none` = never expires;
+        /// providers SHOULD refuse to issue non-expiring grants
+        /// outside the dev provider.
+        expires-at: option<u64>,
+        /// Delegation shape from day one (D-015 + D-016).
+        delegation-constraints: delegation-constraints,
+        /// The issuer identifier — a Citadel instance identifier,
+        /// an OIDC issuer URI, or the local dev provider's fixed
+        /// identifier.
+        issuer: string,
+        /// The intended audience — a component identifier, a
+        /// service identifier, or a wildcard. `none` = any
+        /// audience; providers SHOULD refuse to issue
+        /// audience-unbound grants outside the dev provider.
+        audience: option<string>,
+        /// Opaque identifier for revocation lookup. Providers
+        /// resolve this against their revocation channel (Citadel,
+        /// a session store, a local revocation list) before
+        /// honoring the grant.
+        revocation-id: string,
+        /// Optional provenance chain — a human-readable trace of
+        /// where this grant came from (initial issuance, delegation
+        /// step 1, delegation step 2, …). For audit and
+        /// debugging; providers MAY populate; consumers MUST NOT
+        /// use for enforcement decisions.
+        provenance: option<string>,
+        /// Additional provider-specific caveats. See `caveat`
+        /// above. Empty list is the common case.
+        caveats: list<caveat>,
+    }
+
+    // ------------------------------------------------------------------
+    // Request
+    // ------------------------------------------------------------------
+
+    /// One entry in an authorization request's `context` map.
+    /// Values are strings so the wire shape stays flat; providers
+    /// that need richer values embed them under a URI-scheme'd key
+    /// (`json:review-state`, `b64:signed-blob`, …). See the module
+    /// doc comment's "Ambiguity resolution" note.
+    record context-entry {
+        key:   string,
+        value: string,
+    }
+
+    /// A request to authorize `action` on `resource` by
+    /// `principal`, given the caller's `context`.
+    ///
+    /// Shape from vela-fortunecookie-integration.md §"Do not expose
+    /// raw FortuneCookie machinery everywhere":
+    /// `authorize(principal, action, resource, context)`.
+    ///
+    /// The runtime constructs this from the declarative `require`
+    /// grammar (deferred to D-017); applications rarely construct
+    /// it directly.
+    record authorization-request {
+        principal: principal,
+        action:    string,
+        %resource: string,
+        context:   list<context-entry>,
+    }
+
+    // ------------------------------------------------------------------
+    // Decision
+    // ------------------------------------------------------------------
+
+    /// The two possible outcomes of an authorization decision. Kept
+    /// as an explicit enum (rather than `result<_, error>`) because
+    /// `deny` is a first-class decision the caller records for
+    /// audit, not an error condition. Errors (`authorization-error`)
+    /// represent "we could not decide"; `deny` represents "we
+    /// decided no".
+    enum effect {
+        allow,
+        deny,
+    }
+
+    /// One obligation attached to an authorization decision — an
+    /// action the caller MUST take alongside honoring the decision
+    /// (write an audit log entry, redact certain fields, require
+    /// step-up authentication, notify a channel).
+    ///
+    /// The obligation vocabulary is provider-specific; the
+    /// interface carries opaque key/value pairs. Callers that
+    /// receive an obligation key they do not understand MUST fail
+    /// closed — refuse the operation — rather than silently
+    /// dropping the obligation. Per D-015 §"Policy model".
+    record obligation {
+        key:   string,
+        value: string,
+    }
+
+    /// The result of an authorization decision. Explainable and
+    /// auditable — carries not just `effect` but the identifying
+    /// `policy`, a human-readable `reason`, any `obligations` the
+    /// caller must honor, and (optionally) the derived `grant` the
+    /// caller may present downstream.
+    ///
+    /// Per D-015 §"Policy model" — decisions are more than
+    /// true/false.
+    record authorization-decision {
+        effect:      effect,
+        /// Identifier of the policy that produced the decision
+        /// (`"document-collaborator"`, `"project.admin.grant.42"`,
+        /// …). Stable across providers so audit records diff
+        /// meaningfully.
+        policy:      string,
+        /// Human-readable justification. Presentation code MAY
+        /// surface this to the caller when explaining a refusal;
+        /// audit sinks record it verbatim.
+        reason:      string,
+        /// Actions the caller MUST take alongside the decision.
+        /// Empty list is the common case. Unknown obligation keys
+        /// MUST fail closed (see `obligation` doc).
+        obligations: list<obligation>,
+        /// For `allow` decisions, the (possibly-derived) grant the
+        /// caller may present at a downstream boundary. `none`
+        /// when the decision is a bare allow with no grant to
+        /// present (e.g. anonymous public routes).
+        grant:       option<authority>,
+    }
+
+    // ------------------------------------------------------------------
+    // Restriction (for derive)
+    // ------------------------------------------------------------------
+
+    /// Attenuation constraints for `derive`. Each present field
+    /// narrows the corresponding field on the source `authority`;
+    /// `none` fields inherit from the source unchanged.
+    ///
+    /// The provider is responsible for verifying every present
+    /// field is a proper narrowing of the source (a `resource`
+    /// restriction must be a sub-resource; an `expires-at` must be
+    /// at or before the source's; an `audience` must be in the
+    /// source's `allowed-audiences` if that constraint applies).
+    record restriction {
+        /// Narrow the grant to a specific sub-resource. Must be a
+        /// sub-resource of the source's `resource` per provider
+        /// semantics. `%resource` uses WIT's keyword-escape syntax.
+        %resource: option<string>,
+        /// Narrow the grant to a specific operation.
+        operation: option<string>,
+        /// Narrow the grant's scope.
+        scope: option<string>,
+        /// Tighten expiry. Must be at or before the source's
+        /// `expires-at` (and the source's
+        /// `delegation-constraints.max-expires-at` if set).
+        expires-at: option<u64>,
+        /// Narrow the audience. Must be in the source's
+        /// `delegation-constraints.allowed-audiences` if set.
+        audience: option<string>,
+        /// Additional caveats to layer on. The derived grant's
+        /// `caveats` list is the source's caveats plus these; the
+        /// derived grant never has fewer caveats than the source.
+        additional-caveats: list<caveat>,
+    }
+
+    // ------------------------------------------------------------------
+    // Errors
+    // ------------------------------------------------------------------
+
+    /// Why an authorization call failed to reach a decision.
+    /// Distinct from `authorization-decision::effect::deny` — a
+    /// `deny` IS a decision; an `authorization-error` means the
+    /// provider could not decide.
+    variant authorization-error {
+        /// The request's `principal.id` is not recognized under
+        /// its `issuer`. Distinct from `deny` because policy never
+        /// ran — the principal is unknown.
+        unknown-principal(string),
+        /// The request's `resource` is not recognized by any
+        /// policy the provider has loaded. Distinct from `deny`
+        /// so ops tooling can flag policy gaps.
+        unknown-resource(string),
+        /// The request is malformed — required fields missing,
+        /// context values that do not parse, a `principal` from
+        /// an unrecognized `issuer`.
+        invalid-request(string),
+        /// `derive` refused because the source grant's
+        /// `delegation-constraints` forbid the requested
+        /// restriction (delegable = false, depth exhausted,
+        /// audience not allowed, expiry not tighter, or the
+        /// restriction is not a proper narrowing when
+        /// `attenuation-only = true`).
+        delegation-refused(string),
+        /// The provider itself is unreachable — the upstream
+        /// Citadel timed out, a signing-key set could not be
+        /// fetched, the policy store is unavailable. Callers
+        /// SHOULD retry with backoff.
+        provider-unavailable(string),
+        /// Anything else — diagnostic string. New recurring shapes
+        /// SHOULD get their own variant in a `0.2` revision rather
+        /// than reusing `internal`.
+        internal(string),
+    }
+
+    // ------------------------------------------------------------------
+    // Methods
+    // ------------------------------------------------------------------
+
+    /// Decide whether `request.principal` may perform
+    /// `request.action` on `request.resource` in the given
+    /// `context`. Returns a full `authorization-decision`
+    /// (including `allow`/`deny`, the policy that decided, the
+    /// reason, obligations, and any derived grant) or an
+    /// `authorization-error` when a decision could not be
+    /// reached.
+    ///
+    /// The runtime is the authoritative decision point per D-015
+    /// §"Enforcement at every boundary"; browser presentation code
+    /// MAY consult this to hide unauthorized affordances but MUST
+    /// NOT treat a browser-side `allow` as the authoritative
+    /// decision.
+    authorize: func(request: authorization-request)
+        -> result<authorization-decision, authorization-error>;
+
+    /// Mint a narrower grant from `authority` under `restriction`.
+    /// Every present field of `restriction` MUST narrow the
+    /// corresponding field of `authority`; the provider verifies
+    /// this before issuing. The derived grant carries the source
+    /// grant's `subject` and `issuer` unchanged; its
+    /// `delegation-constraints.max-depth` is the source's minus
+    /// one (if the source's was `some`).
+    ///
+    /// Used by the runtime at every component boundary per D-016
+    /// §"Attenuated grants across component boundaries" — session
+    /// authority is never passed whole to a downstream component;
+    /// the runtime derives a narrower grant for the specific call.
+    derive: func(authority: authority, restriction: restriction)
+        -> result<authority, authorization-error>;
+}

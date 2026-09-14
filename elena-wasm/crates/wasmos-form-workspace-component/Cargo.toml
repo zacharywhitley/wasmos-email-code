@@ -1,0 +1,38 @@
+[package]
+name = "wasmos-form-workspace-component"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Phase 3 Vela-native showcase component. A form-recovery workspace whose state rides on the D-010 substrate: one guest exports BOTH `wasmos:ui/reactive-view` (browser drives per-keystroke commands) AND `wasmos:continuity/freeze-restore` (a wasm-continuity ContinuityEnvelope with a blake3 integrity digest lifts the whole state across a cold restart). See docs/decisions.md D-010 for the composition rationale and the shared-state invariant."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen    = { version = "0.60", features = ["async-spawn"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags", "async"] }
+# D-010 substrate — turns freeze/restore into a real ContinuityEnvelope
+# rather than a hand-rolled JSON blob. See D-010 in
+# docs/decisions.md for the composition rationale.
+wasmos-vela-substrate = { path = "../wasmos-vela-substrate" }
+serde = { version = "1", features = ["derive"] }
+# `serde_json` is only actually reached on the wasm build (the
+# substrate does the envelope encode/decode) but declaring it
+# unconditionally keeps `cargo check --workspace` on the host green
+# without a target-gate that would silently drop coverage.
+serde_json = "1"
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+# `wasm-continuity` (via `wasmos-vela-substrate`) pulls `uuid` (v4 +
+# v7) which links `getrandom` in the leaf position. On
+# wasm32-unknown-unknown neither's default backend links, so
+# `getrandom_backend = "custom"` (see `.cargo/config.toml`) routes
+# it to the `__getrandom_v03_custom` stub we register in
+# `src/lib.rs`. No randomness path is reached at runtime — the
+# workload_id is minted from a deterministic byte sequence and the
+# envelope's integrity digest is deterministic blake3 over
+# canonical bytes.
+uuid = { version = "1", features = ["rng-getrandom"] }
+getrandom = "0.3"

@@ -1,0 +1,39 @@
+{
+  "name": "@wasmos/sdk",
+  "version": "0.1.0",
+  "description": "The WasmOS JavaScript SDK. Boots WasmOS in-page (or connects to a remote capsule), owns command dispatch and patch-stream consumption, exposes the async-first primitives that generated typed clients marshal onto. Framework-agnostic; used directly for prototyping, or wrapped by first-party (@wasmos/elena) and third-party (React/Vue/Svelte) adapters. See docs/decisions.md#d-003.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./dev": {
+      "types": "./dist/dev.d.ts",
+      "default": "./dist/dev.js"
+    },
+    "./shared-worker-host": {
+      "types": "./dist/shared-worker-host.d.ts",
+      "default": "./dist/shared-worker-host.js"
+    }
+  },
+  "files": ["dist", "src"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "smoke:boot": "node scripts/smoke-boot.mjs",
+    "lint": "echo 'no lint yet'"
+  },
+  "dependencies": {
+    "@tegmentum/wasmos-browser": "link:../../../wit-js-bindgen/examples/wasmos-browser",
+    "@wasmos/codec": "workspace:*",
+    "@wasmos/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "vitest": "^4.1.10"
+  }
+}

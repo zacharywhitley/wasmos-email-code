@@ -1,0 +1,42 @@
+{
+  "name": "@wasmos/dataset-duckdb-wasm",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Browser-side @wasmos/dataset provider backed by @duckdb/duckdb-wasm. Boots an AsyncDuckDB in a Worker-hosted wasm module (via getJsDelivrBundles + selectBundle, or an injected bundle override), seeds it from a caller-supplied array of SQL statements, and satisfies the shipped Dataset interface (query / subscribe / apply). `subscribe(spec)` runs the same poll+diff pattern the DuckDB Rust reference in crates/wasmos-dataset-duckdb uses — a 250ms setInterval re-queries and diffs each snapshot into a DBSP-shaped delta. Supports the WIT-typed named-param + positional-param binding surface + rich Phase-3 cell types (list / blob / decimal). Same interface as `crates/wasmos-dataset-duckdb` (Rust) — a consumer that speaks the JS-side Dataset shape swaps between providers with zero code change.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "lint": "echo 'no lint yet'"
+  },
+  "dependencies": {
+    "@duckdb/duckdb-wasm": "^1.32.0"
+  },
+  "peerDependencies": {
+    "@wasmos/dataset": "workspace:*",
+    "@wasmos/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@wasmos/dataset": "workspace:*",
+    "@wasmos/protocol": "workspace:*",
+    "happy-dom": "^20.11.1",
+    "tsx": "^4.20.7",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.10"
+  }
+}

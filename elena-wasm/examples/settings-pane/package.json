@@ -1,0 +1,30 @@
+{
+  "name": "@wasmos-examples/settings-pane",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Phase 3 next-consumer SSR + hydrate showcase. A product-shaped settings pane whose sections (profile / locale / notifications / appearance) SSR from the wasmos-settings-pane capsule, hydrate without re-fetching state, and paint in the correct light or dark theme at first byte via the `?theme=` query hint. Composes `<vela-button>` (Save / Reset) with `<vela-dialog>` (Confirm reset) and a `<vela-select>` theme picker to exercise cross-component composition through the resolver.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "start": "vite --host",
+    "dev": "vite --host",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@tegmentum/wasmos-browser": "link:../../../wit-js-bindgen/examples/wasmos-browser",
+    "@wasmos/sdk": "workspace:*",
+    "@wasmos/dom-patcher": "workspace:*",
+    "@wasmos/protocol": "workspace:*",
+    "@wasmos/ssr": "workspace:*",
+    "@wasmos/styling": "workspace:*",
+    "@wasmos/styling-css": "workspace:*",
+    "@vela/components-core": "workspace:*",
+    "@vela/theme-light": "workspace:*",
+    "@vela/theme-dark": "workspace:*",
+    "@vela/theme-high-contrast": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}

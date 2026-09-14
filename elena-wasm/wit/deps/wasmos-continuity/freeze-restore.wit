@@ -1,0 +1,66 @@
+package wasmos:continuity@0.1.0;
+
+/// Freeze/restore substrate — the WIT surface a Vela component
+/// exports to make its state survive a cold restart via a
+/// `wasm-continuity` `ContinuityEnvelope`.
+///
+/// # Wire contract
+///
+/// Bytes crossing this boundary are the canonical JSON encoding of a
+/// `wasm-continuity::envelope::ContinuityEnvelope` — a blake3
+/// integrity digest sits over the canonicalised (map-key-sorted,
+/// no-insignificant-whitespace) body. Bytes are byte-identical to
+/// what the native `wasm-continuity-example-counter-wasm::freeze`
+/// produces given the same logical state, so a browser tab can
+/// freeze through this surface and a native `cross_process_restore`
+/// can pick the bytes up — and vice versa.
+///
+/// # Composition with reactive-view
+///
+/// A Vela component that also exports `wasmos:ui/reactive-view` is
+/// expected to hold ONE canonical state that both surfaces read (see
+/// D-010 in `docs/decisions.md` for the invariant). A `command()`
+/// mutation on the reactive-view side and a subsequent `freeze()`
+/// through this interface must observe the same bytes with no
+/// divergence window in between. `restore()` replaces the guest's
+/// state in place; the next `snapshot()` on the reactive-view side
+/// reflects the restored fields.
+interface freeze-restore {
+    /// Serialize this instance's current state into a
+    /// `ContinuityEnvelope` (canonical JSON bytes). The bytes carry
+    /// a blake3 integrity digest computed over the canonical body.
+    ///
+    /// # Errors
+    ///
+    /// A string diagnostic identifying which stage failed
+    /// (`serialize` for canonical-JSON refusal, an internal
+    /// `substrate` error for envelope-sealing failure). Errors are
+    /// surface-shape only — the guest should not embed sensitive
+    /// state in the message.
+    freeze: func() -> result<list<u8>, string>;
+
+    /// Restore this instance from `ContinuityEnvelope` bytes.
+    ///
+    /// Verifies the blake3 integrity digest BEFORE any state is
+    /// touched — a tampered envelope leaves the instance untouched.
+    /// On success adopts the envelope's `workload_id` and advances
+    /// generation to `source_generation.next()`.
+    ///
+    /// # Errors
+    ///
+    /// * `decode: <detail>` — envelope bytes are not a valid
+    ///   `ContinuityEnvelope`, or the envelope's logical bytes are
+    ///   not a valid state for THIS component.
+    /// * `integrity mismatch: <detail>` — the recomputed blake3
+    ///   digest does not match the envelope's stored digest.
+    restore: func(envelope: list<u8>) -> result<_, string>;
+
+    /// Read the current `workload_id` (UUID as a string). Stable
+    /// for the lifetime of one instance; adopted from a restored
+    /// envelope on `restore`.
+    workload-id: func() -> string;
+
+    /// Read the current generation counter. Zero on first bootstrap;
+    /// advances only across a successful `restore`.
+    generation: func() -> u64;
+}

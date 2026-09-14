@@ -1,0 +1,25 @@
+# Enforces D-007 (docs/decisions.md): every adapter package under
+# packages/<name>/ must declare its fit tier in README.md. The check is
+# a plain bash script — see scripts/check-adapter-tiers.sh.
+
+name: Adapter Tier Check
+
+on:
+  push:
+    paths:
+      - "packages/**"
+      - "scripts/check-adapter-tiers.sh"
+      - ".github/workflows/adapter-tier-check.yml"
+  pull_request:
+    paths:
+      - "packages/**"
+      - "scripts/check-adapter-tiers.sh"
+      - ".github/workflows/adapter-tier-check.yml"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify each adapter package declares its D-007 fit tier
+        run: bash scripts/check-adapter-tiers.sh

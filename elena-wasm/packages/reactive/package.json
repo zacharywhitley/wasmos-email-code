@@ -1,0 +1,77 @@
+{
+  "name": "@vela/reactive",
+  "version": "0.1.0",
+  "description": "Progressive-reactivity runtime for Vela per D-014. Ships the derive + effect + compute triad as tree-shakable primitives so an HTML page can add one reactive relationship without booting a component runtime, a session, or the @wasmos/sdk. Consumer surface: single <script> tag or one-line JS API (vela.derive / vela.effect / vela.compute) with selector-target + selector-dependencies. Zero runtime deps; bundle target ≤25 KB gzipped after tree-shaking.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./derive": {
+      "types": "./dist/derive.d.ts",
+      "default": "./dist/derive.js"
+    },
+    "./effect": {
+      "types": "./dist/effect.d.ts",
+      "default": "./dist/effect.js"
+    },
+    "./compute": {
+      "types": "./dist/compute.d.ts",
+      "default": "./dist/compute.js"
+    },
+    "./computed-selector": {
+      "types": "./dist/computed-selector.d.ts",
+      "default": "./dist/computed-selector.js"
+    },
+    "./cross-doc": {
+      "types": "./dist/cross-doc.d.ts",
+      "default": "./dist/cross-doc.js"
+    },
+    "./event-input": {
+      "types": "./dist/event-input.d.ts",
+      "default": "./dist/event-input.js"
+    },
+    "./graph": {
+      "types": "./dist/graph.d.ts",
+      "default": "./dist/graph.js"
+    },
+    "./scheduler": {
+      "types": "./dist/scheduler.d.ts",
+      "default": "./dist/scheduler.js"
+    },
+    "./bootstrap": {
+      "types": "./dist/bootstrap.d.ts",
+      "default": "./dist/bootstrap.js"
+    },
+    "./auto-boot": {
+      "types": "./dist/auto-boot.d.ts",
+      "default": "./dist/auto-boot.js"
+    },
+    "./vela-reactive-element": {
+      "types": "./dist/vela-reactive-element.d.ts",
+      "default": "./dist/vela-reactive-element.js"
+    }
+  },
+  "sideEffects": [
+    "./dist/auto-boot.js",
+    "./dist/vela-reactive-element.js"
+  ],
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.json && vitest run",
+    "lint": "echo 'no lint yet'"
+  },
+  "devDependencies": {
+    "happy-dom": "^20.11.1",
+    "vitest": "^4.1.10"
+  }
+}

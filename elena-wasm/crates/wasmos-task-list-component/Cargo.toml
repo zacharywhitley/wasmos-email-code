@@ -1,0 +1,38 @@
+[package]
+name = "wasmos-task-list-component"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Phase 2 task-list guest component. Read-heavy example that demonstrates D-008's SSR + hydrate round-trip and D-010's cross-world composition: exports both `wasmos:ui/reactive-view` (add/toggle/remove commands from the browser) AND `wasmos:continuity/freeze-restore` (state survives cold restart as a wasm-continuity ContinuityEnvelope). Second consumer of the wasmos-vela-substrate scaffold — proves the D-010 pattern generalises past the form-workspace shape."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen    = { version = "0.60", features = ["async-spawn"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags", "async"] }
+# D-010 substrate — the reactive-view side's `command()` mutates the
+# same canonical state the freeze/restore side's `freeze()` serialises.
+# See D-010 in docs/decisions.md for the invariant.
+wasmos-vela-substrate = { path = "../wasmos-vela-substrate" }
+serde = { version = "1", features = ["derive"] }
+# `serde_json` is only actually reached on the wasm build (the
+# substrate does the envelope encode/decode) but declaring it
+# unconditionally keeps `cargo check --workspace` on the host green
+# without a target-gate that would silently drop coverage.
+serde_json = "1"
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+# `wasm-continuity` (via `wasmos-vela-substrate`) pulls `uuid` (v4 +
+# v7) which links `getrandom` in the leaf position. On
+# wasm32-unknown-unknown neither's default backend links, so
+# `getrandom_backend = "custom"` (see `.cargo/config.toml`) routes
+# it to the `__getrandom_v03_custom` stub we register in
+# `src/lib.rs`. No randomness path is reached at runtime — the
+# workload_id is minted from a deterministic byte sequence and the
+# envelope's integrity digest is deterministic blake3 over
+# canonical bytes.
+uuid = { version = "1", features = ["rng-getrandom"] }
+getrandom = "0.3"

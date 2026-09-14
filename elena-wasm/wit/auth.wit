@@ -1,0 +1,38 @@
+// The `package` declaration lives in `browser-ui.wit` — WIT requires
+// one package declaration per directory, and every .wit file in
+// `wit/` shares the `elena-wasm:worlds@0.1.0` package. This file
+// declares an additional world in that package (a sibling of
+// `browser-ui` and `browser-ui-continuity`).
+
+/// D-015 + D-016 world — a Vela host that provides identity and
+/// authorization to guest components. Composes the two
+/// `wasmos:auth@0.1.0` interfaces so JS bindings can be generated
+/// through the same wit-js-bindgen pipeline that produces
+/// `browser-ui`. Orthogonal to `browser-ui` — a guest component MAY
+/// consume this world in addition to `browser-ui`, or on its own.
+///
+/// Both interfaces are declared as `import`s because the auth
+/// surface is host-provided: the runtime implements identity +
+/// authorization; the guest consumes them. This is the mirror of
+/// `browser-ui`'s exported `reactive-view` (guest implements, host
+/// consumes).
+///
+/// # Package layout
+///
+/// Interfaces live under `wit/deps/wasmos-auth/`
+/// (`wasmos:auth@0.1.0`); this world file lives here in
+/// `elena-wasm:worlds@0.1.0` alongside the other worlds. Same
+/// split as `wasmos:ui` + `browser-ui` — the interface package
+/// stays a reusable library.
+///
+/// # Consumer wiring
+///
+/// The Phase-1 landing (D-015 §"Follows-from" and D-016
+/// §"Follows-from") is WIT-only — no runtime shim, no provider
+/// implementations. Providers ship in subsequent PRs
+/// (`@vela/identity-*` for identity, `@vela/authz-dev` +
+/// `@vela/authz-fortunecookie` for authorization).
+world auth {
+    import wasmos:auth/identity@0.1.0;
+    import wasmos:auth/authorization-provider@0.1.0;
+}

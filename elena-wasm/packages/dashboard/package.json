@@ -1,0 +1,73 @@
+{
+  "name": "@vela/dashboard",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Runtime that mounts a CompiledDashboard manifest (@wasmos/visualization-ir) — one <vela-chart> per panel, a shared filter cell per filter block, compile-time selection linking, D-017-shape role gates via @vela/auth-reactive, optional URL sync via @vela/router. Landing sequence row 4 for the Phase-3 analytics-dashboard rewrite (docs/vela-phase-3-analytics-dashboard.md).",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./host": {
+      "types": "./dist/host.d.ts",
+      "default": "./dist/host.js"
+    },
+    "./auth-gate": {
+      "types": "./dist/auth-gate.d.ts",
+      "default": "./dist/auth-gate.js"
+    },
+    "./filter-block": {
+      "types": "./dist/filter-block.d.ts",
+      "default": "./dist/filter-block.js"
+    },
+    "./router-sync": {
+      "types": "./dist/router-sync.d.ts",
+      "default": "./dist/router-sync.js"
+    }
+  },
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.json && vitest run",
+    "lint": "echo 'no lint yet'"
+  },
+  "peerDependencies": {
+    "@vela/auth-reactive": "workspace:*",
+    "@vela/reactive": "workspace:*",
+    "@vela/router": "workspace:*",
+    "@wasmos/dataset": "workspace:*",
+    "@wasmos/visualization": "workspace:*",
+    "@wasmos/visualization-ir": "workspace:*"
+  },
+  "peerDependenciesMeta": {
+    "@vela/auth-reactive": {
+      "optional": true
+    },
+    "@vela/router": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@vela/auth-reactive": "workspace:*",
+    "@vela/reactive": "workspace:*",
+    "@vela/router": "workspace:*",
+    "@wasmos/auth": "workspace:*",
+    "@wasmos/dataset": "workspace:*",
+    "@wasmos/protocol": "workspace:*",
+    "@wasmos/visualization": "workspace:*",
+    "@wasmos/visualization-ir": "workspace:*",
+    "happy-dom": "^20.11.1",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.0",
+    "vitest": "^4.1.10"
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "name": "tree-sitter-wasmos-policy",
+  "version": "0.1.0",
+  "description": "Tree-sitter grammar for the Vela wasmos-policy DSL (D-017 Phase-1).",
+  "keywords": [
+    "parser",
+    "tree-sitter",
+    "wasmos",
+    "wasmos-policy",
+    "vela"
+  ],
+  "license": "(MIT OR Apache-2.0)",
+  "main": "bindings/node",
+  "types": "bindings/node",
+  "scripts": {
+    "build": "tree-sitter generate",
+    "test": "tree-sitter test",
+    "parse": "tree-sitter parse"
+  },
+  "dependencies": {
+    "node-addon-api": "^8.0.0",
+    "node-gyp-build": "^4.8.0"
+  },
+  "peerDependencies": {
+    "tree-sitter": "^0.22.0"
+  },
+  "peerDependenciesMeta": {
+    "tree-sitter": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "tree-sitter-cli": "^0.24.0"
+  },
+  "tree-sitter": [
+    {
+      "scope": "source.wasmos-policy",
+      "file-types": [
+        "policy"
+      ],
+      "highlights": "queries/highlights.scm"
+    }
+  ],
+  "files": [
+    "grammar.js",
+    "binding.gyp",
+    "bindings/**",
+    "queries/**",
+    "src/**",
+    "README.md",
+    "LICENSE"
+  ]
+}

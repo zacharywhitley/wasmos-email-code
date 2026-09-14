@@ -1,0 +1,5 @@
+[
+    { "id": "alice", "display_name": "Alice", "role": "member" },
+    { "id": "bob",   "display_name": "Bob",   "role": "member" },
+    { "id": "carol", "display_name": "Carol", "role": "admin"  }
+]

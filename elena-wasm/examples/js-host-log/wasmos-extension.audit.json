@@ -1,0 +1,13 @@
+{
+  "name": "js-host-log-audit",
+  "world": "wasmos:log/log-with-audit@0.1.0",
+  "entrypoint": "./extension-audit.mjs",
+  "target": "browser-js",
+  "isolation": "worker",
+  "capabilities": {
+    "required": [
+      "wasmos:log/log@0.1.0",
+      "wasmos:log/audit-sink@0.1.0"
+    ]
+  }
+}

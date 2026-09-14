@@ -1,0 +1,230 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "wasmos-policy",
+  "scopeName": "source.wasmos-policy",
+  "fileTypes": ["policy"],
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#policy-header" },
+    { "include": "#version-keyword" },
+    { "include": "#import-statement" },
+    { "include": "#effect" },
+    { "include": "#temporal-keyword" },
+    { "include": "#logical-operator" },
+    { "include": "#condition-keyword" },
+    { "include": "#action-spec" },
+    { "include": "#indexed-facet-access" },
+    { "include": "#facet-access" },
+    { "include": "#predicate-ref" },
+    { "include": "#boolean-literal" },
+    { "include": "#duration-literal" },
+    { "include": "#number-literal" },
+    { "include": "#string-literal" },
+    { "include": "#compare-operator" },
+    { "include": "#wildcard" },
+    { "include": "#punctuation" }
+  ],
+  "repository": {
+    "comment": {
+      "match": "#.*$",
+      "name": "comment.line.number-sign.wasmos-policy"
+    },
+    "policy-header": {
+      "match": "\\b(policy)\\b",
+      "captures": {
+        "1": {
+          "name": "keyword.control.policy.wasmos-policy"
+        }
+      }
+    },
+    "version-keyword": {
+      "match": "\\b(version)\\b",
+      "captures": {
+        "1": {
+          "name": "keyword.control.version.wasmos-policy"
+        }
+      }
+    },
+    "import-statement": {
+      "comment": "D-017 Phase-2 import statement. Match the full three-token form (`import \"...\" as <alias>`) first so the alias is captured; fall back to the two-token form (`import \"...\"`). Both forms rely on the shared #string-literal pattern to highlight the path body — this pattern only tags the `import`/`as` keywords and the alias identifier.",
+      "patterns": [
+        {
+          "match": "\\b(import)\\b(\\s+\"[^\"\\\\\\n]*(?:\\\\.[^\"\\\\\\n]*)*\")\\s+(as)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.control.import.wasmos-policy" },
+            "2": { "name": "string.quoted.double.wasmos-policy" },
+            "3": { "name": "keyword.control.import.wasmos-policy" },
+            "4": { "name": "entity.name.namespace.alias.wasmos-policy" }
+          }
+        },
+        {
+          "match": "\\b(import)\\b",
+          "captures": {
+            "1": { "name": "keyword.control.import.wasmos-policy" }
+          }
+        },
+        {
+          "match": "\\b(as)\\b",
+          "captures": {
+            "1": { "name": "keyword.control.import.wasmos-policy" }
+          }
+        }
+      ]
+    },
+    "effect": {
+      "match": "\\b(allow|deny)\\b",
+      "captures": {
+        "1": {
+          "name": "keyword.control.effect.wasmos-policy"
+        }
+      }
+    },
+    "condition-keyword": {
+      "match": "\\b(if|on)\\b",
+      "captures": {
+        "1": {
+          "name": "keyword.control.conditional.wasmos-policy"
+        }
+      }
+    },
+    "temporal-keyword": {
+      "match": "\\b(until|while)\\b",
+      "captures": {
+        "1": {
+          "name": "keyword.control.temporal.wasmos-policy"
+        }
+      }
+    },
+    "logical-operator": {
+      "match": "\\b(and|or|not)\\b",
+      "captures": {
+        "1": {
+          "name": "keyword.operator.logical.wasmos-policy"
+        }
+      }
+    },
+    "action-spec": {
+      "begin": "(?:(\\*)|([A-Za-z_][A-Za-z0-9_]*))\\s*(\\.)\\s*(?:(\\*)|([A-Za-z_][A-Za-z0-9_]*))\\s*(\\()",
+      "beginCaptures": {
+        "1": { "name": "keyword.operator.wildcard.wasmos-policy" },
+        "2": { "name": "entity.name.namespace.wasmos-policy" },
+        "3": { "name": "punctuation.accessor.wasmos-policy" },
+        "4": { "name": "keyword.operator.wildcard.wasmos-policy" },
+        "5": { "name": "entity.name.function.wasmos-policy" },
+        "6": { "name": "punctuation.definition.parameters.begin.wasmos-policy" }
+      },
+      "end": "(\\))",
+      "endCaptures": {
+        "1": { "name": "punctuation.definition.parameters.end.wasmos-policy" }
+      },
+      "patterns": [
+        {
+          "match": "\\*",
+          "name": "keyword.operator.wildcard.wasmos-policy"
+        },
+        {
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\b",
+          "captures": {
+            "1": { "name": "variable.parameter.wasmos-policy" }
+          }
+        }
+      ]
+    },
+    "indexed-facet-access": {
+      "comment": "D-017 Phase-3 indexed facet access: `<facet>.<field>[\"<key>\"]`. Listed BEFORE #facet-access in the top-level pattern list so it wins when a `[` follows a facet-access spelling. The bracketed key body is delegated to #string-literal (still `string.quoted.double.wasmos-policy`); this pattern tags the facet root, field, dot, and brackets. Regex begin/end is used so the key string can carry escapes without needing a monster single-line regex.",
+      "begin": "\\b(principal|resource|action|context)\\s*(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*(\\[)",
+      "beginCaptures": {
+        "1": { "name": "entity.name.type.facet.wasmos-policy" },
+        "2": { "name": "punctuation.accessor.wasmos-policy" },
+        "3": { "name": "variable.other.member.wasmos-policy" },
+        "4": { "name": "punctuation.section.brackets.begin.wasmos-policy" }
+      },
+      "end": "(\\])",
+      "endCaptures": {
+        "1": { "name": "punctuation.section.brackets.end.wasmos-policy" }
+      },
+      "patterns": [
+        { "include": "#string-literal" }
+      ]
+    },
+    "facet-access": {
+      "match": "\\b(principal|resource|action|context)\\s*(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)\\b",
+      "captures": {
+        "1": { "name": "entity.name.type.facet.wasmos-policy" },
+        "2": { "name": "punctuation.accessor.wasmos-policy" },
+        "3": { "name": "variable.other.member.wasmos-policy" }
+      }
+    },
+    "predicate-ref": {
+      "comment": "D-017 Phase-2 <alias>.<name> predicate reference. The facet-access pattern above is listed FIRST so the four known facet names (`principal|resource|action|context`) never match here — this pattern only fires when the leading identifier is a user-declared alias.",
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)\\b",
+      "captures": {
+        "1": { "name": "entity.name.namespace.alias.wasmos-policy" },
+        "2": { "name": "punctuation.accessor.wasmos-policy" },
+        "3": { "name": "entity.name.function.predicate.wasmos-policy" }
+      }
+    },
+    "boolean-literal": {
+      "match": "\\b(true|false)\\b",
+      "captures": {
+        "1": { "name": "constant.language.boolean.wasmos-policy" }
+      }
+    },
+    "duration-literal": {
+      "comment": "D-017 Phase-2 duration literal: integer + [smhdw] suffix, no trailing ident-continuation. Matched BEFORE the plain number rule so `24h` is treated as one token.",
+      "match": "\\b([0-9]+[smhdw])(?![A-Za-z0-9_])",
+      "captures": {
+        "1": { "name": "constant.numeric.duration.wasmos-policy" }
+      }
+    },
+    "number-literal": {
+      "match": "\\b([0-9]+(?:\\.[0-9]+)?)\\b",
+      "captures": {
+        "1": { "name": "constant.numeric.wasmos-policy" }
+      }
+    },
+    "string-literal": {
+      "name": "string.quoted.double.wasmos-policy",
+      "begin": "\"",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.string.begin.wasmos-policy" }
+      },
+      "end": "\"",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.string.end.wasmos-policy" }
+      },
+      "patterns": [
+        {
+          "match": "\\\\[nt\"\\\\]",
+          "name": "constant.character.escape.wasmos-policy"
+        },
+        {
+          "match": "\\\\.",
+          "name": "invalid.illegal.unknown-escape.wasmos-policy"
+        }
+      ]
+    },
+    "compare-operator": {
+      "match": "(==|!=)",
+      "captures": {
+        "1": { "name": "keyword.operator.comparison.wasmos-policy" }
+      }
+    },
+    "wildcard": {
+      "match": "\\*",
+      "name": "keyword.operator.wildcard.wasmos-policy"
+    },
+    "punctuation": {
+      "patterns": [
+        { "match": "\\{", "name": "punctuation.section.block.begin.wasmos-policy" },
+        { "match": "\\}", "name": "punctuation.section.block.end.wasmos-policy" },
+        { "match": "\\(", "name": "punctuation.section.group.begin.wasmos-policy" },
+        { "match": "\\)", "name": "punctuation.section.group.end.wasmos-policy" },
+        { "match": "\\[", "name": "punctuation.section.brackets.begin.wasmos-policy" },
+        { "match": "\\]", "name": "punctuation.section.brackets.end.wasmos-policy" },
+        { "match": "\\.", "name": "punctuation.accessor.wasmos-policy" },
+        { "match": ",", "name": "punctuation.separator.wasmos-policy" }
+      ]
+    }
+  }
+}

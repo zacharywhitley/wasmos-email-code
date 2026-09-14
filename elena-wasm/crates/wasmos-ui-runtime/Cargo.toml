@@ -1,0 +1,38 @@
+[package]
+name = "wasmos-ui-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Reactive view session manager for wasmos:ui. Hosts guest components implementing wasmos:ui/reactive-view-provider on wasmtime, owns per-session Stores, pumps patch streams to browser subscribers, enforces command idempotency, and injects ComponentResolver / CapabilityChecker / AuditSink for policy control."
+
+[lib]
+
+[dependencies]
+# Shared engine/linker/component-cache/bindings substrate. D-008 §3 —
+# both wasmos-ui-runtime (session actor) and wasmos-ui-ssr (render
+# actor) depend on -core so a process hosting both pays engine
+# startup exactly once.
+wasmos-ui-runtime-core = { path = "../wasmos-ui-runtime-core" }
+# component-model-bytes matches ~/git/wasmos exactly; enables the
+# component-model streams path our WIT relies on.
+wasmtime    = { version = "47.0.2", features = ["component-model-bytes"] }
+tokio       = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
+dashmap     = "6"
+bytes       = "1"
+anyhow      = "1"
+thiserror   = "2"
+tracing     = "0.1"
+# dyn-safe async in traits without rolling our own Pin<Box<dyn Future>>
+# wrappers.
+async-trait = "0.1"
+# Used inside the StreamConsumer impl for the patch pump — a plain std
+# Poll::Pending needs a Waker; futures-core keeps the trait bounds
+# lightweight vs pulling all of tokio-util.
+futures-core = "0.3"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown = "allow"

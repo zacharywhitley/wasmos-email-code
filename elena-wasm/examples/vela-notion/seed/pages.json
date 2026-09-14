@@ -1,0 +1,30 @@
+[
+    {
+        "id": "general-intro",
+        "workspace_id": "engineering-team",
+        "title": "Welcome to Engineering",
+        "owner_id": "alice",
+        "doc_id": "doc-general-intro"
+    },
+    {
+        "id": "q3-planning",
+        "workspace_id": "engineering-team",
+        "title": "Q3 Planning Notes",
+        "owner_id": "alice",
+        "doc_id": "doc-q3-planning"
+    },
+    {
+        "id": "runbook-onboarding",
+        "workspace_id": "engineering-team",
+        "title": "On-call runbook (admin-only)",
+        "owner_id": "carol",
+        "doc_id": "doc-runbook-onboarding"
+    },
+    {
+        "id": "notes-carol",
+        "workspace_id": "engineering-team",
+        "title": "Carol's private notes",
+        "owner_id": "carol",
+        "doc_id": "doc-notes-carol"
+    }
+]

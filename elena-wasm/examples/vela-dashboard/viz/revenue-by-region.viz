@@ -1,0 +1,30 @@
+# Revenue by region — bar chart aggregating `sales.amount` grouped by
+# region over the current time-range filter window.
+#
+# Colour comes from the chart-categorical palette role (D-011). No hex
+# literals — a theme swap re-tints the bars atomically.
+
+visualization "revenue-by-region" {
+    source revenue {
+        query: "SELECT region, SUM(amount) AS revenue FROM sales WHERE ts BETWEEN $start AND $end GROUP BY region ORDER BY region"
+        columns: [region: string, revenue: number]
+    }
+
+    marks {
+        bar {
+            x: region
+            y: revenue
+            fill: chart-categorical(region)
+        }
+    }
+
+    interactions {
+        hover: highlight-mark
+        click: emit-selection
+    }
+
+    style {
+        padding: 24
+        axes { chart-axis-line, chart-grid }
+    }
+}

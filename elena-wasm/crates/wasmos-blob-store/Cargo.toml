@@ -1,0 +1,20 @@
+[package]
+name = "wasmos-blob-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "In-memory reference implementation of the wasmos:blob-store WIT ABI. Rust-side counterpart to wasmos:blob-store/blob-store — `InMemoryBlobStore` implements the six-verb `BlobStore` trait (put / put-strict / get / head / delete / list) against an `Arc<Mutex<HashMap>>` byte store, produces `BlobMetadata` records mirroring the wire shape, and enforces a caller-configurable per-blob byte-size cap. Filesystem-backed and S3-backed providers are sibling crates that satisfy the same trait."
+
+[lib]
+
+[dependencies]
+thiserror = "2"
+
+[lints.clippy]
+pedantic                = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown            = "allow"
+missing_errors_doc      = "allow"
+missing_panics_doc      = "allow"

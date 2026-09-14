@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>WasmOS Settings — SSR + hydrate showcase</title>
+    </head>
+    <body>
+        <!-- This is the "no-SSR fallback" shell. In dev, vite.config.mjs's
+             SSR middleware replaces this document entirely for GET / with
+             a version that carries the SSR'd DOM, the ResumeDescriptor
+             script, and the pre-emitted vela theme <style> blocks.
+             In production/build mode, deploying alongside a render-cli
+             process is required to reproduce the SSR pipeline; this
+             index.html is only what vite build emits. -->
+        <p>SSR fallback shell — run <code>just example-settings-pane</code>
+           and open <code>http://127.0.0.1:5198/</code> (or
+           <code>?theme=dark</code> for the dark-first-load path).</p>
+        <div id="mount" data-testid="mount"></div>
+        <script type="module" src="/src/main.mjs"></script>
+    </body>
+</html>

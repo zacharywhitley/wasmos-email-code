@@ -1,0 +1,24 @@
+{
+  "name": "@wasmos-examples/auth-oidc",
+  "version": "0.1.0",
+  "private": true,
+  "description": "PLAN.md §14.4.B PR 7 showcase — @vela/identity-oidc end-to-end. Pairs a small axum backend (crates/identity-oidc/examples/auth_oidc_server.rs) with an in-process mock OpenID Provider (Ed25519-signed id_tokens, no external HTTP) and a Vite frontend demonstrating the Authorization Code + PKCE round trip.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "server": "cargo run --example auth-oidc-server -p identity-oidc",
+    "start": "vite --host --port 5303 --strictPort",
+    "dev": "vite --host --port 5303 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --port 5303 --strictPort",
+    "typecheck": "echo 'auth-oidc example has no typescript sources'"
+  },
+  "dependencies": {
+    "@wasmos/auth": "workspace:*",
+    "@vela/authz-dev": "workspace:*",
+    "@vela/identity-oidc": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}

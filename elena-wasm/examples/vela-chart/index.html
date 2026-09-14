@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>&lt;vela-chart&gt; — D-018 Phase-1 + Phase-2 reference</title>
+        <style>
+            :root {
+                color-scheme: light dark;
+                font-family: system-ui, -apple-system, sans-serif;
+            }
+            body {
+                max-width: 48rem;
+                margin: 2rem auto;
+                padding: 0 1rem;
+                line-height: 1.5;
+            }
+            h1 {
+                margin: 0 0 0.25rem 0;
+            }
+            .lede {
+                color: gray;
+                margin: 0 0 1.5rem 0;
+            }
+            .stage {
+                border: 1px solid rgba(128, 128, 128, 0.35);
+                border-radius: 0.5rem;
+                padding: 0.5rem;
+                height: 20rem;
+                display: block;
+            }
+            vela-chart {
+                display: block;
+                width: 100%;
+                height: 100%;
+                color: steelblue;
+            }
+            vela-chart [data-vela-mark="bar"] {
+                fill: currentColor;
+                cursor: pointer;
+                transition: fill 120ms ease;
+            }
+            vela-chart [data-vela-mark="bar"][data-vela-selected="true"] {
+                fill: orange;
+            }
+            vela-chart .vela-chart-x-axis text,
+            vela-chart .vela-chart-y-axis text {
+                fill: currentColor;
+                color: gray;
+                font-size: 0.75rem;
+            }
+            vela-chart .vela-chart-x-axis path,
+            vela-chart .vela-chart-x-axis line,
+            vela-chart .vela-chart-y-axis path,
+            vela-chart .vela-chart-y-axis line {
+                stroke: rgba(128, 128, 128, 0.5);
+            }
+            .controls {
+                margin-top: 1rem;
+                display: flex;
+                gap: 0.5rem;
+                align-items: center;
+                flex-wrap: wrap;
+            }
+            .mode-toggle {
+                display: inline-flex;
+                border: 1px solid rgba(128, 128, 128, 0.5);
+                border-radius: 0.35rem;
+                overflow: hidden;
+            }
+            .mode-toggle button {
+                border: 0;
+                background: transparent;
+                padding: 0.35rem 0.75rem;
+                cursor: pointer;
+            }
+            .mode-toggle button[aria-pressed="true"] {
+                background: rgba(128, 128, 128, 0.2);
+                font-weight: 600;
+            }
+            button {
+                font: inherit;
+                padding: 0.4rem 0.9rem;
+                cursor: pointer;
+            }
+            dl {
+                display: grid;
+                grid-template-columns: max-content 1fr;
+                gap: 0.25rem 1rem;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.85rem;
+            }
+            dt {
+                color: gray;
+            }
+            dd {
+                margin: 0;
+            }
+            #status {
+                margin-top: 1rem;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                min-height: 1.2em;
+                color: gray;
+            }
+        </style>
+    </head>
+    <body>
+        <h1>&lt;vela-chart&gt;</h1>
+        <p class="lede">
+            D-018 reference component. <strong>Static mode</strong> renders
+            a Phase-1 hard-coded (category, value) dataset — click a bar
+            to write to the selection relation; press "Add bar" to apply
+            a DBSP-shaped delta.
+            <strong>Live mode</strong> subscribes to a Phase-2 mock
+            <code>@wasmos/dataset</code> provider — mutations applied to
+            the underlying store fan out as <code>apply-delta</code>
+            calls via the WIT <code>subscription</code> handle.
+        </p>
+
+        <div class="controls" id="mode-controls">
+            <div class="mode-toggle" role="tablist" aria-label="Data source">
+                <button
+                    id="btn-mode-static"
+                    aria-pressed="true"
+                    data-testid="btn-mode-static"
+                >Static</button>
+                <button
+                    id="btn-mode-live"
+                    aria-pressed="false"
+                    data-testid="btn-mode-live"
+                >Live query</button>
+            </div>
+        </div>
+
+        <div class="stage">
+            <vela-chart type="bar" data-testid="chart"></vela-chart>
+        </div>
+
+        <div class="controls">
+            <button id="btn-add-bar" data-testid="btn-add-bar">
+                Add bar (apply-delta)
+            </button>
+            <button id="btn-clear-selection" data-testid="btn-clear-selection">
+                Clear selection
+            </button>
+        </div>
+
+        <dl>
+            <dt>mode</dt>
+            <dd id="mode-display" data-testid="mode-display">static</dd>
+            <dt>rows</dt>
+            <dd id="row-count" data-testid="row-count">0</dd>
+            <dt>selection</dt>
+            <dd id="selection-display" data-testid="selection-display">(none)</dd>
+        </dl>
+
+        <p id="status" data-testid="status">booting…</p>
+
+        <script type="module" src="/src/main.mjs"></script>
+    </body>
+</html>

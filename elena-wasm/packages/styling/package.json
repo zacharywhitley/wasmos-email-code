@@ -1,0 +1,32 @@
+{
+  "name": "@wasmos/styling",
+  "version": "0.1.0",
+  "description": "JS runtime for the Vela Styling IR: loads themes (bundled or fetched), applies them, exposes setTheme(name) for runtime swap without unmounting. Uses the CSS backend by default; alternative backends register via setBackend().",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "lint": "echo 'no lint yet'"
+  },
+  "dependencies": {
+    "@wasmos/styling-css": "workspace:*"
+  },
+  "devDependencies": {
+    "happy-dom": "^20.11.1",
+    "vitest": "^4.1.10"
+  }
+}

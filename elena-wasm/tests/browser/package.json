@@ -1,0 +1,16 @@
+{
+  "name": "@wasmos-tests/browser",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Playwright browser matrix — Phase 1 covers the counter golden path (mount → click Increment → SetText patch applied → version bumps).",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test",
+    "test:install": "playwright install chromium"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.55.0",
+    "@types/node": "^22.10.0"
+  }
+}

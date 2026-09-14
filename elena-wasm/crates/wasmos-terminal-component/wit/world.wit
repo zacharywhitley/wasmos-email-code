@@ -1,0 +1,8 @@
+package elena-wasm:terminal-worlds@0.1.0;
+
+/// World the terminal component implements. Kept alongside
+/// `browser-ui.wit` so a single top-level `wit/` tree drives both
+/// the counter and terminal demos.
+world terminal {
+    export wasmos:terminal/terminal@0.1.0;
+}

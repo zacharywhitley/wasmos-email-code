@@ -1,0 +1,18 @@
+[package]
+name = "wasmos-ui-test-components"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Guest wasm components used by wasmos:ui tests and examples. Compiled to a component-model wasm artefact via `just build-counter` (mirroring wasmos's `adapter-wasm-cm` build recipe)."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Matches ~/git/wasmos/crates/adapter-wasm-cm exactly. 0.35 (the earlier
+# plan pin) lacks `wit_stream::new` / `spawn_local`, which our WIT's
+# `stream<patch-set>` and `async func` shape require.
+wit-bindgen    = { version = "0.60", features = ["async-spawn"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags", "async"] }

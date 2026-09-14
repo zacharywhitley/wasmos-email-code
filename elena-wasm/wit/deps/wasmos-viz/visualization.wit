@@ -1,0 +1,258 @@
+package wasmos:viz@0.1.0;
+
+/// Portable visualization ABI per [D-018] property 4 (outline idea #6).
+///
+/// # Central position
+///
+/// A visualization component that respects the D-018 split — WasmOS
+/// owns data, computation, persistence, synchronization, and
+/// capabilities; the renderer owns visual encoding and interaction —
+/// speaks this interface at the seam. The same visualization then
+/// runs in Vela, React, Vue, Svelte, WasmMachine, a VS Code panel,
+/// a native WebView, or remotely against another WasmOS instance
+/// (per the outline's "portable visualization components" idea).
+///
+/// This is the **Phase-1 landing** per D-018 §"Follows-from": the
+/// four-verb MVP — `set-data` + `apply-delta` + `set-selection` +
+/// `resize`. The Phase-2 `dataset` interface (`query` + `subscribe`)
+/// is deliberately absent from this file — a renderer that only
+/// binds to this interface stays portable across Phase-2's data
+/// sources without a WIT bump.
+///
+/// # Design commitments this file encodes
+///
+/// - **Datasets are WIT-declared.** Per D-018 property 2. A `dataset`
+///   record carries typed columns + rows so a renderer knows how to
+///   encode each cell (numeric axis vs categorical scale vs
+///   temporal axis vs boolean toggle). The Phase-1 shape is a flat
+///   table; richer streaming data lands with the Phase-2 `dataset`
+///   interface.
+/// - **Deltas are DBSP-shaped.** Per D-018 property 5 (outline idea
+///   #3). `delta` splits `positive` (rows added — D3 `enter`) from
+///   `negative` (rows removed — D3 `exit`); paired positive +
+///   negative sets are updates. The interface deliberately does not
+///   carry a "key function" — key equality is caller-owned and
+///   provider-specific (DBSP's relational identity, DuckDB's primary
+///   key, a hash over selected columns). Renderers that key by
+///   position take rows verbatim.
+/// - **Selection is a first-class relation.** Per D-018 property 3
+///   (outline idea #9, flagged as "the strongest conceptual idea").
+///   `set-selection` is bidirectional — the host writes to it (a
+///   cross-view filter propagates a brushed range in); the renderer
+///   also drives it (a user click or brush becomes a `set-selection`
+///   call the host observes). Linked views are ordinary reactions
+///   to this relation, not custom event buses.
+/// - **The renderer owns visual encoding + interaction; nothing
+///   else.** The interface refuses to carry chart-type or axis-title
+///   or color-palette parameters — those live in the renderer
+///   configuration (attributes on `<vela-chart>`, props on a React
+///   wrapper). This preserves D-018 property 1: WasmOS below, D3
+///   above, no data ownership seeping into the visual layer.
+///
+/// # Ambiguity resolution
+///
+/// - **Row identity for delta application.** WIT cannot express a
+///   sum type over "key by primary column" / "key by hash of every
+///   column" / "key by row position", so the interface stays
+///   agnostic. Implementers document their equality semantics; the
+///   `<vela-chart>` reference component keys by row equality
+///   (deep-equal on cells) which matches the Phase-1 static-dataset
+///   usage. Real DBSP-fed renderers key by the relational identity
+///   the upstream provides.
+/// - **Selection rows must appear in the current dataset.** Not
+///   enforced at the wire level (WIT has no cross-argument
+///   invariants); a verifier layer MAY reject a selection that
+///   references rows not present. The reference component silently
+///   drops such rows rather than throwing.
+/// - **Temporal cells carry epoch millis.** Two ambiguities — unit
+///   (millis vs seconds vs nanos) + zero point (Unix epoch vs
+///   application-defined). Both resolved to Unix-epoch millis for
+///   consistency with browser `Date.now()` semantics. Nanosecond
+///   precision is a Phase-2 concern if a caller argues for it.
+///
+/// [D-018]: ../../../docs/decisions.md#d-018
+interface visualization {
+    /// A tabular data payload — the initial dataset a renderer paints
+    /// from. Columns carry a name + type tag; rows are flat lists of
+    /// cells whose position corresponds to the column list's position.
+    ///
+    /// Row length SHOULD match column count; renderers MAY treat a
+    /// mismatch as `null-cell` padding rather than an error, but MUST
+    /// NOT silently truncate.
+    record dataset {
+        columns: list<column>,
+        rows: list<row>,
+    }
+
+    /// One column of a `dataset`. `%type` uses WIT's keyword-escape
+    /// syntax (`type` is reserved); the JS-binding name is `type`.
+    record column {
+        name:  string,
+        %type: column-type,
+    }
+
+    /// The type-tag a renderer branches on to pick an encoding. The
+    /// Phase-3 landing extends the Phase-1 scalar quartet with
+    /// list / blob / decimal so a viz-shaped column can carry the
+    /// richer types DuckDB (and the D-018 Phase-3 dataset ABI) round-
+    /// trips. Richer application-defined shapes still fall back to
+    /// `string-type`.
+    variant column-type {
+        string-type,
+        number-type,
+        boolean-type,
+        temporal-type,
+        list-type,
+        blob-type,
+        decimal-type,
+    }
+
+    /// Payload carrier for `decimal-cell` (result rows) and its peer
+    /// `wasmos:dataset/dataset#parameter-value::decimal-value` (bind
+    /// parameters). String-encoded to preserve DECIMAL(p,s) precision
+    /// across the wire — an `f64` payload would silently truncate at
+    /// values a renderer's tick-formatter or an audit trail can
+    /// distinguish. `precision` + `scale` mirror DuckDB's
+    /// `DECIMAL(precision, scale)` declaration; `value` is the
+    /// human-readable decimal (`"123.45"`, `"-0.001"`, `"1e-9"` NOT
+    /// accepted — the string is expected to be a plain fixed-point
+    /// literal a `Decimal::from_str`-shape parser accepts).
+    record decimal-payload {
+        precision: u8,
+        scale: u8,
+        value: string,
+    }
+
+    /// One row of a `dataset`. The `cells` list's position lines up
+    /// with the parent `dataset`'s `columns` list.
+    record row {
+        cells: list<cell>,
+    }
+
+    /// A scalar cell — the type the Phase-1 `cell` variant carried
+    /// end-to-end. Kept as its own variant so the Phase-3 `list-cell`
+    /// can carry a list of scalars without pulling in WIT's
+    /// self-recursion restriction: `variant cell { … list-cell(list<cell>) }`
+    /// is rejected by wit-parser as a self-cycle, so lists carry
+    /// `scalar-cell` instead. Nested lists (`LIST(LIST(...))`) fall
+    /// back to `string-cell` via the provider's lifter; a Phase-4
+    /// revision may lift the restriction if a use case demands it.
+    variant scalar-cell {
+        string-cell(string),
+        number-cell(f64),
+        boolean-cell(bool),
+        /// Epoch-millis timestamp; see the module doc's "Ambiguity
+        /// resolution" note.
+        temporal-cell(u64),
+        null-cell,
+        blob-cell(list<u8>),
+        decimal-cell(decimal-payload),
+    }
+
+    /// One typed cell. The variant tag matches its column's
+    /// `column-type`; `null-cell` covers missing values uniformly
+    /// across every column type.
+    ///
+    /// # Phase-3 extensions
+    ///
+    /// `list-cell` / `blob-cell` / `decimal-cell` land in the D-018
+    /// Phase-3 delivery so the viz payload round-trips DuckDB LIST /
+    /// BLOB / DECIMAL columns without a `string-cell` fallback.
+    ///
+    /// - **`list-cell(list<scalar-cell>)`** — a homogeneous or
+    ///   heterogeneous list of scalars; renderers that don't know
+    ///   how to encode a list-cell MAY project the first N elements
+    ///   as siblings or fold to a count. Nested lists deferred (see
+    ///   `scalar-cell`).
+    /// - **`blob-cell(list<u8>)`** — opaque bytes; renderers MAY
+    ///   render a size or a checksum. Duplicated on `scalar-cell` so
+    ///   a list of blobs is expressible.
+    /// - **`decimal-cell(decimal-payload)`** — a precision-preserving
+    ///   fixed-point number; renderers format via the payload's
+    ///   `scale` for accurate ticks. Duplicated on `scalar-cell` so
+    ///   a list of decimals is expressible.
+    variant cell {
+        string-cell(string),
+        number-cell(f64),
+        boolean-cell(bool),
+        /// Epoch-millis timestamp; see the module doc's "Ambiguity
+        /// resolution" note.
+        temporal-cell(u64),
+        null-cell,
+        list-cell(list<scalar-cell>),
+        blob-cell(list<u8>),
+        decimal-cell(decimal-payload),
+    }
+
+    /// A DBSP-shaped incremental delta applied on top of the current
+    /// dataset. `positive` rows are added (D3 `enter`); `negative`
+    /// rows are removed (D3 `exit`); a paired positive + negative
+    /// set is an update — the caller decides row-key equality (see
+    /// the module doc's "Ambiguity resolution" note).
+    ///
+    /// Per D-018 property 5 (outline idea #3).
+    record delta {
+        positive: list<row>,
+        negative: list<row>,
+    }
+
+    /// A selection expressed as a first-class relation over rows in
+    /// the current dataset — the D-018 property 3 wire shape.
+    /// Renderers both READ (a cross-view host update to the relation
+    /// highlights the referenced rows) and WRITE (a brush or click
+    /// becomes a `set-selection` call that propagates to every
+    /// linked view).
+    ///
+    /// Selection rows SHOULD have appeared in the last `set-data` /
+    /// `apply-delta` payload; verifiers MAY reject dangling
+    /// references. See the module doc's "Ambiguity resolution" note.
+    record selection {
+        rows: list<row>,
+    }
+
+    /// Renderer viewport dimensions in CSS pixels. Both fields are
+    /// `f64` so sub-pixel dimensions from a `ResizeObserver` on a
+    /// fractionally-scaled host round-trip losslessly.
+    record dimensions {
+        width:  f64,
+        height: f64,
+    }
+
+    /// Initialize the renderer with a full dataset. Called once per
+    /// dataset swap; subsequent updates use `apply-delta`. Calling
+    /// `set-data` a second time discards any previously-applied
+    /// deltas — a full swap is not an incremental operation.
+    set-data: func(data: dataset);
+
+    /// Apply an incremental delta on top of the current dataset.
+    /// Renderers MAY batch multiple deltas within one animation
+    /// frame; the wire shape does not prescribe timing.
+    apply-delta: func(delta: delta);
+
+    /// Update the selection relation. Called by the host to push a
+    /// cross-view selection in; also called by the renderer's
+    /// interaction layer to push a user-driven selection out.
+    /// Passing an empty `rows` list clears the selection.
+    set-selection: func(selection: selection);
+
+    /// Notify the renderer that its host viewport changed. The
+    /// renderer re-computes scales and re-renders. A no-op if
+    /// dimensions did not actually change.
+    resize: func(dimensions: dimensions);
+}
+
+/// World for consumers of the visualization ABI (a host that DRIVES
+/// a renderer — `<vela-chart>`'s JS runtime, a React wrapper, a
+/// remote-view proxy). Imports the interface because the renderer
+/// is guest-provided.
+world visualization-consumer {
+    import visualization;
+}
+
+/// World for implementers of the visualization ABI (a Wasm renderer
+/// component, or the JS-side reference renderer treated as if it
+/// were a component). Exports the interface because this world IS
+/// the renderer.
+world visualization-implementer {
+    export visualization;
+}

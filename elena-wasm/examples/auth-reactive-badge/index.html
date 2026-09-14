@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>@vela/auth-reactive — Principal Badge</title>
+        <style>
+            :root {
+                color-scheme: light dark;
+                font-family: system-ui, -apple-system, sans-serif;
+            }
+            body {
+                max-width: 40rem;
+                margin: 2rem auto;
+                padding: 0 1rem 4rem;
+                line-height: 1.5;
+            }
+            h1 {
+                margin-bottom: 0.25rem;
+            }
+            .subtitle {
+                color: gray;
+                margin-top: 0;
+            }
+            fieldset {
+                border: 1px solid currentColor;
+                border-radius: 0.375rem;
+                padding: 1rem 1.25rem;
+                margin-bottom: 1.5rem;
+            }
+            legend {
+                font-weight: 700;
+                padding: 0 0.5rem;
+            }
+            .badge {
+                display: inline-flex;
+                gap: 0.5rem;
+                align-items: baseline;
+                padding: 0.5rem 0.75rem;
+                border: 1px dashed currentColor;
+                border-radius: 0.375rem;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            }
+            .badge .who {
+                font-weight: 700;
+                font-size: 1.1rem;
+            }
+            .badge .role {
+                opacity: 0.75;
+                font-size: 0.9rem;
+            }
+            .row {
+                display: flex;
+                gap: 0.75rem;
+                align-items: baseline;
+                margin: 0.75rem 0;
+            }
+            button {
+                font: inherit;
+                padding: 0.375rem 0.75rem;
+                border: 1px solid currentColor;
+                border-radius: 0.25rem;
+                background: transparent;
+                cursor: pointer;
+            }
+            button:disabled {
+                opacity: 0.5;
+                cursor: not-allowed;
+            }
+        </style>
+    </head>
+    <body>
+        <h1>@vela/auth-reactive — Principal Badge</h1>
+        <p class="subtitle">
+            One HTML page. Two <code>derive</code> bindings against a
+            fake auth runtime. No component tree, no framework — the
+            badge updates on every login / logout because
+            <code>principalCell</code> and <code>roleCell</code> flow
+            through <a href="https://github.com/tegmentum/ai/elena-wasm/blob/main/docs/decisions.md#d-014">D-014 progressive reactivity</a>.
+        </p>
+
+        <fieldset>
+            <legend>Current principal</legend>
+            <div class="row">
+                <span class="badge">
+                    <span class="who" id="badge-who" data-testid="badge-who">—</span>
+                    <span class="role" id="badge-role" data-testid="badge-role">(no role)</span>
+                </span>
+            </div>
+            <div class="row">
+                <button id="login-alice" data-testid="login-alice">Sign in as alice (admin)</button>
+                <button id="login-bob" data-testid="login-bob">Sign in as bob (viewer)</button>
+                <button id="logout" data-testid="logout">Sign out</button>
+            </div>
+        </fieldset>
+
+        <script type="module" src="/src/main.mjs"></script>
+    </body>
+</html>

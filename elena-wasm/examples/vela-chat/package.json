@@ -1,0 +1,27 @@
+{
+    "name": "@wasmos/example-vela-chat",
+    "version": "0.1.0",
+    "private": true,
+    "description": "Phase-3 chat end-to-end demo — the third Phase-3 rewrite per docs/vela-phase-3-chat.md. Three channels, three fake users, ~15-25 seed messages. Message-send / presence / typing / unread-count all flow through @wasmos/dataset's write side; a small BroadcastChannel wrapper fans deltas across tabs on wasmos-chat-sync; the per-channel membership rule reads from examples/vela-chat/policy/chat.policy (source of truth) with the JS-side check hard-coded pending a JS-side policy runtime.",
+    "license": "(MIT OR Apache-2.0)",
+    "type": "module",
+    "scripts": {
+        "start": "vite --host --port 5315 --strictPort",
+        "dev": "vite --host --port 5315 --strictPort",
+        "build": "vite build",
+        "preview": "vite preview --port 5315 --strictPort",
+        "typecheck": "echo 'vela-chat example has no typescript sources'"
+    },
+    "dependencies": {
+        "@vela/auth-reactive": "workspace:*",
+        "@vela/identity-local": "workspace:*",
+        "@vela/reactive": "workspace:*",
+        "@vela/router": "workspace:*",
+        "@wasmos/auth": "workspace:*",
+        "@wasmos/dataset": "workspace:*",
+        "@wasmos/notifications": "workspace:*"
+    },
+    "devDependencies": {
+        "vite": "^6.4.3"
+    }
+}

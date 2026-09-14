@@ -1,0 +1,40 @@
+{
+    "name": "@wasmos/rich-text-doc-loro",
+    "version": "0.1.0",
+    "private": true,
+    "description": "Browser-side Loro-backed provider of the wasmos:rich-text-doc WIT ABI. Wraps loro-crdt (Loro's official JS wasm binding — the same Loro library the wasmos-crdt Rust registry's default provider wraps) as a satisfies-the-same-contract RichTextDocStore. Documents live in an in-memory map; the caller-supplied Loro update bytes from a peer are applied via LoroDoc.import(); cross-tab peer transport uses BroadcastChannel(channelName). Same-origin cross-tab only in this landing; cross-node peer transport (WebRTC / WebTransport per D-010) is a future landing.",
+    "license": "(MIT OR Apache-2.0)",
+    "type": "module",
+    "sideEffects": false,
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "files": [
+        "dist",
+        "src"
+    ],
+    "scripts": {
+        "build": "tsc -p tsconfig.json",
+        "typecheck": "tsc -p tsconfig.json --noEmit",
+        "test": "vitest run",
+        "lint": "echo 'no lint yet'"
+    },
+    "dependencies": {
+        "loro-crdt": "^1.14.0"
+    },
+    "peerDependencies": {
+        "@wasmos/rich-text-doc": "workspace:*"
+    },
+    "devDependencies": {
+        "@wasmos/rich-text-doc": "workspace:*",
+        "happy-dom": "^20.11.1",
+        "tsx": "^4.20.7",
+        "typescript": "^5.9.3",
+        "vitest": "^4.1.10"
+    }
+}

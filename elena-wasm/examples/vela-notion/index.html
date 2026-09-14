@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>vela-notion — collaborative editor demo</title>
+        <style>
+            :root {
+                color-scheme: dark;
+                font-family: system-ui, -apple-system, sans-serif;
+                --bg: #0d1117;
+                --fg: #c9d1d9;
+                --muted: #8b949e;
+                --panel: #161b22;
+                --border: #30363d;
+                --accent: #58a6ff;
+                --dot-green: #3fb950;
+                --dot-amber: #d29922;
+                --warn-bg: rgba(210, 153, 34, 0.14);
+                --warn-fg: #f2cc60;
+            }
+
+            body {
+                background: var(--bg);
+                color: var(--fg);
+                margin: 0;
+                min-height: 100vh;
+                display: grid;
+                grid-template-rows: auto 1fr;
+            }
+
+            header.top {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                padding: 0.5rem 0.75rem;
+                border-bottom: 1px solid var(--border);
+                gap: 1rem;
+                flex-wrap: wrap;
+            }
+            header.top h1 {
+                margin: 0;
+                font-size: 1rem;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                color: var(--muted);
+            }
+            .auth-strip {
+                display: flex;
+                align-items: center;
+                gap: 0.5rem;
+                font-size: 0.85rem;
+                color: var(--muted);
+            }
+            .auth-strip button {
+                background: var(--panel);
+                border: 1px solid var(--border);
+                color: var(--fg);
+                padding: 3px 10px;
+                border-radius: 3px;
+                cursor: pointer;
+                font: inherit;
+            }
+            .auth-strip button:hover { background: #22272e; }
+            .auth-badge {
+                display: inline-flex;
+                align-items: baseline;
+                gap: 0.3em;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.8rem;
+                color: var(--fg);
+            }
+
+            main.workspace {
+                display: grid;
+                grid-template-columns: minmax(210px, 260px) 1fr;
+                min-height: 0;
+                overflow: hidden;
+            }
+
+            @media (max-width: 60rem) {
+                main.workspace {
+                    grid-template-columns: 1fr;
+                    grid-auto-rows: auto 1fr;
+                }
+            }
+
+            aside.sidebar {
+                border-right: 1px solid var(--border);
+                padding: 0.5rem 0.25rem 0.5rem 0.5rem;
+                overflow-y: auto;
+            }
+            .sidebar-section-title {
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.75rem;
+                color: var(--muted);
+                margin: 0.5em 0 0.25em 0.25em;
+                text-transform: uppercase;
+                letter-spacing: 0.05em;
+            }
+            .page-row {
+                padding: 0.35em 0.5em;
+                border-radius: 3px;
+                cursor: pointer;
+                display: flex;
+                align-items: baseline;
+                justify-content: space-between;
+                gap: 0.5em;
+            }
+            .page-row:hover { background: rgba(88, 166, 255, 0.08); }
+            .page-row[data-active="true"] {
+                background: rgba(88, 166, 255, 0.14);
+                color: var(--accent);
+            }
+            .page-row[data-forbidden="true"] {
+                color: var(--muted);
+                text-decoration: line-through;
+                cursor: not-allowed;
+            }
+            .page-role {
+                font-size: 0.7rem;
+                color: var(--muted);
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            }
+
+            section.right-pane {
+                display: grid;
+                grid-template-rows: auto auto 1fr;
+                min-height: 0;
+                overflow: hidden;
+            }
+
+            .presence-strip {
+                display: flex;
+                align-items: center;
+                gap: 0.75rem;
+                padding: 0.4rem 0.75rem;
+                border-bottom: 1px solid var(--border);
+                font-size: 0.8rem;
+                color: var(--muted);
+                flex-wrap: wrap;
+            }
+            .presence-entry {
+                display: inline-flex;
+                align-items: center;
+                gap: 0.3em;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            }
+            .presence-dot {
+                display: inline-block;
+                width: 8px;
+                height: 8px;
+                border-radius: 50%;
+                background: var(--dot-green);
+            }
+            .presence-entry[data-self="true"] {
+                color: var(--fg);
+            }
+
+            .page-header {
+                padding: 0.6rem 0.75rem;
+                border-bottom: 1px solid var(--border);
+                display: flex;
+                align-items: baseline;
+                justify-content: space-between;
+                gap: 1rem;
+            }
+            .page-header h2 {
+                margin: 0;
+                font-size: 1.05rem;
+            }
+            .page-header-right {
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.75rem;
+                color: var(--muted);
+            }
+            .page-header .edit-badge[data-editable="true"] {
+                color: var(--dot-green);
+            }
+            .page-header .edit-badge[data-editable="false"] {
+                color: var(--warn-fg);
+            }
+
+            .editor-shell {
+                padding: 1rem;
+                overflow-y: auto;
+                min-height: 0;
+            }
+            #editor {
+                outline: none;
+                line-height: 1.55;
+                min-height: 300px;
+                max-width: 720px;
+                margin: 0 auto;
+            }
+            .editor-empty {
+                color: var(--muted);
+                font-style: italic;
+                max-width: 720px;
+                margin: 0 auto;
+            }
+            .editor-locked-note {
+                margin: 0.5em auto 1em auto;
+                max-width: 720px;
+                padding: 0.5em 0.75em;
+                background: var(--warn-bg);
+                color: var(--warn-fg);
+                border-left: 3px solid var(--warn-fg);
+                border-radius: 3px;
+                font-size: 0.85rem;
+            }
+
+            /* Vela block classes emitted by the default theme. */
+            .vela-rich-text-paragraph { margin: 0 0 0.65em 0; }
+            .vela-rich-text-heading-h1 { font-size: 1.5em; margin: 0.4em 0; }
+            .vela-rich-text-heading-h2 { font-size: 1.3em; margin: 0.4em 0; }
+            .vela-rich-text-heading-h3 { font-size: 1.15em; margin: 0.4em 0; }
+            .vela-rich-text-heading-h4 { font-size: 1.05em; margin: 0.4em 0; }
+            .vela-rich-text-quote {
+                margin: 0.5em 0;
+                padding-left: 0.75em;
+                border-left: 3px solid var(--accent);
+                color: var(--muted);
+            }
+            .vela-rich-text-list-ul, .vela-rich-text-list-ol {
+                margin: 0.5em 0;
+                padding-left: 1.5em;
+            }
+            .vela-rich-text-list-item { margin: 0.2em 0; }
+            .vela-rich-text-bold { font-weight: 700; }
+            .vela-rich-text-italic { font-style: italic; }
+            .vela-rich-text-underline { text-decoration: underline; }
+            .vela-rich-text-strikethrough { text-decoration: line-through; }
+            .vela-rich-text-inline-code {
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                background: #22272e;
+                padding: 0 4px;
+                border-radius: 3px;
+            }
+            .vela-rich-text-code {
+                display: block;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                background: #0b0f14;
+                border: 1px solid var(--border);
+                padding: 0.5em 0.75em;
+                border-radius: 4px;
+                margin: 0.5em 0;
+                white-space: pre;
+                overflow-x: auto;
+            }
+
+            .status-bar {
+                padding: 0.35rem 0.75rem;
+                border-top: 1px solid var(--border);
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.72rem;
+                color: var(--muted);
+                display: flex;
+                gap: 1rem;
+                flex-wrap: wrap;
+            }
+
+            /* Peer cursor + selection overlay layer. The overlay
+               container sits absolutely over the editor DOM and
+               forwards pointer events to the underlying editor.
+               Each cursor is a 2px vertical bar with a name badge
+               floating just above the caret tip; each selection
+               range paints as one or more low-opacity rectangles
+               covering the selected text's DOMRects. */
+            .editor-shell {
+                position: relative;
+            }
+            .peer-cursor-overlay {
+                position: absolute;
+                inset: 0;
+                pointer-events: none;
+                overflow: visible;
+                z-index: 5;
+            }
+            .peer-cursor {
+                position: absolute;
+                width: 2px;
+                pointer-events: none;
+                will-change: transform;
+            }
+            .peer-cursor-badge {
+                position: absolute;
+                top: -1.2em;
+                left: -1px;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.65rem;
+                line-height: 1;
+                padding: 2px 5px;
+                border-radius: 3px 3px 3px 0;
+                color: #0b0f14;
+                white-space: nowrap;
+                pointer-events: none;
+                font-weight: 600;
+            }
+            .peer-selection-rect {
+                position: absolute;
+                pointer-events: none;
+                mix-blend-mode: multiply;
+                border-radius: 1px;
+                opacity: 0.32;
+            }
+        </style>
+    </head>
+    <body>
+        <header class="top" data-testid="top-bar">
+            <h1>vela-notion — collaborative editor demo</h1>
+            <div class="auth-strip" data-testid="auth-strip">
+                <span class="auth-badge">
+                    <span data-testid="badge-principal">-</span>
+                    ·
+                    <span data-testid="badge-role">-</span>
+                </span>
+                <button data-testid="login-alice" id="login-alice">alice</button>
+                <button data-testid="login-bob" id="login-bob">bob</button>
+                <button data-testid="login-carol" id="login-carol">carol</button>
+                <button data-testid="logout" id="logout">logout</button>
+            </div>
+        </header>
+
+        <main class="workspace" data-testid="workspace">
+            <aside class="sidebar" data-testid="sidebar">
+                <div class="sidebar-section-title">Pages</div>
+                <div id="page-list" data-testid="page-list"></div>
+            </aside>
+
+            <section class="right-pane">
+                <div class="presence-strip" data-testid="presence-strip">
+                    <span class="presence-label">Present:</span>
+                    <div id="presence" data-testid="presence"></div>
+                </div>
+                <div class="page-header" data-testid="page-header">
+                    <h2 data-testid="page-title">Select a page</h2>
+                    <div class="page-header-right">
+                        <span class="edit-badge" data-testid="edit-badge" data-editable="false">-</span>
+                        · <span data-testid="version-badge">v0</span>
+                    </div>
+                </div>
+                <div class="editor-shell">
+                    <div id="locked-note" class="editor-locked-note" data-testid="locked-note" hidden>
+                        This page is read-only for you. Ask an admin for edit access.
+                    </div>
+                    <div id="editor-empty" class="editor-empty" data-testid="editor-empty">
+                        Sign in and pick a page from the sidebar.
+                    </div>
+                    <div id="editor" contenteditable="true" spellcheck="false" hidden></div>
+                    <div id="peer-cursor-overlay" class="peer-cursor-overlay" data-testid="peer-cursor-overlay" aria-hidden="true"></div>
+                </div>
+                <div class="status-bar" data-testid="status-bar">
+                    <span id="status" data-testid="status">booting&hellip;</span>
+                </div>
+            </section>
+        </main>
+
+        <script type="module" src="/src/main.mjs"></script>
+    </body>
+</html>

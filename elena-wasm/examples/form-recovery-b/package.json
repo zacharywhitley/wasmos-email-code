@@ -1,0 +1,20 @@
+{
+  "name": "@wasmos-examples/form-recovery-b",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Continuity Path B (runtime-guest lane) — form-recovery componentised guest driven through @tegmentum/wasmos-browser's bootComponentGuest. Boots the wasmcm runtime-guest, loads wasm-continuity-example-form-recovery's cargo-component .wasm, populates the form, freezes an envelope, tears down the instance, then hydrates a fresh instance from the frozen bytes. Companion to examples/continuity-browser (Path A, wasm-bindgen lane) and docs/continuity-demo.md.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "start": "vite --host",
+    "dev": "vite --host",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@tegmentum/wasmos-browser": "link:../../../wit-js-bindgen/examples/wasmos-browser"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}

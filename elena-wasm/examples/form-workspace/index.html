@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>WasmOS Form Workspace — Phase 3 Vela-native showcase</title>
+        <style>
+            :root {
+                color-scheme: light dark;
+                font-family: system-ui, -apple-system, sans-serif;
+            }
+            body {
+                max-width: 44rem;
+                margin: 2rem auto;
+                padding: 0 1rem;
+                line-height: 1.5;
+            }
+            header {
+                display: flex;
+                align-items: baseline;
+                gap: 1rem;
+                flex-wrap: wrap;
+            }
+            .session-chip {
+                display: inline-flex;
+                gap: 0.4rem;
+                align-items: baseline;
+                padding: 0.35rem 0.75rem;
+                border: 1px solid currentColor;
+                border-radius: 999px;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.85rem;
+            }
+            .session-chip .label {
+                color: gray;
+            }
+            .session-chip .value {
+                font-weight: 700;
+                font-variant-numeric: tabular-nums;
+            }
+            .form-workspace-root {
+                margin-top: 1rem;
+                padding: 1rem;
+                border: 1px solid currentColor;
+                border-radius: 0.5rem;
+            }
+            .form-workspace-fields {
+                display: grid;
+                grid-template-columns: minmax(0, 1fr);
+                gap: 0.75rem;
+            }
+            .form-workspace-fields input,
+            .form-workspace-fields select,
+            .form-workspace-fields textarea {
+                font: inherit;
+                padding: 0.4rem 0.6rem;
+                border-radius: 0.25rem;
+                border: 1px solid rgba(128, 128, 128, 0.4);
+                width: 100%;
+                box-sizing: border-box;
+            }
+            .form-workspace-fields textarea {
+                resize: vertical;
+                min-height: 6rem;
+            }
+            .field-row {
+                display: grid;
+                gap: 0.25rem;
+            }
+            .field-row label {
+                font-size: 0.85rem;
+                color: gray;
+            }
+            .subscribe-row {
+                display: flex;
+                gap: 0.5rem;
+                align-items: center;
+            }
+            .subscribe-row input {
+                width: auto;
+            }
+            .form-workspace-envelope {
+                display: block;
+                margin-top: 1rem;
+                padding: 0.6rem;
+                background: rgba(128, 128, 128, 0.08);
+                border-radius: 0.25rem;
+                white-space: pre-wrap;
+                word-break: break-all;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.8rem;
+            }
+            .controls {
+                margin-top: 1rem;
+                display: flex;
+                gap: 0.5rem;
+                flex-wrap: wrap;
+            }
+            /* Buttons are <vela-button> — every visual concern
+               (padding, colour, typography, focus ring) resolves
+               through the styling IR against the loaded theme.
+               No local button CSS. The theme picker below is a
+               <vela-select> (Phase 2 dogfood — was pre-Vela in
+               Phase 1). */
+            .theme-picker {
+                margin-top: 0.5rem;
+                display: flex;
+                align-items: center;
+                gap: 0.5rem;
+                font-size: 0.85rem;
+            }
+            #status {
+                margin-top: 1rem;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                white-space: pre-wrap;
+                min-height: 1.2em;
+            }
+            dl {
+                display: grid;
+                grid-template-columns: max-content 1fr;
+                gap: 0.25rem 1rem;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.85rem;
+            }
+            dt {
+                color: gray;
+            }
+            dd {
+                margin: 0;
+            }
+            .cleared {
+                opacity: 0.4;
+                text-align: center;
+                padding: 2rem 1rem;
+            }
+            /* Phase 2 showcase — <vela-input>, <vela-checkbox>,
+               <vela-table>. Layout only; colour + typography from
+               the IR. */
+            .showcase {
+                margin-top: 2rem;
+                padding-top: 1rem;
+                border-top: 1px dashed rgba(128, 128, 128, 0.4);
+            }
+            .showcase h2 { margin: 0 0 0.5rem 0; font-size: 1rem; }
+            .showcase-grid {
+                display: grid;
+                gap: 0.75rem;
+                margin-bottom: 1rem;
+            }
+        </style>
+    </head>
+    <body>
+        <header>
+            <h1 style="margin: 0">WasmOS form workspace</h1>
+            <span class="session-chip">
+                <span class="label">session</span>
+                <span
+                    class="value"
+                    id="session-id"
+                    data-testid="session-id"
+                    >…</span
+                >
+            </span>
+        </header>
+        <p>
+            The form below is owned by the guest capsule. Every keystroke
+            sends a <code>session.command</code> — the capsule mutates its
+            in-memory state and emits patches back. The
+            <code>envelope</code> block underneath is what
+            <code>Freeze</code> serialises into IndexedDB; <code>Restore</code>
+            reads the most recent envelope, dispatches a
+            <code>hydrate</code> command, and the capsule rebuilds itself.
+            No local mirror, no client-side draft-saving.
+        </p>
+
+        <!-- Mount receives the capsule-rendered subtree. Initial HTML is
+             a placeholder — the real DOM comes from snapshot() at boot
+             time. -->
+        <div id="mount" data-testid="mount">
+            <p class="cleared">booting…</p>
+        </div>
+
+        <div class="controls">
+            <vela-button
+                id="btn-freeze"
+                data-testid="btn-freeze"
+                variant="primary"
+            >Freeze &amp; close session</vela-button>
+            <vela-button
+                id="btn-restore"
+                data-testid="btn-restore"
+                variant="secondary"
+            >Restore latest envelope</vela-button>
+            <vela-button
+                id="btn-clear-storage"
+                data-testid="btn-clear-storage"
+                variant="destructive"
+            >Clear IndexedDB</vela-button>
+        </div>
+
+        <div class="theme-picker">
+            <!-- Theme picker migrated from a native <select> to
+                 <vela-select> in Phase 2. Options are declared in
+                 light DOM; the vela-select rebuilds them into its
+                 internal <select> so change events + value tracking
+                 work identically. -->
+            <vela-select
+                id="theme-select"
+                data-testid="theme-select"
+                value="light"
+            >
+                <span slot="label">Theme</span>
+                <option value="light">light</option>
+                <option value="dark">dark</option>
+                <option value="high-contrast">high-contrast</option>
+            </vela-select>
+        </div>
+
+        <dl>
+            <dt>view-id</dt>
+            <dd id="view-id" data-testid="view-id"></dd>
+            <dt>version</dt>
+            <dd id="version" data-testid="version">0</dd>
+            <dt>envelope in DB</dt>
+            <dd id="envelope-db" data-testid="envelope-db">—</dd>
+        </dl>
+
+        <p id="status" data-testid="status">booting…</p>
+
+        <!-- Phase 2 showcase — <vela-input>, <vela-checkbox>,
+             <vela-table>. Each renders under the same IR bundle +
+             theme as the buttons above; the theme picker swap
+             updates them in-place too. -->
+        <section class="showcase" data-testid="showcase">
+            <h2>Phase 2 component showcase</h2>
+            <div class="showcase-grid">
+                <vela-input
+                    id="showcase-input"
+                    data-testid="showcase-input"
+                    placeholder="Your name"
+                >
+                    <span slot="label">Notes for the operator</span>
+                    <span slot="description">
+                        Not persisted — this input is here to
+                        showcase &lt;vela-input&gt; visuals.
+                    </span>
+                </vela-input>
+
+                <vela-checkbox
+                    id="showcase-checkbox"
+                    data-testid="showcase-checkbox"
+                >
+                    Show a confirmation dialog before clearing storage
+                </vela-checkbox>
+            </div>
+
+            <!-- Rows are populated by main.mjs. The HTML parser
+                 discards <tr>/<td> outside a <table>, so we can't
+                 author them in the source; we createElement them
+                 at boot instead. The vela-table's shadow root
+                 provides the <table>/<thead>/<tbody>/<tfoot>
+                 skeleton the slotted rows plug into. -->
+            <vela-table
+                data-testid="showcase-table"
+                variant="striped"
+            ></vela-table>
+        </section>
+
+        <!-- Confirmation dialog rendered lazily by main.mjs when
+             the user asks (via the showcase checkbox) for a
+             confirmation prompt before Clear IndexedDB. -->
+        <vela-dialog id="confirm-clear" data-testid="confirm-clear">
+            <span slot="title">Clear storage?</span>
+            <p>
+                This deletes the frozen envelope for the current
+                session id. The next boot starts from an empty
+                capsule state.
+            </p>
+            <div slot="footer">
+                <vela-button
+                    data-testid="confirm-clear-cancel"
+                    variant="secondary"
+                    id="confirm-clear-cancel"
+                >Cancel</vela-button>
+                <vela-button
+                    data-testid="confirm-clear-confirm"
+                    variant="destructive"
+                    id="confirm-clear-confirm"
+                >Clear now</vela-button>
+            </div>
+        </vela-dialog>
+
+        <script type="module" src="/src/main.mjs"></script>
+    </body>
+</html>

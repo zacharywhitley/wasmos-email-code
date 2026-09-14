@@ -1,0 +1,33 @@
+# Top errors — top-5 services by error count, scoped by the incoming
+# selection from "Error rate" (brushed time window).
+#
+# Rendered as a bar chart per the Phase-3 mark vocabulary — dedicated
+# `table` mark is a follow-up (see docs/viz-ir/marks.md). Each bar
+# represents one service's total error count in the selection window;
+# a caller reading the chart's row output has the same information as
+# a tabular top-N list.
+
+visualization "top-errors-table" {
+    source top_errors {
+        query: "SELECT service, count(*) AS n FROM metrics WHERE kind='error' AND value_bool AND ts BETWEEN $sel_start AND $sel_end GROUP BY service ORDER BY n DESC LIMIT 5"
+        columns: [service: string, n: number]
+    }
+
+    marks {
+        bar {
+            x: service
+            y: n
+            fill: chart-categorical(service)
+        }
+    }
+
+    interactions {
+        hover: highlight-mark
+        click: emit-selection
+    }
+
+    style {
+        padding: 24
+        axes { chart-axis-line, chart-grid }
+    }
+}

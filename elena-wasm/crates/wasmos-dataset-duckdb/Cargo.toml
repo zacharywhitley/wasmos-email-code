@@ -1,0 +1,37 @@
+[package]
+name = "wasmos-dataset-duckdb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "DuckDB reference implementation of Vela's D-018 Phase-2 dataset ABI. Rust-side counterpart to wasmos:dataset/dataset — `DuckDbDataset` implements the `Dataset` trait (async `query` + `subscribe`) against an in-memory or file-backed DuckDB database, and produces `wasmos:viz/visualization`-shaped datasets so consumers can pipe the result straight into `<vela-chart>`. Subscriptions are Phase-2 poll+diff (fixed cadence, snapshot diff → DBSP-shaped delta); DBSP-native change-data-capture is Phase-3."
+
+[lib]
+
+[dependencies]
+async-trait = "0.1"
+duckdb      = { version = "1", features = ["bundled"] }
+thiserror   = "2"
+tokio       = { version = "1", features = ["sync", "time", "rt", "macros"] }
+tracing     = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util", "macros"] }
+
+[lints.clippy]
+pedantic                = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown            = "allow"
+missing_errors_doc      = "allow"
+missing_panics_doc      = "allow"
+# Numeric-cast lints — DuckDB returns i64/u64/i128 payloads the viz
+# layer round-trips as f64 (charts) or u64 epoch-millis. The lossy
+# casts are inherent to the value-shape adapter; individual widening
+# casts route through `i64::from` / `f64::from` where infallible.
+cast_precision_loss     = "allow"
+cast_possible_wrap      = "allow"
+cast_sign_loss          = "allow"
+# Small callers that don't consume their argument still hand ownership
+# so their signature mirrors the driver's Err type, which is Send.
+needless_pass_by_value  = "allow"

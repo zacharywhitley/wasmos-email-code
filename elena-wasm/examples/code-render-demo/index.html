@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>@vela/code-render demo</title>
+        <style>
+            :root {
+                color-scheme: dark;
+                font-family: system-ui, -apple-system, sans-serif;
+                --bg: #0d1117;
+                --fg: #c9d1d9;
+                --muted: #8b949e;
+                --panel: #161b22;
+                --border: #30363d;
+
+                /* Diff structural theme — the class hooks .diff-add /
+                   .diff-del / .diff-context select these. This is the
+                   D-011 chart-palette pattern applied to a diff view:
+                   the renderer emits class hooks, the CSS paints. */
+                --diff-add-bg: rgba(46, 160, 67, 0.15);
+                --diff-add-marker: #3fb950;
+                --diff-del-bg: rgba(248, 81, 73, 0.15);
+                --diff-del-marker: #f85149;
+                --diff-context-bg: transparent;
+                --diff-hunk-header-bg: #161b22;
+                --diff-hunk-header-fg: #8b949e;
+                --diff-word-add-bg: rgba(46, 160, 67, 0.4);
+                --diff-word-del-bg: rgba(248, 81, 73, 0.4);
+            }
+
+            body {
+                background: var(--bg);
+                color: var(--fg);
+                max-width: 96rem;
+                margin: 1rem auto;
+                padding: 0 1rem 4rem;
+                line-height: 1.4;
+            }
+
+            h1 {
+                margin: 0 0 0.25rem 0;
+                font-size: 1.4rem;
+            }
+            .subtitle {
+                color: var(--muted);
+                margin: 0 0 1.25rem 0;
+            }
+
+            .layout {
+                display: grid;
+                grid-template-columns: 1fr 1fr;
+                gap: 1rem;
+            }
+            @media (max-width: 60rem) {
+                .layout {
+                    grid-template-columns: 1fr;
+                }
+            }
+
+            .panel {
+                border: 1px solid var(--border);
+                border-radius: 6px;
+                background: var(--panel);
+                overflow: hidden;
+            }
+            .panel-title {
+                padding: 0.5rem 0.75rem;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.8rem;
+                color: var(--muted);
+                background: var(--bg);
+                border-bottom: 1px solid var(--border);
+                display: flex;
+                justify-content: space-between;
+                align-items: baseline;
+            }
+            .panel-title code {
+                color: var(--fg);
+            }
+
+            .panel-body {
+                overflow: auto;
+                max-height: 32rem;
+            }
+
+            /* Shiki emits its own <pre class="shiki"> — inherit our
+               panel background rather than the theme's (which would
+               show a solid rectangle inside the rounded panel). */
+            .panel-body .shiki {
+                background: transparent !important;
+                margin: 0;
+                padding: 0.75rem;
+                font-size: 0.85rem;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            }
+            .panel-body .shiki code {
+                background: transparent;
+            }
+
+            /* Diff structural theme. */
+            .diff {
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.85rem;
+            }
+            .diff-hunk-header {
+                padding: 0.35rem 0.75rem;
+                color: var(--diff-hunk-header-fg);
+                background: var(--diff-hunk-header-bg);
+                border-top: 1px solid var(--border);
+                border-bottom: 1px solid var(--border);
+            }
+            .diff-line {
+                display: grid;
+                grid-template-columns: 1.25rem 1fr;
+                padding: 0 0.5rem;
+                white-space: pre;
+                overflow-wrap: normal;
+            }
+            .diff-line-marker {
+                color: var(--muted);
+                text-align: center;
+                user-select: none;
+            }
+            .diff-add {
+                background: var(--diff-add-bg);
+            }
+            .diff-add .diff-line-marker {
+                color: var(--diff-add-marker);
+            }
+            .diff-del {
+                background: var(--diff-del-bg);
+            }
+            .diff-del .diff-line-marker {
+                color: var(--diff-del-marker);
+            }
+            .diff-context {
+                background: var(--diff-context-bg);
+            }
+            .diff-word-add {
+                background: var(--diff-word-add-bg);
+                border-radius: 2px;
+                padding: 0 1px;
+            }
+            .diff-word-del {
+                background: var(--diff-word-del-bg);
+                border-radius: 2px;
+                padding: 0 1px;
+                text-decoration: line-through;
+                text-decoration-color: rgba(248, 81, 73, 0.6);
+            }
+
+            .status {
+                margin-top: 1rem;
+                color: var(--muted);
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.75rem;
+            }
+        </style>
+    </head>
+    <body>
+        <h1>@vela/code-render demo</h1>
+        <p class="subtitle">
+            Two panels. Left: a syntax-highlighted TypeScript file
+            (<code>highlight()</code>, Shiki, github-dark). Right: a
+            word-diff between two versions of the same file
+            (<code>diff()</code>, jsdiff-driven hunks, Shiki-highlighted
+            lines).
+        </p>
+
+        <div class="layout">
+            <div class="panel">
+                <div class="panel-title">
+                    <span><code>after.ts</code> — <code>highlight()</code></span>
+                    <span>github-dark · shiki v1</span>
+                </div>
+                <div id="code" class="panel-body">loading…</div>
+            </div>
+
+            <div class="panel">
+                <div class="panel-title">
+                    <span><code>before.ts</code> → <code>after.ts</code> — <code>diff({wordDiff:true})</code></span>
+                    <span>jsdiff · context 3</span>
+                </div>
+                <div id="diff" class="panel-body">loading…</div>
+            </div>
+        </div>
+
+        <p class="status" id="status">booting…</p>
+
+        <script type="module" src="/src/main.mjs"></script>
+    </body>
+</html>

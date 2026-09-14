@@ -1,0 +1,32 @@
+{
+  "name": "@wasmos/dom-patcher",
+  "version": "0.1.0",
+  "description": "Applies wasmos:ui patch-sets to a DOM subtree. Framework-neutral; used by every WasmOS framework adapter (@wasmos/elena today; future @wasmos/react, @wasmos/vue, @wasmos/svelte). Validates operations against the security policy in spec §15.3.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "lint": "echo 'no lint yet'"
+  },
+  "dependencies": {
+    "@wasmos/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "happy-dom": "^20.11.1",
+    "vitest": "^4.1.10"
+  }
+}

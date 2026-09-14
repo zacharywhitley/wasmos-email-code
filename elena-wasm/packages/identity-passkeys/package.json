@@ -1,0 +1,36 @@
+{
+  "name": "@vela/identity-passkeys",
+  "version": "0.1.0",
+  "description": "Vela's WebAuthn/passkey IdentityProvider — the JS half of the `@vela/identity-passkeys` adapter. Drives the browser side of the four passkey ceremony routes exposed by the sibling `identity-passkeys` Rust crate (which wraps `passkey-server`). Registration goes through a top-level `register()` helper — the ceremony is inherently multi-step so it does NOT lower onto `IdentityProvider.authenticate` (that call is auth-time only). Assertion IS an `authenticate({method:'passkey', payload})` — the assertion response is POSTed to `/identity/passkeys/assert/finish` and the resulting principal projects onto `PrincipalRecord` (mirror of the Rust-side `crate::mapping::project_principal` in the sibling crate).",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./pkcs11-mode": {
+      "types": "./dist/pkcs11-mode.d.ts",
+      "default": "./dist/pkcs11-mode.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "lint": "echo 'no lint yet'"
+  },
+  "dependencies": {
+    "@wasmos/auth": "workspace:*"
+  },
+  "devDependencies": {
+    "happy-dom": "^20.11.1",
+    "vitest": "^4.1.10"
+  }
+}

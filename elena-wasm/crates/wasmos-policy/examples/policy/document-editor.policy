@@ -1,0 +1,27 @@
+# Vela policy DSL — document-editor sample.
+#
+# Grammar summary (see crate README + D-017):
+#
+#   policy    ::= 'policy' STRING '{' rule* '}'
+#   rule      ::= effect action_spec ('if' expr)? ('on' expr)?
+#   effect    ::= 'allow' | 'deny'
+#   action_spec ::= (IDENT | '*') '.' IDENT '(' IDENT ')'
+#   expr      ::= facet_access | comparison | 'and' | 'or' | 'not' | '(' expr ')'
+#   comparison ::= expr ('==' | '!=') expr
+#
+# Deny rules override matching allow rules. Fail-closed default:
+# a request that does not match any rule is denied.
+
+policy "document-editor" {
+    # Anyone in the editor or admin role can read documents.
+    allow document.read(id)
+        if principal.role == "editor" or principal.role == "admin"
+
+    # Admins can write any document; editors can write only their own.
+    allow document.write(id)
+        if principal.role == "admin"
+        or (principal.role == "editor" and resource.owner == principal.id)
+
+    # A locked document is write-locked for everyone (including admins).
+    deny document.write(id) if resource.locked == "true"
+}

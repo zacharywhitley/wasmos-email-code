@@ -1,0 +1,62 @@
+// The `package` declaration lives in `browser-ui.wit` — WIT requires
+// one package declaration per directory, and every .wit file in
+// `wit/` shares the `elena-wasm:worlds@0.1.0` package. This file
+// declares an additional world in that package (a sibling of
+// `browser-ui`, `browser-ui-continuity`, `auth`, `viz`, and
+// `dataset`).
+
+/// D-019 Phase-1 world — the minimal WIT world the JS-host-component
+/// runtime binds against in its worked example
+/// (`examples/js-host-log/`). Composes the single
+/// `wasmos:log@0.1.0/log` interface so JS bindings flow through the
+/// same `wit-js-bindgen` pipeline as `browser-ui`, `auth`, `viz`,
+/// and `dataset`. Orthogonal to those worlds — a component MAY
+/// consume or implement this world alongside or independently.
+///
+/// The interface is `import`ed here because Phase-1's host-driven
+/// scenario is: a Vela host (JS) consumes the log ABI from a JS
+/// host component that satisfies the mirror `log-implementer` world
+/// declared in `wit/deps/wasmos-log/log.wit`. A Wasm consumer that
+/// wants to call out to the same log destination binds against the
+/// same interface via the mirror `log-consumer` world.
+///
+/// # Package layout
+///
+/// Interface lives under `wit/deps/wasmos-log/`
+/// (`wasmos:log@0.1.0`); this world file lives here in
+/// `elena-wasm:worlds@0.1.0` alongside the other worlds. Same
+/// split as `wasmos:ui` + `browser-ui`, `wasmos:auth` + `auth`,
+/// `wasmos:viz` + `viz`, and `wasmos:dataset` + `dataset` — the
+/// interface package stays a reusable library that can move
+/// verbatim into `~/git/wasmos/wit/deps/` when Phase-3 upstream
+/// happens.
+///
+/// # Consumer wiring
+///
+/// The Phase-1 landing (D-019 §"Follows-from") ships the WIT
+/// interface + the `@wasmos/host-component` runtime + one worked
+/// example (`examples/js-host-log/`) — a JS extension implementing
+/// `log-implementer`, a manifest describing it, a JS consumer that
+/// loads + registers + invokes the extension through the registry.
+/// The Phase-2 worker-isolation harness and Phase-3
+/// `componentize-js` fallback compose additively on top of this
+/// world without a WIT bump.
+world log {
+    import wasmos:log/log@0.1.0;
+}
+
+/// Sibling world for a Vela host that GRANTS an `audit-sink`
+/// implementation to a JS log extension running inside a Worker
+/// (D-019 cross-worker capability granting — shipped 2026-08-07).
+/// The host imports both interfaces: `log` is what the extension
+/// exports back to the host, `audit-sink` is what the host provides
+/// as the capability the extension calls back through.
+///
+/// The `log-with-audit` implementer world lives in
+/// `wit/deps/wasmos-log/log.wit`; this file names the top-level
+/// host-side counterpart so `wit-js-bindgen`'s consumer role can
+/// emit bindings for both interfaces in the same generation pass.
+world log-audit {
+    import wasmos:log/log@0.1.0;
+    import wasmos:log/audit-sink@0.1.0;
+}

@@ -1,0 +1,120 @@
+# Regression net for the three smoke boots that exercise the runtime-
+# guest wire path — two under Node (dataset-ducklink + host-component)
+# and one under a real Chromium browser (vela-dashboard).
+#
+# Node smokes (scripts/run-smokes.sh):
+#   - packages/dataset-ducklink/scripts/smoke-boot.mjs
+#   - packages/host-component/scripts/smoke-boot.mjs
+# Browser smoke (scripts/run-browser-smoke.sh):
+#   - examples/vela-dashboard/scripts/browser-boot-probe.mjs
+#
+# Both wrappers use the same exit-code contract: 0 = PASS, 77 = SKIP
+# (missing artifact / dep / listener), anything else = FAIL. They
+# exit non-zero only when at least one smoke actually failed.
+#
+# Both smokes depend on artifacts that are not checked into this repo
+# (a sibling ducklink build's `ducklink_core.wasm`, the wasm-cm
+# runtime-guest wasm shipped by wit-js-bindgen, and a packed
+# js-host-log portable-wasm manifest). On a bare GitHub-hosted runner
+# without those artifacts the wrappers skip cleanly — the job still
+# runs and reports "all skipped", which catches regressions in the
+# wrappers themselves + the smokes' skip paths on every push.
+#
+# When a runner (self-hosted, or a workflow_dispatch caller) provisions
+# the sibling repos and sets the env vars below, the smokes actually
+# execute and the job fails on any regression that keeps them from
+# reaching their `OK` line.
+#
+# The browser smoke is deliberately opt-in on PRs. Chromium + full
+# pnpm install + the ~30 s dev-server + wasm-cm boot budget adds
+# 2–3 min of wall-clock time and ~150 MB of Chromium download. That
+# is worth paying nightly and on push-to-main (so a broken browser
+# boot doesn't silently ride main), and worth paying on demand
+# (`workflow_dispatch`), but not on every PR. If a PR touches the
+# vela-dashboard or the runtime-guest boot chain and wants the extra
+# signal, trigger the workflow manually from the Actions tab.
+
+name: Smoke Boot
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packages/dataset-ducklink/**"
+      - "packages/host-component/**"
+      - "packages/runtime-guest-bridge/**"
+      - "examples/js-host-log/**"
+      - "examples/vela-dashboard/**"
+      - "scripts/run-smokes.sh"
+      - "scripts/run-browser-smoke.sh"
+      - "package.json"
+      - "pnpm-workspace.yaml"
+      - ".github/workflows/smoke-boot.yml"
+  pull_request:
+    paths:
+      - "packages/dataset-ducklink/**"
+      - "packages/host-component/**"
+      - "packages/runtime-guest-bridge/**"
+      - "examples/js-host-log/**"
+      - "scripts/run-smokes.sh"
+      - "package.json"
+      - "pnpm-workspace.yaml"
+      - ".github/workflows/smoke-boot.yml"
+  schedule:
+    # Nightly at 06:17 UTC — off the top of the hour to avoid the
+    # cron-storm on the GitHub-hosted queue. Picks up any silent
+    # regression in the browser boot within 24 hours of landing.
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    name: run-smokes.sh
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run smoke wrapper (skips cleanly when artifacts are absent)
+        run: bash scripts/run-smokes.sh
+
+  browser-smoke:
+    name: run-browser-smoke.sh
+    # PRs skip this job — the paths filter above intentionally omits
+    # it from `pull_request`, and the `if` below covers the other
+    # triggers explicitly so a partial matrix (e.g. only `push` fires)
+    # still enters the job. `schedule` + `workflow_dispatch` +
+    # `push` on main are the three entrypoints.
+    if: >
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: pnpm install
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright Chromium (with system deps)
+        run: pnpm --filter @wasmos-tests/browser exec playwright install --with-deps chromium
+
+      - name: Build workspace (skips cleanly when peer artifacts absent)
+        # The vela-dashboard `dev` script runs `build-dashboard.mjs`
+        # which needs peer packages' `dist/`. `pnpm -r build` succeeds
+        # on missing sibling wasm — those checks live inside the
+        # dev-server startup and are what the smoke wrapper skips on.
+        run: pnpm -r build
+        continue-on-error: true
+
+      - name: Run browser smoke wrapper (skips cleanly when artifacts absent)
+        run: bash scripts/run-browser-smoke.sh

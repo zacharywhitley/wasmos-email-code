@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Vela ↔ Shoelace parity — third-party adapter</title>
+        <style>
+            :root {
+                color-scheme: light dark;
+                font-family: system-ui, -apple-system, sans-serif;
+            }
+            body {
+                max-width: 44rem;
+                margin: 2rem auto;
+                padding: 0 1rem;
+                line-height: 1.5;
+            }
+            h1 {
+                margin: 0 0 0.25rem 0;
+            }
+            .lede {
+                color: gray;
+                margin: 0 0 1.5rem 0;
+            }
+            .pair {
+                display: grid;
+                grid-template-columns: max-content max-content;
+                gap: 1rem 1.5rem;
+                align-items: center;
+                padding: 1.25rem;
+                border: 1px solid rgba(128, 128, 128, 0.35);
+                border-radius: 0.5rem;
+                margin-bottom: 1.5rem;
+            }
+            .pair .label {
+                justify-self: end;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.85rem;
+                color: gray;
+            }
+            .theme-picker {
+                margin-top: 1rem;
+                display: flex;
+                gap: 0.5rem;
+                align-items: center;
+                font-size: 0.9rem;
+            }
+            #status {
+                margin-top: 1rem;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                min-height: 1.2em;
+                color: gray;
+            }
+        </style>
+    </head>
+    <body>
+        <h1>Vela ↔ Shoelace parity</h1>
+        <p class="lede">
+            Two vendors, one theme. The <code>&lt;vela-*&gt;</code>
+            elements below are first-party components; the
+            <code>&lt;sl-*&gt;</code> elements are third-party
+            Shoelace 2 components. Both resolve their visual layer
+            through the active Vela theme via the
+            <code>@vela/shoelace</code> adapter — the roles are the
+            contract, so the two surfaces should look like siblings.
+        </p>
+
+        <div class="pair" data-testid="pair-primary">
+            <span class="label">&lt;vela-button variant="primary"&gt;</span>
+            <vela-button
+                variant="primary"
+                data-testid="vela-primary"
+            >Primary action</vela-button>
+
+            <span class="label">&lt;sl-button variant="primary"&gt;</span>
+            <sl-button
+                variant="primary"
+                data-testid="sl-primary"
+            >Primary action</sl-button>
+        </div>
+
+        <div class="pair" data-testid="pair-destructive">
+            <span class="label">&lt;vela-button variant="destructive"&gt;</span>
+            <vela-button
+                variant="destructive"
+                data-testid="vela-destructive"
+            >Delete</vela-button>
+
+            <span class="label">&lt;sl-button variant="danger"&gt;</span>
+            <sl-button
+                variant="danger"
+                data-testid="sl-destructive"
+            >Delete</sl-button>
+        </div>
+
+        <div class="pair" data-testid="pair-chip-neutral">
+            <span class="label">&lt;vela-chip variant="neutral"&gt;</span>
+            <vela-chip
+                variant="neutral"
+                data-testid="vela-chip-neutral"
+            >Beta</vela-chip>
+
+            <span class="label">&lt;sl-tag variant="neutral"&gt;</span>
+            <sl-tag
+                variant="neutral"
+                data-testid="sl-tag-neutral"
+            >Beta</sl-tag>
+        </div>
+
+        <div class="theme-picker">
+            <label for="theme-select">Theme:</label>
+            <select id="theme-select" data-testid="theme-select">
+                <option value="light">light</option>
+                <option value="dark">dark</option>
+                <option value="high-contrast">high-contrast</option>
+            </select>
+        </div>
+
+        <p id="status" data-testid="status">booting…</p>
+
+        <script type="module" src="/src/main.mjs"></script>
+    </body>
+</html>

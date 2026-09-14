@@ -1,0 +1,54 @@
+# Vela policy DSL — document-editor v2, exercising every D-017 Phase-2
+# and Phase-3 grammar extension in one file:
+#
+#   - Per-policy versioning:  policy "..." version "..."
+#   - Import of shared predicate libraries:  import "std/roles" as roles
+#   - Richer wildcards:  document.*(id)   document.read(*)
+#   - Temporal caveats:  until <RFC3339 | duration | facet>   while <expr>
+#   - Phase-3 predicate arguments:  roles.is_owner_of(resource.owner)
+#
+# See crates/wasmos-policy/README.md and docs/decisions.md#d-017 for the
+# grammar summary + semantic notes (bind-time semantics for `until <dur>`
+# in particular).
+
+policy "document-editor" version "2.1.0" {
+    # Auto-registered stdlib — the runtime provides `roles.is_editor`,
+    # `roles.is_admin`, `roles.is_owner`, and (D-017 Phase-3)
+    # `roles.is_owner_of(<owner-value>)` even without this line, but
+    # declaring it makes authoring intent explicit.
+    import "std/roles" as roles
+
+    # Standard read: editors and admins may read any document. `while`
+    # gates the rule on a session-liveness flag from the request
+    # context — the rule is inactive when `context.online` is anything
+    # other than `"true"`.
+    allow document.read(id)
+        if roles.is_editor or roles.is_admin
+        while context.online == true
+
+    # Standard write: admins can write anything; editors only their own.
+    # Uses the Phase-3 arg-carrying predicate:
+    # `roles.is_owner_of(resource.owner)` reads better than the Phase-2
+    # zero-arg `roles.is_owner` (which read `resource.owner` implicitly)
+    # and composes cleanly with a future multi-owner shape.
+    allow document.write(id)
+        if roles.is_admin
+        or (roles.is_editor and roles.is_owner_of(resource.owner))
+
+    # Break-glass emergency override — an admin can perform ANY
+    # operation on ANY resource in the document namespace, but only for
+    # the first 24 hours after the server boots. Bind-time semantics:
+    # the 24-hour clock starts when the policy is loaded, NOT when the
+    # request arrives. After the deadline, the rule silently goes cold.
+    allow document.*(*)
+        if roles.is_admin and principal.role == "emergency"
+        until 24h
+
+    # Deny-override with an absolute deadline. A locked document is
+    # write-locked for everyone (including admins) — but the embargo
+    # lifts on 2030-01-01Z, after which the underlying `allow` rules
+    # take effect again.
+    deny document.write(id)
+        if resource.locked == "true"
+        until "2030-01-01T00:00:00Z"
+}

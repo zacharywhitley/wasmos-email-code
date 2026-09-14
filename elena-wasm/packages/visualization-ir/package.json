@@ -1,0 +1,35 @@
+{
+  "name": "@wasmos/visualization-ir",
+  "version": "0.1.0",
+  "description": "JS parser + compiler for Vela's D-018 Phase-3 visualization IR. Consumes a `.viz` source (source / marks / interactions / style, per docs/viz-ir/grammar.md) and emits a CompiledVisualization the `<vela-chart>` renderer's setVisualization() accepts. The pure-JS implementation mirrors crates/wasmos-viz-ir/'s Rust compiler byte-for-byte on the emitted JSON — same test corpus, same required-roles ordering. A CLI (bin: vela-viz-ir) writes the compiled JSON to stdout so build pipelines can pre-compile at bundle time. Chart-palette roles are the ONLY colour surface; hex literals in a `.viz` source are rejected at parse time.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "vela-viz-ir": "./bin/vela-viz-ir.mjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "bin"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "lint": "echo 'no lint yet'"
+  },
+  "dependencies": {
+    "@wasmos/visualization": "workspace:*"
+  },
+  "devDependencies": {
+    "vitest": "^4.1.10"
+  }
+}

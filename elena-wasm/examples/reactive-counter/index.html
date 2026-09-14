@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>@vela/reactive — Reactivity 101</title>
+        <style>
+            :root {
+                color-scheme: light dark;
+                font-family: system-ui, -apple-system, sans-serif;
+            }
+            body {
+                max-width: 44rem;
+                margin: 2rem auto;
+                padding: 0 1rem 4rem;
+                line-height: 1.5;
+            }
+            h1 {
+                margin-bottom: 0.25rem;
+            }
+            .subtitle {
+                color: gray;
+                margin-top: 0;
+            }
+            fieldset {
+                border: 1px solid currentColor;
+                border-radius: 0.375rem;
+                padding: 1rem 1.25rem;
+                margin-bottom: 1.5rem;
+            }
+            legend {
+                font-weight: 700;
+                padding: 0 0.5rem;
+            }
+            label {
+                display: inline-flex;
+                flex-direction: column;
+                gap: 0.25rem;
+                margin-right: 1rem;
+                margin-bottom: 0.75rem;
+            }
+            input[type="number"] {
+                font: inherit;
+                padding: 0.375rem 0.5rem;
+                width: 6rem;
+            }
+            output {
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-weight: 700;
+                font-size: 1.25rem;
+                font-variant-numeric: tabular-nums;
+                display: inline-block;
+                min-width: 3rem;
+                padding: 0.25rem 0.5rem;
+                border: 1px dashed currentColor;
+                border-radius: 0.25rem;
+            }
+            #status {
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.9rem;
+                padding: 0.5rem 0.75rem;
+                background: rgba(128, 128, 128, 0.1);
+                border-radius: 0.25rem;
+                min-height: 1.4em;
+                white-space: pre-wrap;
+            }
+            #squared-log {
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.85rem;
+                padding: 0.5rem 0.75rem;
+                max-height: 8rem;
+                overflow-y: auto;
+                background: rgba(128, 128, 128, 0.08);
+                border-radius: 0.25rem;
+            }
+            .row {
+                display: flex;
+                align-items: baseline;
+                gap: 0.75rem;
+                margin: 0.5rem 0;
+            }
+            .row .label {
+                min-width: 12rem;
+            }
+        </style>
+    </head>
+    <body>
+        <h1>@vela/reactive — Reactivity 101</h1>
+        <p class="subtitle">
+            One HTML page. Three primitives. No framework, no build for
+            the wiring itself — just <code>&lt;script type="module"&gt;</code>.
+            <a href="https://github.com/tegmentum/ai/elena-wasm/blob/main/docs/decisions.md#d-014">D-014 progressive reactivity.</a>
+        </p>
+
+        <fieldset>
+            <legend>Inputs</legend>
+            <label>
+                a
+                <input id="a" type="number" value="3" data-testid="a" />
+            </label>
+            <label>
+                b
+                <input id="b" type="number" value="4" data-testid="b" />
+            </label>
+            <label>
+                (effect input)
+                <input id="c" type="number" value="0" data-testid="c" />
+            </label>
+        </fieldset>
+
+        <fieldset>
+            <legend>Primitives</legend>
+
+            <div class="row">
+                <span class="label"><code>derive</code> → sum:</span>
+                <output id="sum" data-testid="sum">…</output>
+            </div>
+
+            <div class="row">
+                <span class="label"><code>compute</code> → sum²:</span>
+                <output id="squared" data-testid="squared">…</output>
+            </div>
+
+            <div class="row">
+                <span class="label"><code>effect</code> log:</span>
+                <div id="status" data-testid="status">
+                    (effect fires on the next tick after any input change)
+                </div>
+            </div>
+
+            <div class="row">
+                <span class="label">
+                    <code>compute.subscribe</code> log:
+                </span>
+                <div
+                    id="squared-log"
+                    data-testid="squared-log"
+                    aria-live="polite"
+                ></div>
+            </div>
+        </fieldset>
+
+        <script type="module" src="/src/main.mjs"></script>
+    </body>
+</html>

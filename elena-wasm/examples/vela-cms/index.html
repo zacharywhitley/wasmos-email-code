@@ -1,0 +1,421 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>cms — Vela CMS demo</title>
+        <style>
+            :root {
+                color-scheme: light dark;
+                font-family: system-ui, -apple-system, sans-serif;
+            }
+            body {
+                max-width: 76rem;
+                margin: 1rem auto;
+                padding: 0 1rem 4rem;
+                line-height: 1.4;
+            }
+            h1 {
+                margin: 0 0 0.25rem 0;
+            }
+            .subtitle {
+                color: gray;
+                margin: 0 0 1.25rem 0;
+            }
+            fieldset {
+                border: 1px solid rgba(128, 128, 128, 0.4);
+                border-radius: 0.375rem;
+                padding: 0.75rem 1rem;
+                margin-bottom: 1rem;
+            }
+            legend {
+                font-weight: 600;
+                padding: 0 0.5rem;
+            }
+            .row {
+                display: flex;
+                gap: 0.5rem;
+                align-items: baseline;
+                flex-wrap: wrap;
+                margin: 0.25rem 0;
+            }
+            button {
+                font: inherit;
+                padding: 0.35rem 0.75rem;
+                border: 1px solid currentColor;
+                border-radius: 0.25rem;
+                background: transparent;
+                cursor: pointer;
+            }
+            button.primary {
+                background: SteelBlue;
+                color: white;
+                border-color: SteelBlue;
+            }
+            .badge {
+                display: inline-flex;
+                gap: 0.5rem;
+                align-items: baseline;
+                padding: 0.35rem 0.65rem;
+                border: 1px dashed currentColor;
+                border-radius: 0.25rem;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.85rem;
+            }
+            #main {
+                margin-top: 0.75rem;
+                min-height: 30rem;
+            }
+            .view-title {
+                margin-top: 0.5rem;
+            }
+            .section-header {
+                font-weight: 600;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.8rem;
+                text-transform: uppercase;
+                letter-spacing: 0.05em;
+                color: gray;
+                margin: 1rem 0 0.4rem;
+            }
+            .article-list {
+                display: flex;
+                flex-direction: column;
+                gap: 0.5rem;
+            }
+            .article-card {
+                display: grid;
+                grid-template-columns: 1fr auto;
+                gap: 0.5rem;
+                border: 1px solid rgba(128, 128, 128, 0.35);
+                border-radius: 0.375rem;
+                padding: 0.6rem 0.8rem;
+                background: rgba(128, 128, 128, 0.05);
+            }
+            .article-title {
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-weight: 600;
+                font-size: 1rem;
+            }
+            .article-meta {
+                color: gray;
+                font-size: 0.85rem;
+                margin-top: 0.15rem;
+            }
+            .article-actions {
+                display: flex;
+                gap: 0.4rem;
+                align-items: center;
+            }
+            .article-actions a {
+                color: SteelBlue;
+                text-decoration: none;
+                border: 1px solid rgba(128, 128, 128, 0.4);
+                border-radius: 0.25rem;
+                padding: 0.2rem 0.55rem;
+                font-size: 0.85rem;
+            }
+            .article-actions a:hover {
+                background: rgba(128, 128, 128, 0.15);
+            }
+            .status-badge {
+                font-size: 0.7rem;
+                padding: 0.1rem 0.4rem;
+                border-radius: 999px;
+                border: 1px solid currentColor;
+                text-transform: uppercase;
+                letter-spacing: 0.03em;
+            }
+            .status-badge[data-status="draft"] { color: peru; }
+            .status-badge[data-status="published"] { color: seagreen; }
+            .toolbar {
+                display: flex;
+                gap: 0.5rem;
+                align-items: baseline;
+                margin: 0.5rem 0 0.75rem;
+                border-bottom: 1px solid rgba(128, 128, 128, 0.25);
+                padding-bottom: 0.5rem;
+            }
+            .toolbar .grow { flex-grow: 1; }
+            .title-input {
+                font-size: 1.4rem;
+                font-weight: 600;
+                width: 100%;
+                border: 0;
+                border-bottom: 1px dashed rgba(128, 128, 128, 0.5);
+                background: transparent;
+                color: inherit;
+                padding: 0.25rem 0;
+            }
+            .title-input:focus {
+                outline: 0;
+                border-bottom-color: SteelBlue;
+            }
+            .editor-mount {
+                min-height: 20rem;
+                border: 1px solid rgba(128, 128, 128, 0.4);
+                border-radius: 0.375rem;
+                padding: 1rem 1.25rem;
+                background: rgba(128, 128, 128, 0.03);
+                font-size: 1rem;
+                line-height: 1.6;
+            }
+            .editor-mount[contenteditable]:focus {
+                outline: 2px solid SteelBlue;
+                outline-offset: -2px;
+            }
+            .editor-mount.dragover {
+                background: rgba(70, 130, 180, 0.1);
+                border-style: dashed;
+            }
+            .editor-mount img {
+                max-width: 100%;
+                display: block;
+                margin: 0.5rem 0;
+                border: 1px solid rgba(128, 128, 128, 0.3);
+                border-radius: 0.25rem;
+            }
+            .vela-rich-text-heading-h1 { font-size: 1.6rem; margin: 0.8rem 0 0.4rem; }
+            .vela-rich-text-heading-h2 { font-size: 1.3rem; margin: 0.7rem 0 0.35rem; }
+            .vela-rich-text-heading-h3 { font-size: 1.15rem; margin: 0.6rem 0 0.3rem; }
+            .vela-rich-text-heading-h4 { font-size: 1rem; margin: 0.5rem 0 0.25rem; }
+            .vela-rich-text-paragraph { margin: 0.4rem 0; }
+            .vela-rich-text-quote {
+                border-left: 3px solid SteelBlue;
+                padding-left: 0.75rem;
+                margin: 0.6rem 0;
+                color: gray;
+            }
+            .vela-rich-text-list-ul, .vela-rich-text-list-ol {
+                margin: 0.4rem 0 0.4rem 1.25rem;
+            }
+            .vela-rich-text-list-item { margin: 0.15rem 0; }
+            .vela-rich-text-inline-code {
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                background: rgba(128, 128, 128, 0.2);
+                border-radius: 0.2rem;
+                padding: 0.05rem 0.3rem;
+                font-size: 0.9em;
+            }
+            .vela-rich-text-code-block {
+                display: block;
+                background: #0d1117;
+                color: #c9d1d9;
+                border-radius: 0.25rem;
+                padding: 0.75rem 1rem;
+                margin: 0.6rem 0;
+                overflow-x: auto;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.85rem;
+            }
+            .vela-rich-text-callout {
+                border: 1px solid rgba(128, 128, 128, 0.4);
+                border-radius: 0.375rem;
+                padding: 0.5rem 0.75rem;
+                margin: 0.6rem 0;
+                background: rgba(70, 130, 180, 0.08);
+            }
+            .vela-rich-text-bold { font-weight: bold; }
+            .vela-rich-text-italic { font-style: italic; }
+            .status-line {
+                color: gray;
+                font-size: 0.85rem;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            }
+            .not-found {
+                border: 1px dashed gray;
+                border-radius: 0.375rem;
+                padding: 1rem 1.25rem;
+                text-align: center;
+                color: gray;
+                margin-top: 2rem;
+            }
+            .not-found h2 {
+                margin: 0 0 0.5rem;
+                color: inherit;
+            }
+            .not-found a { color: SteelBlue; }
+            .empty {
+                color: gray;
+                font-style: italic;
+            }
+            .error {
+                color: crimson;
+            }
+            .toast {
+                position: fixed;
+                top: 1rem;
+                right: 1rem;
+                background: crimson;
+                color: white;
+                padding: 0.5rem 0.9rem;
+                border-radius: 0.375rem;
+                font-size: 0.9rem;
+                box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+                z-index: 100;
+            }
+            .notif-wrap {
+                position: relative;
+                display: inline-flex;
+                align-items: center;
+                margin-left: auto;
+            }
+            .notif-bell {
+                position: relative;
+                padding: 0.35rem 0.65rem;
+                font-size: 1rem;
+                line-height: 1;
+                border: 1px solid currentColor;
+                border-radius: 0.25rem;
+                background: transparent;
+                cursor: pointer;
+            }
+            .notif-badge {
+                position: absolute;
+                top: -0.35rem;
+                right: -0.35rem;
+                background: crimson;
+                color: white;
+                border-radius: 999px;
+                padding: 0 0.35rem;
+                min-width: 1rem;
+                font-size: 0.7rem;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                text-align: center;
+            }
+            .notif-badge[data-count="0"] {
+                display: none;
+            }
+            .notif-panel {
+                display: none;
+                position: absolute;
+                top: 100%;
+                right: 0;
+                margin-top: 0.4rem;
+                width: 22rem;
+                max-height: 24rem;
+                overflow-y: auto;
+                border: 1px solid rgba(128, 128, 128, 0.4);
+                border-radius: 0.375rem;
+                background: Canvas;
+                color: CanvasText;
+                box-shadow: 0 6px 18px rgba(0, 0, 0, 0.15);
+                padding: 0.4rem;
+                z-index: 90;
+            }
+            .notif-panel[data-open="true"] {
+                display: block;
+            }
+            .notif-panel-header {
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.75rem;
+                color: gray;
+                text-transform: uppercase;
+                letter-spacing: 0.04em;
+                padding: 0.2rem 0.4rem 0.4rem;
+                border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+            }
+            .notif-list {
+                display: flex;
+                flex-direction: column;
+                gap: 0.3rem;
+                padding-top: 0.3rem;
+            }
+            .notif-row {
+                border: 1px solid rgba(128, 128, 128, 0.35);
+                border-left: 3px solid SteelBlue;
+                border-radius: 0.25rem;
+                padding: 0.4rem 0.55rem;
+                display: flex;
+                flex-direction: column;
+                gap: 0.15rem;
+                background: rgba(128, 128, 128, 0.04);
+            }
+            .notif-row.unread {
+                background: rgba(70, 130, 180, 0.09);
+            }
+            .notif-title {
+                font-weight: 600;
+                font-size: 0.85rem;
+            }
+            .notif-body {
+                font-size: 0.8rem;
+                color: gray;
+            }
+            .notif-meta {
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 0.7rem;
+                color: gray;
+            }
+            .notif-actions {
+                display: flex;
+                justify-content: flex-end;
+                margin-top: 0.15rem;
+            }
+            .notif-actions a {
+                color: SteelBlue;
+                text-decoration: none;
+                border: 1px solid rgba(128, 128, 128, 0.4);
+                border-radius: 0.25rem;
+                padding: 0.1rem 0.4rem;
+                font-size: 0.75rem;
+            }
+            .notif-actions a:hover {
+                background: rgba(128, 128, 128, 0.15);
+            }
+        </style>
+    </head>
+    <body>
+        <h1>Vela CMS demo</h1>
+        <p class="subtitle">
+            Phase-3 Vela CMS demo. Block-based editor
+            (<code>@vela/rich-text</code>) over an in-memory
+            <code>wasmos:rich-text-doc</code> store; image drag-drop
+            through <code>@wasmos/blob-store</code>; article metadata
+            in <code>@wasmos/dataset</code>; publish gated by the
+            D-017 policy DSL rule.
+        </p>
+
+        <fieldset>
+            <legend>Auth (fake — no real IdP)</legend>
+            <div class="row">
+                Signed in as
+                <span class="badge">
+                    <span id="badge-principal" data-testid="badge-principal">(anonymous)</span>
+                    <span id="badge-role" data-testid="badge-role">no role</span>
+                </span>
+                <span class="notif-wrap">
+                    <button
+                        id="notif-bell"
+                        class="notif-bell"
+                        type="button"
+                        data-testid="notif-bell"
+                        aria-label="Notifications"
+                        aria-expanded="false"
+                    >
+                        <span aria-hidden="true">Notifications</span>
+                        <span id="notif-badge" class="notif-badge" data-testid="notif-badge" data-count="0">0</span>
+                    </button>
+                    <div id="notif-panel" class="notif-panel" data-testid="notif-panel" data-open="false" role="region" aria-label="Notifications">
+                        <div class="notif-panel-header">Recent notifications</div>
+                        <div id="notif-list" class="notif-list" data-testid="notif-list"></div>
+                    </div>
+                </span>
+            </div>
+            <div class="row">
+                <button id="login-alice" data-testid="login-alice">Sign in as alice (author)</button>
+                <button id="login-bob" data-testid="login-bob">Sign in as bob (author)</button>
+                <button id="login-carol" data-testid="login-carol">Sign in as carol (reader)</button>
+                <button id="logout" data-testid="logout">Sign out</button>
+            </div>
+        </fieldset>
+
+        <main id="main" data-testid="main"></main>
+
+        <p id="status" data-testid="status" class="status-line">
+            booting&hellip;
+        </p>
+
+        <script type="module" src="/src/main.mjs"></script>
+    </body>
+</html>

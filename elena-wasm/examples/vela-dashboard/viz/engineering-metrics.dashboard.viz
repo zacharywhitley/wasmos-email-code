@@ -1,0 +1,37 @@
+# engineering-metrics — the analytics dashboard.
+#
+# Composes the four sibling panel `.viz` files with a shared time-range
+# filter cell, a role gate on the top-level dashboard mount, an
+# additional role gate on the "Revenue" panel, and a selection-link
+# edge from "Error rate" to "Top errors".
+#
+# The dashboard.compiled.json artefact is produced at build time by
+# scripts/build-dashboard.mjs; the runtime loads it via
+# `loadDashboard(json)` and mounts through `@vela/dashboard`.
+
+dashboard "engineering-metrics" version "1.0.0" {
+    require role in ("engineer", "manager", "admin")
+
+    filter time-range {
+        default: "last-24h"
+        options: ["last-1h", "last-24h", "last-7d", "last-30d"]
+    }
+
+    panel "Revenue" {
+        require role in ("manager", "admin")
+        visualization revenue-by-region
+    }
+
+    panel "Latency p99" {
+        visualization latency-p99
+    }
+
+    panel "Error rate" {
+        visualization error-rate
+    }
+
+    panel "Top errors" {
+        visualization top-errors-table
+        link selection to "Error rate"
+    }
+}

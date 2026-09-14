@@ -1,0 +1,66 @@
+==================
+Comment before policy
+==================
+
+# top-of-file comment
+policy "p" {
+}
+
+---
+
+(source_file
+  (comment)
+  (policy
+    name: (string (string_content))))
+
+==================
+Comment inside body between rules
+==================
+
+policy "p" {
+    # rule doc
+    allow document.read(id)
+    # another rule
+    deny document.write(id)
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (comment)
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier)))
+    (comment)
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier)))))
+
+==================
+Trailing comment on rule line
+==================
+
+policy "p" {
+    allow document.read(id) # allow all reads
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier)))
+    (comment)))

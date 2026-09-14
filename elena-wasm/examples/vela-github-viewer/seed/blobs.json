@@ -1,0 +1,92 @@
+[
+    {
+        "key": "wasmos/vela@vela-c008/README.md",
+        "content_type": "text/markdown",
+        "content": "# vela\n\nVela component framework — HTML-first, capability-scoped, WasmOS-backed.\n\n## What Vela is\n\nA component framework whose components own not just rendering but also state,\npersistence, events, and capabilities. The browser doesn't know if it's talking\nto local wasm, server wasm, or a database-backed actor.\n\n## Phase-3 roadmap\n\n- analytics dashboard (shipped 2026-08-08)\n- kanban board (shipped 2026-08-08)\n- chat / channel (shipped 2026-08-08)\n- GitHub-viewer (shipped 2026-08-09)\n- Notion / Linear (blocked on rich-text editor)\n- CMS (blocked on rich-text + publish workflow)\n\n## Building\n\n```sh\npnpm install\npnpm build\n```\n"
+    },
+    {
+        "key": "wasmos/vela@vela-c006/README.md",
+        "content_type": "text/markdown",
+        "content": "# vela\n\nVela component framework — HTML-first, capability-scoped, WasmOS-backed.\n\n## What Vela is\n\nA component framework whose components own not just rendering but also state,\npersistence, events, and capabilities. The browser doesn't know if it's talking\nto local wasm, server wasm, or a database-backed actor.\n\n## Phase-3 roadmap\n\n- analytics dashboard (first rewrite)\n- kanban board (second rewrite)\n- chat / channel (third rewrite)\n- GitHub-viewer (later — needs code-render + blob-store)\n- Notion / Linear (later — needs rich-text)\n- CMS (later — needs rich-text + publish workflow)\n\n## Building\n\n```sh\npnpm install\npnpm build\n```\n"
+    },
+    {
+        "key": "wasmos/vela@vela-c005/README.md",
+        "content_type": "text/markdown",
+        "content": "# vela\n\nVela component framework — HTML-first, capability-scoped, WasmOS-backed.\n\n## What Vela is\n\nA component framework whose components own not just rendering but also state,\npersistence, events, and capabilities. The browser doesn't know if it's talking\nto local wasm, server wasm, or a database-backed actor.\n\n## Building\n\n```sh\npnpm install\npnpm build\n```\n"
+    },
+    {
+        "key": "wasmos/vela@vela-c008/src/greet.ts",
+        "content_type": "text/x-typescript",
+        "content": "export function greet(name: string, exclaim = true): string {\n    if (!name) {\n        return exclaim ? `Hello, stranger!` : `Hello, stranger.`;\n    }\n    return exclaim ? `Hello, ${name}!` : `Hello, ${name}.`;\n}\n"
+    },
+    {
+        "key": "wasmos/vela@vela-c004/src/greet.ts",
+        "content_type": "text/x-typescript",
+        "content": "export function greet(name: string, exclaim = true): string {\n    if (!name) {\n        return exclaim ? `Hello, stranger!` : `Hello, stranger.`;\n    }\n    return exclaim ? `Hello, ${name}!` : `Hello, ${name}.`;\n}\n"
+    },
+    {
+        "key": "wasmos/vela@vela-c003/src/greet.ts",
+        "content_type": "text/x-typescript",
+        "content": "export function greet(name: string): string {\n    if (!name) {\n        return \"Hello, stranger!\";\n    }\n    return \"Hello, \" + name + \"!\";\n}\n"
+    },
+    {
+        "key": "wasmos/vela@vela-c008/src/reactive/derive.ts",
+        "content_type": "text/x-typescript",
+        "content": "// @vela/reactive — derive: read-only view of one or more source cells\n// recomputed on any transitive dependency change.\n\nimport type { Cell, ReadonlyCell } from \"./types.js\";\nimport { effect } from \"./effect.js\";\n\nexport function derive<T>(compute: () => T): ReadonlyCell<T> {\n    let value: T = compute();\n    const subscribers = new Set<(next: T) => void>();\n    effect(() => {\n        const next = compute();\n        if (Object.is(next, value)) return;\n        value = next;\n        for (const s of subscribers) s(value);\n    });\n    return {\n        get: () => value,\n        subscribe(listener) {\n            subscribers.add(listener);\n            return () => subscribers.delete(listener);\n        },\n    };\n}\n"
+    },
+    {
+        "key": "wasmos/vela@vela-c008/src/router/router.ts",
+        "content_type": "text/x-typescript",
+        "content": "// @vela/router — Router class binding compiled patterns to a\n// History driver.\n\nimport { parsePattern, matchPath } from \"./parse.js\";\nimport type { History } from \"./types.js\";\n\nexport interface RouterOptions {\n    history: History;\n    routes: Array<{ pattern: string }>;\n}\n\nexport class Router {\n    constructor(private opts: RouterOptions) {\n        this.compiled = opts.routes.map((r) => parsePattern(r.pattern));\n    }\n    private compiled;\n    match(path: string) {\n        for (const c of this.compiled) {\n            const m = matchPath(c, path);\n            if (m) return { pattern: c.pattern, params: m };\n        }\n        return null;\n    }\n    navigate(target: string, options: { replace?: boolean } = {}) {\n        return this.opts.history.navigate(target, options);\n    }\n}\n"
+    },
+    {
+        "key": "wasmos/vela@vela-c008/src/code-render/index.ts",
+        "content_type": "text/x-typescript",
+        "content": "// @vela/code-render — barrel export for the syntax + diff renderer.\n\nexport { highlight } from \"./syntax.js\";\nexport type { HighlightOptions } from \"./syntax.js\";\nexport { diff } from \"./diff.js\";\nexport type { DiffOptions } from \"./diff.js\";\nexport { DEFAULT_THEMES } from \"./theme.js\";\n"
+    },
+    {
+        "key": "wasmos/vela@vela-c008/wit/auth.wit",
+        "content_type": "text/x-wit",
+        "content": "package wasmos:auth@0.1.0;\n\ninterface identity {\n    variant principal-kind {\n        human-user,\n        service-account,\n    }\n    record claim {\n        uri: string,\n        value: string,\n    }\n    record principal {\n        id: string,\n        kind: principal-kind,\n        issuer: string,\n        claims: list<claim>,\n    }\n    get-principal: func() -> option<principal>;\n}\n\nworld auth {\n    export identity;\n}\n"
+    },
+    {
+        "key": "wasmos/kernel@kernel-c009/README.md",
+        "content_type": "text/markdown",
+        "content": "# wasmos-kernel\n\nThe WasmOS kernel — component composition, capability grants, cross-node\ntransport, and the dataset + blob-store reference implementations.\n\n## Modules\n\n- `components/` — bridge world + shared substrate trait (D-010)\n- `capabilities/` — mount-time policy check + revocation (D-013)\n- `dataset/` — DuckDB-backed reference dataset with apply verb (D-018)\n- `blob-store/` — in-memory reference byte store\n\n## Phase-3 checkpoint\n\nEverything the Phase-3 rewrites need on the kernel side has shipped:\n\n- dataset write verbs (2026-08-08)\n- cross-node revocation transport (2026-08-08)\n- blob-store six-verb reference (2026-08-08)\n\nThe browser-side @wasmos/* JS packages mirror these interfaces.\n"
+    },
+    {
+        "key": "wasmos/kernel@kernel-c004/README.md",
+        "content_type": "text/markdown",
+        "content": "# wasmos-kernel\n\nThe WasmOS kernel — component composition and capability grants.\n\n## Capability lifecycle\n\n1. Grant issued at mount time (D-013)\n2. Component runs under the grant's authority\n3. Revocation flows through the revocation channel to every holder\n\n## Modules\n\n- `components/` — bridge world\n- `capabilities/` — mount-time policy check\n"
+    },
+    {
+        "key": "wasmos/kernel@kernel-c003/README.md",
+        "content_type": "text/markdown",
+        "content": "# wasmos-kernel\n\nWasmOS kernel scaffold.\n"
+    },
+    {
+        "key": "wasmos/kernel@kernel-c009/src/main.rs",
+        "content_type": "text/x-rust",
+        "content": "// wasmos-kernel main entry.\n\nuse std::sync::Arc;\n\npub mod capabilities;\npub mod components;\npub mod dataset;\n\npub struct Kernel {\n    registry: Arc<components::Registry>,\n}\n\nimpl Kernel {\n    pub fn new() -> Self {\n        Self { registry: Arc::new(components::Registry::default()) }\n    }\n\n    pub fn mount(&self, component_id: &str) -> anyhow::Result<()> {\n        self.registry.mount(component_id)\n    }\n}\n\nimpl Default for Kernel {\n    fn default() -> Self {\n        Self::new()\n    }\n}\n"
+    },
+    {
+        "key": "wasmos/kernel@kernel-c009/src/components/bridge.rs",
+        "content_type": "text/x-rust",
+        "content": "// Bridge world — the substrate trait connecting host and guest\n// component types across the WIT boundary. See D-010.\n\nuse std::any::Any;\n\npub trait Substrate: Any + Send + Sync {\n    fn type_id(&self) -> &'static str;\n    fn as_any(&self) -> &dyn Any;\n}\n\npub struct Bridge<S: Substrate> {\n    substrate: S,\n}\n\nimpl<S: Substrate> Bridge<S> {\n    pub fn new(substrate: S) -> Self {\n        Self { substrate }\n    }\n\n    pub fn substrate(&self) -> &S {\n        &self.substrate\n    }\n}\n"
+    },
+    {
+        "key": "wasmos/kernel@kernel-c009/wit/kernel.wit",
+        "content_type": "text/x-wit",
+        "content": "package wasmos:kernel@0.1.0;\n\ninterface components {\n    resource component {\n        constructor(id: string);\n        id: func() -> string;\n        mount: func() -> result<_, string>;\n    }\n}\n\nworld kernel {\n    export components;\n}\n"
+    },
+    {
+        "key": "wasmos/private-tools@priv-c005/README.md",
+        "content_type": "text/markdown",
+        "content": "# private-tools\n\nInternal tooling — schema migrations, release scripts, and private test\nfixtures for auth-oidc / auth-enterprise-sso.\n\nDo NOT publish. Contains fixture credentials for the mock OpenID Provider\nand fixture SAML assertions for the mock IdP.\n\n## Scripts\n\n- `scripts/migrate.rs` — schema diff generator\n- `scripts/release.sh` — release checklist runner (not indexed by the viewer)\n\n## Fixtures\n\nUnder `fixtures/` (not indexed by the viewer). Rotate on every quarterly\ncredential-rotation cycle.\n"
+    },
+    {
+        "key": "wasmos/private-tools@priv-c005/scripts/migrate.rs",
+        "content_type": "text/x-rust",
+        "content": "// Schema-diff generator. Reads the old and new schema JSONs and emits\n// a migration plan.\n\nuse std::path::PathBuf;\n\npub fn generate_diff(old: PathBuf, new: PathBuf) -> anyhow::Result<String> {\n    let old_schema = std::fs::read_to_string(&old)?;\n    let new_schema = std::fs::read_to_string(&new)?;\n    if old_schema == new_schema {\n        return Ok(\"-- no changes\\n\".into());\n    }\n    Ok(format!(\n        \"-- migration: {} -> {}\\n-- (schema differ output would go here)\\n\",\n        old.display(),\n        new.display(),\n    ))\n}\n"
+    }
+]

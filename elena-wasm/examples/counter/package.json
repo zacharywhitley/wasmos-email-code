@@ -1,0 +1,25 @@
+{
+  "name": "@wasmos-examples/counter",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Phase 1 exit-criteria browser example. Mounts the wasmos-ui-test-components counter, wires Increment/Decrement/Reset buttons, applies the guest's SetText patch through @wasmos/dom-patcher.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "start": "vite --host",
+    "dev": "vite --host",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@elenajs/core": "^1.0.1",
+    "@tegmentum/wasmos-browser": "link:../../../wit-js-bindgen/examples/wasmos-browser",
+    "@wasmos/sdk": "workspace:*",
+    "@wasmos/dom-patcher": "workspace:*",
+    "@wasmos/elena": "workspace:*",
+    "@wasmos/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}

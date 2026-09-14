@@ -1,0 +1,21 @@
+{
+  "name": "@vela-examples/reactive-counter",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Reactivity-101 showcase for @vela/reactive per PLAN.md §14.4.A. Demonstrates the full derive + effect + compute triad on a single static HTML page — no backend, no wasm, no framework. Two number inputs feed a `derive`-backed sum output; an `effect` logs every change to a status line; a `compute` cell exposes the sum-squared with a `subscribe` visualization ticking off each recompute.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "start": "vite --host --port 5310 --strictPort",
+    "dev": "vite --host --port 5310 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --port 5310 --strictPort",
+    "typecheck": "echo 'reactive-counter example has no typescript sources'"
+  },
+  "dependencies": {
+    "@vela/reactive": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}

@@ -1,0 +1,66 @@
+# Vela policy DSL — CMS demo.
+#
+# This file is the SOURCE OF TRUTH for the read + edit + create +
+# publish rules the examples/vela-cms demo enforces. Because there
+# is no shipped JS-side policy runtime yet (Phase-3 policy DSL runs
+# client-side in Rust; the JS-side compiled-record consumer is a
+# follow-up), the demo hardcodes the equivalent JS evaluation in
+# `src/main.mjs` with a comment pointing back at this file. When a
+# `@vela/policy` package lands with a `compileToJs(source)` seam,
+# this file becomes the sole authoring surface and the JS runtime
+# loads the compiled record.
+#
+# Grammar summary — see the wasmos-policy crate's README + D-017:
+#
+#   policy    ::= 'policy' STRING ('version' STRING)? '{' rule* '}'
+#   rule      ::= effect action_spec ('if' expr)?
+#   effect    ::= 'allow' | 'deny'
+#   action_spec ::= (IDENT | '*') '.' IDENT '(' IDENT ')'
+#
+# Deny overrides allow; unmatched requests are denied (fail-closed).
+#
+# Context facets the runtime packs before evaluation:
+#
+#   action.target_status  — the article's status ('draft' | 'published')
+#   action.target_author  — the article's author id
+#   principal.id          — the caller's user id
+#   principal.role        — the caller's role ('author' | 'reader' | 'admin')
+
+policy "cms" version "0.1.0" {
+    # Anyone can read a published article; the author can read their
+    # own drafts; admins can read every draft.
+    #
+    # The article list view and the /articles/:slug read view both
+    # consult this rule per row / per navigation.
+    allow article.read(article)
+        if action.target_status == "published"
+        or action.target_author == principal.id
+        or principal.role == "admin"
+
+    # The author of an article can edit it; admins can edit any
+    # article. Readers cannot edit anything.
+    #
+    # The /edit/:articleId route + the editor's "Save draft" +
+    # "Publish" buttons all gate on this rule.
+    allow article.edit(article)
+        if action.target_author == principal.id
+        or principal.role == "admin"
+
+    # Only authors + admins can create new articles. Readers cannot.
+    #
+    # The "New article" button gates on this rule.
+    allow article.create(article)
+        if principal.role == "author" or principal.role == "admin"
+
+    # Only the article's own author or an admin can publish it. This
+    # is a stricter gate than edit — an admin editing another
+    # author's draft still needs to explicitly publish, and a
+    # co-author (author role but not this article's author_id) does
+    # not implicitly gain publish rights.
+    #
+    # The editor's "Publish" button gates on this rule after the
+    # edit-gate passes.
+    allow article.publish(article)
+        if action.target_author == principal.id
+        or principal.role == "admin"
+}

@@ -1,0 +1,24 @@
+{
+  "name": "@wasmos-examples/auth-local",
+  "version": "0.1.0",
+  "private": true,
+  "description": "PLAN.md §14.4.B PR 7 showcase — @vela/identity-local end-to-end. Pairs a tiny axum backend (crates/identity-local/examples/auth_local_server.rs) with a Vite frontend demonstrating register / login / whoami / protected / logout, and the `vela dev --as alice` short-circuit. First of the four Phase-1 auth showcase apps.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "server": "cargo run --example auth-local-server -p identity-local",
+    "start": "vite --host --port 5301 --strictPort",
+    "dev": "vite --host --port 5301 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --port 5301 --strictPort",
+    "typecheck": "echo 'auth-local example has no typescript sources'"
+  },
+  "dependencies": {
+    "@wasmos/auth": "workspace:*",
+    "@vela/authz-dev": "workspace:*",
+    "@vela/identity-local": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}

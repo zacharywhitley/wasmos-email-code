@@ -1,0 +1,98 @@
+[package]
+name = "identity-passkeys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Vela's @vela/identity-passkeys adapter — thin projection of `passkey-server`'s WebAuthn ceremony surface onto the `wasmos:auth/identity` WIT interface. Wraps the sibling `passkey-server` crate (axum-native, `webauthn-rs` 0.5, ~300 LOC route surface) and reconciles its `Principal` shape (session_id + expires_at_ms + credential_id inline) with `wasmos_auth::PrincipalRecord` (id + kind + issuer + opt-in claims). Bridges `passkey_server::SessionBackend` to `wasmos_auth::SessionStore` so both surfaces share one session table, and wires `install_revocation_hook` so Vela's revocation semantics (D-015 §revocation) fire when a passkey session is invalidated."
+
+[lib]
+
+[dependencies]
+wasmos-auth      = { path = "../wasmos-auth" }
+# NOTE: `path = "../../../passkey-server"` — from crates/identity-passkeys/,
+# three `..` traversals resolve to $HOME/git/ (main tree) or to
+# .claude/worktrees/ (fleet worktree). Sibling-checkout convention — mirrored
+# on wasmos-{ui-provider,vela-substrate}'s wasmos + wasm-continuity deps.
+# Worktrees need a symlink at .claude/worktrees/passkey-server so the same
+# path resolves both ways:
+#   ln -s $HOME/git/passkey-server .claude/worktrees/passkey-server
+passkey-server   = { path = "../../../passkey-server" }
+axum             = { version = "0.8", features = [] }
+
+# --- optional deps ---------------------------------------------------
+# The sibling `pkcs11-webauthn-adapter` is a wasm-component crate
+# (`cdylib`, `wasm32-wasip2`) — its ONLY Rust surface is the wit-bindgen
+# guest bindings, which do not compile for the host target this crate
+# builds against. So the opt-in `pkcs11-webauthn` feature does NOT
+# `dep:` the sibling crate as a Rust dependency; the sibling is
+# consumed as a pre-built wasm component at `wac` compose time
+# (browser tier) instead. What the feature DOES do is unlock the
+# `crate::pkcs11_adapter` module below, which:
+#   * `include_str!`s the sibling's `wit/world.wit` (compile-time
+#     hard-fail if the sibling checkout is absent, with the sibling
+#     path in the error message);
+#   * documents the composition path;
+#   * exposes typed records callers use when wiring the polyfill.
+# The feature is off by default so consumers that don't need the
+# PKCS#11-shaped WebAuthn stack are unaffected — no new deps,
+# no new toolchain requirements, and `cargo build -p identity-passkeys`
+# (no features) succeeds without the sibling present.
+#
+# See `crates/identity-passkeys/README.md` §"PKCS#11-mode (opt-in)"
+# for the wiring recipe, and PLAN.md §14.4.B for the D-015 landing.
+tokio            = { version = "1", features = ["sync", "rt", "macros"] }
+async-trait      = "0.1"
+tracing          = "0.1"
+thiserror        = "2"
+serde            = { version = "1", features = ["derive", "rc"] }
+serde_json       = "1"
+
+[features]
+default = []
+# Opt-in wiring for the sibling `pkcs11-webauthn-adapter` wasm
+# component. Turns on `crate::pkcs11_adapter`. Requires a checkout
+# of `pkcs11-webauthn-adapter` at the sibling path
+# `../../../pkcs11-webauthn-adapter/` (mirrors the passkey-server
+# sibling-checkout convention). Build fails at compile time with a
+# clear "no such file" error naming the sibling path if the checkout
+# is missing.
+#
+# Turning this on does NOT change the default passkey-server flow
+# (the mainline shape shipped in PR 4). It exposes an ADDITIONAL
+# module that describes and helps wire the browser-tier composition
+# using the sibling adapter. See README.md for the recipe.
+pkcs11-webauthn = []
+
+[dev-dependencies]
+tokio            = { version = "1", features = ["full", "test-util", "macros"] }
+# Dev deps needed by `examples/auth_passkeys_server.rs` (the backend for
+# the `examples/auth-passkeys` Vite frontend — see PLAN.md §14.4.B
+# PR 7 follow-up). Mirrors the shape of identity-local's example deps.
+tower-http       = { version = "0.6", features = ["cors"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[[example]]
+name = "auth-passkeys-server"
+path = "examples/auth_passkeys_server.rs"
+
+[lints.clippy]
+pedantic                = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown            = "allow"
+missing_errors_doc      = "allow"
+missing_panics_doc      = "allow"
+# needless_pass_by_value: projection helpers here take ownership by
+# design — the projected `PrincipalRecord` moves fields off the
+# passkey Principal, and forcing callers to `.clone()` before passing
+# would defeat the intent. Same rationale as wasmos-auth's Arc-heavy
+# type surface.
+needless_pass_by_value  = "allow"
+# manual_contains: the `iter().any()` shape is easier to read in
+# tests that already build a Vec<&str>.
+manual_contains         = "allow"
+# redundant_closure: the revocation-hook wiring wraps a `&str`-taking
+# closure inside a `SessionId`-taking closure — clippy sees the
+# outer closure as redundant but the inner conversion is load-bearing.
+redundant_closure       = "allow"

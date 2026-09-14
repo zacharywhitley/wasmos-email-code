@@ -1,0 +1,397 @@
+package wasmos:notifications@0.1.0;
+
+/// Portable notifications ABI — the WIT boundary between a
+/// notification-producing surface (a dashboard alert emitter, a
+/// CMS publish workflow, a chat mention, a kanban card-moved-into-
+/// review event) and a notification-delivery provider (in-memory
+/// reference here; a persistence-backed sibling as a follow-up
+/// landing). Landed as the last Standard Library component from
+/// [`docs/vela-strategy.md §2`] — sibling of forms / tables /
+/// authentication / filesystem / charts / terminal.
+///
+/// # Central position
+///
+/// Every recent Vela demo has spun a bespoke "toast" or "activity
+/// feed" surface: the dashboard emits panel-error alerts through
+/// ad-hoc DOM writes; the CMS publish workflow fires a one-off
+/// alert via a hand-rolled event; the chat rewrite fans mention
+/// notifications through a hard-coded BroadcastChannel keyed at
+/// the demo layer; the kanban board would benefit from a
+/// "card-moved-into-review" ping the reviewer sees at any tab.
+/// This interface is the seam a producer emits into and a consumer
+/// subscribes to — same six-verb shape across every producer, one
+/// small consumer surface for a toast strip, an inbox pane, or a
+/// badge count.
+///
+/// # Design commitments this file encodes
+///
+/// - **Six verbs, no more.** `post` / `mark-read` / `mark-all-read`
+///   / `list-notifications` / `delete-notification` / `subscribe`.
+///   Every verb maps 1:1 to what a caller wanted to do; there are
+///   no compound verbs (no `post-many`, no `mark-read-range`, no
+///   `list-and-mark-read` — a caller composes those from the six).
+///   Fewer verbs = fewer implementations to keep consistent across
+///   backends. Same shape as `wasmos:blob-store` (six verbs), same
+///   shape as `wasmos:dataset` (three read + one write + one
+///   subscribe).
+/// - **Severity is a closed enum, not a free string.** `enum
+///   severity` picks the four levels every notification surface
+///   agrees on (`info` / `success` / `warning` / `error`). Free-form
+///   strings would push normalisation into every consumer. The
+///   enum's ordering is deliberately ascending in urgency so a
+///   filter (`>= warning`) can compare tag indices directly.
+/// - **`target-principal` is `option<principal-id>`.** A producer
+///   that names a specific recipient (a mention, a card assignment,
+///   a personal alert) passes `some(principal)`; a broadcast (a
+///   platform-wide announcement, a system-status alert) passes
+///   `none`. Consumers subscribe with the principal they represent
+///   and see (a) every broadcast + (b) every notification targeted
+///   at their principal. No third mode — a producer that wants to
+///   emit a directed multicast fans over its known recipient list
+///   with N `post` calls.
+/// - **Read state is per-notification-record.** `read: bool` lives
+///   on the notification itself, NOT on a per-recipient junction
+///   table. A `target-principal: none` notification marked read by
+///   user A is ALSO read by user B — this is a v0.1 simplification
+///   documented on the field. A v0.2 revision could carry a
+///   per-recipient read state; the v0.1 wire stays trivial and
+///   satisfies every recorded demo use case (each demo's
+///   notifications are principal-scoped).
+/// - **`delete-notification` is idempotent.** Deleting a
+///   non-existent id is a success (no `not-found` return). This
+///   diverges from `wasmos:blob-store`'s "delete on missing is an
+///   error" and aligns with `wasmos:dataset`'s "delete matching
+///   zero rows is a zero-affected success" — a caller cancelling
+///   a stale toast should not have to error-handle the case where
+///   the toast was already dismissed on another tab.
+/// - **`permission-denied` exists in the error enum, but the
+///   reference doesn't emit it.** The variant is here so a
+///   wrapping provider integrated with D-016 / D-017 policy can
+///   propagate a structured authorization denial through the ABI
+///   without collapsing it into `internal(string)`. The reference
+///   impl trusts its caller — authorization sits at the route
+///   boundary above, same split `wasmos:dataset` +
+///   `wasmos:blob-store` + `wasmos:rich-text-doc` committed to.
+/// - **`subscribe` is a first-class resource.** Ownership +
+///   lifecycle is explicit — the caller drops the handle (or
+///   calls `close`) to unsubscribe. `next` blocks (from the
+///   caller's POV) until a notification arrives or the
+///   subscription is closed. Same shape as
+///   `wasmos:rich-text-doc/subscription`.
+///
+/// # What does NOT ship in v0.1.0
+///
+/// - **Persistence.** The reference is in-memory only. A dataset-
+///   backed sibling (`wasmos-notifications-dataset`) lands as a
+///   follow-up crate — the reference's storage shape trivially
+///   ports to a `notifications` table with the same columns as
+///   the record fields.
+/// - **Push transport.** Cross-tab fan-out on the JS side uses
+///   BroadcastChannel; cross-node peer transport (WebSocket / SSE
+///   / WebTransport, per the WasmOS transport story) is a
+///   follow-up landing.
+/// - **TTL / expiration / auto-dismiss.** A producer that wants
+///   a notification to disappear after N seconds calls
+///   `delete-notification` from a timeout. Server-side TTL is a
+///   Phase-2 revision when a use case demands it.
+/// - **Grouping / threading / conversation ids.** A producer that
+///   wants to group related notifications encodes the group id in
+///   the `source` string (e.g. `chat:general`); the reference
+///   does not interpret it. A `group-id: option<string>` field
+///   may land in a Phase-2 revision.
+/// - **Snoozing / read-later / muting.** All out of v0.1 scope —
+///   the consumer's UI decides how to render.
+///
+/// # Ambiguity resolution
+///
+/// - **What counts as a "notification"?** Deliberately unspecified
+///   at the wire beyond the record shape. A producer that wants
+///   structured payloads (a link to a specific card, a mention's
+///   thread-id, a diff hunk) encodes them in the `body` string
+///   (JSON-in-string is fine for v0.1) or the `action-url` field.
+///   A future revision may carry a `payload: option<list<u8>>`;
+///   the v0.1 wire stays legible.
+/// - **`created-at-ms` semantics.** Epoch-millis (`u64`) —
+///   matches the `wasmos:blob-store` + `wasmos:rich-text-doc` +
+///   `wasmos:viz` conventions. A producer without a wall clock
+///   (deterministic tests, in-memory fixtures) may inject a
+///   monotonically-increasing counter satisfying
+///   `created-at-ms(post_1) <= created-at-ms(post_2)`.
+/// - **`list-notifications` ordering.** Sorted by `created-at-ms`
+///   in ascending order (oldest first). Callers who want reverse
+///   chronological ("newest at top" toast strip) sort client-side.
+/// - **`limit` on `list-options`.** `some(n)` caps the result at
+///   `n` rows; `none` uses a server default (100 in the
+///   reference). Cap enforced by the reference at 1000 to bound
+///   memory on a pathological caller.
+/// - **`since-ms` on `list-options`.** `some(t)` returns only
+///   notifications whose `created-at-ms >= t`. Callers polling
+///   incrementally (an inbox that resumes after network dropout)
+///   pass their last-seen timestamp + 1.
+///
+/// [`docs/vela-strategy.md §2`]: ../../../docs/vela-strategy.md
+interface notifications {
+    /// Opaque, non-empty UTF-8 string identifying one notification.
+    /// The reference mints a fresh v4-shaped UUID per `post`;
+    /// wrapping providers may substitute their own id shape
+    /// (dataset-generated sequences, ULIDs, snowflake ids). The
+    /// store does NOT interpret the bytes beyond validity +
+    /// equality.
+    ///
+    /// Aliased as `type notification-id = string;` so the six
+    /// verb signatures read the same as their JS + Rust
+    /// counterparts.
+    type notification-id = string;
+
+    /// Opaque, non-empty UTF-8 string identifying a principal
+    /// (user / service account / device / any addressable
+    /// subject). Kept as a string alias rather than an imported
+    /// `wasmos:auth`-shaped principal so this interface stays
+    /// self-contained — a wrapping provider that consumes
+    /// `wasmos:auth`'s stronger `principal` type formats it as a
+    /// string at the boundary.
+    type principal-id = string;
+
+    /// Severity level for a notification. Ordering is ascending
+    /// in urgency — `info` is the least urgent, `error` the most.
+    /// Consumers that filter by minimum severity may compare tag
+    /// indices directly.
+    enum severity {
+        /// Informational — a status update, a heads-up. Default
+        /// severity for a producer that hasn't picked one.
+        info,
+        /// Success — a workflow completed, a write acknowledged.
+        /// Distinct from `info` because UIs typically colour it
+        /// differently (green vs blue).
+        success,
+        /// Warning — a non-fatal condition worth surfacing. Not
+        /// an error; the operation succeeded but something is
+        /// off (a slow query, a rate-limit approaching).
+        warning,
+        /// Error — a failure the recipient should act on.
+        /// Escaped as `%error` because `error` is a reserved
+        /// keyword in the WIT lexer.
+        %error,
+    }
+
+    /// One notification record. Returned by `post`,
+    /// `list-notifications`, and `subscription.next`; wire shape
+    /// identical across all three.
+    ///
+    /// `read: bool` reflects the per-record read state. See the
+    /// module doc's "Read state is per-notification-record" note
+    /// for the v0.1 semantics — a `target-principal: none`
+    /// notification marked read by one recipient is also read by
+    /// every other.
+    record notification {
+        /// Provider-minted id, opaque to the caller.
+        id: notification-id,
+        /// See `enum severity` for the four levels.
+        severity: severity,
+        /// One-line headline. Non-empty; ≤256 bytes UTF-8.
+        title: string,
+        /// Optional longer body. ≤4096 bytes UTF-8 if present.
+        body: option<string>,
+        /// Producer-chosen source tag — e.g. `"dashboard"`,
+        /// `"cms"`, `"chat:general"`. The reference does NOT
+        /// interpret this beyond storage + echo; consumers may
+        /// filter or group by it.
+        source: string,
+        /// `some(principal)` = directed at that principal.
+        /// `none` = broadcast to every subscriber. See the
+        /// module doc's "`target-principal`" note.
+        target-principal: option<principal-id>,
+        /// Optional deep-link a UI can wire to a "View" button.
+        /// The reference does NOT validate this is a URL — a
+        /// producer that wants URL validation does it before
+        /// `post`.
+        action-url: option<string>,
+        /// Epoch-millis at which the notification was posted.
+        /// Provider-minted; see the module doc's "`created-at-ms`
+        /// semantics" note.
+        created-at-ms: u64,
+        /// Read state. `false` at post time; `true` after any
+        /// `mark-read` / `mark-all-read` touching this id.
+        read: bool,
+    }
+
+    /// Payload for `post`. Mirrors `notification` without the
+    /// provider-minted fields (`id`, `created-at-ms`, `read`).
+    /// A caller who wants "insert with a caller-supplied id" uses
+    /// a future revision — the v0.1 wire trusts the provider to
+    /// mint ids.
+    record post-request {
+        /// See `enum severity`. A caller that hasn't picked one
+        /// SHOULD default to `info`.
+        severity: severity,
+        /// Non-empty; ≤256 bytes UTF-8. Validation surfaces as
+        /// `invalid-post` at `post` time.
+        title: string,
+        /// Optional; ≤4096 bytes UTF-8 if present.
+        body: option<string>,
+        /// See `notification.source`.
+        source: string,
+        /// See `notification.target-principal`.
+        target-principal: option<principal-id>,
+        /// See `notification.action-url`.
+        action-url: option<string>,
+    }
+
+    /// Options for `list-notifications`. Every field bounds the
+    /// result; combining fields narrows further (an AND
+    /// composition, not OR).
+    record list-options {
+        /// When `true`, only notifications with `read == false`
+        /// are returned. When `false`, both read and unread are
+        /// returned (the default).
+        only-unread: bool,
+        /// Cap on the row count. `some(n)` caps at `n`; `none`
+        /// uses the server default (100 in the reference, hard
+        /// cap 1000). See the module doc's "`limit`" note.
+        limit: option<u32>,
+        /// Only notifications with `created-at-ms >= since-ms`
+        /// are returned. `none` = no lower bound. See the module
+        /// doc's "`since-ms`" note.
+        since-ms: option<u64>,
+    }
+
+    /// Why a `post` / `mark-read` / `mark-all-read` /
+    /// `list-notifications` / `subscription.next` call failed.
+    /// Distinct from a `list-notifications` legitimately returning
+    /// zero rows — an error means the call never reached its
+    /// intended effect.
+    variant notification-error {
+        /// The requested id does not exist. Surfaced by
+        /// `mark-read` and `subscription.next` (on a subscription
+        /// whose provider dropped mid-flight).
+        /// `delete-notification` does NOT surface this — deleting
+        /// a missing id is a no-op success, see the module doc.
+        not-found(notification-id),
+        /// A wrapping provider (D-016 / D-017 policy layer)
+        /// refused the call. The reference impl does NOT itself
+        /// emit this — a wrapping policy provider does.
+        permission-denied(notification-id),
+        /// The `post-request` violated the shape contract —
+        /// empty title, oversize title, oversize body, empty
+        /// source. The payload string carries the specific rule
+        /// that fired so callers can surface a legible message.
+        invalid-post(string),
+        /// Anything the backend refused that doesn't fit the
+        /// more specific variants — driver-level failure,
+        /// serialization error, lock-contention timeout. The
+        /// payload string carries the backend's diagnostic;
+        /// callers surface it or log it.
+        internal(string),
+    }
+
+    /// Post a new notification. Returns the assigned id + the
+    /// full record (with provider-minted `id` + `created-at-ms`
+    /// + `read: false`). Fans the notification through every
+    /// open subscription whose principal matches
+    /// `request.target-principal` OR every subscription when
+    /// `request.target-principal` is `none` (broadcast).
+    post: func(request: post-request) -> result<notification, notification-error>;
+
+    /// Mark a specific notification as read. Idempotent —
+    /// marking an already-read notification is a success no-op.
+    /// Surfaces `not-found(id)` if no notification with that id
+    /// exists.
+    mark-read: func(id: notification-id) -> result<_, notification-error>;
+
+    /// Mark every notification targeted at `principal` (or
+    /// broadcast — `target-principal: none`) as read. Returns
+    /// the count of notifications marked (0 is a legitimate
+    /// success — the caller had nothing unread). Never surfaces
+    /// `not-found` — a principal with no notifications is a
+    /// zero-count success.
+    mark-all-read: func(principal: principal-id) -> result<u32, notification-error>;
+
+    /// List notifications for `principal` — the union of (a)
+    /// notifications with `target-principal == some(principal)`
+    /// and (b) broadcasts (`target-principal == none`) — subject
+    /// to `options`. Sorted by `created-at-ms` ascending. See
+    /// the module doc's "`list-notifications` ordering" note.
+    ///
+    /// Named `list-notifications` rather than `list` because
+    /// `list` is a reserved keyword in WIT (the built-in list
+    /// type). Same convention as `wasmos:blob-store`'s
+    /// `list-blobs` and `wasmos:rich-text-doc`'s
+    /// `list-documents`. The JS + Rust wrappers surface this
+    /// verb as `listNotifications` / `list_notifications`.
+    list-notifications: func(principal: principal-id, options: list-options)
+        -> result<list<notification>, notification-error>;
+
+    /// Delete a notification. Idempotent — deleting a
+    /// non-existent id is a success no-op (see the module doc's
+    /// "delete is idempotent" note). This diverges from
+    /// `wasmos:blob-store`'s `delete` (which returns `not-found`
+    /// on missing) — the divergence is deliberate: cancelling a
+    /// stale toast should not force error-handling on the
+    /// already-dismissed case.
+    ///
+    /// Named `delete-notification` rather than `delete` because
+    /// `delete` is a reserved keyword in some target-language
+    /// emitters (JS treats it as a unary operator; the JS
+    /// binding surfaces this verb as `deleteNotification`).
+    delete-notification: func(id: notification-id) -> result<_, notification-error>;
+
+    /// Subscribe to notifications targeted at `principal` (or
+    /// broadcasts). Returns a `subscription` handle scoped to
+    /// this principal; every accepted `post` whose
+    /// `target-principal` matches (or is `none`) fans through
+    /// the returned handle.
+    ///
+    /// Subscribe never surfaces an error — the returned handle
+    /// starts empty and delivers notifications as they arrive.
+    /// Errors on delivery (backend failure, subscription dropped)
+    /// surface through `subscription.next`.
+    subscribe: func(principal: principal-id) -> subscription;
+
+    /// A subscription handle. Analogous to
+    /// `wasmos:rich-text-doc/rich-text-doc#subscription` — owner
+    /// drives it via `next` and drops it (or calls `close`) to
+    /// unsubscribe.
+    ///
+    /// The intended usage pattern is:
+    ///
+    /// 1. `let sub = notifications.subscribe(principal);`
+    /// 2. Loop: `match sub.next() { ok(n) => ..., err(...) => break }`
+    /// 3. On teardown, drop `sub` (or call `sub.close()` early).
+    ///
+    /// A JS or Rust wrapper adapts this polling shape to a
+    /// callback / async-iterator / stream idiom without exposing
+    /// the loop.
+    resource subscription {
+        /// Return the next notification delivered to the
+        /// subscribed principal, blocking (from the caller's
+        /// POV) until one is available or the subscription is
+        /// drained. Returns `internal("subscription closed")`
+        /// on a subscription whose `close` has been called.
+        next: func() -> result<notification, notification-error>;
+
+        /// Close the subscription early. Idempotent — calling
+        /// `close` on an already-closed subscription is a
+        /// no-op. Dropping the handle without calling `close`
+        /// MUST have the same effect on the underlying
+        /// provider.
+        close: func();
+    }
+}
+
+/// World for CONSUMERS of the notifications ABI — a component or
+/// host that CALLS `post` / `subscribe` / etc. Imports the
+/// interface because the store is provider-supplied (in-memory
+/// reference here, a dataset-backed sibling as a follow-up).
+world notifications-consumer {
+    import notifications;
+}
+
+/// World for IMPLEMENTERS of the notifications ABI — a component
+/// that SATISFIES the six verbs against some backing store.
+/// Exports the interface because this world IS the store. Mirrors
+/// the `dataset-implementer` / `blob-store-implementer` /
+/// `rich-text-doc-implementer` / `viz-implementer` /
+/// `log-implementer` shape.
+world notifications-implementer {
+    export notifications;
+}

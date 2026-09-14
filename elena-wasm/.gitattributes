@@ -1,0 +1,3 @@
+# Playwright screenshot baselines are binary — keep git out of the
+# way (no CRLF, no textconv, no diff attempt).
+tests/browser/screenshots/**/*.png binary

@@ -1,0 +1,72 @@
+[package]
+name = "identity-enterprise-sso"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Vela's @vela/identity-enterprise-sso Rust adapter — SAML 2.0 SP for corporate deployments. Sits alongside identity-local / identity-passkeys / identity-oidc as the four Phase-1 providers plugging into wasmos-auth (D-015/D-016). Ships SP-initiated Web SSO (HTTP-Redirect AuthnRequest, HTTP-POST assertion consumer), SP metadata publication, XML-DSIG assertion verification, replay + audience + recipient + InResponseTo + NotBefore/NotOnOrAfter validation, and a jwt-wasm-issued internal session token so downstream boundaries do not re-parse SAML XML per request. Signed-assertion enforcement is on by default; the config's `require_signed_response` / `require_signed_assertion` default to true and any test override is #[cfg(test)]-only. IdP-initiated SSO is deliberately out of Phase-1 scope (SP-initiated is the CVE-safer default; IdP-initiated has known response-replay classes and needs additional protections)."
+
+[lib]
+
+[dependencies]
+# saml-rs was picked over samael after a build probe on 2026-08-06:
+# samael 0.0.22's default features hard-require the xmlsec1 / libxml2 /
+# openssl C toolchain (build.rs shells out to `xmlsec1-config`), and its
+# no-default-features path does not compile at all (37 build errors —
+# `XmlEvent` etc. behind cfgs that never activate). This workspace has
+# no other C-toolchain deps and no CI plumbing for one; adding libxml2
+# for a single provider would ripple through every downstream consumer.
+# saml-rs is pure Rust — its crypto backend (`bergshamra`) is likewise
+# pure Rust — so it drops in with zero system deps.
+saml-rs = "0.3.0"
+# jwt-wasm's native (non-target_family="wasm") rlib surface exposes
+# `ops::{encode, decode}`. We depend on it as a path dep so the SAML
+# adapter mints internal session tokens using the same JWT crate the
+# OIDC provider (PR 5) uses to verify inbound id-tokens — one signature
+# stack across the identity fleet, no separate transitive picks.
+jwt-wasm    = { path = "../../../jwt-wasm" }
+wasmos-auth = { path = "../wasmos-auth" }
+
+axum        = { version = "0.8", features = [] }
+tokio       = { version = "1", features = ["sync", "time", "rt", "macros"] }
+async-trait = "0.1"
+tracing     = "0.1"
+thiserror   = "2"
+serde       = { version = "1", features = ["derive", "rc"] }
+serde_json  = "1"
+url         = "2"
+base64      = "0.22"
+rand        = "0.8"
+time        = "0.3"
+# Pulled in for the JWT bridge's Ed25519 seed→public key derivation.
+# jwt-wasm already depends on ed25519-dalek transitively; we take the
+# direct dep so a single version bump can't break us via that transit.
+ed25519-dalek = "2"
+
+[dev-dependencies]
+axum        = { version = "0.8", features = ["macros"] }
+axum-test   = "17"
+tokio       = { version = "1", features = ["full", "test-util", "macros"] }
+tower       = { version = "0.5", features = ["util"] }
+# Extra dev-deps consumed only by `examples/auth_enterprise_sso_server.rs` —
+# same pattern the sibling identity-oidc / identity-passkeys example
+# binaries follow.
+tower-http           = { version = "0.6", features = ["cors"] }
+tracing-subscriber   = { version = "0.3", features = ["env-filter"] }
+
+# In-process mock IdP + Vela SP backend for the
+# `examples/auth-enterprise-sso` Vite showcase. Cargo picks the
+# example up via `cargo run --example auth-enterprise-sso-server -p
+# identity-enterprise-sso`; the same path is what
+# `tests/browser/playwright.config.ts`'s `backend(...)` helper drives.
+[[example]]
+name = "auth-enterprise-sso-server"
+path = "examples/auth_enterprise_sso_server.rs"
+
+[lints.clippy]
+pedantic                = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown            = "allow"
+missing_errors_doc      = "allow"
+missing_panics_doc      = "allow"

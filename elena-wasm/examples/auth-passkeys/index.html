@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Vela auth showcase — identity-passkeys</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: system-ui, -apple-system, sans-serif;
+      }
+      body {
+        max-width: 44rem;
+        margin: 2rem auto;
+        padding: 0 1rem;
+        line-height: 1.5;
+      }
+      section {
+        border: 1px solid currentColor;
+        border-radius: 0.375rem;
+        padding: 1rem 1.25rem;
+        margin: 1rem 0;
+      }
+      h2 {
+        margin-top: 0;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      input,
+      button {
+        font: inherit;
+        padding: 0.375rem 0.75rem;
+      }
+      button {
+        cursor: pointer;
+        margin-top: 0.5rem;
+        margin-right: 0.5rem;
+      }
+      pre {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.875rem;
+        background: color-mix(in srgb, currentColor 8%, transparent);
+        padding: 0.5rem 0.75rem;
+        border-radius: 0.25rem;
+        overflow: auto;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      #status {
+        margin-top: 1rem;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        min-height: 1.2em;
+      }
+      #status[data-kind="error"] {
+        color: crimson;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Vela auth showcase — <code>@vela/identity-passkeys</code></h1>
+    <p>
+      WebAuthn / passkeys identity provider. The backend is an axum
+      server (<code>crates/identity-passkeys/examples/auth_passkeys_server.rs</code>)
+      that mounts <code>install_passkeys(...)</code> on the same
+      <code>wasmos_auth::SessionLayer</code> the session middleware
+      reads — the passkey ceremony's session and the Vela session are
+      one row in one table (see the crate module docstring on the
+      <code>SessionBridgeStore</code>).
+    </p>
+
+    <section id="unauth-panel">
+      <h2>Register a passkey</h2>
+      <p>
+        First-time enrolment: pick a username and click register. The
+        browser prompts the platform authenticator (Touch ID / Windows
+        Hello / a security key); the credential lands in the
+        server-side credential table keyed by that username.
+      </p>
+      <label>
+        Username
+        <input id="reg-username" value="alice" data-testid="reg-username" />
+      </label>
+      <button id="btn-register" data-testid="btn-register-passkey">
+        Register a new passkey
+      </button>
+
+      <h2 style="margin-top: 1.5rem">Sign in with an existing passkey</h2>
+      <p>
+        The server issues an assertion challenge; the browser proves
+        possession of the credential registered above; the response
+        carries both the passkey <code>session_token</code> in its
+        body and a signed <code>vela.sid</code> cookie the
+        <code>session_mw</code> resolves on the next request.
+      </p>
+      <label>
+        Username
+        <input id="auth-username" value="alice" data-testid="auth-username" />
+      </label>
+      <button id="btn-sign-in" data-testid="btn-sign-in">
+        Sign in with passkey
+      </button>
+    </section>
+
+    <section id="auth-panel" hidden>
+      <h2>Signed in</h2>
+      <p>
+        The passkey ceremony minted a session in the shared
+        <code>SessionStore</code>. The response set a signed
+        <code>vela.sid</code> cookie so every downstream request is
+        authenticated the same way <code>identity-local</code>'s
+        password flow would be.
+      </p>
+      <dl>
+        <dt>Principal</dt>
+        <dd><pre id="principal-json" data-testid="principal-json"></pre></dd>
+      </dl>
+      <button id="btn-protected" data-testid="btn-protected">
+        Do the protected thing (require!-gated)
+      </button>
+      <button id="btn-sign-out" data-testid="btn-sign-out">Sign out</button>
+      <div>
+        <h3>Protected response</h3>
+        <pre id="protected-response" data-testid="protected-response"></pre>
+      </div>
+    </section>
+
+    <p id="status" data-testid="status" role="status" aria-live="polite">
+      booting…
+    </p>
+
+    <script type="module" src="/src/main.mjs"></script>
+  </body>
+</html>

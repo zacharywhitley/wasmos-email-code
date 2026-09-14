@@ -1,0 +1,25 @@
+{
+  "name": "@wasmos-examples/counter-elena",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Counter demo as an Elena custom element via @wasmos/elena's WasmOSView mixin. Exists primarily to exercise the mixin's D-005 reconnect path (connect -> disconnect -> reconnect within retain-after-detach reuses the same wire-level session).",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "start": "vite --host",
+    "dev": "vite --host",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@elenajs/core": "^1.0.1",
+    "@tegmentum/wasmos-browser": "link:../../../wit-js-bindgen/examples/wasmos-browser",
+    "@wasmos/sdk": "workspace:*",
+    "@wasmos/dom-patcher": "workspace:*",
+    "@wasmos/elena": "workspace:*",
+    "@wasmos/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^6.4.3"
+  }
+}

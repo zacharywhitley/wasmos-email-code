@@ -1,0 +1,37 @@
+{
+  "name": "@wasmos/blob-store",
+  "version": "0.1.0",
+  "private": true,
+  "description": "JS runtime for the wasmos:blob-store WIT ABI (wasmos:blob-store@0.1.0/blob-store). Ships the JS-side `BlobStore` interface matching the six-verb WIT (put / put-strict / get / head / delete / list), an in-memory reference provider (`createInMemoryBlobStore`) mirroring the Rust reference in `crates/wasmos-blob-store`, and a `toError` lift for structured error variants. Providers (in-memory reference here, a filesystem-backed impl, an S3-shaped adapter for r2/s3/gcs) satisfy the `BlobStore` interface.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "lint": "echo 'no lint yet'"
+  },
+  "peerDependencies": {
+    "@wasmos/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@wasmos/protocol": "workspace:*",
+    "happy-dom": "^20.11.1",
+    "tsx": "^4.20.7",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.10"
+  }
+}

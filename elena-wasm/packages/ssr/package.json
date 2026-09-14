@@ -1,0 +1,28 @@
+{
+  "name": "@wasmos/ssr",
+  "version": "0.1.0",
+  "description": "Node subprocess supervisor for wasmos-ui-ssr. Spawns the render-cli binary once per Node process, exchanges length-prefixed JSON frames over stdio, exposes renderToString(component, req) → {html, resumeDescriptor}. Per D-008 §4 (option d) — cross-platform, no NAPI toolchain, engine cost amortized across the process lifetime.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": ["dist", "src"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "lint": "echo 'no lint yet'"
+  },
+  "dependencies": {
+    "@wasmos/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "vitest": "^4.1.10"
+  }
+}

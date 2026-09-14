@@ -1,0 +1,15 @@
+Fixture provenance
+==================
+
+The two PEM files under `key/` are RSA test keypairs originally
+published by the `samlify` npm project (MIT-licensed) and re-used by
+`saml-rs`'s own test suite. We use the same pair so a Vela integrator
+who diffs our test setup against saml-rs's upstream tests sees an
+identical control surface.
+
+- Origin: https://github.com/tngan/samlify (v2.13.1)
+- Downstream: https://crates.io/crates/saml-rs (0.3.0 tests/fixtures/key)
+- License: MIT
+
+These are TEST-ONLY keys — they have no cryptographic value outside
+this test suite. They MUST NEVER be used in production.

@@ -1,0 +1,36 @@
+==================
+Phase-2: policy header with version clause
+==================
+
+policy "document-editor" version "2.1.0" {
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    version: (version_clause
+      value: (string (string_content)))))
+
+==================
+Phase-2: version clause with rules follows
+==================
+
+policy "p" version "0.1.0" {
+    allow document.read(id)
+}
+
+---
+
+(source_file
+  (policy
+    name: (string (string_content))
+    version: (version_clause
+      value: (string (string_content)))
+    (rule
+      effect: (effect)
+      action: (action_spec
+        namespace: (identifier)
+        operation: (identifier)
+        resource: (identifier)))))
