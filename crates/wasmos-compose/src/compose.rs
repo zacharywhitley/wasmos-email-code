@@ -135,16 +135,32 @@ pub fn compose(plan: &PlanV1, blobs: &dyn BlobProvider) -> Result<CompositionRes
         ));
     }
 
-    // Slice 4 — try the native `wasm-encoder`-based composer
-    // first. If it errors with anything OTHER than the "unsupported
-    // case" markers below, that's a real failure and we surface it.
-    // For unsupported cases, fall back to the legacy wac-graph
-    // path so existing plans keep composing while native grows
-    // to cover the full surface (see `native.rs` slicing docs).
+    // Slice 5 (pass 5 rollout) — the wasm-encoder-based v2 composer
+    // now runs FIRST. It carries the same slice-2b + slice-3 gates
+    // as v1 (see `check_unsatisfied_imports` in native.rs), so it
+    // marks the same plans as fallback candidates that v1 does.
     //
-    // Slice-4 retirement policy: this fallback is a MIGRATION seam.
-    // As `native.rs` slices land, the fallback triggers fewer
-    // cases; when it triggers zero, wac-graph is deleted.
+    // Fallback chain: v2 → v1 → wac-graph. v1 stays in the chain as
+    // a defensive-in-depth layer: v2 uses low-level Component +
+    // RawSection emission while v1 uses ComponentBuilder, so
+    // divergent implementation paths give a second read on emit-
+    // path bugs before the plan falls all the way through to
+    // wac-graph. When v1 also becomes redundant (v2 has run
+    // green in production long enough), retire this middle step;
+    // when v2 covers every gap v1 defers to wac-graph on
+    // (pass 4 outer-import emission), retire wac-graph entirely.
+    match crate::native::compose_native_v2(plan, blobs) {
+        Ok(result) => return Ok(result),
+        Err(e) if native_can_fallback(&e) => {
+            // v2 signalled a gap — fall through to v1 (which will
+            // signal the same gap and route on to wac-graph).
+        }
+        Err(e) => return Err(e),
+    }
+
+    // Slice 4 — try the wasm-encoder-based v1 composer next.  Same
+    // fallback discipline as v2: gap markers route on to wac-graph,
+    // other errors surface directly.
     let native_opts = crate::native::NativeCompositionOptions {
         always_synthesize_adapter: false,
         fallback_to_wac_graph: true,

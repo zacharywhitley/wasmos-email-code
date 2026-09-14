@@ -50,6 +50,16 @@
 //!   plan is native-compatible; wac-graph stays as an opt-in
 //!   legacy fallback until slice 2b's full outer-import emission
 //!   handles every case native can't yet cover.
+//! * **Slice 5 / pass 5** — swap `compose()`'s try-first path from
+//!   v1 (`compose_native`, ComponentBuilder-based) to v2
+//!   (`compose_native_v2`, low-level `Component`/`RawSection`-based).
+//!   Both paths share `check_unsatisfied_imports` so they emit the
+//!   same `"slice 2b"` fallback marker; the layering v2 → v1 →
+//!   wac-graph is a defensive-in-depth migration seam. When v2 has
+//!   run green in production long enough, v1 retires; when
+//!   `reencode_source_types` lands into v2's outer-import emission
+//!   (pass 4), wac-graph retires entirely and `wac-graph` +
+//!   `wac-types` drop from Cargo.toml.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -283,50 +293,8 @@ pub fn compose_native(
     // docs/wasmos-compose-ort-regression.md. Detect the case and
     // surface a slice-2b marker; `compose()`'s `native_can_fallback`
     // gate then routes to wac-graph, which handles this fully.
-    let mut unsatisfied: Vec<(String, String)> = Vec::new();
-    {
-        // The set of (consumer, import_name) pairs that bindings
-        // cover. Consumer defaults to plan.root.
-        let mut covered: HashSet<(String, String)> = HashSet::new();
-        for b in &plan.bindings {
-            let consumer = b.consumer_id.as_deref().unwrap_or(root_id).to_string();
-            let name = b.rename.as_deref().unwrap_or(&b.import_name).to_string();
-            covered.insert((consumer, name));
-        }
-        // Deterministic iteration order: plan.components declaration
-        // order — matches how compose_native embeds subcomponents.
-        for spec in &plan.components {
-            if !needed.contains(&spec.id) {
-                continue;
-            }
-            let Some(kinds) = package_kinds.get(&spec.id) else {
-                continue;
-            };
-            let mut names: Vec<&String> = kinds.imports.keys().collect();
-            names.sort();
-            for import_name in names {
-                if covered.contains(&(spec.id.clone(), import_name.clone())) {
-                    continue;
-                }
-                unsatisfied.push((spec.id.clone(), import_name.clone()));
-            }
-        }
-    }
-    if !unsatisfied.is_empty() {
-        let mut msg = String::from(
-            "native composer defers to wac-graph for outer-import \
-             synthesis (slice 2b — reencoding sub-component import \
-             types onto the composed outer world is not yet ported \
-             to compose_native). Unsatisfied imports (component, \
-             import_name):",
-        );
-        for (c, n) in unsatisfied.iter().take(6) {
-            let _ = write!(&mut msg, "\n  * {c:?} imports {n:?}");
-        }
-        if unsatisfied.len() > 6 {
-            let _ = write!(&mut msg, "\n  * ... {} more", unsatisfied.len() - 6,);
-        }
-        return Err(Error::new(ErrorCode::EmitCompositionFailed, msg));
+    if let Err(err) = check_unsatisfied_imports(plan, &package_kinds, &needed, root_id) {
+        return Err(err);
     }
 
     // 3c. Build instantiation args per consumer.
@@ -598,6 +566,14 @@ pub fn compose_native_v2(
         return Err(Error::new(ErrorCode::EmitCompositionFailed, msg));
     }
 
+    // 5b. Slice-2b outer-import synthesis check — same rule set as
+    //     v1. v2 emits sub-component instantiations without lifting
+    //     unsatisfied outer imports today (pass-4 territory), so an
+    //     unsatisfied import here would produce a wasmparser-invalid
+    //     .wasm. Surface the same "slice 2b" marker v1 uses so
+    //     compose()'s fallback gate can route to wac-graph.
+    check_unsatisfied_imports(plan, &package_kinds, &needed, root_id)?;
+
     // 6. Emit the composed component via Component + section-by-
     //    section builders. Index management is manual (no
     //    ComponentBuilder shortcuts).
@@ -828,6 +804,72 @@ fn unreferenced_provider_err(id: &str) -> Error {
         ErrorCode::EmitCompositionFailed,
         format!("component {id:?} referenced by a binding but not declared in plan.components",),
     )
+}
+
+/// Enumerate each participating consumer's unsatisfied imports and
+/// return the slice-2b marker if any are found.
+///
+/// An import is "satisfied" if a binding names it as the consumer's
+/// `import_name` (or after `rename`). Anything else stays open at
+/// the outer world; emitting the composed component without lifting
+/// those imports produces a wasmparser-rejected `.wasm`. The marker
+/// message text is load-bearing — `compose::native_can_fallback`
+/// looks for `"slice 2b"` in the error string to decide whether to
+/// route to the wac-graph fallback path, which handles outer-import
+/// synthesis fully.
+///
+/// Shared by both `compose_native` (v1) and `compose_native_v2`
+/// (v2) so they emit identical fallback markers.
+fn check_unsatisfied_imports(
+    plan: &PlanV1,
+    package_kinds: &HashMap<String, PackageKinds>,
+    needed: &HashSet<String>,
+    root_id: &str,
+) -> Result<(), Error> {
+    // The set of (consumer, import_name) pairs bindings cover.
+    // Consumer defaults to plan.root.
+    let mut covered: HashSet<(String, String)> = HashSet::new();
+    for b in &plan.bindings {
+        let consumer = b.consumer_id.as_deref().unwrap_or(root_id).to_string();
+        let name = b.rename.as_deref().unwrap_or(&b.import_name).to_string();
+        covered.insert((consumer, name));
+    }
+    // Deterministic iteration order: plan.components declaration
+    // order — matches how compose_native embeds subcomponents.
+    let mut unsatisfied: Vec<(String, String)> = Vec::new();
+    for spec in &plan.components {
+        if !needed.contains(&spec.id) {
+            continue;
+        }
+        let Some(kinds) = package_kinds.get(&spec.id) else {
+            continue;
+        };
+        let mut names: Vec<&String> = kinds.imports.keys().collect();
+        names.sort();
+        for import_name in names {
+            if covered.contains(&(spec.id.clone(), import_name.clone())) {
+                continue;
+            }
+            unsatisfied.push((spec.id.clone(), import_name.clone()));
+        }
+    }
+    if unsatisfied.is_empty() {
+        return Ok(());
+    }
+    let mut msg = String::from(
+        "native composer defers to wac-graph for outer-import \
+         synthesis (slice 2b — reencoding sub-component import \
+         types onto the composed outer world is not yet ported \
+         to compose_native). Unsatisfied imports (component, \
+         import_name):",
+    );
+    for (c, n) in unsatisfied.iter().take(6) {
+        let _ = write!(&mut msg, "\n  * {c:?} imports {n:?}");
+    }
+    if unsatisfied.len() > 6 {
+        let _ = write!(&mut msg, "\n  * ... {} more", unsatisfied.len() - 6,);
+    }
+    Err(Error::new(ErrorCode::EmitCompositionFailed, msg))
 }
 
 /// Build the argument list for one provider's instantiation, when
@@ -1686,6 +1728,60 @@ mod tests {
         blobs.insert(root_digest, root_bytes);
         let result = compose_native_v2(&plan, &blobs).expect("v2 pass 2 must compose");
         assert!(wasmparser::Parser::is_component(&result.bytes));
+    }
+
+    #[test]
+    fn slice2b_v2_signals_marker_on_unsatisfied_outer_imports() {
+        // Pass-5 rollout gate: v2 must return the same "slice 2b"
+        // marker v1 returns when a participating component carries
+        // an outer import no binding covers, so `compose()`'s
+        // `native_can_fallback` router forwards to wac-graph (the
+        // seam that currently handles outer-import synthesis).
+        // Without this shared marker, v2-first rollout would emit
+        // wasmparser-invalid bytes on any plan v1 defers today.
+        let root_src = r#"
+(component
+  (import "outer:iface/thing@0.1.0" (instance $t))
+)
+"#;
+        let root_bytes = wat::parse_str(root_src).expect("valid wat");
+        let root_digest = sha256(&root_bytes);
+        let plan = PlanV1 {
+            version: "1".into(),
+            root: "root".into(),
+            components: vec![ComponentSpec {
+                id: "root".into(),
+                digest: root_digest.clone(),
+                source: None,
+            }],
+            bindings: vec![],
+            secrets: vec![],
+            policy: Policy {
+                determinism: DeterminismMode::Audit,
+                capabilities: vec![],
+                tenant: None,
+                limits: ResourceLimits::default(),
+            },
+            linkage: LinkageMode::Static,
+            explicit_exports: vec![],
+        };
+        let mut blobs = HashMap::<Vec<u8>, Vec<u8>>::new();
+        blobs.insert(root_digest, root_bytes);
+        let err = compose_native_v2(&plan, &blobs)
+            .expect_err("v2 must refuse plans with unsatisfied outer imports");
+        assert_eq!(err.code, ErrorCode::EmitCompositionFailed);
+        assert!(
+            err.message.contains("slice 2b"),
+            "v2 error must carry the 'slice 2b' marker so compose()'s \
+             fallback gate routes to wac-graph (got: {msg:?})",
+            msg = err.message,
+        );
+        assert!(
+            err.message.contains("outer:iface/thing"),
+            "v2 error must name the unsatisfied import so callers can \
+             fix the plan (got: {msg:?})",
+            msg = err.message,
+        );
     }
 
     #[test]
