@@ -1,0 +1,15 @@
+// Package declaration for the wasi:cli WIT files vendored in this
+// crate's deps/wasi-cli/ dir. Includes environment, exit, the stdio
+// triple (stdin / stdout / stderr), and the five terminal-*
+// interfaces (terminal-input / terminal-output / terminal-stdin /
+// terminal-stdout / terminal-stderr).
+//
+// Terminal-* is vendored as Phase 4.0 Slice A — wasi-libc's `command`
+// world imports the terminal-* interfaces, so guests built with the
+// default rustc + wasi-libc toolchain fail to link without them.
+// Browsers have no TTY, so every `get-terminal-*` returns
+// `option::none` (spec-permitted and mirrors what a headless native
+// host does). Resource types are exported for the world to type-check
+// but no `terminal-input` / `terminal-output` handle is ever
+// constructed on the wire.
+package wasi:cli@0.2.3;

@@ -1,0 +1,15 @@
+# Cargo / rustc build artefacts
+/target/
+**/target/
+Cargo.lock
+
+# wit-bindgen scratch (regenerated on every build)
+**/src/bindings.rs
+
+# Publishable componentized outputs — rebuilt via `just dist`.
+/dist
+
+# IDE
+.vscode/
+.idea/
+.DS_Store

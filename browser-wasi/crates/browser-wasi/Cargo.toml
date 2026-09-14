@@ -1,0 +1,29 @@
+[package]
+name = "browser-wasi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Layer-2 wasm bridge — imports browser:* (browser-wit) and exports wasi:* (WASI 0.2). Phase 1: cli + clocks + random."
+
+[dependencies]
+# wit-bindgen 0.60 + wit-bindgen-rt 0.44 matches adapter-wasm-cm exactly
+# (see wasmos/crates/adapter-wasm-cm/Cargo.toml). browser-wasi Phase 2
+# enables the `async-spawn` feature — `wit_bindgen::block_on` +
+# `spawn_local` are both required for the `browser:time.sleep-until`-
+# backed pollable tracker and for the `browser:fetch.send` bridge in
+# `wasi:http/outgoing-handler`. `async` alone would suffice for
+# `block_on`, but `async-spawn` keeps the door open for streaming
+# request/response bodies in Phase 2.1. wit-bindgen-rt's `async` feature
+# is transitively enabled via the runtime plumbing wit-bindgen 0.60
+# emits when async imports are present.
+wit-bindgen = { version = "0.60", features = ["async-spawn"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags", "async"] }
+
+[lib]
+# `rlib` is added alongside `cdylib` so integration tests under
+# `tests/` can `use browser_wasi::…` symbols. The cdylib artefact
+# still drives `just build` (and the wasm-tools componentizer that
+# follows); rlib is a zero-runtime-cost host-side companion.
+crate-type = ["cdylib", "rlib"]
