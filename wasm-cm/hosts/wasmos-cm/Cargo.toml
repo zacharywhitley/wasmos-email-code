@@ -17,7 +17,7 @@ description = "ADR-014 CM host bindings expressed via wasmos-runtime-api's #[hos
 [dependencies]
 # ADR-0029 wasmos-runtime-api — the runtime-independent execution
 # contract. Same path-dep rationale as `hosts/wasmos/Cargo.toml`.
-wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+wasmos-runtime-api = { path = "../../../runtime/api" }
 async-trait = "0.1"
 thiserror = { workspace = true }
 

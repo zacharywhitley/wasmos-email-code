@@ -21,7 +21,7 @@ wasmcm-runtime-api = { workspace = true }
 # `version = "0.1"` and the divergent-rev hazard the wasmos ADR
 # calls out in `state-of-the-abstraction.md` "The three coordination
 # breaks" disappears.
-wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+wasmos-runtime-api = { path = "../../../runtime/api" }
 tokio = { version = "1", features = ["rt", "rt-multi-thread"] }
 thiserror = { workspace = true }
 # Session 2b: `HostCallbackAdapter` impls wasmos's async
@@ -32,7 +32,7 @@ async-trait = "0.1"
 [dev-dependencies]
 # Real wasmtime adapter for the end-to-end integration tests. Same
 # path-dep rationale as wasmos-runtime-api above.
-wasmos-runtime-wasmtime-v48 = { path = "../../../wasmos/runtime/wasmtime/v48" }
+wasmos-runtime-wasmtime-v48 = { path = "../../../runtime/wasmtime/v48" }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 wat = "1"
 

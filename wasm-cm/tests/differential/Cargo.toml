@@ -76,8 +76,8 @@ wasmcm-cm-host-wamr = { path = "../../hosts/wamr-cm", version = "0.0.1", optiona
 #   - wasmcm-portable (parser + wasmcm-runtime + wasmtime-core)
 #   - wasmos-backed (wasmcm-host-wasmos over wasmos-runtime-*)
 wasmcm-host-wasmos = { path = "../../hosts/wasmos", version = "0.0.1", optional = true }
-wasmos-runtime-api = { path = "../../../wasmos/runtime/api", optional = true }
-wasmos-runtime-wasmtime-v48 = { path = "../../../wasmos/runtime/wasmtime/v48", optional = true }
+wasmos-runtime-api = { path = "../../../runtime/api", optional = true }
+wasmos-runtime-wasmtime-v48 = { path = "../../../runtime/wasmtime/v48", optional = true }
 
 [features]
 default = ["wasmos-backed"]
