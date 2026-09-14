@@ -26,7 +26,10 @@ wit-deps: ## Fetch WIT dependencies pinned in wit/deps.toml
 	  echo "wit-deps not found. Install with: cargo install wit-deps-cli"; \
 	  exit 1; \
 	}
-	cd wit && wit-deps update
+	# wit-deps-cli defaults to `--manifest wit/deps.toml` relative to
+	# cwd, so run from repo root — a `cd wit &&` prefix breaks it by
+	# looking at `wit/wit/deps.toml`.
+	wit-deps update
 	$(MAKE) wit-deps-link
 
 wit-deps-check: ## Verify WIT deps are up-to-date without modifying them
@@ -34,7 +37,7 @@ wit-deps-check: ## Verify WIT deps are up-to-date without modifying them
 	  echo "wit-deps not found. Install with: cargo install wit-deps-cli"; \
 	  exit 1; \
 	}
-	cd wit && wit-deps lock --check
+	wit-deps lock --check
 
 # Materialise the WASI subset the FC-0004 `verifier` world imports
 # (wasi:clocks, wasi:random, and their wasi:io/poll transitive dep)
