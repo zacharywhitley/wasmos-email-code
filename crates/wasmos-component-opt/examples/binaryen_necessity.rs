@@ -18,76 +18,8 @@
 
 use anyhow::{Context, Result};
 use std::path::PathBuf;
+use wasmos_component_opt::core_opt::is_trivial_core_module;
 use wasmos_component_opt::parse;
-
-fn count_type_ref(ty: &wasmparser::TypeRef, funcs: &mut u32, has_mem: &mut bool) {
-    if matches!(ty, wasmparser::TypeRef::Func(_)) {
-        *funcs += 1;
-    }
-    if matches!(ty, wasmparser::TypeRef::Memory(_)) {
-        *has_mem = true;
-    }
-}
-
-fn is_trivial_module(bytes: &[u8]) -> bool {
-    let mut num_functions = 0u32;
-    let mut has_memory = false;
-    // A quick single-pass scan — we only need the two counters
-    // the analyzer would compute. Any parse error means "not
-    // trivial" (Binaryen would surface the same error).
-    if let Ok(payloads) = wasmparser::Parser::new(0).parse_all(bytes).collect::<Result<Vec<_>, _>>() {
-        for p in payloads {
-            match p {
-                wasmparser::Payload::FunctionSection(reader) => {
-                    // FunctionSection lists FUNCTIONS defined in
-                    // this module (excluding imports). num_functions
-                    // in Binaryen's analyzer sums locally-defined
-                    // + imported funcs; matching that here means
-                    // also counting function imports.
-                    num_functions += reader.count();
-                }
-                wasmparser::Payload::ImportSection(reader) => {
-                    for group in reader {
-                        let Ok(group) = group else { continue };
-                        // `Imports` is a group enum. Each variant
-                        // maps to one or more `TypeRef`s.
-                        match group {
-                            wasmparser::Imports::Single(_, imp) => {
-                                count_type_ref(&imp.ty, &mut num_functions, &mut has_memory);
-                            }
-                            wasmparser::Imports::Compact1 { items, .. } => {
-                                for it in items {
-                                    if let Ok(it) = it {
-                                        count_type_ref(
-                                            &it.ty,
-                                            &mut num_functions,
-                                            &mut has_memory,
-                                        );
-                                    }
-                                }
-                            }
-                            wasmparser::Imports::Compact2 { ty, names, .. } => {
-                                let n = names.count();
-                                match ty {
-                                    wasmparser::TypeRef::Func(_) => num_functions += n,
-                                    wasmparser::TypeRef::Memory(_) => has_memory = true,
-                                    _ => {}
-                                }
-                            }
-                        }
-                    }
-                }
-                wasmparser::Payload::MemorySection(reader) => {
-                    if reader.count() > 0 {
-                        has_memory = true;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    num_functions == 0 && !has_memory
-}
 
 fn survey_component(bytes: &[u8]) -> Result<(usize, usize)> {
     let comp = parse(bytes)?;
@@ -95,7 +27,7 @@ fn survey_component(bytes: &[u8]) -> Result<(usize, usize)> {
     let mut skippable = 0usize;
     for (_id, m) in comp.core_modules.iter() {
         total += 1;
-        if is_trivial_module(&m.bytes) {
+        if is_trivial_core_module(&m.bytes) {
             skippable += 1;
         }
     }

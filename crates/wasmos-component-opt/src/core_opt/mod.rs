@@ -134,6 +134,20 @@ impl CoreOptimizer for ExternalCoreOptimizer {
     }
 
     fn optimize(&self, module: &[u8], cfg: &CoreOptConfig) -> Result<Vec<u8>> {
+        // Analyzer-gated skip — mirrors the `binaryen-component`
+        // backend's shortcut but computed inline via wasmparser so
+        // no subprocess spawn is needed just to decide. Trivial
+        // modules (no functions, no memory) have nothing wasm-opt
+        // could rewrite; the subprocess round-trip (fork/exec +
+        // temp-file churn) is pure overhead we avoid. Gate is
+        // conservative: fires only when the caller didn't supply
+        // an explicit pass list or extra args, matching the
+        // in-process backend's opt-out for callers who asked for
+        // emission regardless of triviality.
+        if cfg.passes.is_empty() && cfg.extra_args.is_empty() && is_trivial_core_module(module) {
+            return Ok(module.to_vec());
+        }
+
         // Write the input to a temp file. wasm-opt supports stdio via
         // `-` for input and `-o -` for output, but not every impl
         // does; temp files are the safe default.
@@ -660,6 +674,85 @@ fn emit_export_section(out: &mut Vec<u8>, section: &wasm_encoder::ExportSection)
     section.append_to(out);
 }
 
+/// Predicate equivalent to `tegmentum:binaryen/analyzer.analyze`
+/// answering `num_functions == 0 && !has_memory`. Computed inline
+/// via `wasmparser` — no Binaryen call needed — so the subprocess
+/// backend can gate on it without paying the analyze round-trip
+/// itself. Matches the counters Binaryen's analyzer computes:
+/// `num_functions` = locally-defined funcs + imported funcs;
+/// `has_memory` = memory section OR imported memory.
+///
+/// Any parse error is treated as "not trivial" — Binaryen would
+/// surface the same error and we should let the full path emit
+/// the diagnostic rather than silently returning bytes.
+///
+/// Callers: keep the gate conservative — pair this predicate with
+/// "no explicit passes / extra args" (see
+/// `ExternalCoreOptimizer::optimize` and
+/// `BinaryenComponentOptimizer::optimize`). A caller who supplied
+/// passes opted into emission regardless of triviality.
+pub fn is_trivial_core_module(bytes: &[u8]) -> bool {
+    use wasmparser::{Imports, Parser, Payload, TypeRef};
+
+    fn count_type_ref(ty: &TypeRef, funcs: &mut u32, has_mem: &mut bool) {
+        if matches!(ty, TypeRef::Func(_)) {
+            *funcs += 1;
+        }
+        if matches!(ty, TypeRef::Memory(_)) {
+            *has_mem = true;
+        }
+    }
+
+    let mut num_functions = 0u32;
+    let mut has_memory = false;
+    let Ok(payloads) = Parser::new(0).parse_all(bytes).collect::<Result<Vec<_>, _>>()
+    else {
+        return false;
+    };
+    for p in payloads {
+        match p {
+            Payload::FunctionSection(reader) => {
+                num_functions += reader.count();
+            }
+            Payload::ImportSection(reader) => {
+                for group in reader {
+                    let Ok(group) = group else { return false };
+                    match group {
+                        Imports::Single(_, imp) => {
+                            count_type_ref(&imp.ty, &mut num_functions, &mut has_memory);
+                        }
+                        Imports::Compact1 { items, .. } => {
+                            for it in items {
+                                let Ok(it) = it else { return false };
+                                count_type_ref(
+                                    &it.ty,
+                                    &mut num_functions,
+                                    &mut has_memory,
+                                );
+                            }
+                        }
+                        Imports::Compact2 { ty, names, .. } => {
+                            let n = names.count();
+                            match ty {
+                                TypeRef::Func(_) => num_functions += n,
+                                TypeRef::Memory(_) => has_memory = true,
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+            Payload::MemorySection(reader) => {
+                if reader.count() > 0 {
+                    has_memory = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    num_functions == 0 && !has_memory
+}
+
 /// Count the entries in a core module's export section.
 /// Returns `None` if parsing fails or the module has no export
 /// section.
@@ -758,6 +851,76 @@ mod tests {
         keep.insert("drop".to_string());
         let stripped = strip_module_exports_to(&bytes, &keep).unwrap();
         assert!(stripped.is_none(), "no rewrite when every export is kept");
+    }
+
+    fn build_empty_module() -> Vec<u8> {
+        // A well-formed core module with just the preamble +
+        // an empty type section — zero functions, zero imports,
+        // no memory. Exactly the shape the analyzer-gated skip
+        // targets.
+        use wasm_encoder::{Module, TypeSection};
+        let mut m = Module::new();
+        let types = TypeSection::new();
+        m.section(&types);
+        m.finish()
+    }
+
+    #[test]
+    fn is_trivial_core_module_flags_empty() {
+        let bytes = build_empty_module();
+        assert!(
+            is_trivial_core_module(&bytes),
+            "empty module (no funcs, no memory) should be trivial"
+        );
+    }
+
+    #[test]
+    fn is_trivial_core_module_rejects_module_with_funcs() {
+        let bytes = build_two_export_module();
+        assert!(
+            !is_trivial_core_module(&bytes),
+            "module with function section should not be trivial"
+        );
+    }
+
+    #[test]
+    fn external_optimizer_skips_trivial_module_without_spawn() {
+        // The `program` name here is intentionally nonsense — if
+        // the shortcut fails to fire, the subprocess spawn would
+        // error and this test would fail. Passing proves the skip
+        // returned the input bytes without ever reaching
+        // `Command::new(...).output()`.
+        let bytes = build_empty_module();
+        let opt = ExternalCoreOptimizer {
+            program: "wasm-opt-does-not-exist-abcdef".to_string(),
+            extra_args: vec![],
+        };
+        let cfg = CoreOptConfig::default();
+        let out = opt.optimize(&bytes, &cfg).expect("trivial skip should succeed");
+        assert_eq!(out, bytes, "trivial skip returns input bytes unchanged");
+    }
+
+    #[test]
+    fn external_optimizer_skip_opts_out_when_passes_supplied() {
+        // Explicit pass list: caller opted into emission, so the
+        // skip must NOT fire — the bogus `program` should now
+        // surface as a spawn error.
+        let bytes = build_empty_module();
+        let opt = ExternalCoreOptimizer {
+            program: "wasm-opt-does-not-exist-abcdef".to_string(),
+            extra_args: vec![],
+        };
+        let mut cfg = CoreOptConfig::default();
+        cfg.passes.push("dce".to_string());
+        let err = opt.optimize(&bytes, &cfg).expect_err(
+            "explicit passes must opt out of the skip and try the subprocess",
+        );
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("wasm-opt-does-not-exist-abcdef")
+                || msg.contains("failed to spawn"),
+            "expected spawn failure, got: {msg}"
+        );
     }
 }
 
