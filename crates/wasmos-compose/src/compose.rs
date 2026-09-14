@@ -150,10 +150,20 @@ pub fn compose(plan: &PlanV1, blobs: &dyn BlobProvider) -> Result<CompositionRes
     // when v2 covers every gap v1 defers to wac-graph on
     // (pass 4 outer-import emission), retire wac-graph entirely.
     match crate::native::compose_native_v2(plan, blobs) {
-        Ok(result) => return Ok(result),
+        Ok(result) => {
+            if std::env::var_os("WASMOS_COMPOSE_TRACE").is_some() {
+                eprintln!("wasmos-compose: v2 composed plan {:?}", plan.root);
+            }
+            return Ok(result);
+        }
         Err(e) if native_can_fallback(&e) => {
-            // v2 signalled a gap — fall through to v1 (which will
-            // signal the same gap and route on to wac-graph).
+            if std::env::var_os("WASMOS_COMPOSE_TRACE").is_some() {
+                eprintln!(
+                    "wasmos-compose: v2 gap for plan {:?} — {}",
+                    plan.root,
+                    e.message.lines().next().unwrap_or("")
+                );
+            }
         }
         Err(e) => return Err(e),
     }
@@ -166,10 +176,21 @@ pub fn compose(plan: &PlanV1, blobs: &dyn BlobProvider) -> Result<CompositionRes
         fallback_to_wac_graph: true,
     };
     match crate::native::compose_native(plan, blobs, &native_opts) {
-        Ok(result) => return Ok(result),
+        Ok(result) => {
+            if std::env::var_os("WASMOS_COMPOSE_TRACE").is_some() {
+                eprintln!("wasmos-compose: v1 composed plan {:?}", plan.root);
+            }
+            return Ok(result);
+        }
         Err(e) if native_can_fallback(&e) => {
-            // Native didn't cover this plan yet — fall through to
-            // the wac-graph path.
+            if std::env::var_os("WASMOS_COMPOSE_TRACE").is_some() {
+                eprintln!(
+                    "wasmos-compose: v1 gap for plan {:?} — {}",
+                    plan.root,
+                    e.message.lines().next().unwrap_or("")
+                );
+                eprintln!("wasmos-compose: falling through to wac-graph");
+            }
         }
         Err(e) => return Err(e),
     }
