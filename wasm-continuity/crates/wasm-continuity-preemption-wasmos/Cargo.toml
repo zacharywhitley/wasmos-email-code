@@ -34,7 +34,7 @@ wasm-continuity-preemption = { path = "../wasm-continuity-preemption" }
 # `version = "0.1"` and the coordination hazard the ADR calls out
 # in `state-of-the-abstraction.md` "The three coordination
 # breaks" disappears.
-wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+wasmos-runtime-api = { path = "../../../runtime/api" }
 
 async-trait = "0.1"
 anyhow = "1"
@@ -42,7 +42,7 @@ anyhow = "1"
 [dev-dependencies]
 # Real wasmtime adapter for the end-to-end integration test.
 # Same path-dep rationale as the runtime-api dep above.
-wasmos-runtime-wasmtime-v48 = { path = "../../../wasmos/runtime/wasmtime/v48" }
+wasmos-runtime-wasmtime-v48 = { path = "../../../runtime/wasmtime/v48" }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 tempfile = "3"
 wat = "1"

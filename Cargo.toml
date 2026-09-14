@@ -37,6 +37,15 @@ exclude = [
     # wasi-rs crates by running cargo from within wasi-rs/ or by
     # targeting -p <crate> --manifest-path wasi-rs/Cargo.toml.
     "wasi-rs",
+    # Nested workspace — wasm-continuity/ has its own [workspace]
+    # block defining ~35 members (crates/wasm-continuity-*,
+    # examples/*). Outward path deps into wasmos's runtime/api and
+    # runtime/wasmtime/v48 were retargeted from "../../../wasmos/…"
+    # to "../../../…" on import (one fewer ../ now that
+    # wasm-continuity is nested under wasmos, not a sibling of it).
+    # Girder-side path deps stay unchanged — girder is still a
+    # sibling repo at ~/git/girder/.
+    "wasm-continuity",
     # Isolated workspace root — the wasmos-audit-provider crate is a
     # wasm32-wasip2 cdylib built with `cargo build --target wasm32-wasip2`
     # (not `cargo build --workspace`). Its own [workspace] block plus
