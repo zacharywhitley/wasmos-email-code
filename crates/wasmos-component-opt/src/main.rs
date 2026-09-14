@@ -96,6 +96,13 @@ enum Command {
         #[arg(long = "retain-export")]
         retain_export: Vec<String>,
 
+        /// Keep only imports with these names, then let DCE remove the
+        /// entities the dropped imports uniquely kept alive (§19 / §51).
+        /// Repeatable. Dual of `--retain-export`: use when downstream
+        /// composition has already pinned the imports you don't list.
+        #[arg(long = "retain-import")]
+        retain_import: Vec<String>,
+
         /// Strip the `name` and `component-name` custom sections (§41).
         #[arg(long)]
         strip_names: bool,
@@ -456,6 +463,7 @@ fn main() -> Result<()> {
             level,
             passes,
             retain_export,
+            retain_import,
             strip_names,
             strip_producers,
             strip_debug,
@@ -495,6 +503,7 @@ fn main() -> Result<()> {
             level: level.into(),
             passes: passes.clone(),
             retain_export,
+            retain_import,
             strip_names,
             strip_producers,
             strip_debug,
@@ -1145,6 +1154,7 @@ struct OptimizeArgs {
     level: OptLevel,
     passes: Option<Vec<String>>,
     retain_export: Vec<String>,
+    retain_import: Vec<String>,
     strip_names: bool,
     strip_producers: bool,
     strip_debug: bool,
@@ -1170,7 +1180,7 @@ struct OptimizeArgs {
 /// path — takes bytes in, returns bytes out.
 fn optimize_bytes(bytes: &[u8], args: &OptimizeArgs) -> Result<Vec<u8>> {
     use wasmos_component_opt::core_opt::{CoreOptConfig, CoreOptimizer, ExternalCoreOptimizer};
-    use wasmos_component_opt::passes::{RetainExports, StripCustom, StripCustomConfig};
+    use wasmos_component_opt::passes::{RetainExports, RetainImports, StripCustom, StripCustomConfig};
     use std::collections::HashSet;
 
     let mut component = parse(bytes)?;
@@ -1199,6 +1209,10 @@ fn optimize_bytes(bytes: &[u8], args: &OptimizeArgs) -> Result<Vec<u8>> {
         if !args.retain_export.is_empty() {
             let keep: HashSet<String> = args.retain_export.iter().cloned().collect();
             p.add(RetainExports { keep });
+        }
+        if !args.retain_import.is_empty() {
+            let keep: HashSet<String> = args.retain_import.iter().cloned().collect();
+            p.add(RetainImports { keep });
         }
         if has_strip {
             p.add(StripCustom(strip_cfg));
@@ -1255,7 +1269,7 @@ fn optimize_bytes(bytes: &[u8], args: &OptimizeArgs) -> Result<Vec<u8>> {
 
 fn cmd_optimize(args: OptimizeArgs) -> Result<()> {
     use wasmos_component_opt::core_opt::{CoreOptConfig, CoreOptimizer, ExternalCoreOptimizer};
-    use wasmos_component_opt::passes::{RetainExports, StripCustom, StripCustomConfig};
+    use wasmos_component_opt::passes::{RetainExports, RetainImports, StripCustom, StripCustomConfig};
     use std::collections::HashSet;
     use std::fmt::Write as _;
 
@@ -1295,6 +1309,10 @@ fn cmd_optimize(args: OptimizeArgs) -> Result<()> {
         if !args.retain_export.is_empty() {
             let keep: HashSet<String> = args.retain_export.iter().cloned().collect();
             p.add(RetainExports { keep });
+        }
+        if !args.retain_import.is_empty() {
+            let keep: HashSet<String> = args.retain_import.iter().cloned().collect();
+            p.add(RetainImports { keep });
         }
         if has_strip {
             p.add(StripCustom(strip_cfg));

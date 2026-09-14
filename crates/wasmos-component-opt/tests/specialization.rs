@@ -5,8 +5,8 @@ use std::collections::HashSet;
 
 use wasmos_component_opt::ir::{ArenaId, Component, CustomSection};
 use wasmos_component_opt::passes::{
-    DeadEntityElimination, Pass, PassContext, Pipeline, RetainExports, StripCustom,
-    StripCustomConfig,
+    DeadEntityElimination, Pass, PassContext, Pipeline, RetainExports, RetainImports,
+    StripCustom, StripCustomConfig, UnusedImportElimination,
 };
 use wasmos_component_opt::verify::verify_ir;
 use wasmos_component_opt::{encode, parse, validate_binary};
@@ -53,6 +53,92 @@ fn two_export_component() -> Vec<u8> {
     c.export("keep", ComponentExportKind::Func, f1, None);
     c.export("drop", ComponentExportKind::Func, f2, None);
     c.finish()
+}
+
+fn two_import_component() -> Vec<u8> {
+    // Two `() -> ()` imports sharing one component-func type: `keep-import`
+    // and `drop-import`. Nothing exports them, so they're candidates for
+    // both `unused-imports` and `retain-imports`.
+    let mut c = ComponentBuilder::default();
+    let (ty, mut ty_enc) = c.type_function(None);
+    let np: [(&str, ComponentValType); 0] = [];
+    ty_enc.params(np).result(None);
+    c.import(
+        "keep-import",
+        wasm_encoder::ComponentTypeRef::Func(ty),
+    );
+    c.import(
+        "drop-import",
+        wasm_encoder::ComponentTypeRef::Func(ty),
+    );
+    c.finish()
+}
+
+#[test]
+fn retain_imports_drops_unlisted() {
+    let bytes = two_import_component();
+    validate_binary(&bytes).expect("valid input");
+    let mut ir = parse(&bytes).expect("parse");
+    verify_ir(&ir).expect("verify");
+    assert_eq!(ir.imports.len(), 2);
+    assert_eq!(ir.component_funcs.len(), 2);
+
+    let mut p = Pipeline::new();
+    let mut keep = HashSet::new();
+    keep.insert("keep-import".to_string());
+    p.add(RetainImports { keep });
+
+    let mut ctx = PassContext::default();
+    p.run_fixed_point(&mut ir, &mut ctx, 8).unwrap();
+
+    // Retain-imports itself only touches the imports arena; DCE /
+    // unused-imports downstream reclaim the ComponentFunc::Import
+    // shells.
+    assert_eq!(ir.imports.len(), 1);
+    assert_eq!(
+        ir.imports[wasmos_component_opt::ir::ImportId(0)].name,
+        "keep-import"
+    );
+
+    let out = encode(&ir).expect("encode");
+    validate_binary(&out).expect("valid output");
+}
+
+#[test]
+fn retain_imports_reach_through_prefix_keeps_named_instance() {
+    // Prefix reach-through: `"wasi:cli/env@0.2.0#get-environment"`
+    // in the retain list keeps `"wasi:cli/env@0.2.0"` alive too.
+    // Uses a single-import fixture (the ComponentBuilder doesn't
+    // model interface-shaped imports in this smoke), but exercises
+    // the `#`-prefix rule directly.
+    let bytes = two_import_component();
+    let mut ir = parse(&bytes).expect("parse");
+    let mut p = Pipeline::new();
+    let mut keep = HashSet::new();
+    // Reach-through: the entry names an item INSIDE `keep-import`.
+    keep.insert("keep-import#some-inner-item".to_string());
+    p.add(RetainImports { keep });
+    let mut ctx = PassContext::default();
+    p.run_fixed_point(&mut ir, &mut ctx, 4).unwrap();
+    assert_eq!(ir.imports.len(), 1);
+    assert_eq!(
+        ir.imports[wasmos_component_opt::ir::ImportId(0)].name,
+        "keep-import"
+    );
+}
+
+#[test]
+fn retain_imports_empty_keep_drops_everything() {
+    let bytes = two_import_component();
+    let mut ir = parse(&bytes).expect("parse");
+    let mut p = Pipeline::new();
+    p.add(RetainImports { keep: HashSet::new() });
+    let mut ctx = PassContext::default();
+    p.run_fixed_point(&mut ir, &mut ctx, 4).unwrap();
+    assert_eq!(ir.imports.len(), 0);
+    // DCE-adjacent: the component-func import shells become
+    // unreachable but survive without a DCE run.
+    let _ = UnusedImportElimination;
 }
 
 #[test]

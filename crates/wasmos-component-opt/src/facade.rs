@@ -23,7 +23,7 @@ use anyhow::{Context, Result};
 use crate::core_opt::{CoreOptConfig, CoreOptLevel, CoreOptimizer, ExternalCoreOptimizer};
 use crate::ir::Component;
 use crate::passes::{
-    PassContext, Pipeline, RetainExports, StripCustom, StripCustomConfig,
+    PassContext, Pipeline, RetainExports, RetainImports, StripCustom, StripCustomConfig,
     pipeline_boxes_for_level,
 };
 use crate::{encode, parse, validate_binary};
@@ -34,6 +34,7 @@ pub use crate::passes::OptLevel;
 pub struct Optimizer {
     level: Option<OptLevel>,
     retain_exports: HashSet<String>,
+    retain_imports: HashSet<String>,
     strip: StripCustomConfig,
     core_optimizer: Option<Box<dyn CoreOptimizer>>,
     core_opt_config: CoreOptConfig,
@@ -83,6 +84,7 @@ impl Optimizer {
         Self {
             level: Some(OptLevel::O1),
             retain_exports: HashSet::new(),
+            retain_imports: HashSet::new(),
             strip: StripCustomConfig::default(),
             core_optimizer: None,
             core_opt_config: CoreOptConfig::default(),
@@ -259,6 +261,26 @@ impl Optimizer {
         self
     }
 
+    /// Drop every import whose name isn't in the retain list. Downstream
+    /// DCE prunes what the dropped imports uniquely kept live. Use when
+    /// downstream composition has already pinned the imports you don't
+    /// name here — see `passes::RetainImports` (§19 / §51).
+    pub fn retain_import(mut self, name: impl Into<String>) -> Self {
+        self.retain_imports.insert(name.into());
+        self
+    }
+
+    pub fn retain_imports<I, S>(mut self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        for n in names {
+            self.retain_imports.insert(n.into());
+        }
+        self
+    }
+
     pub fn strip_names(mut self, yes: bool) -> Self {
         self.strip.strip_names = yes;
         self
@@ -431,6 +453,11 @@ impl Optimizer {
         if !self.retain_exports.is_empty() {
             p.add(RetainExports {
                 keep: self.retain_exports.clone(),
+            });
+        }
+        if !self.retain_imports.is_empty() {
+            p.add(RetainImports {
+                keep: self.retain_imports.clone(),
             });
         }
         if self.strip.strip_names
