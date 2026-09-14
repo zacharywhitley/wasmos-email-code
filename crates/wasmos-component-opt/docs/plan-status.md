@@ -101,7 +101,14 @@ see at a glance what's done, what's partial, and what's deferred.
   boundaries and canonical-option clusters. DONE (report-only per
   §52).
 - **§19 Component specialization** — `retain-exports` + `--retain-export`
-  CLI. Interface-level specialization not yet a separate pass.
+  CLI (`RetainExports` pass) and the mirror `retain-imports` +
+  `--retain-import` CLI (`RetainImports` pass, §51 known-import
+  specialization). Both are Specializing safety and rely on
+  downstream DCE + `unused-imports` to reclaim entities that only
+  the dropped surface kept live. Interface-level reach-through
+  (structural walk into an exported/imported instance-type) is
+  matched today by the `"<name>#<item>"` prefix rule; full
+  structural narrowing still requires structural Instance types.
   PART.
 - **§20 Capability minimization** — `capabilities` subcommand +
   `strip-*` flags. DONE.
@@ -150,11 +157,21 @@ see at a glance what's done, what's partial, and what's deferred.
   DONE for the modeled subset.
 - **§34 Round-trip tests** — synthetic + import-only + import-and-
   re-export + a 108-case stress matrix. DONE for the modeled subset.
-- **§35 Fuzzing** — no `wasm-smith`/`cargo-fuzz` scaffolding yet.
-  Stress matrix serves in the interim. OPEN.
-- **§36 Golden tests** — inline snapshot tests today (`tests/golden.rs`);
-  from-disk snapshot infrastructure with an update flag is deferred.
-  PART.
+- **§35 Fuzzing** — `tests/wasm_smith_fuzz.rs` runs two bounded
+  fuzz loops with deterministic xorshift64 seeding: a round-trip
+  loop (`wasm_smith_roundtrip_bounded`) generates a core module
+  per iteration, wraps it in a synthetic component, parses +
+  re-encodes it, and requires validation + byte-for-byte parity;
+  and a Wasmtime parity loop (`wasm_smith_parity_bounded_wasmtime`)
+  additionally instantiates both sides under fuel and requires
+  observable-value parity on a lifted no-arg core export.
+  Budget-attempts / target-passes keeps the parity signal alive on
+  wasm-smith's ~3% real-pass rate. DONE.
+- **§36 Golden tests** — from-disk snapshot infrastructure lives at
+  `tests/golden.rs` with a shared `assert_golden(name, actual)`
+  helper. Snapshots under `tests/golden/*.txt`; `UPDATE_GOLDEN=1`
+  refreshes them in-place; a `normalize` step keeps cross-editor
+  whitespace stable. DONE.
 
 ### Perf + Classification (§37–§45)
 
@@ -197,8 +214,14 @@ see at a glance what's done, what's partial, and what's deferred.
   above. Fixed-point cleanup wired into `-O 1/2`. DONE.
 - **§50 Phase 4 core optimizer integration** — external wasm-opt
   subprocess. DONE.
-- **§51 Phase 5 specialization** — retain-export + strip-custom.
-  DONE (interface/known-import specializations OPEN).
+- **§51 Phase 5 specialization** — retain-export + retain-import +
+  strip-custom. `retain-imports` is the dual of `retain-exports`:
+  drop imports the downstream composition has already pinned, then
+  let DCE + `unused-imports` reclaim what those imports uniquely
+  kept live. Both passes support the `#` reach-through prefix rule;
+  full structural interface narrowing (walking into an instance-
+  type body) still requires structural Instance types. DONE for
+  the current subset.
 - **§52 Phase 6 canonical ABI analysis** — `canonical` subcommand.
   DONE (report-only).
 - **§53 Phase 7 canonical ABI transformations** — `canonical-fuse-identity`
@@ -289,9 +312,21 @@ open are:
 1. **Component-level instances** (§60). ComponentInstanceSection
    support and Alias::InstanceExport landed via commits 94e6acd0
    (Instantiate arg decomposition widened to Module/Component/
-   Instance) and ea6a3840 (Value-kind gap documented as a
-   `TODO(§60-value)` — closing it needs a broader IR substrate
-   for the component-value index space).
+   Instance) and the §60-value substrate close (this refresh):
+   new `ValueId` newtype, `component_values: Arena<ValueId,
+   ComponentValue>` on `Component`, `ComponentValue::{Import,
+   Alias}` producer variants, `ComponentInstanceItemRef::Value
+   (ValueId)`, `ImportContext.values` tracker, reader
+   population on both value imports and value instance-export
+   aliases, writer `value_idx` counter across both root + section-
+   ordered paths, DCE `Ref::ComponentValue` walker arm +
+   `LiveSets.component_values`, closed
+   `ComponentExternalKind::Value` arm in
+   `resolve_extern_kind_to_item_ref`. Round-trip fixture at
+   `tests/roundtrip.rs::value_substrate_roundtrips_from_exports`.
+   Value-producing constructs beyond imports/aliases (component
+   start section, canonical returns) still fall back to
+   `PassThrough`.
 2. **Canonical ABI transformations** (§53). Per-pattern justification
    checklist lives at `docs/canonical-abi-transformations.md`: P1
    (`lift(lower(F))`) is actioned by `canonical-boundary-elision`
