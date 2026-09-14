@@ -371,7 +371,7 @@ impl prim::Host for HostState {
     // decoupled from wasi-preview2 by design.
     // -----------------------------------------------------------------
 
-    fn random_get_bytes(&mut self, len: u32) -> Vec<u8> {
+    fn random_get_bytes(&mut self, len: u64) -> Vec<u8> {
         let mut buf = vec![0u8; len as usize];
         // getrandom::fill can only fail on truly unusual conditions
         // (kernel refuses to seed, no /dev/urandom); return zeros as a

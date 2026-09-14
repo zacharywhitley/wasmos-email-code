@@ -120,7 +120,7 @@ interface primitives {
     // wasi:random/insecure-seed derive from this in-Wasm via a PRNG.
     // -----------------------------------------------------------------
 
-    random-get-bytes: func(len: u32) -> list<u8>;
+    random-get-bytes: func(len: u64) -> list<u8>;
 
     // -----------------------------------------------------------------
     // Byte streams: stdin / stdout / stderr.
