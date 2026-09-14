@@ -387,8 +387,12 @@ open are:
    (starts have observable side effects at instantiation) with a
    `Ref::ComponentStart` walker arm that marks the target func +
    argument values live. Writer's `SectionItem::ComponentStart`
-   arm `bail!`s pending upstream `ComponentBuilder::start()` —
-   see `docs/upstream-needs.md`. No further producer variants
+   arm re-emits via the local fork's new
+   `ComponentBuilder::start()` (landed 2026-09-14 on branch
+   `wasmos/component-instantiate-exports-0.253` at commit
+   `6e10ce44`; see `docs/upstream-needs.md`). Round-trip fixture
+   at `tests/roundtrip.rs::component_start_section_roundtrips`.
+   No further producer variants
    exist in the current Component Model spec: outer aliases bind
    CoreType / CoreModule / Type / Component (see
    `wasmparser::ComponentOuterAliasKind`), and canonical

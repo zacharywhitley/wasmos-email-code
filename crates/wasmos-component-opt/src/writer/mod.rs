@@ -1237,21 +1237,41 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                 core_type_idx.insert(id, idx);
             }
             SectionItem::ComponentStart(id) => {
-                // §60 extension writer: gated on upstream wasm-
-                // encoder exposing `ComponentBuilder::start()`. The
-                // fork we consume today (branch `wasmos/component-
-                // instantiate-exports-0.253`) doesn't yet plumb a
-                // start-section helper. The reader + IR + DCE
-                // substrate all landed with `ComponentStart`, so
-                // downstream analyses see the correct shape; only
-                // encoding it back out is deferred. See
-                // `docs/upstream-needs.md`.
-                let _ = c.component_starts.get(id);
-                bail!(
-                    "component-start section re-emit is deferred pending upstream \
-                     `wasm_encoder::ComponentBuilder::start()` — see \
-                     docs/upstream-needs.md"
-                );
+                let Some(s) = c.component_starts.get(id) else { continue };
+                let func_bin = *component_func_idx.get(&s.func).with_context(|| {
+                    format!(
+                        "component-start references unknown component func {:?}",
+                        s.func
+                    )
+                })?;
+                let args: Vec<u32> = s
+                    .arguments
+                    .iter()
+                    .map(|vid| {
+                        value_idx.get(vid).copied().with_context(|| {
+                            format!(
+                                "component-start argument references unknown value {vid:?}"
+                            )
+                        })
+                    })
+                    .collect::<Result<_>>()?;
+                // b.start() returns the binary-index of the first
+                // produced value; subsequent produced values occupy
+                // contiguous indices from `base` to `base + results
+                // - 1`. Register each produced value_idx slot for
+                // downstream consumers.
+                let base = b.start(func_bin, args, s.results);
+                for (vid, cv) in c.component_values.iter() {
+                    if let crate::ir::ComponentValue::Start {
+                        start: sid,
+                        result_index,
+                    } = cv
+                    {
+                        if *sid == id {
+                            value_idx.insert(vid, base + result_index);
+                        }
+                    }
+                }
             }
         }
     }

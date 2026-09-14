@@ -1057,6 +1057,76 @@ fn ir_verify_catches_dangling_export() {
     assert!(verify_ir(&c).is_err(), "dangling export must be caught");
 }
 
+/// §60 value-kind close: a component with a start section that
+/// produces one value. Reader must decompose it to
+/// `ComponentValue::Start { start, result_index: 0 }`, writer
+/// must re-emit via `ComponentBuilder::start()` (now available
+/// on the local wasm-encoder fork), and re-parsing must observe
+/// the same structural entry.
+#[test]
+fn component_start_section_roundtrips() {
+    use wasm_encoder::{ComponentValType as EncComponentValType, PrimitiveValType as EncPrim};
+
+    let mut c = ComponentBuilder::default();
+    // Import a value of type u32 so the start section has a
+    // value argument to consume.
+    let _v_import = c.import(
+        "in",
+        wasm_encoder::ComponentTypeRef::Value(EncComponentValType::Primitive(EncPrim::U32)),
+    );
+    // Import a func of type (u32) -> u32 to invoke at start.
+    let (ty_idx, mut ty_enc) = c.type_function(None);
+    let params: [(&str, EncComponentValType); 1] =
+        [("x", EncComponentValType::Primitive(EncPrim::U32))];
+    ty_enc
+        .params(params)
+        .result(Some(EncComponentValType::Primitive(EncPrim::U32)));
+    let f_import = c.import(
+        "identity",
+        wasm_encoder::ComponentTypeRef::Func(ty_idx),
+    );
+    // Start section: invoke identity(in) → 1 result value.
+    let first_value_idx = c.start(f_import, vec![0], 1);
+    // Export the produced value so the component is
+    // well-formed (values must be consumed by an
+    // instantiation, another start, or an export).
+    c.export(
+        "out",
+        wasm_encoder::ComponentExportKind::Value,
+        first_value_idx,
+        Some(wasm_encoder::ComponentTypeRef::Value(
+            EncComponentValType::Primitive(EncPrim::U32),
+        )),
+    );
+    let bytes = c.finish();
+    validate_binary(&bytes).expect("input validates");
+
+    let ir = parse(&bytes).expect("parse");
+    verify_ir(&ir).expect("verify");
+    // Substrate: one start entry, two component-values (the
+    // Value import + the Start result).
+    assert_eq!(ir.component_starts.len(), 1);
+    assert_eq!(ir.component_values.len(), 2);
+    // Value 0 is the import; value 1 is the Start result.
+    assert!(matches!(
+        &ir.component_values[wasmos_component_opt::ir::ValueId(0)],
+        wasmos_component_opt::ir::ComponentValue::Import(_)
+    ));
+    match &ir.component_values[wasmos_component_opt::ir::ValueId(1)] {
+        wasmos_component_opt::ir::ComponentValue::Start {
+            result_index: 0,
+            ..
+        } => {}
+        other => panic!("expected Start {{ result_index: 0 }}, got {other:?}"),
+    }
+
+    let re = encode(&ir).expect("encode");
+    validate_binary(&re).expect("re-encoded output validates");
+    let round = parse(&re).expect("re-parse");
+    assert_eq!(round.component_starts.len(), 1);
+    assert_eq!(round.component_values.len(), 2);
+}
+
 /// §10 GC ref-type structural widening: a rec group with two
 /// mutually-recursive struct types. First struct has a field
 /// of type `(ref null 1)` — a nullable reference to the SECOND

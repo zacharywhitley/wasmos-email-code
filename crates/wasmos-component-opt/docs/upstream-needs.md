@@ -192,7 +192,18 @@ workaround code but doesn't gate any current functionality.
 
 ## wasm-encoder: public `ComponentBuilder::start`
 
-**Status**: not filed upstream yet; substrate lands locally.
+**Status**: patched locally on the same fork branch as
+`instantiate_exports` (2026-09-14). Not filed upstream yet.
+
+- Local patch commit: `6e10ce44` on `tegmentum/wasm-tools`
+  branch `wasmos/component-instantiate-exports-0.253` —
+  second helper on that branch, deliberate small addition
+  so a single upstream PR can bundle both.
+- Wasmos consumers (writer's `SectionItem::ComponentStart`
+  arm) now call `b.start(func_index, args, results)`; the
+  method returns the first produced value-index so the
+  writer can register produced value_idx slots for
+  downstream consumers.
 
 `ComponentBuilder` has no public method to append a
 `ComponentStartSection`. Every other section shape gets a
