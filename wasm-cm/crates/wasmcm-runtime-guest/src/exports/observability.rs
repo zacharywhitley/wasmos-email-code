@@ -302,8 +302,7 @@ pub extern "C" fn wasmcm_stream_write_host_bytes(
     }
     // SAFETY: caller warrants the buffer per doc; wasm32 is single-
     // threaded so nothing else is writing to it concurrently.
-    let src =
-        unsafe { core::slice::from_raw_parts(bytes_ptr as *const u8, bytes_len as usize) };
+    let src = unsafe { core::slice::from_raw_parts(bytes_ptr as *const u8, bytes_len as usize) };
     let items = src.iter().map(|b| wasmcm_canonical::ComponentValue::U8(*b));
     let handle = wasmcm_runtime::StreamHandle::new(writer_handle);
     match unsafe { (*instance_ptr).stream_write_host(handle, items) } {
