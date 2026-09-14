@@ -21,6 +21,7 @@ use crate::ir::Component;
 pub mod alias_cleanup;
 pub mod canonical_boundary_elision;
 pub mod canonical_fuse;
+pub mod canonical_reverse_fuse;
 pub mod cross_component_dedup;
 pub mod dce;
 pub mod dead_instance_elim;
@@ -35,6 +36,7 @@ pub mod unused_imports;
 pub use alias_cleanup::AliasCleanup;
 pub use canonical_boundary_elision::{CanonicalBoundaryElision, Milestone};
 pub use canonical_fuse::FuseIdentityAdapters;
+pub use canonical_reverse_fuse::CanonicalReverseFuse;
 pub use cross_component_dedup::CrossComponentDedup;
 pub use dce::DeadEntityElimination;
 pub use dead_instance_elim::DeadInstanceElimination;
@@ -201,6 +203,7 @@ pub fn registered_passes() -> Vec<PassInfo> {
         )),
         info(&canonical_fuse::FuseIdentityAdapters),
         info(&canonical_boundary_elision::CanonicalBoundaryElision::default()),
+        info(&canonical_reverse_fuse::CanonicalReverseFuse),
         info(&cross_component_dedup::CrossComponentDedup),
     ];
     all.sort_by_key(|p| p.name);
@@ -248,6 +251,13 @@ pub fn make_pass(name: &str) -> Option<Box<dyn Pass>> {
             canonical_boundary_elision::Milestone::Cbe5,
         ))),
         "cross-component-dedup" => Some(Box::new(cross_component_dedup::CrossComponentDedup)),
+        // §53 P2 mirror of `canonical-fuse-identity`: rewrites
+        // `lower(lift(A)) => A` on the CBE-3-equivalent scalar +
+        // empty-options slice. Experimental — not wired into -O2
+        // yet; opt-in via `--passes canonical-reverse-fuse`.
+        "canonical-reverse-fuse" | "canonical-reverse-fuse-identity" => {
+            Some(Box::new(canonical_reverse_fuse::CanonicalReverseFuse))
+        }
         _ => None,
     }
 }

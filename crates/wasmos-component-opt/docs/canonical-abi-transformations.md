@@ -72,17 +72,35 @@ some core function `A` into component space, then immediately
 lowering the lift back. The sandwich `lower(lift(A))` — the
 mirror of P1.
 
-**Actioned by.** ❌ Not directly. The CBE walker in
-`src/canonical/candidate.rs` traces **backward from every Lift**,
-not from Lowers — the reverse-orientation sandwich never becomes a
-`BoundaryCandidate`. `canonical-fuse-identity` also anchors on the
-outer Lift, so it misses this pattern by construction.
+**Actioned by.** ⚠️ Partially — the scalar / empty-options mirror of
+`canonical-fuse-identity` landed 2026-09-13 as `src/passes/
+canonical_reverse_fuse.rs` (`--passes canonical-reverse-fuse`,
+`PassSafety::Experimental`, NOT wired into -O2). Covers precisely the
+CBE-3-equivalent slice: both boundaries carry no canonical options,
+the wrapped signature is scalar-only per
+`CanonicalRequirements::is_scalar`, and A (the lift's `core_func`) is
+not itself another `CoreFunc::Lower`. Two fixture tests
+(`positive_scalar_no_options_rewrites_outer_lift_to_a`,
+`negative_post_return_option_rejects`) pin the accept + reject
+behavior. Wider domains (flat composites, memory-based signatures,
+resource-transparent, symmetric-async) plus a §30 differential-
+runtime warrant remain future substrate. The pass's module-level
+comment records what is NOT yet handled and why.
+
+The CBE walker in `src/canonical/candidate.rs` still traces
+**backward from every Lift**, not from Lowers — the reverse-
+orientation sandwich never becomes a `BoundaryCandidate` and
+`canonical-fuse-identity` also anchors on the outer Lift. The new
+P2 pass anchors on the outer Lower instead, closing that
+orientation gap on the scalar slice.
 
 Note that the CBE proof machinery *does* care about this shape —
 `prove_reentrancy_safety` on P1 (via `ReentrancyRisk`) specifically
 rejects `Lift(Lower(Lift(F)))` sandwiches, i.e. P1 candidates whose
 lower's source is itself a P2 sandwich. So the shapes interact, and
-any P2 rewrite has to keep the layered reentrancy proof honest.
+any P2 rewrite has to keep the layered reentrancy proof honest — the
+new pass's "A must not be another Lower" gate keeps it conservative
+against the interacting shape.
 
 **Why not landed yet.** The soundness argument is non-trivial:
 
@@ -171,17 +189,23 @@ any P2 rewrite has to keep the layered reentrancy proof honest.
   sides normalize to a non-empty option set (`Utf8`, matching
   memory). Post-rewrite: identical shape.
 
-**Where the pass would sit.** New module `src/passes/
-canonical_reverse_fuse.rs` (name TBD — the P1 pass is
-`canonical_fuse.rs` for the empty-options subset and `canonical_
-boundary_elision.rs` for the general case; the analogous split for
-P2 would place the empty-options mirror first). The pass MUST
-declare `PassSafety::Experimental` until at minimum one
-differential-runtime fixture (analogous to
+**Where the pass sits.** Shipped module `src/passes/
+canonical_reverse_fuse.rs` — the empty-options mirror. It runs under
+`--passes canonical-reverse-fuse`, declares
+`PassSafety::Experimental`, and is deliberately excluded from the
+-O2 default pipeline. Promotion to `PassSafety::Safe` follows the
+CBE precedent — §30's runtime warrant (a differential fixture
+analogous to
 `tests/canonical_elision_differential.rs::nested_component_sandwich_
-optimized_runs_correctly`) stands up. Promotion to
-`PassSafety::Safe` follows the CBE precedent — §30's runtime warrant
-closes the gate.
+optimized_runs_correctly` for the P2 orientation) closes the gate.
+Widening to CBE-4/5/7/9 domains lands on a general
+`canonical_reverse_boundary_elision.rs` module (name to match the
+CBE precedent's split) once the same widening substrate — the
+mirror of `candidate.rs`, cross-arena named-ref re-projection, and
+symmetric-async proof paths — is in place. The empty-options mirror
+here does not need any of that; scalar signatures carry no named
+refs, options are empty by gate, and async is rejected by the
+"lift options must be empty" precondition.
 
 ## P3 — `option_set_clusters`
 
