@@ -2649,7 +2649,12 @@ fn translate_canonical_options(
                     format!("callback option references unknown core func {cf:?}")
                 })?,
             ),
-            CanonicalOption::CoreType(idx) => EncCanonicalOption::CoreType(*idx),
+            CanonicalOption::CoreType(ct) => EncCanonicalOption::CoreType(
+                // Core-type index space isn't yet threaded through
+                // the writer's counter set — populate this reverse
+                // map when the reader lands core-type sections.
+                <crate::ir::CoreTypeId as crate::ir::ArenaId>::index(*ct),
+            ),
             CanonicalOption::Gc => EncCanonicalOption::Gc,
         });
     }

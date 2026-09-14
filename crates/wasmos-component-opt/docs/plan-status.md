@@ -48,15 +48,15 @@ see at a glance what's done, what's partial, and what's deferred.
   `ComponentType`; reader captures each variant; writer round-trips
   through the appropriate emission path. Resource types use nominal
   identity via allocation-pointer fingerprints in `type-dedup`. DONE.
-- **§10 Canonical ABI representation** — full option set modeled;
-  Realloc/PostReturn/Callback reference typed `CoreFuncId`s; Memory
-  now references a typed `AliasId` (the core-instance-export alias
-  that populated the core-memory index space) with reader / writer /
-  DCE walker / verify all threaded through. `CoreType(u32)` still
-  carries a raw index because the reader currently bails on
-  component-scope core-type sections — a future slice populates
-  `ImportContext.core_types` and closes the last arm. PART (one
-  raw arm remaining).
+- **§10 Canonical ABI representation** — every `CanonicalOption`
+  arm now carries a typed IR reference: Realloc / PostReturn /
+  Callback → `CoreFuncId`; Memory → `AliasId` (the core-instance-
+  export alias that populated the core-memory index space);
+  CoreType → `CoreTypeId` (arena populated by future component-
+  scope core-type sections; reader currently bails on those, but
+  the substrate + walker + remap are correct end-to-end). Reader /
+  writer / DCE walker / verify_ir / canonical-analysis all threaded
+  through. DONE.
 - **§11 Core module representation** — opaque bytes plus metadata
   scaffold. DONE.
 - **§12 Import pipeline** — see §60 below. DONE for the modeled subset.

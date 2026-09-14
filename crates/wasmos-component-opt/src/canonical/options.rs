@@ -24,9 +24,11 @@ pub enum StringEncoding {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CanonicalFeature {
     Gc,
-    /// Raw core-type ref inside the option list. The IR keeps these
-    /// as untyped u32 indices today (see `CanonicalOption::CoreType`);
-    /// until they resolve to typed IR IDs we treat them as opaque.
+    /// A `CanonicalOption::CoreType` reference in the option list.
+    /// The option is typed (`CoreTypeId`), but the elision analysis
+    /// doesn't yet reason about core-type identity across
+    /// lift/lower boundaries — safest to flip the candidate to
+    /// `Unsupported` until it does. Legacy name for compatibility.
     UntypedCoreType,
 }
 
@@ -125,7 +127,10 @@ mod tests {
 
     #[test]
     fn gc_and_untyped_core_type_land_in_unsupported() {
-        let n = normalize_options(&[CanonicalOption::Gc, CanonicalOption::CoreType(3)]);
+        let n = normalize_options(&[
+            CanonicalOption::Gc,
+            CanonicalOption::CoreType(crate::ir::CoreTypeId(3)),
+        ]);
         assert!(n.unsupported.contains(&CanonicalFeature::Gc));
         assert!(n.unsupported.contains(&CanonicalFeature::UntypedCoreType));
     }

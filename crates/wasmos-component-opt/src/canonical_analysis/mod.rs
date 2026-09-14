@@ -148,7 +148,9 @@ fn option_signature(options: &[CanonicalOption]) -> String {
             }
             CanonicalOption::Async => "async".to_string(),
             CanonicalOption::Callback(cf) => format!("callback(cf{})", CoreFuncId::index(*cf)),
-            CanonicalOption::CoreType(idx) => format!("core-type({idx})"),
+            CanonicalOption::CoreType(ct) => {
+                format!("core-type(ct{})", crate::ir::CoreTypeId::index(*ct))
+            }
             CanonicalOption::Gc => "gc".to_string(),
         })
         .collect();

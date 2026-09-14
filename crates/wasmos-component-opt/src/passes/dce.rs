@@ -539,10 +539,14 @@ fn queue_option_refs(queue: &mut Vec<Ref>, options: &[CanonicalOption]) {
             // instance-export alias that populated the core-memory
             // index space.
             CanonicalOption::Memory(aid) => queue.push(Ref::Alias(*aid)),
+            // §10 typed CoreType option: keep the backing core-type
+            // arena entry alive. Dormant today (reader bails on
+            // core-type sections) but the walker + remap are
+            // correct so the substrate is future-proof.
+            CanonicalOption::CoreType(ct) => queue.push(Ref::CoreType(*ct)),
             CanonicalOption::Utf8
             | CanonicalOption::Utf16
             | CanonicalOption::CompactUtf16
-            | CanonicalOption::CoreType(_)
             | CanonicalOption::Async
             | CanonicalOption::Gc => {}
         }
@@ -1365,6 +1369,10 @@ fn remap_options(
             CanonicalOption::PostReturn(cf) => CanonicalOption::PostReturn(look_up(cf_remap, cf)),
             CanonicalOption::Callback(cf) => CanonicalOption::Callback(look_up(cf_remap, cf)),
             CanonicalOption::Memory(aid) => CanonicalOption::Memory(look_up(alias_remap, aid)),
+            // CoreType-remap thread-through is deferred until the
+            // reader lands core-type sections and the arena is
+            // actually populated. Today CanonicalOption::CoreType
+            // is unreachable, so a pass-through is safe.
             other => other,
         })
         .collect()

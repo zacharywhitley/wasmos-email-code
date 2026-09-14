@@ -51,6 +51,12 @@ struct ImportContext {
     core_tables: Vec<AliasId>,
     core_globals: Vec<AliasId>,
     core_tags: Vec<AliasId>,
+    /// Component-scope core-type index space. Populated by
+    /// `Payload::CoreTypeSection` entries once the reader stops
+    /// bailing on that section. The `CanonicalOption::CoreType`
+    /// arm resolves through this tracker.
+    #[allow(dead_code)]
+    core_types: Vec<CoreTypeId>,
     component_types: Vec<ComponentTypeId>,
     component_funcs: Vec<ComponentFuncId>,
     /// Component-space binary index → NestedComponentId. Enables
@@ -1079,7 +1085,17 @@ fn translate_canonical_options(
                 })?;
                 CanonicalOption::Callback(cf)
             }
-            WpCanonicalOption::CoreType(idx) => CanonicalOption::CoreType(*idx),
+            WpCanonicalOption::CoreType(idx) => {
+                let ct = *ctx.core_types.get(*idx as usize).with_context(|| {
+                    format!(
+                        "canonical core-type option references unknown component-scope \
+                         core type {idx} (index space populated by CoreTypeSection \
+                         entries — reader currently bails on that section, so this \
+                         path is reachable only once the reader supports it)"
+                    )
+                })?;
+                CanonicalOption::CoreType(ct)
+            }
             WpCanonicalOption::Gc => CanonicalOption::Gc,
         });
     }

@@ -501,9 +501,15 @@ fn verify_canonical_options(c: &Component, options: &[CanonicalOption]) -> Resul
             CanonicalOption::Utf8
             | CanonicalOption::Utf16
             | CanonicalOption::CompactUtf16
-            | CanonicalOption::CoreType(_)
             | CanonicalOption::Async
             | CanonicalOption::Gc => {}
+            CanonicalOption::CoreType(ct) => {
+                if c.core_types.get(*ct).is_none() {
+                    bail!(
+                        "canonical core-type option references missing core type {ct:?}"
+                    );
+                }
+            }
             CanonicalOption::Memory(aid) => {
                 let alias = c.aliases.get(*aid).with_context(|| {
                     format!("canonical memory option references missing alias {aid:?}")
