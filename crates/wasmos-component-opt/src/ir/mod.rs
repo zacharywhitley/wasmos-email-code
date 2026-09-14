@@ -64,6 +64,7 @@ define_id!(NestedComponentId);
 define_id!(AliasId);
 define_id!(ResourceId);
 define_id!(ValueId);
+define_id!(ComponentStartId);
 
 /// Stable-ID arena backed by a `Vec`. Insertion order is preserved so
 /// deterministic emission (§14) is trivial.
@@ -206,6 +207,17 @@ pub struct Component {
     #[serde(default)]
     pub component_values: Arena<ValueId, ComponentValue>,
 
+    /// Component-start-section entries (§60 extension). A start
+    /// section invokes a component func at instantiation time and
+    /// produces `results` new values in the component-value index
+    /// space, each backed by a `ComponentValue::Start` entry.
+    ///
+    /// Starts have observable side effects (they run at
+    /// instantiation time), so DCE seeds every start as a root
+    /// rather than tracing reachability from consumers.
+    #[serde(default)]
+    pub component_starts: Arena<ComponentStartId, ComponentStart>,
+
     /// Custom sections at component scope, preserved in insertion
     /// order per §41. Emitted after every other section by the writer.
     #[serde(default)]
@@ -249,6 +261,10 @@ pub struct Component {
 pub enum SectionItem {
     /// A component-type-section entry (Func / PassThrough / AliasSlot).
     ComponentType(ComponentTypeId),
+    /// A component-scope core-type-section entry (Func / PassThrough).
+    /// See §10 — populates the component's binary core-type index
+    /// space; `CanonicalOption::CoreType` resolves through it.
+    CoreType(CoreTypeId),
     /// A component-import-section entry.
     Import(ImportId),
     /// A component-alias-section entry.
@@ -266,6 +282,10 @@ pub enum SectionItem {
     ComponentInstance(InstanceId),
     /// A component-export-section entry.
     Export(ExportId),
+    /// A component-start-section entry (§60 extension). Runs a
+    /// component func at instantiation, producing `results` new
+    /// values in the component-value index space.
+    ComponentStart(ComponentStartId),
     /// A custom-section entry (index into `custom_sections`).
     CustomSection(u32),
 }
@@ -338,6 +358,13 @@ pub enum CoreType {
         params: Vec<CoreValType>,
         results: Vec<CoreValType>,
     },
+    /// Any core-type entry shape we don't yet model structurally
+    /// (multi-subtype rec groups, GC types, `sub`/supertype chains,
+    /// core module types). The reader captures the raw entry bytes
+    /// starting at the variant tag and the writer feeds them back
+    /// through `wasm-encoder`'s reencoder utility so round-trips are
+    /// byte-preserving pending a full structural close.
+    PassThrough { encoded: Vec<u8> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1023,25 +1050,55 @@ pub enum ComponentInstanceItemRef {
 }
 
 /// Component-value index-space entry (§60). Component Model values
-/// are linearly consumed — every value has a single producer (import
-/// / instance-export alias) that populates the value index space,
-/// and every consumer (component-instance item ref, export) reads
-/// it exactly once. Two producers are modeled today:
+/// are linearly consumed — every value has a single producer that
+/// populates the value index space, and every consumer (component-
+/// instance item ref, export) reads it exactly once. Three producer
+/// shapes are modeled:
 ///
-/// * `Import(iid)`  — a `ComponentTypeRef::Value` import section
-///                    entry, backed by the corresponding
-///                    `imports` arena entry.
-/// * `Alias(aid)`   — an `Alias::InstanceExport` alias with
-///                    `ComponentExternKind::Value`, backed by the
-///                    corresponding `aliases` arena entry.
+/// * `Import(iid)`      — a `ComponentTypeRef::Value` import section
+///                        entry, backed by the corresponding
+///                        `imports` arena entry.
+/// * `Alias(aid)`       — an `Alias::InstanceExport` alias with
+///                        `ComponentExternKind::Value`, backed by
+///                        the corresponding `aliases` arena entry.
+/// * `Start { .. }`     — one result slot produced by a component
+///                        start section. `start` names the backing
+///                        `component_starts` arena entry;
+///                        `result_index` is which of that start's
+///                        `results` slots this value occupies (0-
+///                        based).
 ///
-/// Other value-producing constructs (component start section,
-/// canonical `resource.new`-style value returns) are not yet
-/// modeled — the reader bails to `PassThrough` on those shapes.
+/// Canonical `resource.new`-style value returns are not yet modeled —
+/// the reader bails to `PassThrough` if it encounters one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ComponentValue {
     Import(ImportId),
     Alias(AliasId),
+    Start {
+        start: ComponentStartId,
+        result_index: u32,
+    },
+}
+
+/// Component start section entry (§60 extension). Invokes a component
+/// func at instantiation time. `arguments` are `ValueId`s referring to
+/// values already in the value index space at the point the start
+/// section appeared in the source binary. `results` is the count of
+/// new values the start pushes into the value index space; each of
+/// those is backed by a `ComponentValue::Start { start: this, result_index: i }`
+/// entry.
+///
+/// Value-producer bookkeeping is one-way (values → start via
+/// `ComponentValue::Start`), matching the pattern already used for
+/// `ComponentValue::Import` / `ComponentValue::Alias`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComponentStart {
+    /// The component func invoked at start time.
+    pub func: ComponentFuncId,
+    /// Values passed as arguments, in order.
+    pub arguments: Vec<ValueId>,
+    /// Number of values produced (must match the func's result arity).
+    pub results: u32,
 }
 
 // ============================================================================

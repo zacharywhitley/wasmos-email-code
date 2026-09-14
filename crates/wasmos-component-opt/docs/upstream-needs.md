@@ -189,3 +189,71 @@ Wasmtime should either:
 We ship around this today via the two-instance nested-
 component shape. The upstream fix would let us delete some
 workaround code but doesn't gate any current functionality.
+
+## wasm-encoder: public `ComponentBuilder::start`
+
+**Status**: not filed upstream yet; substrate lands locally.
+
+`ComponentBuilder` has no public method to append a
+`ComponentStartSection`. Every other section shape gets a
+builder helper (`import`, `export`, `alias`, `lift_func`,
+`lower_func`, `core_module`, `core_module_raw`,
+`component_raw`, `instantiate`, `instantiate_exports`,
+`raw_custom_section`, ...), but component start is missing.
+
+### What we need
+
+```rust
+impl ComponentBuilder {
+    pub fn start<A>(
+        &mut self,
+        function_index: u32,
+        args: A,
+        results: u32,
+    ) -> u32
+    where
+        A: IntoIterator<Item = u32>,
+        A::IntoIter: ExactSizeIterator,
+    {
+        self.component.section(&ComponentStartSection {
+            function_index,
+            args,
+            results,
+        });
+        // Bump `self.values` by `results` and return the first
+        // produced value index (the caller's `results` slots
+        // occupy contiguous indices from the return value).
+    }
+}
+```
+
+### Why now
+
+§60 value-kind substrate landed a `ComponentValue::Start`
+producer variant plus a `component_starts: Arena<ComponentStartId,
+ComponentStart>` on `Component` (see `src/ir/mod.rs`). The reader
+unbails on `Payload::ComponentStartSection` and structurally
+captures the entry; DCE seeds every start as a reachability
+root (starts have observable side effects at instantiation).
+
+But the writer's `SectionItem::ComponentStart` arm currently
+`bail!`s because there's no public API on `ComponentBuilder` to
+emit the section back out. Every downstream analysis (canonical-
+boundary elision, DCE, capabilities, cost model) sees the
+correct shape; only encoding a start-carrying component is
+gated on this upstream helper.
+
+### Unblocks
+
+- End-to-end round-trip for components that use start sections
+  (rare in WAC-composed real-world artifacts, but part of the
+  spec — embedders that call `resource.new` at instantiation
+  emit them).
+- The `value_substrate_roundtrips_from_starts` fixture that
+  otherwise mirrors `value_substrate_roundtrips_from_exports`.
+
+### Not blocking
+
+Real-world WAC-composed components don't emit start sections
+today, so this gate rarely fires in practice. The `bail!` is
+honest — no silent data loss.

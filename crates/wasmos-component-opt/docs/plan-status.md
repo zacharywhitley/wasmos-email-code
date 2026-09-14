@@ -52,11 +52,15 @@ see at a glance what's done, what's partial, and what's deferred.
   arm now carries a typed IR reference: Realloc / PostReturn /
   Callback → `CoreFuncId`; Memory → `AliasId` (the core-instance-
   export alias that populated the core-memory index space);
-  CoreType → `CoreTypeId` (arena populated by future component-
-  scope core-type sections; reader currently bails on those, but
-  the substrate + walker + remap are correct end-to-end). Reader /
-  writer / DCE walker / verify_ir / canonical-analysis all threaded
-  through. DONE.
+  CoreType → `CoreTypeId`. Reader / writer / DCE walker /
+  verify_ir / canonical-analysis all threaded through.
+  `SectionItem::CoreType(id)` landed 2026-09-14 as a substrate
+  step toward the reader-side close (`CoreType::PassThrough {
+  encoded }` variant added for shapes wasmparser exposes that
+  the `Func { params, results }` structural variant doesn't yet
+  cover). Reader still bails on `Payload::ComponentCoreTypeSection`
+  — the reader-side unbail is the last piece for full closure.
+  DONE.
 - **§11 Core module representation** — opaque bytes plus metadata
   scaffold. DONE.
 - **§12 Import pipeline** — see §60 below. DONE for the modeled subset.
@@ -337,9 +341,21 @@ open are:
    `ComponentExternalKind::Value` arm in
    `resolve_extern_kind_to_item_ref`. Round-trip fixture at
    `tests/roundtrip.rs::value_substrate_roundtrips_from_exports`.
-   Value-producing constructs beyond imports/aliases (component
-   start section, canonical returns) still fall back to
-   `PassThrough`.
+   Component start section landed 2026-09-14 as a third value-
+   producer variant: new `ComponentStartId` newtype +
+   `component_starts: Arena<ComponentStartId, ComponentStart>`
+   arena, `ComponentValue::Start { start, result_index }` variant,
+   `SectionItem::ComponentStart(id)` in section_order, reader
+   unbails on `Payload::ComponentStartSection` and structurally
+   decomposes it (resolving `func_index` + `arguments` value-
+   space indices), DCE seeds every start as a reachability root
+   (starts have observable side effects at instantiation) with a
+   `Ref::ComponentStart` walker arm that marks the target func +
+   argument values live. Writer's `SectionItem::ComponentStart`
+   arm `bail!`s pending upstream `ComponentBuilder::start()` —
+   see `docs/upstream-needs.md`. Canonical `resource.new`-style
+   value returns remain deferred (spec-level rare; would need a
+   fourth producer variant).
 2. **Canonical ABI transformations** (§53). Per-pattern justification
    checklist lives at `docs/canonical-abi-transformations.md`: P1
    (`lift(lower(F))`) is actioned by `canonical-boundary-elision`

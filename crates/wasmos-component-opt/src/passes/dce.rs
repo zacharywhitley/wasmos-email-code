@@ -259,6 +259,7 @@ pub struct LiveSets {
     pub instances: HashSet<crate::ir::InstanceId>,
     pub nested_components: HashSet<crate::ir::NestedComponentId>,
     pub component_values: HashSet<crate::ir::ValueId>,
+    pub component_starts: HashSet<crate::ir::ComponentStartId>,
 }
 
 /// Walk reachability from every export in `c` and mark every entity
@@ -279,6 +280,13 @@ pub fn compute_reachable(c: &Component) -> LiveSets {
     // type-walker path when someone else references it.
     for &aid in c.sticky_aliases.iter() {
         queue.push(Ref::Alias(aid));
+    }
+    // Component start sections have observable side effects (they
+    // run at instantiation), so seed every start as a root. The
+    // walker's Ref::ComponentStart arm handles argument-value
+    // liveness from there.
+    for (start_id, _) in c.component_starts.iter() {
+        queue.push(Ref::ComponentStart(start_id));
     }
     // AliasSlots whose alias is sticky are themselves live: they
     // occupy the preserved type-space slot in section_order and
@@ -519,6 +527,20 @@ pub fn compute_reachable(c: &Component) -> LiveSets {
                         crate::ir::ComponentValue::Alias(aid) => {
                             queue.push(Ref::Alias(*aid));
                         }
+                        crate::ir::ComponentValue::Start { start, .. } => {
+                            queue.push(Ref::ComponentStart(*start));
+                        }
+                    }
+                }
+            }
+            Ref::ComponentStart(id) => {
+                if !live.component_starts.insert(id) {
+                    continue;
+                }
+                if let Some(s) = c.component_starts.get(id) {
+                    queue.push(Ref::ComponentFunc(s.func));
+                    for arg in &s.arguments {
+                        queue.push(Ref::ComponentValue(*arg));
                     }
                 }
             }
@@ -666,6 +688,11 @@ enum Ref {
     /// bodies are opaque bytes to the walker, so we just mark
     /// the nested_component entry itself live and stop.
     NestedComponent(crate::ir::NestedComponentId),
+    /// Component-start-section entry (§60). Starts have observable
+    /// side effects (they run at instantiation time), so they're
+    /// always seeded as reachability roots. Walking a start marks
+    /// its target func + argument values live.
+    ComponentStart(crate::ir::ComponentStartId),
 }
 
 // ============================================================================
@@ -880,7 +907,9 @@ fn compact(c: &mut Component, live: &LiveSets, _explain: bool) -> RemovedCounts 
             crate::ir::SectionItem::NestedComponent(_)
             | crate::ir::SectionItem::ComponentInstance(_)
             | crate::ir::SectionItem::Export(_)
-            | crate::ir::SectionItem::CustomSection(_) => true,
+            | crate::ir::SectionItem::CustomSection(_)
+            | crate::ir::SectionItem::CoreType(_)
+            | crate::ir::SectionItem::ComponentStart(_) => true,
         });
     }
 

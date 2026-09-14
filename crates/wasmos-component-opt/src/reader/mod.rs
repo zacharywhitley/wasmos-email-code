@@ -943,8 +943,55 @@ fn translate_root_payload(
                 c.section_order.push(SectionItem::ComponentInstance(id));
             }
         }
-        Payload::ComponentStartSection { .. } => {
-            bail!("component start sections are not yet supported by the reader")
+        Payload::ComponentStartSection { start, .. } => {
+            // §60 extension: structurally decompose the start entry.
+            // A start section names a component-func (nullary result
+            // arity implied by `results`), a list of argument values
+            // drawn from the current value index space, and a count
+            // of result values it pushes back into that space.
+            let func = *ctx
+                .component_funcs
+                .get(start.func_index as usize)
+                .with_context(|| {
+                    format!(
+                        "component start references unknown component func \
+                         index {}",
+                        start.func_index
+                    )
+                })?;
+            let arguments: Vec<crate::ir::ValueId> = start
+                .arguments
+                .iter()
+                .enumerate()
+                .map(|(pos, arg_idx)| {
+                    ctx.values
+                        .get(*arg_idx as usize)
+                        .copied()
+                        .with_context(|| {
+                            format!(
+                                "component start argument #{pos} references \
+                                 unknown value index {arg_idx}"
+                            )
+                        })
+                })
+                .collect::<Result<_>>()?;
+            let start_id = c.component_starts.push(crate::ir::ComponentStart {
+                func,
+                arguments,
+                results: start.results,
+            });
+            // Each produced result claims the next slot in the
+            // component-value index space.
+            for i in 0..start.results {
+                let vid = c
+                    .component_values
+                    .push(crate::ir::ComponentValue::Start {
+                        start: start_id,
+                        result_index: i,
+                    });
+                ctx.values.push(vid);
+            }
+            c.section_order.push(SectionItem::ComponentStart(start_id));
         }
 
         // Preserve every root-level custom section verbatim (§41).

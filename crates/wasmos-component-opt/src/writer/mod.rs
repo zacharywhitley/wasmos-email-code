@@ -1218,6 +1218,33 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                     data: std::borrow::Cow::Borrowed(cs.data.as_slice()),
                 });
             }
+            SectionItem::CoreType(id) => {
+                // §10 core-type reader-path close is deferred: the
+                // reader still bails on `Payload::ComponentCoreTypeSection`,
+                // so this arm is unreachable via the standard read path.
+                // Emitting a stub with the arena entry keeps the match
+                // exhaustive and future-proofs the writer.
+                let Some(_ty) = c.core_types.get(id) else { continue };
+                // TODO(§10): emit through wasm-encoder's core-type
+                // API once the reader lands the section.
+            }
+            SectionItem::ComponentStart(id) => {
+                // §60 extension writer: gated on upstream wasm-
+                // encoder exposing `ComponentBuilder::start()`. The
+                // fork we consume today (branch `wasmos/component-
+                // instantiate-exports-0.253`) doesn't yet plumb a
+                // start-section helper. The reader + IR + DCE
+                // substrate all landed with `ComponentStart`, so
+                // downstream analyses see the correct shape; only
+                // encoding it back out is deferred. See
+                // `docs/upstream-needs.md`.
+                let _ = c.component_starts.get(id);
+                bail!(
+                    "component-start section re-emit is deferred pending upstream \
+                     `wasm_encoder::ComponentBuilder::start()` — see \
+                     docs/upstream-needs.md"
+                );
+            }
         }
     }
 
