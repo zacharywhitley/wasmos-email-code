@@ -164,14 +164,16 @@ wasmos-zenoh-consumer = { path = "../../../../zenoh-wasm/crates/wasmos-zenoh-con
 # audit trail explicit for the kv_zenoh call site.
 
 # --- optional deps for the `compose` feature -------------------------
-# `compose-core` is the wasmtime-free orchestrator core from the
-# sibling repo. It handles plan validation, blob CAS, and wac-graph
+# `compose-core` is the wasmtime-free orchestrator core (extracted
+# in-tree from the retired `webassembly-component-orchestration`
+# sibling repo at commit 8d2edc2b). It handles plan validation,
+# blob CAS, and wac-graph
 # based composition. We depend on it as a path dep (not published)
 # specifically because it pins its own wasmtime deps to a version
 # range that would collide with our own wasmtime 47 if we took
 # `compose-host-wasmtime`. compose-core has no wasmtime deps of its
 # own — that's the whole reason it exists.
-compose-core = { path = "../../../../webassembly-component-orchestration/libs/compose-core", optional = true }
+compose-core = { path = "../../../crates/compose-core", optional = true }
 # Used only to hex-encode SHA-256 digests for user-facing output.
 # compose-core internally depends on `hex 0.4` transitively — we
 # name it here so the compose subcommand's own call sites stay

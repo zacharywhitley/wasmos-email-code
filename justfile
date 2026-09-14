@@ -289,13 +289,19 @@ conform-runtime-abstraction-wamr-sdk: build-runtime-fixture
 
 # ADR-0029 Phase 6.2.d.1 — cross-repo end-to-end validation of the
 # wasmos abstraction against a real consumer workload. Builds the
-# sibling `webassembly-component-orchestration` dlopen example
-# components + runs ducklink's compose_dynlink_dlopen integration
-# test (which drives a guest through resolve_by_id → invoke via
-# datalink-dynlink-wasmos + the wasmos runtime abstraction).
+# in-tree dlopen example components + runs ducklink's
+# compose_dynlink_dlopen integration test (which drives a guest
+# through resolve_by_id → invoke via datalink-dynlink-wasmos + the
+# wasmos runtime abstraction).
 #
-# Skips cleanly if any of the sibling checkouts are missing so the
-# recipe stays composable in `just verify-all`-style pipelines.
+# The dlopen example components were extracted from the sibling
+# `webassembly-component-orchestration` repo (WCO) at commit
+# 8d2edc2b and now live in-tree at examples/dynlink-{dlopen-guest,
+# echo-provider}/ alongside compose-core (crates/compose-core/).
+#
+# Ducklink is still a sibling repo; skips cleanly if that checkout
+# isn't present so the recipe stays composable in
+# `just verify-all`-style pipelines.
 #
 # The primary end-to-end proof that the abstraction serves a real
 # consumer flow. Rerun after any wasmos-side abstraction change to
@@ -304,19 +310,14 @@ conform-runtime-abstraction-wamr-sdk: build-runtime-fixture
 conform-runtime-abstraction-e2e:
     #!/usr/bin/env bash
     set -euo pipefail
-    if [ ! -d "$HOME/git/webassembly-component-orchestration" ]; then
-        echo "[skip] $HOME/git/webassembly-component-orchestration not present"
-        echo "       (sibling repo needed for the end-to-end dlopen example components)"
-        exit 0
-    fi
     if [ ! -d "$HOME/git/ducklink/crates/ducklink-host" ]; then
         echo "[skip] $HOME/git/ducklink/crates/ducklink-host not present"
         echo "       (sibling repo where the migrated integration test lives)"
         exit 0
     fi
-    echo "==> Building sibling dlopen example components"
-    (cd "$HOME/git/webassembly-component-orchestration/examples/dynlink-dlopen-guest" && cargo build --release --target wasm32-wasip2)
-    (cd "$HOME/git/webassembly-component-orchestration/examples/dynlink-echo-provider" && cargo build --release --target wasm32-wasip2)
+    echo "==> Building in-tree dlopen example components"
+    (cd examples/dynlink-dlopen-guest && cargo build --release --target wasm32-wasip2)
+    (cd examples/dynlink-echo-provider && cargo build --release --target wasm32-wasip2)
     echo "==> Running ducklink compose_dynlink_dlopen end-to-end (ADR-0029 Phase 6.2.d.1)"
     (cd "$HOME/git/ducklink/crates/ducklink-host" && cargo test --test compose_dynlink_dlopen -- --nocapture)
     echo "==> ADR-0029 end-to-end proof: PASSED"

@@ -166,6 +166,12 @@ exclude = [
     # browser:websocket-async@0.3.0, exports probe: func() -> u32.
     # Same bare-cargo pipeline rationale.
     "examples/guest-demo-websocket-async",
+    # Extracted from the retired webassembly-component-orchestration
+    # sibling repo (WCO commit 8d2edc2b). Both target wasm32-wasip2
+    # via `cargo build --target wasm32-wasip2` — excluded from the
+    # native workspace walk. Used by `just conform-runtime-abstraction-e2e`.
+    "examples/dynlink-dlopen-guest",
+    "examples/dynlink-echo-provider",
     # Isolated workspace root — the wasmos-chronos-admin-client crate
     # is a native rlib wrapping `wasmtime::component::bindgen!` for
     # ADR-0015 §Rollout S3b. Its own `[workspace]` block plus this
