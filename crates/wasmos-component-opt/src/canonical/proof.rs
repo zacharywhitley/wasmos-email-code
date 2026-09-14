@@ -966,7 +966,14 @@ fn prove_post_return_safety(
 /// Note: post_return, memory, realloc, and string_encoding
 /// checks live in `prove_options_and_resources`; this proof
 /// only inspects the async-specific dimensions.
-fn prove_async(
+///
+/// Crate-visible so the §53 P2 pass
+/// (`canonical_reverse_fuse`) can reuse the exact same gate for
+/// its CBE-9 mirror slice — symmetric-async on `lower(lift(A))`
+/// boundaries has identical soundness requirements to symmetric-
+/// async on `lift(lower(F))` boundaries, so there is no reason
+/// for the two orientations to grow separate helpers.
+pub(crate) fn prove_async(
     lower: &NormalizedCanonicalOptions,
     lift: &NormalizedCanonicalOptions,
 ) -> ProofResult {

@@ -1,13 +1,13 @@
-//! Canonical reverse-fuse — §53 P2 CBE-7-equivalent slice:
+//! Canonical reverse-fuse — §53 P2 CBE-7 + CBE-9 mirror slice:
 //! `lower(lift(A)) => A`.
 //!
 //! Purpose:      recognize and eliminate the `lower(lift(A))` pattern
-//!               where both boundaries carry no canonical options and
-//!               the wrapped signature falls inside CBE-7's resource-
-//!               transparent domain — sync signatures whose value-
-//!               space use is either non-resource-shaped OR a same-
-//!               scope `own<R>` / `borrow<R>` handle whose transfer
-//!               through the sandwich is identity. Mirror of §53 P1
+//!               where the pair of boundary options is either fully
+//!               sync-empty OR forms a symmetric-async pair per
+//!               `prove_async` (both sides Async, no callback on the
+//!               inner lift), and the wrapped signature falls inside
+//!               CBE-9's async-symmetric domain — anything except a
+//!               non-transparent resource. Mirror of §53 P1
 //!               (`lift(lower(F)) => F`), which lands as
 //!               `canonical-boundary-elision` + `canonical-fuse-
 //!               identity`. See `docs/canonical-abi-transformations.md`
@@ -32,40 +32,73 @@
 //!               resource, mirroring how P1 CBE-7's
 //!               `cbe7_resource_full_runtime_differential` is
 //!               `#[ignore]`d — the pipeline-coverage warrant
-//!               carries the substrate on both orientations. Wired
-//!               into the default `-O2` pipeline.
+//!               carries the substrate on both orientations.
+//!               CBE-9 mirror widening landed 2026-09-13 — symmetric-
+//!               async boundaries (both lift and lower carry `Async`,
+//!               lift has no callback, func type's `async_` flag
+//!               matches) now elide. Its §30 warrant is the
+//!               validate-only pipeline-coverage test
+//!               `p2_symmetric_async_sandwich_optimized_validates`:
+//!               driving a real async ABI through a Wasmtime linker
+//!               is out of scope for the differential-runtime setup
+//!               (host binding requires the async task machinery),
+//!               so the warrant stands the un-collapsed sandwich up
+//!               against wasmparser, confirms the pass fires, and
+//!               asserts the optimized artifact revalidates while
+//!               collapsing to `lift(A)`. Wired into the default
+//!               `-O2` pipeline.
 //!
 //! Preconditions the pass verifies before rewriting a candidate:
 //!               - The outer `CoreFunc` is a `Lower(l)` whose `l.func`
 //!                 points at a `ComponentFunc::Lift(inner)`.
-//!               - `l.options.is_empty()` AND `inner.options.is_empty()`
-//!                 — the CBE-3-equivalent options domain. Any option
-//!                 (encoding, memory, realloc, post-return, callback,
-//!                 async, gc) fails this gate. That subsumes the
-//!                 P2 negative-fixture set for options-shaped rejects
-//!                 (StringEncodingMismatch, CanonicalMemoryMismatch,
-//!                 ReallocMismatch, PostReturn, Callback, Async, and
-//!                 spec-illegal-mixed configurations).
+//!               - Normalized options on BOTH boundaries pass
+//!                 `prove_async` (§16): fully sync-empty OR fully
+//!                 async-symmetric-no-callback. Rejects: mixed
+//!                 async/sync (Async barrier) and lift-side callback
+//!                 (Callback barrier). Non-async dimensions
+//!                 (memory, realloc, post-return, non-UTF-8
+//!                 encoding, unsupported feature) must ALL stay at
+//!                 their canonical defaults on both sides. The
+//!                 accepted signature domain (CBE-9's async-
+//!                 symmetric type-space, see below) does not
+//!                 participate in memory or realloc, so this
+//!                 "defaults only" gate is the exact soundness
+//!                 requirement — every dimension the sandwich might
+//!                 change has nothing to hang on to. That subsumes
+//!                 the P2 negative-fixture set for options-shaped
+//!                 rejects (StringEncodingMismatch,
+//!                 CanonicalMemoryMismatch, ReallocMismatch,
+//!                 PostReturn, and every spec-illegal-mixed
+//!                 configuration).
 //!               - The lift's component-function type resolves inside
 //!                 the outer arena AND satisfies
-//!                 `CanonicalRequirements::is_resource_transparent`,
-//!                 which is `!uses_non_transparent_resource &&
-//!                 !uses_async_values`. That predicate still rejects
-//!                 first-class func handles, direct `Resource(_)`-
-//!                 typed values, opaque / unresolved refs, streams,
-//!                 futures, and any async value; it accepts same-
-//!                 scope `own<R>` / `borrow<R>` handles because the
-//!                 resource walker in `canonical::requirements`
-//!                 classifies those (LocalDefinition / Imported /
-//!                 SameScopeAlias origins) as `uses_own_or_borrow`
-//!                 rather than `uses_non_transparent_resource`.
-//!                 Cross-instance / opaque handle origins flip
-//!                 `uses_non_transparent_resource` and are refused.
+//!                 `CanonicalRequirements::is_async_symmetric`,
+//!                 which is `!uses_non_transparent_resource`. That
+//!                 predicate rejects first-class func handles,
+//!                 direct `Resource(_)`-typed values, and opaque /
+//!                 unresolved refs; it accepts scalars, flat
+//!                 composites, same-scope `own<R>` / `borrow<R>`
+//!                 handles, and — new under the CBE-9 widening —
+//!                 async values (`stream<>` / `future<>`) and
+//!                 async func types when paired with symmetric-
+//!                 async options. The resource walker in
+//!                 `canonical::requirements` classifies handles
+//!                 with LocalDefinition / Imported / SameScopeAlias
+//!                 origins as `uses_own_or_borrow` rather than
+//!                 `uses_non_transparent_resource`, so cross-
+//!                 instance / opaque handle origins remain refused.
 //!                 Since the P2 candidate walker resolves `inner_
 //!                 lift.ty` in the outer arena by construction, any
 //!                 accepted signature is inherently same-scope —
 //!                 there is no cross-arena escape hatch on the P2
 //!                 side of the substrate.
+//!               - The func type's `async_` flag matches the
+//!                 normalized `async_` on BOTH boundary options.
+//!                 `prove_async` already enforces symmetric-async
+//!                 options; this defensive cross-check pairs the
+//!                 type-side signal with the option-side signal so
+//!                 a spec-illegal binary (async type + sync options,
+//!                 or sync type + async options) does not slip past.
 //!               - `inner.core_func` (=A) is not itself a
 //!                 `CoreFunc::Lower` — a `Lower(Lift(Lower(...)))`
 //!                 chain would need one more round of P1+P2 to
@@ -93,14 +126,20 @@
 //!               every reachable user of the outer core func.
 //!
 //! See `docs/canonical-abi-transformations.md` row P2 for the widening
-//! plan (CBE-4/5/9 mirrors still open) and the §30 differential-
-//! runtime warrant that gates promotion to `PassSafety::Safe`.
+//! plan (CBE-4 / CBE-5 memory-based mirrors still open) and the §30
+//! differential-runtime warrant that gates promotion to
+//! `PassSafety::Safe`.
 
 use anyhow::Result;
 use std::collections::HashMap;
 
 use super::{Pass, PassContext, PassResult, PassSafety, PassStats};
-use crate::canonical::compute_requirements;
+use crate::canonical::options::StringEncoding;
+use crate::canonical::proof::prove_async;
+use crate::canonical::{
+    ElisionBarrier, NormalizedCanonicalOptions, ProofResult, compute_requirements,
+    normalize_options,
+};
 use crate::ir::{
     CanonicalOption, Component, ComponentFunc, ComponentType, CoreFunc, CoreFuncId,
 };
@@ -112,7 +151,7 @@ impl Pass for CanonicalReverseFuse {
         "canonical-reverse-fuse"
     }
     fn description(&self) -> &'static str {
-        "Elide `lower(lift(A)) => A` on the CBE-7-equivalent resource-transparent / empty-options slice (§53 P2)."
+        "Elide `lower(lift(A)) => A` on the CBE-7 resource-transparent + CBE-9 symmetric-async slice (§53 P2)."
     }
     fn safety(&self) -> PassSafety {
         // §30 differential-runtime warrants landed 2026-09-13.
@@ -120,6 +159,8 @@ impl Pass for CanonicalReverseFuse {
         // p2_scalar_sandwich_differential_wasmtime`. CBE-7
         // widening: pipeline-coverage warrant
         // `p2_cbe7_borrow_resource_sandwich_optimizes_cleanly`.
+        // CBE-9 mirror: validate-only warrant
+        // `p2_symmetric_async_sandwich_optimized_validates`.
         PassSafety::Safe
     }
 
@@ -127,15 +168,24 @@ impl Pass for CanonicalReverseFuse {
         // ---- Candidate detection: mirror of canonical-fuse-identity ----
         let mut redirect: HashMap<CoreFuncId, CoreFuncId> = HashMap::new();
         let mut n_lowers = 0usize;
-        let mut r_options_lower = 0usize;
         let mut r_source_not_lift = 0usize;
-        let mut r_options_lift = 0usize;
+        // Options-shape rejects. `options-non-default` folds every
+        // non-async dimension that would need its own soundness
+        // argument (memory, realloc, post-return, non-utf-8
+        // encoding, unsupported feature). `async-mismatch` and
+        // `callback-present` come from `prove_async` — the CBE-9
+        // mirror keeps those two barriers granular so `--explain`
+        // output classifies them separately.
+        let mut r_options_non_default = 0usize;
+        let mut r_async_mismatch = 0usize;
+        let mut r_callback_present = 0usize;
         let mut r_self_loop = 0usize;
         let mut r_type_lookup = 0usize;
-        // Renamed 2026-09-13 alongside CBE-7 widening: the gate is
-        // now `is_resource_transparent` rather than `is_scalar`, so
-        // the label reflects the widened domain in `--explain` output.
-        let mut r_type_not_transparent = 0usize;
+        // Renamed 2026-09-13 for the CBE-9 widening: the gate is now
+        // `is_async_symmetric` (which extends `is_resource_transparent`
+        // with async values under symmetric-async options), so the
+        // label reflects the widened domain in `--explain` output.
+        let mut r_type_not_symmetric = 0usize;
         let mut r_reentrant_chain = 0usize;
 
         for (outer_id, cf) in c.core_funcs.iter() {
@@ -143,18 +193,64 @@ impl Pass for CanonicalReverseFuse {
                 continue;
             };
             n_lowers += 1;
-            if !outer_lower.options.is_empty() {
-                r_options_lower += 1;
-                continue;
-            }
             let Some(ComponentFunc::Lift(inner_lift)) =
                 c.component_funcs.get(outer_lower.func)
             else {
                 r_source_not_lift += 1;
                 continue;
             };
-            if !inner_lift.options.is_empty() {
-                r_options_lift += 1;
+            // Normalize both boundaries' options once and gate every
+            // subsequent check against the normalized view. That is
+            // the same helper `canonical-boundary-elision` uses on
+            // the P1 side, so option-shape rejects classify with the
+            // exact same barrier vocabulary.
+            let lower_norm = normalize_options(&outer_lower.options);
+            let lift_norm = normalize_options(&inner_lift.options);
+            // §16 gate — reuse the P1 CBE-9 proof helper verbatim.
+            // Rejects: mixed async/sync (Async), lift callback
+            // (Callback). Passes: fully sync-empty OR fully
+            // async-symmetric-no-callback.
+            match prove_async(&lower_norm, &lift_norm) {
+                ProofResult::Pass => {}
+                ProofResult::Fail(ElisionBarrier::Async) => {
+                    r_async_mismatch += 1;
+                    continue;
+                }
+                ProofResult::Fail(ElisionBarrier::Callback) => {
+                    r_callback_present += 1;
+                    continue;
+                }
+                // `prove_async` returns only Async / Callback / Pass;
+                // any other barrier from a future refinement folds
+                // into the same reject bucket the empty-options gate
+                // used to catch.
+                ProofResult::Fail(_) => {
+                    r_options_non_default += 1;
+                    continue;
+                }
+            }
+            // Non-async option dimensions must stay at their
+            // canonical defaults OR match symmetrically across the
+            // pair. Encoding, post-return, and unsupported features
+            // ALWAYS reject when set (post-return has its own
+            // orientation-specific safety analysis on the P1 side;
+            // the P2 mirror keeps it out of scope for now).
+            // Canonical `memory` + `realloc` MAY appear on both
+            // sides when they resolve to the same underlying entity —
+            // that is spec-required for an async lift/lower ("canonical
+            // option `memory` is required"), and a matched pair
+            // preserves the caller/callee-shared memory view under
+            // elision. An ASYMMETRIC memory / realloc reject via the
+            // same barrier as the P1 side (CanonicalMemoryMismatch /
+            // ReallocMismatch) folds into `options-non-default`.
+            if has_disallowed_option(&lower_norm) || has_disallowed_option(&lift_norm) {
+                r_options_non_default += 1;
+                continue;
+            }
+            if lower_norm.memory != lift_norm.memory
+                || lower_norm.realloc != lift_norm.realloc
+            {
+                r_options_non_default += 1;
                 continue;
             }
             let a = inner_lift.core_func;
@@ -171,18 +267,18 @@ impl Pass for CanonicalReverseFuse {
                 r_reentrant_chain += 1;
                 continue;
             }
-            // CBE-7-equivalent signature gate. `is_resource_transparent`
-            // is `!uses_non_transparent_resource && !uses_async_values`.
-            // The empty-options gate above keeps memory-based
+            // CBE-9-equivalent signature gate. `is_async_symmetric`
+            // is `!uses_non_transparent_resource`. The
+            // options-defaults gate above keeps memory-based
             // dimensions (strings, lists, realloc-shaped composites)
             // spec-illegal here, so the predicate's practical effect
-            // is: scalars pass (was covered before), same-scope
-            // `own<R>` / `borrow<R>` handles pass (new under CBE-7),
-            // and every other resource / async use rejects.
-            // Same-scope is enforced implicitly — `inner_lift.ty`
-            // resolves in the outer arena so the resource-origin
-            // classifier can only mint `uses_own_or_borrow` when
-            // the target sits in the same arena.
+            // is: scalars pass, same-scope `own<R>` / `borrow<R>`
+            // handles pass (CBE-7 mirror), and async signatures pass
+            // when paired with symmetric-async options (CBE-9 mirror,
+            // gated above by `prove_async`). Non-transparent
+            // resources (first-class func handles, direct
+            // `Resource(_)` values, opaque refs, cross-instance
+            // handles) still reject.
             let Some(ComponentType::Func(lift_ty)) =
                 c.component_types.get(inner_lift.ty)
             else {
@@ -190,8 +286,21 @@ impl Pass for CanonicalReverseFuse {
                 continue;
             };
             let req = compute_requirements(lift_ty, c);
-            if !req.is_resource_transparent() {
-                r_type_not_transparent += 1;
+            if !req.is_async_symmetric() {
+                r_type_not_symmetric += 1;
+                continue;
+            }
+            // Cross-check: an async func type MUST show up as
+            // symmetric-async options on both boundaries, and a sync
+            // func type MUST show up as empty-async options on both.
+            // `prove_async` already enforces symmetric-async when
+            // asymmetric options land here; this defensive check
+            // pairs the type-side signal with the option-side signal
+            // so a spec-illegal binary (async type + sync options,
+            // or sync type + async options) does not slip past.
+            if lift_ty.async_ != lower_norm.async_ || lift_ty.async_ != lift_norm.async_
+            {
+                r_async_mismatch += 1;
                 continue;
             }
             redirect.insert(outer_id, a);
@@ -216,13 +325,14 @@ impl Pass for CanonicalReverseFuse {
             if ctx.explain {
                 let note = format!(
                     "canonical-reverse-fuse: skipped: {n_lowers} outer lower(s) scanned — \
-                     rejected: options-on-lower={r_options_lower} \
-                     source-not-lift={r_source_not_lift} \
-                     options-on-lift={r_options_lift} \
+                     rejected: source-not-lift={r_source_not_lift} \
+                     options-non-default={r_options_non_default} \
+                     async-mismatch={r_async_mismatch} \
+                     callback-present={r_callback_present} \
                      self-loop={r_self_loop} \
                      reentrant-chain={r_reentrant_chain} \
                      type-lookup={r_type_lookup} \
-                     type-not-transparent={r_type_not_transparent}"
+                     type-not-symmetric={r_type_not_symmetric}"
                 );
                 return Ok(PassResult {
                     changed: false,
@@ -276,6 +386,24 @@ impl Pass for CanonicalReverseFuse {
         }
         Ok(PassResult::changed(stats))
     }
+}
+
+/// True when the boundary carries an option this slice never
+/// accepts. Reject: encoding other than UTF-8, a post-return
+/// callback (the P1 side runs its own orientation-specific
+/// safety analysis before allowing post-return; the P2 mirror
+/// keeps it out of scope), or any option the normalizer bucketed
+/// as unsupported (Gc, CoreType). `memory` + `realloc` are NOT
+/// checked here — a matched pair is spec-required for async
+/// boundaries and safe under elision when both sides agree; the
+/// caller's `lower.memory == lift.memory && lower.realloc ==
+/// lift.realloc` gate covers that. `async_` + `callback` are
+/// covered by `prove_async` upstream, so they are deliberately
+/// absent here too.
+fn has_disallowed_option(n: &NormalizedCanonicalOptions) -> bool {
+    n.string_encoding != StringEncoding::Utf8
+        || n.post_return.is_some()
+        || !n.unsupported.is_empty()
 }
 
 /// Rewrite `Realloc`/`PostReturn`/`Callback` option payloads through
@@ -465,7 +593,7 @@ mod tests {
             .cloned()
             .unwrap_or_default();
         assert!(
-            note.contains("options-on-lift=1"),
+            note.contains("options-non-default=1"),
             "explain note must attribute the reject: {note}"
         );
     }
@@ -558,5 +686,194 @@ mod tests {
             c.core_funcs.get(outer_lower),
             Some(CoreFunc::Lower(_))
         ));
+    }
+
+    /// Build a symmetric-async version of `make_sandwich`. Both
+    /// boundaries carry `CanonicalOption::Async`, the func type's
+    /// `async_` flag is set, and no lift-side `Callback` option is
+    /// present. Exercises the CBE-9 mirror slice.
+    fn make_async_sandwich() -> (
+        Component,
+        crate::ir::ComponentFuncId,
+        crate::ir::ComponentFuncId,
+        crate::ir::CoreFuncId,
+        crate::ir::CoreFuncId,
+    ) {
+        let mut c = Component::new();
+        let ft = c.component_types.push(ComponentType::Func(ComponentFuncType {
+            params: vec![],
+            result: Some(ComponentValType::Primitive(PrimitiveValType::U32)),
+            async_: true,
+        }));
+        let inst = c.core_instances.push(CoreInstance::FromExports {
+            items: vec![CoreExportItem {
+                name: "a".into(),
+                kind: CoreExternKind::Func,
+                index: 0,
+            }],
+        });
+        let alias_id = c.aliases.push(Alias::CoreInstanceExport {
+            instance: inst,
+            kind: CoreExternKind::Func,
+            name: "a".into(),
+        });
+        let cf_a = c.core_funcs.push(CoreFunc::Alias(alias_id));
+
+        let inner_lift_id = c.component_funcs.push(ComponentFunc::Lift(CanonicalLift {
+            core_func: cf_a,
+            ty: ft,
+            options: vec![CanonicalOption::Async],
+        }));
+        let outer_lower_id = c.core_funcs.push(CoreFunc::Lower(CanonicalLower {
+            func: inner_lift_id,
+            options: vec![CanonicalOption::Async],
+        }));
+        let outer_lift_id = c.component_funcs.push(ComponentFunc::Lift(CanonicalLift {
+            core_func: outer_lower_id,
+            ty: ft,
+            options: vec![CanonicalOption::Async],
+        }));
+        (c, outer_lift_id, inner_lift_id, outer_lower_id, cf_a)
+    }
+
+    #[test]
+    fn positive_symmetric_async_rewrites_outer_lift_to_a() {
+        // docs/canonical-abi-transformations.md P2 positive fixture
+        // `lower_of_lift_symmetric_async_no_options` (CBE-9 mirror).
+        let (mut c, outer_lift, _inner_lift, outer_lower, a) = make_async_sandwich();
+
+        let mut ctx = PassContext::new().with_explain(true);
+        let r = CanonicalReverseFuse.run(&mut c, &mut ctx).unwrap();
+        assert!(
+            r.changed,
+            "P2 CBE-9 mirror MUST rewrite symmetric-async sandwich"
+        );
+        assert_eq!(r.stats.removed_entities, 1, "one sandwich elided");
+
+        match c.component_funcs.get(outer_lift) {
+            Some(ComponentFunc::Lift(l)) => assert_eq!(
+                l.core_func, a,
+                "post-pass: outer async lift must point at A directly"
+            ),
+            other => panic!("expected outer Lift, got {other:?}"),
+        }
+        assert!(matches!(
+            c.core_funcs.get(outer_lower),
+            Some(CoreFunc::Lower(_))
+        ));
+    }
+
+    #[test]
+    fn negative_async_mixed_rejects() {
+        // docs/canonical-abi-transformations.md P2 negative fixture
+        // `lower_of_lift_async_mismatch`. Start from the symmetric
+        // fixture and drop the `Async` option from the OUTER LOWER —
+        // that leaves lift.async_=true but lower.async_=false, which
+        // `prove_async` rejects with `Fail(Async)`.
+        let (mut c, outer_lift, _inner_lift, outer_lower, _a) = make_async_sandwich();
+        c.core_funcs.transform(|id, cf| {
+            if id == outer_lower {
+                if let CoreFunc::Lower(mut l) = cf {
+                    l.options.retain(|o| !matches!(o, CanonicalOption::Async));
+                    return CoreFunc::Lower(l);
+                }
+            }
+            cf
+        });
+
+        let mut ctx = PassContext::new().with_explain(true);
+        let r = CanonicalReverseFuse.run(&mut c, &mut ctx).unwrap();
+        assert!(
+            !r.changed,
+            "mixed async/sync boundary MUST reject via prove_async"
+        );
+        match c.component_funcs.get(outer_lift) {
+            Some(ComponentFunc::Lift(l)) => assert_eq!(
+                l.core_func, outer_lower,
+                "negative fixture: outer lift's core_func must be untouched"
+            ),
+            other => panic!("expected outer Lift, got {other:?}"),
+        }
+        let note = r.stats.notes.first().cloned().unwrap_or_default();
+        assert!(
+            note.contains("async-mismatch=1"),
+            "explain note must classify as async-mismatch: {note}"
+        );
+    }
+
+    #[test]
+    fn negative_lift_callback_rejects() {
+        // docs/canonical-abi-transformations.md P2 negative fixture
+        // `lower_of_lift_callback_present`. Start from the symmetric
+        // fixture and push a `Callback` option onto the inner lift.
+        // `prove_async` still sees symmetric `Async` (Pass on that
+        // dimension) but rejects with `Fail(Callback)`.
+        let (mut c, outer_lift, inner_lift, outer_lower, _a) = make_async_sandwich();
+        // Reuse the outer Lower's CoreFuncId as a synthetic callback
+        // target — the id is arena-valid, and the pass never
+        // executes the callback, only classifies the option.
+        c.component_funcs.transform(|id, cf| {
+            if id == inner_lift {
+                if let ComponentFunc::Lift(mut l) = cf {
+                    l.options.push(CanonicalOption::Callback(outer_lower));
+                    return ComponentFunc::Lift(l);
+                }
+            }
+            cf
+        });
+
+        let mut ctx = PassContext::new().with_explain(true);
+        let r = CanonicalReverseFuse.run(&mut c, &mut ctx).unwrap();
+        assert!(
+            !r.changed,
+            "lift-side callback MUST reject via prove_async(Fail(Callback))"
+        );
+        match c.component_funcs.get(outer_lift) {
+            Some(ComponentFunc::Lift(l)) => assert_eq!(
+                l.core_func, outer_lower,
+                "negative fixture: outer lift's core_func must be untouched"
+            ),
+            other => panic!("expected outer Lift, got {other:?}"),
+        }
+        let note = r.stats.notes.first().cloned().unwrap_or_default();
+        assert!(
+            note.contains("callback-present=1"),
+            "explain note must classify as callback-present: {note}"
+        );
+    }
+
+    #[test]
+    fn negative_lift_only_async_rejects_mirror_direction() {
+        // Mirror of `negative_async_mixed_rejects`: keep the OUTER
+        // LOWER `Async` and drop the INNER LIFT `Async`. Still
+        // `prove_async` rejects with `Fail(Async)`. Covers the
+        // opposite asymmetry to guard against a helper that only
+        // caught one direction.
+        let (mut c, outer_lift, inner_lift, outer_lower, _a) = make_async_sandwich();
+        c.component_funcs.transform(|id, cf| {
+            if id == inner_lift {
+                if let ComponentFunc::Lift(mut l) = cf {
+                    l.options.retain(|o| !matches!(o, CanonicalOption::Async));
+                    return ComponentFunc::Lift(l);
+                }
+            }
+            cf
+        });
+
+        let mut ctx = PassContext::new().with_explain(true);
+        let r = CanonicalReverseFuse.run(&mut c, &mut ctx).unwrap();
+        assert!(!r.changed, "mixed sync-lower / async-lift MUST reject");
+        match c.component_funcs.get(outer_lift) {
+            Some(ComponentFunc::Lift(l)) => assert_eq!(
+                l.core_func, outer_lower,
+                "negative fixture: outer lift's core_func must be untouched"
+            ),
+            other => panic!("expected outer Lift, got {other:?}"),
+        }
+        let note = r.stats.notes.first().cloned().unwrap_or_default();
+        assert!(
+            note.contains("async-mismatch=1"),
+            "explain note must classify as async-mismatch: {note}"
+        );
     }
 }

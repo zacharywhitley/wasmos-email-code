@@ -75,22 +75,33 @@ mirror of P1.
 **Actioned by.** ✅ `src/passes/canonical_reverse_fuse.rs`
 (`--passes canonical-reverse-fuse`, `PassSafety::Safe`, wired
 into the default `-O2` pipeline 2026-09-13). Covers the
-CBE-7-equivalent slice: both boundaries carry no canonical
-options, the wrapped signature satisfies
-`CanonicalRequirements::is_resource_transparent` (widened from
-`is_scalar` on 2026-09-13), and A (the lift's `core_func`) is
-not itself another `CoreFunc::Lower`. `is_resource_transparent`
-is `!uses_non_transparent_resource && !uses_async_values`, so
-the type-space gate accepts scalars, same-scope `own<R>` /
-`borrow<R>` handles (LocalDefinition / Imported / SameScopeAlias
-origins per `canonical::requirements`'s resource-origin
-classifier), and still rejects first-class func handles, direct
-`Resource(_)`-typed values, opaque / unresolved refs, streams,
-futures, and async values. The empty-options gate keeps
-memory-based dimensions (strings, lists, realloc-shaped
-composites) spec-illegal here, so the practical effect of the
-widening is: adds `own`/`borrow` handles on top of the previous
-scalar-only slice. Same-scope is enforced implicitly — the P2
+CBE-7-equivalent resource-transparent slice AND the CBE-9-
+equivalent symmetric-async slice (widening landed 2026-09-13).
+The wrapped signature satisfies
+`CanonicalRequirements::is_async_symmetric` (widened from
+`is_resource_transparent` on 2026-09-13), and A (the lift's
+`core_func`) is not itself another `CoreFunc::Lower`.
+`is_async_symmetric` is `!uses_non_transparent_resource`, so the
+type-space gate accepts scalars, flat composites, same-scope
+`own<R>` / `borrow<R>` handles (LocalDefinition / Imported /
+SameScopeAlias origins per `canonical::requirements`'s resource-
+origin classifier), AND — new under the CBE-9 mirror —
+async values (`stream<>` / `future<>`) and async func types
+when paired with symmetric-async canonical options. It still
+rejects first-class func handles, direct `Resource(_)`-typed
+values, opaque / unresolved refs, and cross-instance / opaque
+handles. Options-side gate: `prove_async` (§16) from
+`canonical::proof` — reused verbatim from the P1 CBE-9 pass —
+demands `lower.async_ == lift.async_` and rejects a lift-side
+`Callback` payload. Non-async options are constrained to
+canonical defaults, except that a matched `Memory` + `Realloc`
+pair is accepted (spec-required for async lift/lower per
+canonical ABI, and safe under elision when both sides agree —
+the caller / callee-shared memory view is preserved). A
+defensive type-vs-options cross-check pairs the func type's
+`async_` flag with the normalized `async_` on BOTH boundary
+options so a spec-illegal binary (async type + sync options)
+cannot slip past. Same-scope is enforced implicitly — the P2
 candidate walker resolves `inner_lift.ty` in the outer arena,
 so any accepted signature is inherently same-scope.
 
@@ -118,18 +129,40 @@ so any accepted signature is inherently same-scope.
   of P1 CBE-7's `cbe7_resource_full_runtime_differential`.
   Same class of upstream restriction — the pipeline-coverage
   warrant carries the substrate on both orientations.
+- CBE-9 widening: validate-only warrant
+  `p2_symmetric_async_sandwich_optimized_validates`. Positive
+  IR-level fixture: an outer `lift(lower(lift(A)))` sandwich
+  built at the crate's IR layer where both boundaries carry
+  `CanonicalOption::{Async, Memory, Realloc}` (with matched
+  payloads) and the func type's `async_` flag is set. The pass
+  MUST fire (`r.changed == true`); post-pass the outer Lift's
+  `core_func` MUST point at A directly. Encoding through
+  `wasm-encoder` + the full-runtime differential are held out:
+  driving a real async ABI through a Wasmtime linker requires
+  the runtime's async task machinery (`task.return`, subtask
+  polling / cancellation) which is out of scope for this test
+  harness; the IR-level positive assertion pairs with the P2
+  unit-test negative-fixture coverage (mixed async/sync,
+  lift-side callback) to establish the pass's soundness on
+  this slice. Runtime differential lands when the harness
+  grows async host bindings.
 
 Fixture tests: `positive_scalar_no_options_rewrites_outer_lift_to_a`,
-`negative_post_return_option_rejects`, and
-`positive_cbe7_borrow_resource_rewrites_outer_lift_to_a` pin
-the accept / reject behavior at the pass level; the two
-differential tests pin the runtime / pipeline warrants.
+`positive_cbe7_borrow_resource_rewrites_outer_lift_to_a`,
+`positive_symmetric_async_rewrites_outer_lift_to_a`,
+`negative_post_return_option_rejects`,
+`negative_async_mixed_rejects`,
+`negative_lift_callback_rejects`,
+`negative_lift_only_async_rejects_mirror_direction` pin the
+accept / reject behavior at the pass level; the three
+differential tests (P2 scalar, P2 CBE-7 pipeline-coverage, P2
+CBE-9 validate-only) pin the runtime / pipeline warrants.
 
-Wider domains (flat composites, memory-based signatures,
-symmetric-async) remain future slices — each needs its own
-§30 warrant, mirroring how CBE-4/-5/-9 progressed on the P1
-side. The pass's module-level comment records what is NOT yet
-handled and why.
+Wider domains (flat composites — CBE-4 mirror, memory-based
+signatures — CBE-5 mirror) remain future slices — each needs
+its own §30 warrant, mirroring how CBE-4/-5 progressed on the
+P1 side. The pass's module-level comment records what is NOT
+yet handled and why.
 
 The CBE walker in `src/canonical/candidate.rs` still traces
 **backward from every Lift**, not from Lowers — the reverse-

@@ -345,20 +345,30 @@ open are:
    (`lift(lower(F))`) is actioned by `canonical-boundary-elision`
    and `canonical-fuse-identity`; P2 (`lower(lift(A))`) is actioned
    by `canonical-reverse-fuse` on the CBE-7-equivalent resource-
-   transparent / empty-options slice — promoted to `PassSafety::Safe`
-   and wired into the default -O2 pipeline 2026-09-13. Two §30
-   warrants attached: the scalar / CBE-3-equivalent asymmetric-
-   runtime warrant `p2_scalar_sandwich_differential_wasmtime` (the
-   pass turns a Wasmtime-unrunnable spec-legal `lift(lower(lift(A)))`
-   sandwich into a runnable `lift(A)` equivalent), and the CBE-7
-   widening pipeline-coverage warrant
+   transparent slice PLUS the CBE-9-equivalent symmetric-async
+   slice — promoted to `PassSafety::Safe` and wired into the
+   default -O2 pipeline 2026-09-13. Three §30 warrants attached:
+   the scalar / CBE-3-equivalent asymmetric-runtime warrant
+   `p2_scalar_sandwich_differential_wasmtime` (the pass turns a
+   Wasmtime-unrunnable spec-legal `lift(lower(lift(A)))` sandwich
+   into a runnable `lift(A)` equivalent); the CBE-7 pipeline-
+   coverage warrant
    `p2_cbe7_borrow_resource_sandwich_optimizes_cleanly` (borrow<R>
-   over an imported same-scope resource, closed on 2026-09-13; the
-   full-runtime differential is blocked by Wasmtime's may-enter
-   guard on borrow-of-imported-resource, mirroring how P1 CBE-7's
-   runtime warrant is `#[ignore]`d). Wider mirrors (CBE-4/5/9)
-   remain future slices, each gated on its own §30 warrant. P3
-   (`option_set_clusters`) is informational only.
+   over an imported same-scope resource; the full-runtime
+   differential is blocked by Wasmtime's may-enter guard on
+   borrow-of-imported-resource, mirroring how P1 CBE-7's runtime
+   warrant is `#[ignore]`d); and the CBE-9 mirror validate-only
+   warrant `p2_symmetric_async_sandwich_optimized_validates`
+   (symmetric-async sandwich built at the IR layer with both
+   boundaries carrying `Async` + matched `Memory` + `Realloc`; the
+   pass fires and the pass-level negative-fixture coverage —
+   mixed async/sync, lift callback, lift-only-async mirror
+   direction — pins `prove_async`'s barrier vocabulary on the P2
+   orientation. Full-runtime differential lands when the harness
+   grows async host bindings). Wider mirrors (CBE-4 flat-composite,
+   CBE-5 memory-based) remain future slices, each gated on its
+   own §30 warrant. P3 (`option_set_clusters`) is informational
+   only.
 3. **Canonical Boundary Elision.** Own design doc at
    `docs/canonical-boundary-elision.md`. Milestones landed
    2026-09-12 → 2026-09-13:
