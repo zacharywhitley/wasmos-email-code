@@ -8,7 +8,7 @@
 //! * §15.9 trace-ring dump — copies `wasmcm_runtime`'s diagnostic
 //!   ring into caller-provided memory.
 //! * Stream reads (Path B — see `docs/decisions.md#d-003` in
-//!   elena-wasm) — `stream_read` + `stream_is_closed`.
+//!   vela-wasm) — `stream_read` + `stream_is_closed`.
 //! * nm3 (F2 landing) imported-resource-drop observer registration.
 //! * R3-Lower observability + A/B knob (ADR-009 Phase 2).
 
@@ -74,7 +74,7 @@ pub extern "C" fn wasmcm_trace_dump(out_ptr: u32, out_len: u32) -> u32 {
 }
 
 // -----------------------------------------------------------------------------
-// Stream reads (Path B — see docs/decisions.md#d-003 in elena-wasm).
+// Stream reads (Path B — see docs/decisions.md#d-003 in vela-wasm).
 //
 // JS-side consumers drive `canon stream.read` against a lifted
 // `stream<T>` handle via these two exports. Element-typed in-band

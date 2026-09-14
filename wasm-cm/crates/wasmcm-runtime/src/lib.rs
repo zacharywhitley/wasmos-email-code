@@ -207,7 +207,7 @@ pub mod scheduler;
 #[cfg(feature = "scheduler-fiber")]
 pub use scheduler::{sched, AsyncScheduler, SchedulerError, TaskId, TaskOutcome};
 
-/// D-009 (elena-wasm) pre-empt call class. Re-exported so callers can
+/// D-009 (vela-wasm) pre-empt call class. Re-exported so callers can
 /// name it when driving [`Runtime::__reentrancy_test_enter`] or the
 /// [`RuntimeInstance::preempt_export_names`] classifier from tests.
 pub use reentrancy::PreemptClass;

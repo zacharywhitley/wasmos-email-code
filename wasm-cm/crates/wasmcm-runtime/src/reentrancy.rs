@@ -55,7 +55,7 @@
 //!
 //! # D-009 pre-empt call class
 //!
-//! `elena-wasm` D-009 introduces a `cancel-*` prefixed call class
+//! `vela-wasm` D-009 introduces a `cancel-*` prefixed call class
 //! that MUST bypass the MAY_ENTER guard so a `cancel-command`
 //! reentry can unblock a still-executing `command()` on the same
 //! instance. [`PreemptClass::Preempt`] is passed to

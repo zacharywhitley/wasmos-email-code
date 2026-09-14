@@ -2,7 +2,7 @@
  * `@wasmos/runtime-guest-bridge` — runtime scaffolding for JS bindings
  * emitted by `wit-js-bindgen --role runtime-guest`.
  *
- * The emitter (W1a in the elena-wasm plan) produces
+ * The emitter (W1a in the vela-wasm plan) produces
  * `<world>.runtime-guest.mjs` modules that speak the wasm-cm
  * runtime-guest byte-frame codec directly against a driver whose
  * surface matches `@tegmentum/wasmos-browser`. Every wire concern —

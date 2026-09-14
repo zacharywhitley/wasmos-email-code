@@ -1,6 +1,6 @@
 //! Task #6 of the M12c call-export follow-up — reproduce in Rust the
 //! `TrapCode::Other("host??l: unreachable")` the browser spike hits
-//! when routing `~/elena-wasm/target/.../counter.component.wasm` through
+//! when routing `~/vela-wasm/target/.../counter.component.wasm` through
 //! `wasmcm_runtime_guest.wasm` under a JS driver.
 //!
 //! Why this file. The `m12c_call_export_async_lift` fixture tests
@@ -16,7 +16,7 @@
 //! What the test does.
 //!   1. Loads `wasmcm_runtime_guest.wasm` (dev/release blob in this
 //!      repo's target dir) and instantiates it via `RuntimeGuest::new`.
-//!   2. Loads `counter.component.wasm` from the sibling elena-wasm
+//!   2. Loads `counter.component.wasm` from the sibling vela-wasm
 //!      checkout and passes its bytes through `RuntimeGuest::parse_component`.
 //!   3. Instantiates the parsed component via
 //!      `RuntimeGuest::instantiate_component` (counter has zero
@@ -62,22 +62,19 @@ fn runtime_guest_path() -> PathBuf {
 }
 
 fn counter_path() -> PathBuf {
-    // elena-wasm lives outside the ~/git/ checkout dir — it's at
-    // `~/elena-wasm/` while wasm-cm is at `~/git/wasm-cm/`. Env-var
-    // override lets CI point at any other location; default falls
-    // back to the well-known sibling-ish path via $HOME.
+    // vela-wasm (formerly elena-wasm) is now a nested subtree in the
+    // wasmos workspace — it lives at `wasmos/vela-wasm/` next to
+    // wasm-cm's own `wasmos/wasm-cm/` root. `workspace_root().parent()`
+    // resolves to the wasmos root, so the fallback path composes
+    // correctly out of the tree by default. Env-var override lets CI
+    // or a bespoke checkout point elsewhere.
     if let Ok(v) = std::env::var("COUNTER_COMPONENT_WASM") {
         return PathBuf::from(v);
     }
-    if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home)
-            .join("elena-wasm/target/wasm32-unknown-unknown/release/counter.component.wasm");
-    }
-    // Last-resort: sibling-repo layout under wasm-cm's parent dir.
     workspace_root()
         .parent()
         .expect("dir above wasm-cm checkout")
-        .join("elena-wasm/target/wasm32-unknown-unknown/release/counter.component.wasm")
+        .join("vela-wasm/target/wasm32-unknown-unknown/release/counter.component.wasm")
 }
 
 fn read_or_skip(path: &std::path::Path, purpose: &str) -> Option<Vec<u8>> {
@@ -86,7 +83,7 @@ fn read_or_skip(path: &std::path::Path, purpose: &str) -> Option<Vec<u8>> {
         Err(e) => {
             eprintln!(
                 "COUNTER_BROWSER_REPRO_SKIP={purpose}: {} not readable ({e}); build the \
-                 corresponding artifact or check the sibling elena-wasm checkout",
+                 corresponding artifact or check the sibling vela-wasm checkout",
                 path.display()
             );
             None
@@ -131,7 +128,7 @@ fn counter_mount_reproduces_browser_trap() {
     // Task #9: encode a real MountRequest — the empty-arg-frame
     // shortcut only reaches mount's arity check, not the actual
     // browser trap. The MountRequest wire matches the browser's
-    // hand-coded codec in `~/elena-wasm/packages/browser/src/codec.ts`
+    // hand-coded codec in `~/vela-wasm/packages/browser/src/codec.ts`
     // + `schema.ts`.
     let request = repro_codec::MountRequestInput {
         component: "counter".to_string(),
@@ -190,7 +187,7 @@ fn counter_mount_reproduces_browser_trap() {
 // ---------------------------------------------------------------------
 // Task #9: value-frame codec (reproducer-scoped).
 //
-// Ported from `~/elena-wasm/packages/browser/src/codec.ts` +
+// Ported from `~/vela-wasm/packages/browser/src/codec.ts` +
 // `schema.ts`. Only the shapes the counter's `mount` touches:
 // record, string, list, option, u32, own, variant, result. No
 // streams/futures/bytes/enums/flags — this is a repro tool, not a

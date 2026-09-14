@@ -695,7 +695,7 @@ export function buildIsResourceImportedFromIntrospect(
  * observer wiring. `ComponentIntrospection` from
  * `@tegmentum/wasmos-browser` is a strict superset of this shape;
  * this local mirror keeps the bridge free of a hard type
- * dependency on the driver package (elena-wasm's bridge is
+ * dependency on the driver package (vela-wasm's bridge is
  * currently `@tegmentum/wasmos-browser`-independent at compile
  * time — see `driver-types.ts`).
  */

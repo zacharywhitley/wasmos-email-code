@@ -15,7 +15,7 @@
 //!   [`bootstrap_counter`], [`increment_counter`], [`freeze_counter`].
 //!
 //! Restore was the first browser lane to land (ladder step 3 in
-//! [`docs/continuity-demo.md`](../../../../elena-wasm/docs/continuity-demo.md));
+//! [`docs/continuity-demo.md`](../../../../vela-wasm/docs/continuity-demo.md));
 //! freeze is the follow-up that closes the loop — the browser page can
 //! now be a genuine source of continuity envelopes, not just a
 //! destination.
@@ -27,7 +27,7 @@
 //!     crates/wasm-continuity-example-counter-wasm
 //! ```
 //!
-//! Produces a `pkg/` directory the elena-wasm continuity-browser
+//! Produces a `pkg/` directory the vela-wasm continuity-browser
 //! example fetches at load time.
 //!
 //! # Wire contract — restore
@@ -444,7 +444,7 @@ mod js {
 #[cfg(test)]
 mod tests {
     //! Host-side coverage. The wasm-bindgen surface is exercised
-    //! end-to-end from the elena-wasm browser example via Playwright;
+    //! end-to-end from the vela-wasm browser example via Playwright;
     //! here we prove:
     //!
     //! * the pure-Rust `restore_counter` returns the same values a

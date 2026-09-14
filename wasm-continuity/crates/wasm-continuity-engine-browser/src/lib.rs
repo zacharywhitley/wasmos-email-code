@@ -20,7 +20,7 @@
 //! The crate exposes two layers so it stays useful both inside a
 //! wasm-bindgen shim (the counter-wasm example) and to callers that
 //! embed a browser-side workload in a separate `WebAssembly.Instance`
-//! (Path B in the elena-wasm continuity-demo doc):
+//! (Path B in the vela-wasm continuity-demo doc):
 //!
 //! * [`BrowserContinuityEngine`] — pure-Rust orchestrator. Owns a
 //!   [`Substrate`] plus its [`FenceGuard`] and exposes

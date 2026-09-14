@@ -132,7 +132,7 @@ struct LegacyArgs {
     /// The typed-client bindings marshal through the wasm-cm value-
     /// frame codec (@wasmos/sdk `encodeFrame` / `decodeFrame`), not the
     /// canonical CM ABI, and are consumed by wasmos apps via
-    /// `LiveInstance`. See `elena-wasm/docs/generator-design.md`.
+    /// `LiveInstance`. See `vela-wasm/docs/generator-design.md`.
     #[arg(long = "typed-client")]
     typed_client: bool,
 

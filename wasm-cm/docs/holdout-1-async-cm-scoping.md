@@ -357,7 +357,7 @@ one authoritative list.
   [`docs/m12c-call-export-async-lift.md`](m12c-call-export-async-lift.md)
   records the outstanding browser-only investigation; the runtime
   side is complete.
-- `elena-wasm` — `packages/sdk/src/instantiate.ts::LiveInstance`
+- `vela-wasm` — `packages/sdk/src/instantiate.ts::LiveInstance`
   serialises concurrent `callExport` calls behind a single promise
   chain (see class doc-comment lines 63-71) so ADR-015's
   cross-instance-nesting guard doesn't fire under React

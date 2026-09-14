@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/*",
+    # "examples/*" — added in §13 step 7 when examples/counter lands.
+]
+exclude = []
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/wasmos/vela-wasm"
+authors = ["Zachary Whitley <zachary.whitley@gmail.com>"]
+# Kept in sync with the sibling `wasm-continuity` workspace (path-dep
+# via `wasmos-vela-substrate` → `wasm-continuity`). Bumping this bumps
+# the effective MSRV for the whole workspace.
+rust-version = "1.85"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1

@@ -15,7 +15,7 @@
 //! no longer collide in one shared map — table sharing (the property
 //! the fix actually needs) still flows through the shared registry.
 //!
-//! Together the two commits pin the elena-wasm counter shape: a shim
+//! Together the two commits pin the vela-wasm counter shape: a shim
 //! component's method self-args typed against its own imported handle
 //! resolve to the outer's real table via the shim's own per-instance
 //! map (post-`d8d2786`) or via the shared map (post-`55ac6fc`,

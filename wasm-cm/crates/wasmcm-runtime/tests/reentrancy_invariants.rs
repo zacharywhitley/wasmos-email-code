@@ -189,10 +189,10 @@ fn nested_delegate_reentry_into_outer_is_rejected() {
 }
 
 // -----------------------------------------------------------------------------
-// D-009 (elena-wasm) — pre-empt call class bypasses the guard for
+// D-009 (vela-wasm) — pre-empt call class bypasses the guard for
 // `cancel-*` prefixed exports so a `cancel-command` reentry can reach
 // the still-executing outer `command()`'s instance. See
-// `elena-wasm/docs/decisions.md#d-009`.
+// `vela-wasm/docs/decisions.md#d-009`.
 // -----------------------------------------------------------------------------
 
 /// While an outer `command()` is on the stack (simulated by holding a

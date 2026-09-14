@@ -174,7 +174,7 @@ if (!reuseOk) ok = false
 // method is present and rejects an unknown typeIdx with the guest's
 // diagnostic. The behavioural end-to-end (a real drop firing a JS cb)
 // requires a fixture whose guest calls canon.resource.drop on an
-// imported resource — deferred to the elena-wasm bridge smoke where
+// imported resource — deferred to the vela-wasm bridge smoke where
 // the wasi-polyfill provides a real drop dispatcher.
 console.log('\n---- nm3 (F2) drop-observer surface ----')
 console.log(
@@ -200,7 +200,7 @@ try {
   // Deliberate: same unknown typeIdx above; the unregister path also
   // resolves against `type_idx_to_id` so an unknown idx still errors.
   cboot.driver.onImportedResourceDrop(cboot.instanceHandle, 9999, null)
-  sawUnregisterNoop = false // known-type path is exercised via elena-wasm bridge
+  sawUnregisterNoop = false // known-type path is exercised via vela-wasm bridge
 } catch (e) {
   // Expected — unknown typeIdx again.
   sawUnregisterNoop = /wasmcm_set_imported_resource_drop_observer/i.test(e.message)

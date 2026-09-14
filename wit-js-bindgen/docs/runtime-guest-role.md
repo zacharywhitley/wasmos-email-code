@@ -42,7 +42,7 @@ encoded_value := [u32 tag LE] [tag-specific payload]
 ```
 
 25 tags cover the full type surface (per the codec-gap
-investigation, `elena-wasm/docs/investigations/runtime-guest-codec-vs-ducklink.md`):
+investigation, `vela-wasm/docs/investigations/runtime-guest-codec-vs-ducklink.md`):
 
 | Tag | Arm       | Wire payload                                                           |
 |----:|-----------|------------------------------------------------------------------------|
@@ -290,7 +290,7 @@ Test suite in `tests/snapshots.rs`:
   `wasm-cm/crates/wasmcm-runtime-guest/src/codec.rs`
 - C-ABI export sites: `wasm-cm/crates/wasmcm-runtime-guest/src/exports.rs`
 - Codec-gap investigation:
-  `elena-wasm/docs/investigations/runtime-guest-codec-vs-ducklink.md`
+  `vela-wasm/docs/investigations/runtime-guest-codec-vs-ducklink.md`
 - Reference consumer (hand-authored 7-tag codec, the shape this
   emitter automates + generalises):
   `examples/wasmos-browser/form-recovery/main.mjs`

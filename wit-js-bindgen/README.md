@@ -118,7 +118,7 @@ Full deep-dive with worked example and DuckLink acceptance shape:
 [`docs/runtime-guest-role.md`](docs/runtime-guest-role.md).
 
 Type-constructor coverage matches the codec-gap investigation
-(`elena-wasm/docs/investigations/runtime-guest-codec-vs-ducklink.md`):
+(`vela-wasm/docs/investigations/runtime-guest-codec-vs-ducklink.md`):
 every primitive, record, tuple, variant, enum, flags, option,
 result, list, and own<T>/borrow<T> handle. `stream<T>` /
 `future<T>` (Path-B minimal codec) and `error-context` are

@@ -24,7 +24,7 @@
 //! The 25-tag codec (tags 0-24 per `codec.rs:66-115`) covers every WIT
 //! type constructor DuckLink's `libduckdb` world uses, per the codec-
 //! gap investigation
-//! (`~/git/elena-wasm/docs/investigations/runtime-guest-codec-vs-ducklink.md`).
+//! (`~/git/vela-wasm/docs/investigations/runtime-guest-codec-vs-ducklink.md`).
 //! Implemented:
 //!
 //! - Primitives: bool, s8/u8, s16/u16, s32/u32, s64/u64, f32/f64, char, string

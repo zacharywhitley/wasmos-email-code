@@ -2,7 +2,7 @@
   "name": "@wasmos/wasi-plugins",
   "version": "0.1.0",
   "private": true,
-  "description": "In-repo WASI Preview 2 plugin implementations (cli/clocks/io/filesystem/random) — the runtime-guest bridge's implementation source. Ported verbatim from @tegmentum/wasi-polyfill (MIT) and repackaged so elena-wasm owns the WASI plumbing directly, retiring the wasi-polyfill file link. See ATTRIBUTION.md.",
+  "description": "In-repo WASI Preview 2 plugin implementations (cli/clocks/io/filesystem/random) — the runtime-guest bridge's implementation source. Ported verbatim from @tegmentum/wasi-polyfill (MIT) and repackaged so vela-wasm owns the WASI plumbing directly, retiring the wasi-polyfill file link. See ATTRIBUTION.md.",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,

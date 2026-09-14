@@ -97,10 +97,10 @@ exclude = [
     # (10 members: wasmos-crdt-{types,provider,loro-provider,
     # yrs-provider,automerge-provider,crdts-provider,registry,host,
     # bench,interop}). Same isolation rationale as the other nested
-    # workspaces above. Consumed by elena-wasm/crates/wasmos-rich-
+    # workspaces above. Consumed by vela-wasm/crates/wasmos-rich-
     # text-doc-crdt via `../../../wasmos-crdt/crates/…`.
     "wasmos-crdt",
-    # Nested workspace — elena-wasm/ has its own [workspace] block
+    # Nested workspace — vela-wasm/ has its own [workspace] block
     # (~20 crates covering the Vela reactive-UI substrate, identity
     # providers, and the wasmos-rich-text-doc CRDT surface). Outward
     # path deps retargeted on import:
@@ -108,7 +108,7 @@ exclude = [
     #   wasm-continuity (in-tree)         no change — self-repairs, ../../../wasm-continuity/… now resolves to wasmos/wasm-continuity/
     #   wasmos-crdt / jwt-wasm /
     #     passkey-server (external)       ../../../<repo>/…  →  ../../../../<repo>/…
-    "elena-wasm",
+    "vela-wasm",
     # Nested workspace — browser-wit/ has its own [workspace] block
     # (one member: browser-webgpu-host). Primarily a WIT-contract
     # repository — the .wit files at browser-wit/{fetch,fetch-async,

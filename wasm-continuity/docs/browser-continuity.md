@@ -3,7 +3,7 @@
 Both halves of the `ContinuityEnvelope` lifecycle run inside a
 browser tab. Freeze-in-browser shipped in `a9779f2` / `fc30688` /
 `723560d` alongside the pre-existing restore-in-browser lane; the
-elena-wasm `continuity-browser` example consumed both halves in
+vela-wasm `continuity-browser` example consumed both halves in
 `6b3c0c2`, closing ladder step 4. The demo page is a genuine source
 of envelopes, not just a destination.
 
@@ -67,7 +67,7 @@ Roundtrip covered by:
   `browser_freeze_restore_roundtrip_preserves_the_counter`:
   bootstrap → increment × 5 → freeze → restore reproduces value 5
   with a stable workload id)
-- The elena-wasm continuity-browser Playwright spec asserts the
+- The vela-wasm continuity-browser Playwright spec asserts the
   restore side end-to-end; a freeze-side spec is the natural
   follow-up.
 
@@ -81,11 +81,11 @@ Roundtrip covered by:
   workload's own signal).
 - **Componentisation.** The shim is wasm-bindgen only. A wasm-cm
   runtime-guest lane remains a separate future integration —
-  documented in `elena-wasm/docs/continuity-demo.md` as "Path B".
+  documented in `vela-wasm/docs/continuity-demo.md` as "Path B".
 
-## Follow-up in `elena-wasm`
+## Follow-up in `vela-wasm`
 
-The browser example at `elena-wasm/examples/continuity-browser/`
+The browser example at `vela-wasm/examples/continuity-browser/`
 currently drives the restore half only. A follow-up commit there
 will:
 

@@ -452,7 +452,7 @@ test binaries must stay green. Specifically:
 - `wall11_gap_closures.rs` (Wall 11 sync-func regression).
 
 **External verification** — the parent's counter guest
-(`~/elena-wasm/target/wasm32-unknown-unknown/release/counter.component.wasm`)
+(`~/vela-wasm/target/wasm32-unknown-unknown/release/counter.component.wasm`)
 should mount cleanly via the browser spike after this milestone
 lands. Not a wasm-cm-repo test, but the load-bearing consumer.
 
@@ -780,7 +780,7 @@ moving the trap PC. New evidence (this pass, wasm-cm session-5):
   — none appear in the counter's mount trace. Falsifies the "leftover
   waitables from wit_stream::new in mount body" hypothesis.
 
-The elena-wasm counter's async `mount` still traps under JSPI at
+The vela-wasm counter's async `mount` still traps under JSPI at
 `wit_bindgen::rt::async_support::callback`. Trap PC is unchanged
 from pre-tier-B — but the failure IS reached AFTER the counter
 successfully invokes:
@@ -822,7 +822,7 @@ reaches wasm-cm's loop).
 
 ### 15.8 Tier-B — task-id-keyed context store (landed)
 
-**Motivation.** Downstream browser demo (elena-wasm counter) tripped
+**Motivation.** Downstream browser demo (vela-wasm counter) tripped
 `assert!(!state.is_null())` at `wit-bindgen-rt-0.44/src/async_support.rs:389`
 under JSPI: the lift body did `context.set(0, FutureState*)` before an
 `.await`, then the callback iteration observed `context.get(0) == null`.

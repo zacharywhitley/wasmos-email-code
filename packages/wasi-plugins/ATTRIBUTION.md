@@ -17,7 +17,7 @@ Ported subtrees:
 - `src/wasip2/plugins/io/` (all files)
 - `src/wasip2/plugins/filesystem/{index,plugin,preopens,types,impl-memory}.ts`
   (`impl-opfs.ts`, `impl-idb.ts`, `impl-overlay.ts` are not brought over —
-  the elena-wasm runtime-guest lane exercises only the in-memory backend)
+  the vela-wasm runtime-guest lane exercises only the in-memory backend)
 - `src/wasip2/plugins/random/{index,plugin,impl-crypto,impl-insecure,impl-seeded}.ts`
 - `src/wasip2/plugins/plugin-base.ts`
 - `src/wasip2/core/{types,plugin-registry,resource-context,policy}.ts`

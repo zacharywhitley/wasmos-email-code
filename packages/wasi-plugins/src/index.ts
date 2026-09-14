@@ -1,7 +1,7 @@
 /**
  * `@wasmos/wasi-plugins`
  *
- * In-repo WASI Preview 2 plugin implementations for the elena-wasm
+ * In-repo WASI Preview 2 plugin implementations for the vela-wasm
  * runtime-guest bridge. Ported verbatim from `@tegmentum/wasi-polyfill`
  * (MIT) — see `ATTRIBUTION.md` for provenance.
  *

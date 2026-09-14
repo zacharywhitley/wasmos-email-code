@@ -5,7 +5,7 @@
 //! (`@wasmos/sdk` exports `encodeFrame` / `decodeFrame` /
 //! `ComponentValue`) rather than through the canonical Component
 //! Model ABI the consumer / implementer roles speak. Full spec in
-//! `elena-wasm/docs/generator-design.md`.
+//! `vela-wasm/docs/generator-design.md`.
 //!
 //! Scope: exactly what `wit/browser-ui.wit` +
 //! `crates/wasmos-terminal-component/wit/deps/wasmos-terminal/terminal.wit`

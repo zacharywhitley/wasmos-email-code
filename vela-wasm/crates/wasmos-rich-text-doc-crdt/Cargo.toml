@@ -1,0 +1,40 @@
+[package]
+name = "wasmos-rich-text-doc-crdt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "wasmos:crdt-backed provider of the wasmos:rich-text-doc capability. Rust-side alternative to `wasmos-rich-text-doc`'s dataset-backed reference — `CrdtBackedStore` implements the same six-verb `RichTextDoc` trait, delegating per-document persistence to a `wasmos_crdt_provider::CrdtDocument` handle opened through a `wasmos_crdt_registry::CrdtRegistry`. Provider-neutral (Loro / yrs / Automerge / rust-crdt selectable via `DocConfig::provider_id`; Loro is the default rank pick per the vela-rich-text-editor plan doc). Row B1 of the rich-text-editor landing sequence — see `docs/vela-rich-text-editor.md`."
+
+[lib]
+
+[dependencies]
+async-trait          = "0.1"
+thiserror            = "2"
+tokio                = { version = "1", features = ["sync", "rt", "rt-multi-thread", "macros", "time"] }
+tracing              = "0.1"
+uuid                 = { version = "1", features = ["v4"] }
+wasmos-rich-text-doc = { path = "../wasmos-rich-text-doc" }
+# wasmos-crdt path deps. From wasmos/vela-wasm/crates/wasmos-rich-
+# text-doc-crdt/, three `..` traversals resolve to the wasmos root,
+# where the wasmos-crdt/ subtree lives (consolidated 2026-09-14).
+# The old sibling-checkout convention that required a symlink at
+# `.claude/worktrees/wasmos-crdt` is no longer needed.
+wasmos-crdt-types         = { path = "../../../wasmos-crdt/crates/wasmos-crdt-types" }
+wasmos-crdt-provider      = { path = "../../../wasmos-crdt/crates/wasmos-crdt-provider" }
+wasmos-crdt-registry      = { path = "../../../wasmos-crdt/crates/wasmos-crdt-registry" }
+wasmos-crdt-loro-provider = { path = "../../../wasmos-crdt/crates/wasmos-crdt-loro-provider" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util", "macros"] }
+
+[lints.clippy]
+pedantic                = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown            = "allow"
+missing_errors_doc      = "allow"
+missing_panics_doc      = "allow"
+# The trait we implement (`RichTextDoc`) takes owned `String` /
+# `Vec<u8>` — pass-by-value stays for signature parity.
+needless_pass_by_value  = "allow"

@@ -867,7 +867,7 @@ export async function withFreshRuntimeGuest(rawBytes, fn, options = {}) {
  * The router that satisfies those imports is registered with
  * {@link registerRouter} in `embedder-callbacks-impl` — same shape as
  * the raw-C-ABI harness, just one wrapper layer removed. Callers whose
- * component has no imports (form-recovery, elena-wasm counter, …) pass
+ * component has no imports (form-recovery, vela-wasm counter, …) pass
  * `[]` or omit the field.
  *
  * # Returned bundle

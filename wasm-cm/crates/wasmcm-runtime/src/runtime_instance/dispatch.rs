@@ -154,7 +154,7 @@ impl RuntimeInstance {
         // an outer→nested→callback-into-outer sequence sees the outer
         // owner already there and gets `CrossInstanceNesting`.
         //
-        // D-009 (elena-wasm): a `cancel-*` prefixed export is
+        // D-009 (vela-wasm): a `cancel-*` prefixed export is
         // classified as [`PreemptClass::Preempt`] and bypasses the
         // guard even when this owner is already active, so a
         // `cancel-command` reentry can reach the still-executing

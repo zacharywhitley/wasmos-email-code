@@ -262,7 +262,7 @@ impl RuntimeInstance {
         self.exports.keys().map(String::as_str).collect()
     }
 
-    /// D-009 (elena-wasm) pre-empt export list. Walks the export
+    /// D-009 (vela-wasm) pre-empt export list. Walks the export
     /// table and returns every name classified as
     /// [`PreemptClass::Preempt`] by
     /// [`PreemptClass::for_export_name`] — today that is any name
