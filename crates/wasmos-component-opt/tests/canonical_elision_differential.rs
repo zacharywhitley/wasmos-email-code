@@ -11,7 +11,7 @@
 //! called; the same value comes back.
 
 use wasmos_component_opt::passes::{
-    CanonicalBoundaryElision, CanonicalReverseFuse, Pass, PassContext,
+    CanonicalBoundaryElision, CanonicalReverseFuse, P2Milestone, Pass, PassContext,
 };
 use wasmos_component_opt::{encode, parse, validate_binary};
 
@@ -2407,7 +2407,10 @@ fn p2_scalar_sandwich_differential_wasmtime() {
     // where the byte count changes — the pass alone only rewires
     // typed refs; DCE deletes the newly-orphan boundary entities.
     let mut ir = parse(&original).expect("parse");
-    let mut pass = CanonicalReverseFuse;
+    // Pin the narrowest P2 milestone that must accept this shape
+    // — `Scalar` MUST fire on a nullary scalar sandwich, matching
+    // the runtime-warrant's naming ("scalar").
+    let mut pass = CanonicalReverseFuse::new(P2Milestone::Scalar);
     let mut ctx = PassContext::new();
     let r = pass.run(&mut ir, &mut ctx).expect("pass");
     assert!(
@@ -2597,7 +2600,10 @@ fn p2_symmetric_async_sandwich_optimized_validates() {
         other => panic!("expected outer Lift, got {other:?}"),
     }
 
-    let mut pass = CanonicalReverseFuse;
+    // CBE-9 mirror milestone — the type shape (async func +
+    // matched Async/Memory/Realloc options) requires the widest
+    // gate.
+    let mut pass = CanonicalReverseFuse::new(P2Milestone::SymmetricAsync);
     let mut ctx = PassContext::new();
     let r = pass.run(&mut ir, &mut ctx).expect("pass");
     assert!(
@@ -2740,7 +2746,10 @@ fn p2_cbe7_borrow_resource_sandwich_optimizes_cleanly() {
     // widened gate -- pre-widening (is_scalar) it fell to
     // type-not-transparent and left the sandwich in place.
     let mut ir = parse(&original).expect("parse");
-    let mut pass = CanonicalReverseFuse;
+    // CBE-7 mirror milestone — `Scalar` / `FlatComposite` /
+    // `MemoryBased` would all reject the `borrow<R>` param at
+    // the type-in-domain gate.
+    let mut pass = CanonicalReverseFuse::new(P2Milestone::ResourceTransparent);
     let mut ctx = PassContext::new();
     let r = pass.run(&mut ir, &mut ctx).expect("pass");
     assert!(

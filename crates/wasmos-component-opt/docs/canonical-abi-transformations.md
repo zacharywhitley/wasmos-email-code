@@ -77,6 +77,17 @@ mirror of P1.
 into the default `-O2` pipeline 2026-09-13). Covers the
 CBE-7-equivalent resource-transparent slice AND the CBE-9-
 equivalent symmetric-async slice (widening landed 2026-09-13).
+Per-milestone dispatch names `cbe-3-reverse` / `cbe-4-reverse`
+/ `cbe-5-reverse` / `cbe-7-reverse` / `cbe-9-reverse` mirror
+P1's `cbe-3` / `cbe-4` / `cbe-5` — construction goes through
+`CanonicalReverseFuse::new(P2Milestone::{Scalar, FlatComposite,
+MemoryBased, ResourceTransparent, SymmetricAsync})`. The pass's
+default (bare `--passes canonical-reverse-fuse`) is
+`SymmetricAsync`, matching -O2's widest safe wiring; narrower
+milestones are opt-in for callers who want to isolate a runtime
+warrant to one class of shape. Milestone refactor landed
+2026-09-14 as a pure narrowing knob — the -O2 behavior is
+unchanged.
 The wrapped signature satisfies
 `CanonicalRequirements::is_async_symmetric` (widened from
 `is_resource_transparent` on 2026-09-13), and A (the lift's

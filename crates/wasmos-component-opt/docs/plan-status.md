@@ -347,7 +347,14 @@ open are:
    by `canonical-reverse-fuse` on the CBE-7-equivalent resource-
    transparent slice PLUS the CBE-9-equivalent symmetric-async
    slice — promoted to `PassSafety::Safe` and wired into the
-   default -O2 pipeline 2026-09-13. Three §30 warrants attached:
+   default -O2 pipeline 2026-09-13. Milestone knob
+   (`P2Milestone::{Scalar, FlatComposite, MemoryBased,
+   ResourceTransparent, SymmetricAsync}`) added 2026-09-14
+   mirroring P1's `Milestone::{Cbe3, Cbe4, Cbe5, Cbe7, Cbe9}` — a
+   pure caller-side narrowing knob (default = `SymmetricAsync`,
+   preserving -O2 behavior); per-milestone dispatch names
+   `cbe-3-reverse` / `cbe-4-reverse` / `cbe-5-reverse` /
+   `cbe-7-reverse` / `cbe-9-reverse` open in `make_pass`. Three §30 warrants attached:
    the scalar / CBE-3-equivalent asymmetric-runtime warrant
    `p2_scalar_sandwich_differential_wasmtime` (the pass turns a
    Wasmtime-unrunnable spec-legal `lift(lower(lift(A)))` sandwich

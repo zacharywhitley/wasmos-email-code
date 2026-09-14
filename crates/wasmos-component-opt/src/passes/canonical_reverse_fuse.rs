@@ -1,17 +1,34 @@
-//! Canonical reverse-fuse — §53 P2 CBE-7 + CBE-9 mirror slice:
-//! `lower(lift(A)) => A`.
+//! Canonical reverse-fuse — §53 P2 mirror of `canonical-boundary-
+//! elision`. Rewrites `lower(lift(A)) => A` when the sandwich is
+//! provably identity-shaped.
 //!
 //! Purpose:      recognize and eliminate the `lower(lift(A))` pattern
 //!               where the pair of boundary options is either fully
 //!               sync-empty OR forms a symmetric-async pair per
 //!               `prove_async` (both sides Async, no callback on the
 //!               inner lift), and the wrapped signature falls inside
-//!               CBE-9's async-symmetric domain — anything except a
-//!               non-transparent resource. Mirror of §53 P1
+//!               the configured `P2Milestone`'s domain (the widest
+//!               being CBE-9-equivalent async-symmetric — anything
+//!               except a non-transparent resource). Mirror of §53 P1
 //!               (`lift(lower(F)) => F`), which lands as
 //!               `canonical-boundary-elision` + `canonical-fuse-
 //!               identity`. See `docs/canonical-abi-transformations.md`
 //!               row P2 for the soundness sketch this pass discharges.
+//!
+//! Milestone knob:
+//!               `P2Milestone::{Scalar, FlatComposite, MemoryBased,
+//!               ResourceTransparent, SymmetricAsync}` mirrors P1's
+//!               `Milestone::{Cbe3, Cbe4, Cbe5, Cbe7, Cbe9}`. The
+//!               default is `SymmetricAsync` — the widest safe
+//!               domain, matching the pass's current -O2 wiring.
+//!               Callers who need a narrower slice (e.g., to profile
+//!               out a specific pattern class or to gate rollout on
+//!               a per-milestone runtime warrant) construct the pass
+//!               with `CanonicalReverseFuse::new(P2Milestone::Cbe3)`
+//!               (etc.). The dispatch names `cbe-3-reverse`,
+//!               `cbe-4-reverse`, `cbe-5-reverse`, `cbe-7-reverse`,
+//!               `cbe-9-reverse` in `make_pass` mirror P1's
+//!               `cbe-3` / `cbe-4` / `cbe-5` conventions.
 //! Safety:       SAFE. Scalar / CBE-3-equivalent slice promoted
 //!               2026-09-13 alongside `tests/canonical_elision_
 //!               differential.rs::p2_scalar_sandwich_differential_
@@ -137,21 +154,97 @@ use super::{Pass, PassContext, PassResult, PassSafety, PassStats};
 use crate::canonical::options::StringEncoding;
 use crate::canonical::proof::prove_async;
 use crate::canonical::{
-    ElisionBarrier, NormalizedCanonicalOptions, ProofResult, compute_requirements,
-    normalize_options,
+    CanonicalRequirements, ElisionBarrier, NormalizedCanonicalOptions, ProofResult,
+    compute_requirements, normalize_options,
 };
 use crate::ir::{
     CanonicalOption, Component, ComponentFunc, ComponentType, CoreFunc, CoreFuncId,
 };
 
-pub struct CanonicalReverseFuse;
+/// Which of the design's semantic-domain milestones the P2 pass
+/// accepts. Mirror of `canonical_boundary_elision::Milestone`
+/// (P1) — same widening chain, applied to the reverse-orientation
+/// `lower(lift(A))` sandwich. The default is `SymmetricAsync`,
+/// which matches the pass's `-O2` wiring; callers who want a
+/// narrower slice (say, to isolate a runtime warrant to the
+/// scalar-only classification) pick an earlier variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum P2Milestone {
+    /// CBE-3 mirror: scalar leaves only, empty options on both
+    /// boundaries.
+    Scalar,
+    /// CBE-4 mirror: flat composites (record / tuple / variant /
+    /// option / result / flags / enum) with scalar leaves, empty
+    /// options on both boundaries.
+    FlatComposite,
+    /// CBE-5 mirror: strings / lists / large composites, with
+    /// matched canonical-memory + realloc options.
+    MemoryBased,
+    /// CBE-7 mirror: adds `own<T>` / `borrow<T>` transparent
+    /// handles on top of `MemoryBased`. Same-scope resource
+    /// origins only — cross-instance / opaque origins still
+    /// reject.
+    ResourceTransparent,
+    /// CBE-9 mirror: adds symmetric-async signatures.
+    /// `prove_async` verifies both sides are async and lift has
+    /// no callback. This is the widest safe domain today.
+    SymmetricAsync,
+}
+
+impl Default for P2Milestone {
+    fn default() -> Self {
+        // Default to the widest safe domain — matches the current
+        // `-O2` behavior, which the milestone refactor preserves.
+        P2Milestone::SymmetricAsync
+    }
+}
+
+#[derive(Default)]
+pub struct CanonicalReverseFuse {
+    pub milestone: P2Milestone,
+}
+
+impl CanonicalReverseFuse {
+    pub fn new(milestone: P2Milestone) -> Self {
+        Self { milestone }
+    }
+
+    /// True when the wrapped signature falls inside this pass's
+    /// type-space domain for the configured milestone.
+    fn type_in_domain(&self, req: &CanonicalRequirements) -> bool {
+        match self.milestone {
+            P2Milestone::Scalar => req.is_scalar(),
+            P2Milestone::FlatComposite => req.is_flat_composite(),
+            P2Milestone::MemoryBased => req.is_memory_based(),
+            P2Milestone::ResourceTransparent => req.is_resource_transparent(),
+            P2Milestone::SymmetricAsync => req.is_async_symmetric(),
+        }
+    }
+
+    /// True when the milestone permits matched `Memory` + `Realloc`
+    /// options on the boundary. For `Scalar` / `FlatComposite` the
+    /// signature never participates in canonical memory, so both
+    /// sides MUST have `memory = None` and `realloc = None` — a
+    /// scalar type with memory options set is a spec oddity we
+    /// refuse conservatively. `MemoryBased` and above accept
+    /// matched pairs (spec-required for async; safe under elision
+    /// when both sides agree on the same underlying entity).
+    fn allows_matched_memory_options(&self) -> bool {
+        match self.milestone {
+            P2Milestone::Scalar | P2Milestone::FlatComposite => false,
+            P2Milestone::MemoryBased
+            | P2Milestone::ResourceTransparent
+            | P2Milestone::SymmetricAsync => true,
+        }
+    }
+}
 
 impl Pass for CanonicalReverseFuse {
     fn name(&self) -> &'static str {
         "canonical-reverse-fuse"
     }
     fn description(&self) -> &'static str {
-        "Elide `lower(lift(A)) => A` on the CBE-7 resource-transparent + CBE-9 symmetric-async slice (§53 P2)."
+        "Elide `lower(lift(A)) => A` on the P2Milestone-configured semantic domain (§53 P2)."
     }
     fn safety(&self) -> PassSafety {
         // §30 differential-runtime warrants landed 2026-09-13.
@@ -181,11 +274,11 @@ impl Pass for CanonicalReverseFuse {
         let mut r_callback_present = 0usize;
         let mut r_self_loop = 0usize;
         let mut r_type_lookup = 0usize;
-        // Renamed 2026-09-13 for the CBE-9 widening: the gate is now
-        // `is_async_symmetric` (which extends `is_resource_transparent`
-        // with async values under symmetric-async options), so the
-        // label reflects the widened domain in `--explain` output.
-        let mut r_type_not_symmetric = 0usize;
+        // Type-side reject counter. Named generically after the
+        // milestone refactor 2026-09-14 — the label used to reflect
+        // the widest-only gate; now it covers whatever `type_in_
+        // domain` currently accepts, which depends on `self.milestone`.
+        let mut r_type_not_in_domain = 0usize;
         let mut r_reentrant_chain = 0usize;
 
         for (outer_id, cf) in c.core_funcs.iter() {
@@ -247,8 +340,28 @@ impl Pass for CanonicalReverseFuse {
                 r_options_non_default += 1;
                 continue;
             }
-            if lower_norm.memory != lift_norm.memory
-                || lower_norm.realloc != lift_norm.realloc
+            // Memory + realloc gate. For `Scalar` / `FlatComposite`
+            // the wrapped signature never participates in canonical
+            // memory, so BOTH sides MUST be `None` on those two
+            // dimensions — a scalar type with memory options set is
+            // a spec oddity we refuse conservatively. Milestones at
+            // `MemoryBased` and above accept a matched pair (spec-
+            // required for async; safe under elision when both sides
+            // agree on the same underlying entity). An asymmetric
+            // memory or realloc reject folds into `options-non-default`,
+            // matching the P1 barrier taxonomy
+            // (CanonicalMemoryMismatch / ReallocMismatch).
+            if self.allows_matched_memory_options() {
+                if lower_norm.memory != lift_norm.memory
+                    || lower_norm.realloc != lift_norm.realloc
+                {
+                    r_options_non_default += 1;
+                    continue;
+                }
+            } else if lower_norm.memory.is_some()
+                || lift_norm.memory.is_some()
+                || lower_norm.realloc.is_some()
+                || lift_norm.realloc.is_some()
             {
                 r_options_non_default += 1;
                 continue;
@@ -267,18 +380,21 @@ impl Pass for CanonicalReverseFuse {
                 r_reentrant_chain += 1;
                 continue;
             }
-            // CBE-9-equivalent signature gate. `is_async_symmetric`
-            // is `!uses_non_transparent_resource`. The
-            // options-defaults gate above keeps memory-based
-            // dimensions (strings, lists, realloc-shaped composites)
-            // spec-illegal here, so the predicate's practical effect
-            // is: scalars pass, same-scope `own<R>` / `borrow<R>`
-            // handles pass (CBE-7 mirror), and async signatures pass
-            // when paired with symmetric-async options (CBE-9 mirror,
-            // gated above by `prove_async`). Non-transparent
-            // resources (first-class func handles, direct
-            // `Resource(_)` values, opaque refs, cross-instance
-            // handles) still reject.
+            // Type-space gate. Dispatch on `self.milestone`:
+            //   * `Scalar` → `is_scalar` — scalar leaves only.
+            //   * `FlatComposite` → `is_flat_composite` — flat
+            //     composites with scalar leaves.
+            //   * `MemoryBased` → `is_memory_based` — strings /
+            //     lists / large composites allowed.
+            //   * `ResourceTransparent` → `is_resource_transparent`
+            //     — CBE-7 mirror. Adds same-scope `own<T>` /
+            //     `borrow<T>` transparent handles.
+            //   * `SymmetricAsync` → `is_async_symmetric` — CBE-9
+            //     mirror. Also accepts async values under symmetric-
+            //     async options (gated above by `prove_async`).
+            // Non-transparent resources (first-class func handles,
+            // direct `Resource(_)` values, opaque refs, cross-
+            // instance handles) reject at every milestone.
             let Some(ComponentType::Func(lift_ty)) =
                 c.component_types.get(inner_lift.ty)
             else {
@@ -286,8 +402,8 @@ impl Pass for CanonicalReverseFuse {
                 continue;
             };
             let req = compute_requirements(lift_ty, c);
-            if !req.is_async_symmetric() {
-                r_type_not_symmetric += 1;
+            if !self.type_in_domain(&req) {
+                r_type_not_in_domain += 1;
                 continue;
             }
             // Cross-check: an async func type MUST show up as
@@ -324,7 +440,7 @@ impl Pass for CanonicalReverseFuse {
         if resolved.is_empty() {
             if ctx.explain {
                 let note = format!(
-                    "canonical-reverse-fuse: skipped: {n_lowers} outer lower(s) scanned — \
+                    "canonical-reverse-fuse ({:?}): skipped: {n_lowers} outer lower(s) scanned — \
                      rejected: source-not-lift={r_source_not_lift} \
                      options-non-default={r_options_non_default} \
                      async-mismatch={r_async_mismatch} \
@@ -332,7 +448,8 @@ impl Pass for CanonicalReverseFuse {
                      self-loop={r_self_loop} \
                      reentrant-chain={r_reentrant_chain} \
                      type-lookup={r_type_lookup} \
-                     type-not-symmetric={r_type_not_symmetric}"
+                     type-not-in-domain={r_type_not_in_domain}",
+                    self.milestone,
                 );
                 return Ok(PassResult {
                     changed: false,
@@ -523,7 +640,9 @@ mod tests {
     #[test]
     fn positive_scalar_no_options_rewrites_outer_lift_to_a() {
         // docs/canonical-abi-transformations.md P2 positive
-        // fixture `lower_of_lift_scalar_no_options`.
+        // fixture `lower_of_lift_scalar_no_options`. Constructed
+        // with the narrowest milestone that must accept it — the
+        // `Scalar` gate MUST fire on a nullary scalar sandwich.
         let (mut c, outer_lift, _inner_lift, outer_lower, a) = make_sandwich();
 
         // Sanity: pre-pass shape.
@@ -536,7 +655,9 @@ mod tests {
         }
 
         let mut ctx = PassContext::new().with_explain(true);
-        let r = CanonicalReverseFuse.run(&mut c, &mut ctx).unwrap();
+        let r = CanonicalReverseFuse::new(P2Milestone::Scalar)
+            .run(&mut c, &mut ctx)
+            .unwrap();
         assert!(r.changed, "P2 must rewrite this candidate");
         assert_eq!(r.stats.removed_entities, 1, "one sandwich elided");
 
@@ -574,7 +695,11 @@ mod tests {
         });
 
         let mut ctx = PassContext::new().with_explain(true);
-        let r = CanonicalReverseFuse.run(&mut c, &mut ctx).unwrap();
+        // `post-return` is always rejected regardless of milestone;
+        // wire the narrowest one for stability.
+        let r = CanonicalReverseFuse::new(P2Milestone::Scalar)
+            .run(&mut c, &mut ctx)
+            .unwrap();
         assert!(!r.changed, "non-empty inner lift options MUST reject");
 
         // Outer Lift still points at the outer Lower.
@@ -668,7 +793,13 @@ mod tests {
         // gate) this returned changed=false via type-not-transparent.
         let (mut c, outer_lift, outer_lower, a) = make_borrow_resource_sandwich();
         let mut ctx = PassContext::new().with_explain(true);
-        let r = CanonicalReverseFuse.run(&mut c, &mut ctx).unwrap();
+        // Pin the CBE-7 mirror milestone directly — `Scalar` /
+        // `FlatComposite` / `MemoryBased` should all reject a
+        // `borrow<R>` param at the type-in-domain gate; only
+        // `ResourceTransparent` and above accept.
+        let r = CanonicalReverseFuse::new(P2Milestone::ResourceTransparent)
+            .run(&mut c, &mut ctx)
+            .unwrap();
         assert!(
             r.changed,
             "CBE-7 widening MUST rewrite same-scope borrow<R> sandwich"
@@ -743,7 +874,12 @@ mod tests {
         let (mut c, outer_lift, _inner_lift, outer_lower, a) = make_async_sandwich();
 
         let mut ctx = PassContext::new().with_explain(true);
-        let r = CanonicalReverseFuse.run(&mut c, &mut ctx).unwrap();
+        // Pin the CBE-9 mirror milestone directly — earlier
+        // milestones reject async signatures at the type-space
+        // gate.
+        let r = CanonicalReverseFuse::new(P2Milestone::SymmetricAsync)
+            .run(&mut c, &mut ctx)
+            .unwrap();
         assert!(
             r.changed,
             "P2 CBE-9 mirror MUST rewrite symmetric-async sandwich"
@@ -782,7 +918,12 @@ mod tests {
         });
 
         let mut ctx = PassContext::new().with_explain(true);
-        let r = CanonicalReverseFuse.run(&mut c, &mut ctx).unwrap();
+        // `prove_async` mismatch runs the same across every
+        // milestone, but the type-space gate for this fixture
+        // (async func type) requires `SymmetricAsync`.
+        let r = CanonicalReverseFuse::new(P2Milestone::SymmetricAsync)
+            .run(&mut c, &mut ctx)
+            .unwrap();
         assert!(
             !r.changed,
             "mixed async/sync boundary MUST reject via prove_async"
@@ -823,7 +964,13 @@ mod tests {
         });
 
         let mut ctx = PassContext::new().with_explain(true);
-        let r = CanonicalReverseFuse.run(&mut c, &mut ctx).unwrap();
+        // Same as `negative_async_mixed_rejects`: use the milestone
+        // that would otherwise accept the type shape so the guard
+        // proves it's the callback, not the type gate, doing the
+        // work.
+        let r = CanonicalReverseFuse::new(P2Milestone::SymmetricAsync)
+            .run(&mut c, &mut ctx)
+            .unwrap();
         assert!(
             !r.changed,
             "lift-side callback MUST reject via prove_async(Fail(Callback))"
@@ -861,7 +1008,9 @@ mod tests {
         });
 
         let mut ctx = PassContext::new().with_explain(true);
-        let r = CanonicalReverseFuse.run(&mut c, &mut ctx).unwrap();
+        let r = CanonicalReverseFuse::new(P2Milestone::SymmetricAsync)
+            .run(&mut c, &mut ctx)
+            .unwrap();
         assert!(!r.changed, "mixed sync-lower / async-lift MUST reject");
         match c.component_funcs.get(outer_lift) {
             Some(ComponentFunc::Lift(l)) => assert_eq!(

@@ -38,7 +38,7 @@ pub mod unused_imports;
 pub use alias_cleanup::AliasCleanup;
 pub use canonical_boundary_elision::{CanonicalBoundaryElision, Milestone};
 pub use canonical_fuse::FuseIdentityAdapters;
-pub use canonical_reverse_fuse::CanonicalReverseFuse;
+pub use canonical_reverse_fuse::{CanonicalReverseFuse, P2Milestone};
 pub use cross_component_dedup::CrossComponentDedup;
 pub use dce::DeadEntityElimination;
 pub use dead_instance_elim::DeadInstanceElimination;
@@ -213,7 +213,7 @@ pub fn registered_passes() -> Vec<PassInfo> {
         )),
         info(&canonical_fuse::FuseIdentityAdapters),
         info(&canonical_boundary_elision::CanonicalBoundaryElision::default()),
-        info(&canonical_reverse_fuse::CanonicalReverseFuse),
+        info(&canonical_reverse_fuse::CanonicalReverseFuse::default()),
         info(&cross_component_dedup::CrossComponentDedup),
     ];
     all.sort_by_key(|p| p.name);
@@ -261,13 +261,45 @@ pub fn make_pass(name: &str) -> Option<Box<dyn Pass>> {
             canonical_boundary_elision::Milestone::Cbe5,
         ))),
         "cross-component-dedup" => Some(Box::new(cross_component_dedup::CrossComponentDedup)),
-        // §53 P2 mirror of `canonical-fuse-identity`: rewrites
-        // `lower(lift(A)) => A` on the CBE-3-equivalent scalar +
-        // empty-options slice. Experimental — not wired into -O2
-        // yet; opt-in via `--passes canonical-reverse-fuse`.
-        "canonical-reverse-fuse" | "canonical-reverse-fuse-identity" => {
-            Some(Box::new(canonical_reverse_fuse::CanonicalReverseFuse))
-        }
+        // §53 P2 mirror of `canonical-boundary-elision`: rewrites
+        // `lower(lift(A)) => A` on the configured milestone's
+        // semantic domain. Default (bare `canonical-reverse-fuse`
+        // and legacy `canonical-reverse-fuse-identity`) is
+        // `P2Milestone::SymmetricAsync` — the widest safe slice,
+        // matching the pass's `-O2` wiring.
+        "canonical-reverse-fuse" | "canonical-reverse-fuse-identity" => Some(Box::new(
+            canonical_reverse_fuse::CanonicalReverseFuse::default(),
+        )),
+        // Per-milestone P2 dispatch names mirror P1's `cbe-3` /
+        // `cbe-4` / `cbe-5` conventions. `cbe-3-reverse`
+        // (scalar-only, empty options) is the safest slice;
+        // `cbe-9-reverse` (symmetric-async, widest) is the same as
+        // the default `canonical-reverse-fuse`.
+        "canonical-reverse-fuse-cbe3" | "cbe-3-reverse" => Some(Box::new(
+            canonical_reverse_fuse::CanonicalReverseFuse::new(
+                canonical_reverse_fuse::P2Milestone::Scalar,
+            ),
+        )),
+        "canonical-reverse-fuse-cbe4" | "cbe-4-reverse" => Some(Box::new(
+            canonical_reverse_fuse::CanonicalReverseFuse::new(
+                canonical_reverse_fuse::P2Milestone::FlatComposite,
+            ),
+        )),
+        "canonical-reverse-fuse-cbe5" | "cbe-5-reverse" => Some(Box::new(
+            canonical_reverse_fuse::CanonicalReverseFuse::new(
+                canonical_reverse_fuse::P2Milestone::MemoryBased,
+            ),
+        )),
+        "canonical-reverse-fuse-cbe7" | "cbe-7-reverse" => Some(Box::new(
+            canonical_reverse_fuse::CanonicalReverseFuse::new(
+                canonical_reverse_fuse::P2Milestone::ResourceTransparent,
+            ),
+        )),
+        "canonical-reverse-fuse-cbe9" | "cbe-9-reverse" => Some(Box::new(
+            canonical_reverse_fuse::CanonicalReverseFuse::new(
+                canonical_reverse_fuse::P2Milestone::SymmetricAsync,
+            ),
+        )),
         _ => None,
     }
 }
@@ -431,16 +463,25 @@ pub fn pipeline_boxes_for_level(level: OptLevel) -> Vec<Box<dyn Pass>> {
                     canonical_boundary_elision::Milestone::Cbe9,
                 ),
             ));
-            // §53 P2 mirror on the CBE-3-equivalent scalar/empty-
-            // options slice. Promoted to Safe 2026-09-13 alongside
-            // its §30 runtime warrant (see
-            // `tests/canonical_elision_differential.rs::
-            // p2_scalar_sandwich_differential_wasmtime`). CBE covers
-            // the `lift(lower(_))` direction; this pass covers the
-            // mirror `lower(lift(_))` direction, so both boundary
+            // §53 P2 mirror on the widest safe milestone (CBE-9-
+            // equivalent symmetric-async / resource-transparent
+            // domain). Promoted to Safe 2026-09-13 alongside its
+            // §30 runtime warrant (see `tests/canonical_elision_
+            // differential.rs::p2_scalar_sandwich_differential_
+            // wasmtime`). CBE covers the `lift(lower(_))`
+            // direction; this pass covers the mirror
+            // `lower(lift(_))` direction, so both boundary
             // orderings collapse under -O2. Runs after CBE so any
-            // shapes CBE exposed downstream are visible.
-            out.push(Box::new(canonical_reverse_fuse::CanonicalReverseFuse));
+            // shapes CBE exposed downstream are visible. The
+            // milestone knob is `P2Milestone::SymmetricAsync` —
+            // callers who want a narrower slice on their own
+            // pipeline construct the pass via
+            // `CanonicalReverseFuse::new(...)` instead.
+            out.push(Box::new(
+                canonical_reverse_fuse::CanonicalReverseFuse::new(
+                    canonical_reverse_fuse::P2Milestone::SymmetricAsync,
+                ),
+            ));
             out.push(Box::new(dce::DeadEntityElimination));
             out.push(Box::new(unused_imports::UnusedImportElimination));
             out.push(Box::new(type_dedup::TypeDeduplication));
