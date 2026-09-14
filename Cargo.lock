@@ -5901,7 +5901,8 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "wac-graph"
 version = "0.10.1"
-source = "git+https://github.com/tegmentum/wac-fork.git?branch=feat%2Fadapter-synthesis#362a9b9b2869d9843e4280098442db9b64b6134f"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bdc8c5ffe944e002a24ba9d0fa67f51d4a761c1fc97718a17d1d7379753a6f8e"
 dependencies = [
  "anyhow",
  "id-arena",
@@ -5919,7 +5920,8 @@ dependencies = [
 [[package]]
 name = "wac-types"
 version = "0.10.1"
-source = "git+https://github.com/tegmentum/wac-fork.git?branch=feat%2Fadapter-synthesis#362a9b9b2869d9843e4280098442db9b64b6134f"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4b90654c08294d879e85f0b8b2c5a7efc3a7a10df3009dd1578d98902d1ec8a2"
 dependencies = [
  "anyhow",
  "id-arena",
@@ -6744,8 +6746,6 @@ dependencies = [
  "serde",
  "sha2",
  "thiserror 2.0.20",
- "wac-graph",
- "wac-types",
  "wasm-encoder 0.253.0",
  "wasmparser 0.253.0",
  "wat 1.258.0",
