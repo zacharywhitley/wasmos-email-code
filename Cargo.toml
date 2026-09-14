@@ -53,6 +53,13 @@ exclude = [
     # tests/fixtures/e2e-{node,browser}-to-wasmtime/package.json via
     # `file:../../../wasmos-host-js`.
     "wasmos-host-js",
+    # Not a Rust workspace — browser-webgpu-js/ is a JS/TS project
+    # (package.json, src/, test/, examples/, README.md). Reference
+    # JavaScript implementer for browser:webgpu@0.4.0 (WIT surface
+    # defined in browser-wit/). No Cargo.toml, so wasmos's Rust
+    # workspace walk doesn't see it anyway; listed here for
+    # documentation.
+    "browser-webgpu-js",
     # Nested workspace — browser-wasi/ has its own [workspace] block
     # (single member: crates/browser-wasi). Layer-2 wasm component
     # bridging browser-wit host primitives to WASI 0.2 exports; see
