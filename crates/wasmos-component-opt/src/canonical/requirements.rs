@@ -44,8 +44,7 @@ fn peel_export_slot_to_ref<'a>(
                 let Some(import) = c.imports.get(*iid) else {
                     return (cur_id, cur);
                 };
-                let crate::ir::ComponentTypeRef::Type(bounds) = &import.type_ref
-                else {
+                let crate::ir::ComponentTypeRef::Type(bounds) = &import.type_ref else {
                     return (cur_id, cur);
                 };
                 let crate::ir::TypeBounds::Eq(target) = bounds else {
@@ -414,10 +413,7 @@ pub enum ResourceOrigin {
 /// guard. `walk_defined`'s `Own` / `Borrow` arms consult it to
 /// decide whether the handle is transparent under identity
 /// elision.
-pub fn classify_resource_origin(
-    id: crate::ir::ComponentTypeId,
-    c: &Component,
-) -> ResourceOrigin {
+pub fn classify_resource_origin(id: crate::ir::ComponentTypeId, c: &Component) -> ResourceOrigin {
     classify_resource_origin_inner(id, c, 0)
 }
 
@@ -439,15 +435,11 @@ fn classify_resource_origin_inner(
         // Local `Resource(_)` and `Func(_)` definitions live in
         // this component's arena; their handle identity is
         // rooted in the current instance's tables.
-        ComponentType::Resource(_) | ComponentType::Func(_) => {
-            ResourceOrigin::LocalDefinition
-        }
-        ComponentType::ImportSlot(iid) => {
-            match c.imports.get(*iid).map(|imp| &imp.type_ref) {
-                Some(ComponentTypeRef::Type(_)) => ResourceOrigin::Imported,
-                _ => ResourceOrigin::Opaque,
-            }
-        }
+        ComponentType::Resource(_) | ComponentType::Func(_) => ResourceOrigin::LocalDefinition,
+        ComponentType::ImportSlot(iid) => match c.imports.get(*iid).map(|imp| &imp.type_ref) {
+            Some(ComponentTypeRef::Type(_)) => ResourceOrigin::Imported,
+            _ => ResourceOrigin::Opaque,
+        },
         ComponentType::AliasSlot(aid) => {
             let Some(alias) = c.aliases.get(*aid) else {
                 return ResourceOrigin::Opaque;
@@ -470,16 +462,12 @@ fn classify_resource_origin_inner(
                         // Bundle that just re-exports items
                         // from the current arena — stays
                         // same-scope.
-                        Some(ComponentInstance::FromExports(_)) => {
-                            ResourceOrigin::SameScopeAlias
-                        }
+                        Some(ComponentInstance::FromExports(_)) => ResourceOrigin::SameScopeAlias,
                         // Instantiation / PassThrough — the
                         // handles live in a different instance's
                         // table.
                         Some(ComponentInstance::Instantiate { .. })
-                        | Some(ComponentInstance::PassThrough(_)) => {
-                            ResourceOrigin::CrossInstance
-                        }
+                        | Some(ComponentInstance::PassThrough(_)) => ResourceOrigin::CrossInstance,
                         None => ResourceOrigin::Opaque,
                     }
                 }
@@ -489,15 +477,13 @@ fn classify_resource_origin_inner(
         // ExportSlot / PassThrough are opaque from the IR's
         // perspective — they hold binary indices whose target
         // classification we don't track structurally.
-        ComponentType::ExportSlot(_) | ComponentType::PassThrough(_) => {
-            ResourceOrigin::Opaque
-        }
+        ComponentType::ExportSlot(_) | ComponentType::PassThrough(_) => ResourceOrigin::Opaque,
         // A `Defined` type used as a resource-handle target is
         // a spec oddity — treat as opaque. Instance / Component
         // type bodies aren't handle-shaped either.
-        ComponentType::Defined(_)
-        | ComponentType::Instance(_)
-        | ComponentType::Component(_) => ResourceOrigin::Opaque,
+        ComponentType::Defined(_) | ComponentType::Instance(_) | ComponentType::Component(_) => {
+            ResourceOrigin::Opaque
+        }
     }
 }
 
@@ -506,11 +492,17 @@ mod tests {
     use super::*;
     use crate::ir::{Component, ComponentFuncParam, ComponentFuncType, PrimitiveValType};
 
-    fn func(params: Vec<(&str, ComponentValType)>, result: Option<ComponentValType>) -> ComponentFuncType {
+    fn func(
+        params: Vec<(&str, ComponentValType)>,
+        result: Option<ComponentValType>,
+    ) -> ComponentFuncType {
         ComponentFuncType {
             params: params
                 .into_iter()
-                .map(|(n, t)| ComponentFuncParam { name: n.to_string(), ty: t })
+                .map(|(n, t)| ComponentFuncParam {
+                    name: n.to_string(),
+                    ty: t,
+                })
                 .collect(),
             result,
             async_: false,
@@ -561,18 +553,20 @@ mod tests {
 
     #[test]
     fn origin_local_resource_is_transparent() {
-        use crate::ir::{
-            ComponentType, ComponentValType, CoreValType, DefinedType, ResourceType,
-        };
+        use crate::ir::{ComponentType, ComponentValType, CoreValType, DefinedType, ResourceType};
 
         let mut c = Component::new();
-        let res_id = c.component_types.push(ComponentType::Resource(ResourceType {
-            rep: CoreValType::I32,
-            dtor: None,
-        }));
-        let bor_id = c.component_types.push(ComponentType::Defined(Box::new(
-            DefinedType::Borrow(res_id),
-        )));
+        let res_id = c
+            .component_types
+            .push(ComponentType::Resource(ResourceType {
+                rep: CoreValType::I32,
+                dtor: None,
+            }));
+        let bor_id = c
+            .component_types
+            .push(ComponentType::Defined(Box::new(DefinedType::Borrow(
+                res_id,
+            ))));
         let ty = ComponentFuncType {
             params: vec![ComponentFuncParam {
                 name: "h".into(),
@@ -596,8 +590,7 @@ mod tests {
     #[test]
     fn origin_import_slot_is_transparent() {
         use crate::ir::{
-            ComponentType, ComponentTypeRef, ComponentValType, DefinedType, Import,
-            TypeBounds,
+            ComponentType, ComponentTypeRef, ComponentValType, DefinedType, Import, TypeBounds,
         };
 
         let mut c = Component::new();
@@ -606,12 +599,12 @@ mod tests {
             name: "res".into(),
             type_ref: ComponentTypeRef::Type(TypeBounds::SubResource),
         });
-        let res_id = c
+        let res_id = c.component_types.push(ComponentType::ImportSlot(import_id));
+        let bor_id = c
             .component_types
-            .push(ComponentType::ImportSlot(import_id));
-        let bor_id = c.component_types.push(ComponentType::Defined(Box::new(
-            DefinedType::Borrow(res_id),
-        )));
+            .push(ComponentType::Defined(Box::new(DefinedType::Borrow(
+                res_id,
+            ))));
         let ty = ComponentFuncType {
             params: vec![ComponentFuncParam {
                 name: "h".into(),
@@ -632,15 +625,15 @@ mod tests {
     #[test]
     fn origin_alias_into_instantiate_is_cross_instance() {
         use crate::ir::{
-            Alias, ComponentExternKind, ComponentInstance, ComponentType,
-            ComponentValType, DefinedType, NestedComponent,
+            Alias, ComponentExternKind, ComponentInstance, ComponentType, ComponentValType,
+            DefinedType, NestedComponent,
         };
 
         let mut c = Component::new();
         // A nested component + Instantiate instance at slot 0.
-        let nested_id = c.nested_components.push(NestedComponent {
-            bytes: Vec::new(),
-        });
+        let nested_id = c
+            .nested_components
+            .push(NestedComponent { bytes: Vec::new() });
         let _ = c.instances.push(ComponentInstance::Instantiate {
             component: nested_id,
             args: Vec::new(),
@@ -652,9 +645,11 @@ mod tests {
             name: "res".into(),
         });
         let res_slot = c.component_types.push(ComponentType::AliasSlot(alias_id));
-        let bor_id = c.component_types.push(ComponentType::Defined(Box::new(
-            DefinedType::Borrow(res_slot),
-        )));
+        let bor_id = c
+            .component_types
+            .push(ComponentType::Defined(Box::new(DefinedType::Borrow(
+                res_slot,
+            ))));
         let ty = ComponentFuncType {
             params: vec![ComponentFuncParam {
                 name: "h".into(),
@@ -697,9 +692,7 @@ mod tests {
 
     #[test]
     fn origin_from_exports_alias_is_same_scope() {
-        use crate::ir::{
-            Alias, ComponentExternKind, ComponentInstance, ComponentType,
-        };
+        use crate::ir::{Alias, ComponentExternKind, ComponentInstance, ComponentType};
 
         let mut c = Component::new();
         // FromExports instance bundling (empty items list is fine
@@ -725,11 +718,11 @@ mod tests {
         use crate::ir::{ComponentType, DefinedType};
 
         let mut c = Component::new();
-        let stream_id = c.component_types.push(ComponentType::Defined(Box::new(
-            DefinedType::Stream(Some(ComponentValType::Primitive(
-                PrimitiveValType::U32,
-            ))),
-        )));
+        let stream_id =
+            c.component_types
+                .push(ComponentType::Defined(Box::new(DefinedType::Stream(Some(
+                    ComponentValType::Primitive(PrimitiveValType::U32),
+                )))));
         let ty = ComponentFuncType {
             params: vec![ComponentFuncParam {
                 name: "s".into(),
@@ -756,11 +749,11 @@ mod tests {
         use crate::ir::{ComponentType, DefinedType};
 
         let mut c = Component::new();
-        let fut_id = c.component_types.push(ComponentType::Defined(Box::new(
-            DefinedType::Future(Some(ComponentValType::Primitive(
-                PrimitiveValType::U32,
-            ))),
-        )));
+        let fut_id = c
+            .component_types
+            .push(ComponentType::Defined(Box::new(DefinedType::Future(Some(
+                ComponentValType::Primitive(PrimitiveValType::U32),
+            )))));
         let ty = ComponentFuncType {
             params: vec![ComponentFuncParam {
                 name: "f".into(),
@@ -777,21 +770,23 @@ mod tests {
 
     #[test]
     fn stream_of_local_resource_is_transparent() {
-        use crate::ir::{
-            ComponentType, CoreValType, DefinedType, ResourceType,
-        };
+        use crate::ir::{ComponentType, CoreValType, DefinedType, ResourceType};
 
         let mut c = Component::new();
-        let res_id = c.component_types.push(ComponentType::Resource(ResourceType {
-            rep: CoreValType::I32,
-            dtor: None,
-        }));
-        let own_id = c.component_types.push(ComponentType::Defined(Box::new(
-            DefinedType::Own(res_id),
-        )));
-        let stream_id = c.component_types.push(ComponentType::Defined(Box::new(
-            DefinedType::Stream(Some(ComponentValType::Ref(own_id))),
-        )));
+        let res_id = c
+            .component_types
+            .push(ComponentType::Resource(ResourceType {
+                rep: CoreValType::I32,
+                dtor: None,
+            }));
+        let own_id = c
+            .component_types
+            .push(ComponentType::Defined(Box::new(DefinedType::Own(res_id))));
+        let stream_id =
+            c.component_types
+                .push(ComponentType::Defined(Box::new(DefinedType::Stream(Some(
+                    ComponentValType::Ref(own_id),
+                )))));
         let ty = ComponentFuncType {
             params: vec![ComponentFuncParam {
                 name: "s".into(),
@@ -814,14 +809,14 @@ mod tests {
     #[test]
     fn stream_of_cross_instance_resource_is_non_transparent() {
         use crate::ir::{
-            Alias, ComponentExternKind, ComponentInstance, ComponentType,
-            DefinedType, NestedComponent,
+            Alias, ComponentExternKind, ComponentInstance, ComponentType, DefinedType,
+            NestedComponent,
         };
 
         let mut c = Component::new();
-        let nested_id = c.nested_components.push(NestedComponent {
-            bytes: Vec::new(),
-        });
+        let nested_id = c
+            .nested_components
+            .push(NestedComponent { bytes: Vec::new() });
         let _ = c.instances.push(ComponentInstance::Instantiate {
             component: nested_id,
             args: Vec::new(),
@@ -832,12 +827,16 @@ mod tests {
             name: "res".into(),
         });
         let res_slot = c.component_types.push(ComponentType::AliasSlot(alias_id));
-        let bor_id = c.component_types.push(ComponentType::Defined(Box::new(
-            DefinedType::Borrow(res_slot),
-        )));
-        let stream_id = c.component_types.push(ComponentType::Defined(Box::new(
-            DefinedType::Stream(Some(ComponentValType::Ref(bor_id))),
-        )));
+        let bor_id = c
+            .component_types
+            .push(ComponentType::Defined(Box::new(DefinedType::Borrow(
+                res_slot,
+            ))));
+        let stream_id =
+            c.component_types
+                .push(ComponentType::Defined(Box::new(DefinedType::Stream(Some(
+                    ComponentValType::Ref(bor_id),
+                )))));
         let ty = ComponentFuncType {
             params: vec![ComponentFuncParam {
                 name: "s".into(),
@@ -858,9 +857,9 @@ mod tests {
         use crate::ir::{ComponentType, DefinedType};
 
         let mut c = Component::new();
-        let stream_id = c.component_types.push(ComponentType::Defined(Box::new(
-            DefinedType::Stream(None),
-        )));
+        let stream_id = c
+            .component_types
+            .push(ComponentType::Defined(Box::new(DefinedType::Stream(None))));
         let ty = ComponentFuncType {
             params: vec![ComponentFuncParam {
                 name: "s".into(),

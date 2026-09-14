@@ -63,8 +63,7 @@ impl Pass for TypeDedupByAlias {
         // Order matters: the survivor MUST come before the
         // duplicate in binary order so `alias outer 0 <idx>` is
         // resolvable at the duplicate's emission point.
-        let mut ty_binary_idx: Vec<Option<u32>> =
-            vec![None; c.component_types.len()];
+        let mut ty_binary_idx: Vec<Option<u32>> = vec![None; c.component_types.len()];
         for slot in crate::ir::walk_type_space_slots(c) {
             if let crate::ir::TypeSpaceSource::ComponentType(id) = slot.source {
                 let idx = id.index() as usize;
@@ -220,8 +219,7 @@ fn fingerprint_instance_decls(out: &mut String, decls: &[crate::ir::InstanceDecl
                             ct.has_outer_alias_refs as u8,
                         ));
                     }
-                    Some(crate::ir::InnerComponentType::RecursiveOpaque)
-                    | None => {
+                    Some(crate::ir::InnerComponentType::RecursiveOpaque) | None => {
                         out.push_str(&format!("type:{body_hash:x}"));
                     }
                 }
@@ -365,4 +363,3 @@ fn fp_val(s: &mut String, t: &crate::ir::ComponentValType) {
         crate::ir::ComponentValType::LocalRef(n) => s.push_str(&format!("local{n}")),
     }
 }
-

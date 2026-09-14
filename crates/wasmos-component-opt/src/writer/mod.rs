@@ -14,7 +14,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use wasm_encoder::{
     CanonicalOption as EncCanonicalOption, ComponentBuilder, ComponentExportKind,
     ComponentTypeRef as EncComponentTypeRef, ComponentValType as EncComponentValType,
@@ -28,9 +28,8 @@ use crate::ir::{
     ComponentInstanceItem, ComponentInstanceItemRef, ComponentType, ComponentTypeId,
     ComponentTypeRef, ComponentValType, CoreExportItem, CoreExternKind, CoreFunc, CoreFuncId,
     CoreInstance, CoreInstanceId, CoreModuleId, CoreType, CoreTypeId, CoreValType, DefinedType,
-    ImportId, InstanceId,
-    NestedComponentId, PassThroughKind, PassThroughType, PrimitiveValType, ResourceType,
-    TypeBounds,
+    ImportId, InstanceId, NestedComponentId, PassThroughKind, PassThroughType, PrimitiveValType,
+    ResourceType, TypeBounds,
 };
 
 /// Diagnostic counters recording how the structural writer paths
@@ -213,37 +212,25 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                 // component_type_idx is populated when it emits.
             }
             ComponentType::Instance(it) => {
-                let idx = emit_instance_type_structural_or_fallback(
-                    &mut b,
-                    it,
-                    &component_type_idx,
-                )
-                .with_context(|| {
-                    format!("emitting structural instance type {:?}", id)
-                })?;
+                let idx =
+                    emit_instance_type_structural_or_fallback(&mut b, it, &component_type_idx)
+                        .with_context(|| format!("emitting structural instance type {:?}", id))?;
                 component_type_idx.insert(id, idx);
             }
             ComponentType::Defined(dt) => {
-                let idx = emit_defined_type(&mut b, dt, &component_type_idx).with_context(
-                    || format!("emitting structural defined type {:?}", id),
-                )?;
+                let idx = emit_defined_type(&mut b, dt, &component_type_idx)
+                    .with_context(|| format!("emitting structural defined type {:?}", id))?;
                 component_type_idx.insert(id, idx);
             }
             ComponentType::Resource(r) => {
-                let idx = emit_resource_type(&mut b, r).with_context(|| {
-                    format!("emitting structural resource type {:?}", id)
-                })?;
+                let idx = emit_resource_type(&mut b, r)
+                    .with_context(|| format!("emitting structural resource type {:?}", id))?;
                 component_type_idx.insert(id, idx);
             }
             ComponentType::Component(ct) => {
-                let idx = emit_component_type_structural_or_fallback(
-                    &mut b,
-                    ct,
-                    &component_type_idx,
-                )
-                .with_context(|| {
-                    format!("emitting structural component type {:?}", id)
-                })?;
+                let idx =
+                    emit_component_type_structural_or_fallback(&mut b, ct, &component_type_idx)
+                        .with_context(|| format!("emitting structural component type {:?}", id))?;
                 component_type_idx.insert(id, idx);
             }
         }
@@ -460,9 +447,7 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
             Alias::Outer { kind, count, index } => {
                 use wasm_encoder::{Alias as EncAlias, ComponentOuterAliasKind};
                 let enc_kind = match kind {
-                    crate::ir::OuterAliasKind::CoreModule => {
-                        ComponentOuterAliasKind::CoreModule
-                    }
+                    crate::ir::OuterAliasKind::CoreModule => ComponentOuterAliasKind::CoreModule,
                     crate::ir::OuterAliasKind::CoreType => ComponentOuterAliasKind::CoreType,
                     crate::ir::OuterAliasKind::Type => ComponentOuterAliasKind::Type,
                     crate::ir::OuterAliasKind::Component => ComponentOuterAliasKind::Component,
@@ -529,9 +514,7 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                     );
                 }
                 let inst_idx = *core_instance_idx.get(instance).with_context(|| {
-                    format!(
-                        "alias {alias_id:?} references unknown core instance {instance:?}"
-                    )
+                    format!("alias {alias_id:?} references unknown core instance {instance:?}")
                 })?;
                 let produced =
                     b.core_alias_export(None, inst_idx, name.as_str(), EncExportKind::Func);
@@ -546,11 +529,8 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                             lower.func
                         )
                     })?;
-                let options = translate_canonical_options(
-                    &lower.options,
-                    &core_func_idx,
-                    &core_memory_idx,
-                )?;
+                let options =
+                    translate_canonical_options(&lower.options, &core_func_idx, &core_memory_idx)?;
                 let produced = b.lower_func(None, comp_func_idx_val, options);
                 core_func_idx.insert(id, produced);
             }
@@ -583,9 +563,7 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                     &core_func_idx,
                     &core_memory_idx,
                 )
-                .with_context(|| {
-                    format!("emitting canonical op behind core func {id:?}")
-                })?;
+                .with_context(|| format!("emitting canonical op behind core func {id:?}"))?;
                 core_func_idx.insert(id, produced);
             }
         }
@@ -607,11 +585,8 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                         lift.ty
                     )
                 })?;
-                let options = translate_canonical_options(
-                    &lift.options,
-                    &core_func_idx,
-                    &core_memory_idx,
-                )?;
+                let options =
+                    translate_canonical_options(&lift.options, &core_func_idx, &core_memory_idx)?;
                 let produced = b.lift_func(None, core_func_encoded, ty_encoded, options);
                 component_func_idx.insert(id, produced);
             }
@@ -754,23 +729,27 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
         // arena `.get(id)` succeeds only for surviving items.
         match *item {
             SectionItem::CoreModule(id) => {
-                let Some(module) = c.core_modules.get(id) else { continue };
+                let Some(module) = c.core_modules.get(id) else {
+                    continue;
+                };
                 let idx = b.core_module_raw(None, &module.bytes);
                 core_module_idx.insert(id, idx);
             }
             SectionItem::NestedComponent(id) => {
-                let Some(nested) = c.nested_components.get(id) else { continue };
+                let Some(nested) = c.nested_components.get(id) else {
+                    continue;
+                };
                 let idx = b.component_raw(None, &nested.bytes);
                 nested_component_idx.insert(id, idx);
             }
             SectionItem::CoreInstance(id) => {
-                let Some(inst) = c.core_instances.get(id) else { continue };
+                let Some(inst) = c.core_instances.get(id) else {
+                    continue;
+                };
                 match inst {
                     CoreInstance::Instantiate { module, args } => {
                         let module_idx = *core_module_idx.get(module).with_context(|| {
-                            format!(
-                                "core instance {id:?} references unknown module {module:?}"
-                            )
+                            format!("core instance {id:?} references unknown module {module:?}")
                         })?;
                         let encoded_args: Vec<(&str, ModuleArg)> = args
                             .iter()
@@ -796,7 +775,9 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                 }
             }
             SectionItem::ComponentType(id) => {
-                let Some(ty) = c.component_types.get(id) else { continue };
+                let Some(ty) = c.component_types.get(id) else {
+                    continue;
+                };
                 match ty {
                     ComponentType::Func(ft) => {
                         let (idx, mut enc) = b.type_function(None);
@@ -820,13 +801,12 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                         component_type_idx.insert(id, idx);
                     }
                     ComponentType::PassThrough(pt) => {
-                        let idx =
-                            emit_pass_through_type(&mut b, pt).with_context(|| {
-                                format!(
-                                    "re-emitting pass-through component type {:?} ({:?})",
-                                    id, pt.kind
-                                )
-                            })?;
+                        let idx = emit_pass_through_type(&mut b, pt).with_context(|| {
+                            format!(
+                                "re-emitting pass-through component type {:?} ({:?})",
+                                id, pt.kind
+                            )
+                        })?;
                         component_type_idx.insert(id, idx);
                     }
                     ComponentType::AliasSlot(_) => {
@@ -847,16 +827,13 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                             it,
                             &component_type_idx,
                         )
-                        .with_context(|| {
-                            format!("emitting structural instance type {:?}", id)
-                        })?;
+                        .with_context(|| format!("emitting structural instance type {:?}", id))?;
                         component_type_idx.insert(id, idx);
                     }
                     ComponentType::Defined(dt) => {
-                        let idx = emit_defined_type(&mut b, dt, &component_type_idx)
-                            .with_context(|| {
-                                format!("emitting structural defined type {:?}", id)
-                            })?;
+                        let idx = emit_defined_type(&mut b, dt, &component_type_idx).with_context(
+                            || format!("emitting structural defined type {:?}", id),
+                        )?;
                         component_type_idx.insert(id, idx);
                     }
                     ComponentType::Resource(r) => {
@@ -871,15 +848,15 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                             ct,
                             &component_type_idx,
                         )
-                        .with_context(|| {
-                            format!("emitting structural component type {:?}", id)
-                        })?;
+                        .with_context(|| format!("emitting structural component type {:?}", id))?;
                         component_type_idx.insert(id, idx);
                     }
                 }
             }
             SectionItem::Import(id) => {
-                let Some(import) = c.imports.get(id) else { continue };
+                let Some(import) = c.imports.get(id) else {
+                    continue;
+                };
                 let type_ref = translate_type_ref(&import.type_ref, &component_type_idx)?;
                 let produced = b.import(import.name.as_str(), type_ref);
                 match &import.type_ref {
@@ -915,19 +892,18 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                 }
             }
             SectionItem::Alias(id) => {
-                let Some(alias) = c.aliases.get(id) else { continue };
+                let Some(alias) = c.aliases.get(id) else {
+                    continue;
+                };
                 match alias {
                     Alias::CoreInstanceExport {
                         instance,
                         kind,
                         name,
                     } => {
-                        let inst_idx =
-                            *core_instance_idx.get(instance).with_context(|| {
-                                format!(
-                                    "alias {id:?} references unknown core instance {instance:?}"
-                                )
-                            })?;
+                        let inst_idx = *core_instance_idx.get(instance).with_context(|| {
+                            format!("alias {id:?} references unknown core instance {instance:?}")
+                        })?;
                         let enc_kind = match kind {
                             CoreExternKind::Func => EncExportKind::Func,
                             CoreExternKind::Table => EncExportKind::Table,
@@ -935,8 +911,7 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                             CoreExternKind::Global => EncExportKind::Global,
                             CoreExternKind::Tag => EncExportKind::Tag,
                         };
-                        let produced =
-                            b.core_alias_export(None, inst_idx, name.as_str(), enc_kind);
+                        let produced = b.core_alias_export(None, inst_idx, name.as_str(), enc_kind);
                         match *kind {
                             CoreExternKind::Func => {
                                 // Match a CoreFunc::Alias entry to
@@ -1031,7 +1006,9 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                 }
             }
             SectionItem::CanonicalLift(id) => {
-                let Some(cf) = c.component_funcs.get(id) else { continue };
+                let Some(cf) = c.component_funcs.get(id) else {
+                    continue;
+                };
                 match cf {
                     ComponentFunc::Lift(lift) => {
                         let core_func_encoded =
@@ -1041,20 +1018,18 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                                     lift.core_func
                                 )
                             })?;
-                        let ty_encoded =
-                            *component_type_idx.get(&lift.ty).with_context(|| {
-                                format!(
-                                    "canonical lift {id:?} references unknown component type {:?}",
-                                    lift.ty
-                                )
-                            })?;
+                        let ty_encoded = *component_type_idx.get(&lift.ty).with_context(|| {
+                            format!(
+                                "canonical lift {id:?} references unknown component type {:?}",
+                                lift.ty
+                            )
+                        })?;
                         let options = translate_canonical_options(
                             &lift.options,
                             &core_func_idx,
                             &core_memory_idx,
                         )?;
-                        let produced =
-                            b.lift_func(None, core_func_encoded, ty_encoded, options);
+                        let produced = b.lift_func(None, core_func_encoded, ty_encoded, options);
                         component_func_idx.insert(id, produced);
                     }
                     ComponentFunc::Import(_) => {
@@ -1072,7 +1047,9 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                 }
             }
             SectionItem::CanonicalLower(id) => {
-                let Some(cf) = c.core_funcs.get(id) else { continue };
+                let Some(cf) = c.core_funcs.get(id) else {
+                    continue;
+                };
                 match cf {
                     CoreFunc::Lower(lower) => {
                         let comp_func_idx_val =
@@ -1093,27 +1070,21 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                     }
                     CoreFunc::ResourceNew(ty) => {
                         let ty_idx = *component_type_idx.get(ty).with_context(|| {
-                            format!(
-                                "resource-new {id:?} references unknown component type {ty:?}"
-                            )
+                            format!("resource-new {id:?} references unknown component type {ty:?}")
                         })?;
                         let produced = b.resource_new(ty_idx);
                         core_func_idx.insert(id, produced);
                     }
                     CoreFunc::ResourceDrop(ty) => {
                         let ty_idx = *component_type_idx.get(ty).with_context(|| {
-                            format!(
-                                "resource-drop {id:?} references unknown component type {ty:?}"
-                            )
+                            format!("resource-drop {id:?} references unknown component type {ty:?}")
                         })?;
                         let produced = b.resource_drop(ty_idx);
                         core_func_idx.insert(id, produced);
                     }
                     CoreFunc::ResourceRep(ty) => {
                         let ty_idx = *component_type_idx.get(ty).with_context(|| {
-                            format!(
-                                "resource-rep {id:?} references unknown component type {ty:?}"
-                            )
+                            format!("resource-rep {id:?} references unknown component type {ty:?}")
                         })?;
                         let produced = b.resource_rep(ty_idx);
                         core_func_idx.insert(id, produced);
@@ -1140,7 +1111,9 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                 }
             }
             SectionItem::ComponentInstance(id) => {
-                let Some(inst) = c.instances.get(id) else { continue };
+                let Some(inst) = c.instances.get(id) else {
+                    continue;
+                };
                 let produced = emit_component_instance(
                     &mut b,
                     id,
@@ -1157,7 +1130,9 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                 }
             }
             SectionItem::Export(id) => {
-                let Some(export) = c.exports.get(id) else { continue };
+                let Some(export) = c.exports.get(id) else {
+                    continue;
+                };
                 let (kind, idx) = match export.target {
                     ComponentExportTarget::Func(cf_id) => {
                         let idx = *component_func_idx.get(&cf_id).with_context(|| {
@@ -1225,19 +1200,25 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                 }
             }
             SectionItem::CustomSection(idx) => {
-                let Some(cs) = c.custom_sections.get(idx as usize) else { continue };
+                let Some(cs) = c.custom_sections.get(idx as usize) else {
+                    continue;
+                };
                 b.custom_section(&wasm_encoder::CustomSection {
                     name: std::borrow::Cow::Borrowed(cs.name.as_str()),
                     data: std::borrow::Cow::Borrowed(cs.data.as_slice()),
                 });
             }
             SectionItem::CoreType(id) => {
-                let Some(ty) = c.core_types.get(id) else { continue };
+                let Some(ty) = c.core_types.get(id) else {
+                    continue;
+                };
                 let idx = emit_core_type(&mut b, ty)?;
                 core_type_idx.insert(id, idx);
             }
             SectionItem::ComponentStart(id) => {
-                let Some(s) = c.component_starts.get(id) else { continue };
+                let Some(s) = c.component_starts.get(id) else {
+                    continue;
+                };
                 let func_bin = *component_func_idx.get(&s.func).with_context(|| {
                     format!(
                         "component-start references unknown component func {:?}",
@@ -1249,9 +1230,7 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                     .iter()
                     .map(|vid| {
                         value_idx.get(vid).copied().with_context(|| {
-                            format!(
-                                "component-start argument references unknown value {vid:?}"
-                            )
+                            format!("component-start argument references unknown value {vid:?}")
                         })
                     })
                     .collect::<Result<_>>()?;
@@ -1279,9 +1258,7 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
     Ok(b.finish())
 }
 
-fn translate_component_extern_kind_top(
-    k: crate::ir::ComponentExternKind,
-) -> ComponentExportKind {
+fn translate_component_extern_kind_top(k: crate::ir::ComponentExternKind) -> ComponentExportKind {
     match k {
         crate::ir::ComponentExternKind::Module => ComponentExportKind::Module,
         crate::ir::ComponentExternKind::Func => ComponentExportKind::Func,
@@ -1350,16 +1327,16 @@ fn translate_type_ref(
         ComponentTypeRef::Type(TypeBounds::SubResource) => {
             EncComponentTypeRef::Type(EncTypeBounds::SubResource)
         }
-        ComponentTypeRef::Instance(ty) => EncComponentTypeRef::Instance(
-            *component_type_idx.get(ty).with_context(|| {
+        ComponentTypeRef::Instance(ty) => {
+            EncComponentTypeRef::Instance(*component_type_idx.get(ty).with_context(|| {
                 format!("instance type ref points at unknown component type {ty:?}")
-            })?,
-        ),
-        ComponentTypeRef::Component(ty) => EncComponentTypeRef::Component(
-            *component_type_idx.get(ty).with_context(|| {
+            })?)
+        }
+        ComponentTypeRef::Component(ty) => {
+            EncComponentTypeRef::Component(*component_type_idx.get(ty).with_context(|| {
                 format!("component type ref points at unknown component type {ty:?}")
-            })?,
-        ),
+            })?)
+        }
     })
 }
 
@@ -1376,7 +1353,7 @@ fn emit_pass_through_type(
     b: &mut wasm_encoder::ComponentBuilder,
     pt: &PassThroughType,
 ) -> Result<u32> {
-    use wasm_encoder::reencode::{Reencode, RoundtripReencoder, component_utils};
+    use wasm_encoder::reencode::{component_utils, Reencode, RoundtripReencoder};
     use wasmparser::{BinaryReader, ComponentTypeSectionReader};
 
     // Prepend a `count=1` LEB byte so wasmparser's section reader
@@ -1486,16 +1463,18 @@ fn emit_component_instance(
             })?;
             let mapped: Vec<(String, ComponentExportKind, u32)> = args
                 .iter()
-                .map(|item| resolve_instance_item(
-                    id,
-                    item,
-                    core_module_idx,
-                    component_type_idx,
-                    component_func_idx,
-                    nested_component_idx,
-                    instance_idx,
-                    value_idx,
-                ))
+                .map(|item| {
+                    resolve_instance_item(
+                        id,
+                        item,
+                        core_module_idx,
+                        component_type_idx,
+                        component_func_idx,
+                        nested_component_idx,
+                        instance_idx,
+                        value_idx,
+                    )
+                })
                 .collect::<Result<_>>()?;
             let iter = mapped
                 .iter()
@@ -1505,16 +1484,18 @@ fn emit_component_instance(
         IrComponentInstance::FromExports(items) => {
             let mapped: Vec<(String, ComponentExportKind, u32)> = items
                 .iter()
-                .map(|item| resolve_instance_item(
-                    id,
-                    item,
-                    core_module_idx,
-                    component_type_idx,
-                    component_func_idx,
-                    nested_component_idx,
-                    instance_idx,
-                    value_idx,
-                ))
+                .map(|item| {
+                    resolve_instance_item(
+                        id,
+                        item,
+                        core_module_idx,
+                        component_type_idx,
+                        component_func_idx,
+                        nested_component_idx,
+                        instance_idx,
+                        value_idx,
+                    )
+                })
                 .collect::<Result<_>>()?;
             let iter = mapped
                 .iter()
@@ -1606,16 +1587,17 @@ fn resolve_instance_item(
 /// `ComponentCoreTypeEncoder::core()`; `Module` and `PassThrough`
 /// re-encode through the raw-byte reencoder helper (both classify
 /// as byte-level round-trip today).
-fn emit_core_type(
-    b: &mut wasm_encoder::ComponentBuilder,
-    ty: &CoreType,
-) -> Result<u32> {
+fn emit_core_type(b: &mut wasm_encoder::ComponentBuilder, ty: &CoreType) -> Result<u32> {
     match ty {
         CoreType::Func { params, results } => {
-            let enc_params: Vec<wasm_encoder::ValType> =
-                params.iter().map(|v| translate_core_val_type_writer(*v)).collect();
-            let enc_results: Vec<wasm_encoder::ValType> =
-                results.iter().map(|v| translate_core_val_type_writer(*v)).collect();
+            let enc_params: Vec<wasm_encoder::ValType> = params
+                .iter()
+                .map(|v| translate_core_val_type_writer(*v))
+                .collect();
+            let enc_results: Vec<wasm_encoder::ValType> = results
+                .iter()
+                .map(|v| translate_core_val_type_writer(*v))
+                .collect();
             let (idx, encoder) = b.core_type(None);
             encoder
                 .core()
@@ -1644,18 +1626,21 @@ fn build_encoder_sub_type(sub: &crate::ir::CoreSubType) -> wasm_encoder::SubType
     };
     let inner = match &sub.composite {
         crate::ir::CoreCompositeType::Func(sig) => {
-            let params: Vec<wasm_encoder::ValType> =
-                sig.params.iter().map(|v| translate_core_val_type_writer(*v)).collect();
-            let results: Vec<wasm_encoder::ValType> =
-                sig.results.iter().map(|v| translate_core_val_type_writer(*v)).collect();
+            let params: Vec<wasm_encoder::ValType> = sig
+                .params
+                .iter()
+                .map(|v| translate_core_val_type_writer(*v))
+                .collect();
+            let results: Vec<wasm_encoder::ValType> = sig
+                .results
+                .iter()
+                .map(|v| translate_core_val_type_writer(*v))
+                .collect();
             EncCompositeInnerType::Func(EncFuncType::new(params, results))
         }
         crate::ir::CoreCompositeType::Struct(st) => {
-            let fields: Box<[wasm_encoder::FieldType]> = st
-                .fields
-                .iter()
-                .map(build_encoder_field_type)
-                .collect();
+            let fields: Box<[wasm_encoder::FieldType]> =
+                st.fields.iter().map(build_encoder_field_type).collect();
             EncCompositeInnerType::Struct(wasm_encoder::StructType { fields })
         }
         crate::ir::CoreCompositeType::Array(field) => {
@@ -1688,9 +1673,7 @@ fn core_type_index_to_u32(idx: crate::ir::CoreTypeIndex) -> u32 {
     }
 }
 
-fn build_encoder_field_type(
-    ft: &crate::ir::CoreFieldType,
-) -> wasm_encoder::FieldType {
+fn build_encoder_field_type(ft: &crate::ir::CoreFieldType) -> wasm_encoder::FieldType {
     let element_type = match ft.element_type {
         crate::ir::CoreStorageType::I8 => wasm_encoder::StorageType::I8,
         crate::ir::CoreStorageType::I16 => wasm_encoder::StorageType::I16,
@@ -1715,7 +1698,7 @@ fn emit_pass_through_core_type(
     b: &mut wasm_encoder::ComponentBuilder,
     encoded: &[u8],
 ) -> Result<u32> {
-    use wasm_encoder::reencode::{RoundtripReencoder, ReencodeComponent};
+    use wasm_encoder::reencode::{ReencodeComponent, RoundtripReencoder};
     use wasmparser::{BinaryReader, CoreTypeSectionReader};
 
     let mut synth = Vec::with_capacity(encoded.len() + 1);
@@ -1795,29 +1778,28 @@ fn emit_pass_through_instance(
             Ok(b.instantiate(None, component_index, args_iter))
         }
         wasmparser::ComponentInstance::FromExports(exports) => {
-            let mapped: Vec<(wasm_encoder::ComponentExternName<'_>, ComponentExportKind, u32)> =
-                exports
-                    .iter()
-                    .map(|e| {
-                        let kind = match e.kind {
-                            wasmparser::ComponentExternalKind::Module => {
-                                ComponentExportKind::Module
-                            }
-                            wasmparser::ComponentExternalKind::Func => ComponentExportKind::Func,
-                            wasmparser::ComponentExternalKind::Value => {
-                                ComponentExportKind::Value
-                            }
-                            wasmparser::ComponentExternalKind::Type => ComponentExportKind::Type,
-                            wasmparser::ComponentExternalKind::Instance => {
-                                ComponentExportKind::Instance
-                            }
-                            wasmparser::ComponentExternalKind::Component => {
-                                ComponentExportKind::Component
-                            }
-                        };
-                        (translate_extern_name(&e.name), kind, e.index)
-                    })
-                    .collect();
+            let mapped: Vec<(
+                wasm_encoder::ComponentExternName<'_>,
+                ComponentExportKind,
+                u32,
+            )> = exports
+                .iter()
+                .map(|e| {
+                    let kind = match e.kind {
+                        wasmparser::ComponentExternalKind::Module => ComponentExportKind::Module,
+                        wasmparser::ComponentExternalKind::Func => ComponentExportKind::Func,
+                        wasmparser::ComponentExternalKind::Value => ComponentExportKind::Value,
+                        wasmparser::ComponentExternalKind::Type => ComponentExportKind::Type,
+                        wasmparser::ComponentExternalKind::Instance => {
+                            ComponentExportKind::Instance
+                        }
+                        wasmparser::ComponentExternalKind::Component => {
+                            ComponentExportKind::Component
+                        }
+                    };
+                    (translate_extern_name(&e.name), kind, e.index)
+                })
+                .collect();
             Ok(b.instantiate_exports(None, mapped))
         }
     }
@@ -1916,10 +1898,8 @@ fn build_encoded_instance_type(
     // Build the outer-binary-index → outer-IR-ID reverse map so
     // we can translate `alias outer 1 <bin_idx>` decls to the
     // outer IR IDs that inner Func/Defined refs use.
-    let outer_binary_to_ir: HashMap<u32, ComponentTypeId> = outer_type_idx
-        .iter()
-        .map(|(&id, &bin)| (bin, id))
-        .collect();
+    let outer_binary_to_ir: HashMap<u32, ComponentTypeId> =
+        outer_type_idx.iter().map(|(&id, &bin)| (bin, id)).collect();
     // Track local component-type-space position as we walk decls
     // and record IR-ID → local-slot for each outer-alias
     // populating the local type space. Later Func/Defined
@@ -1937,7 +1917,9 @@ fn build_encoded_instance_type(
                 use wasm_encoder::reencode::ReencodeComponent as _;
                 reencoder
                     .parse_component_core_type(enc.core_type(), wp_core)
-                    .map_err(|e| anyhow::anyhow!("reencode instance-type inner core-type: {e:?}"))?;
+                    .map_err(|e| {
+                        anyhow::anyhow!("reencode instance-type inner core-type: {e:?}")
+                    })?;
                 // CoreType occupies the local core-type space,
                 // not component-type space — no local counter
                 // bump.
@@ -1960,11 +1942,9 @@ fn build_encoded_instance_type(
                     match boxed {
                         crate::ir::InnerComponentType::Func(ft) => {
                             structural_kind = Some("func");
-                            if let Some(()) = try_emit_inner_func_structural(
-                                enc.ty(),
-                                ft,
-                                &outer_ir_to_local,
-                            ) {
+                            if let Some(()) =
+                                try_emit_inner_func_structural(enc.ty(), ft, &outer_ir_to_local)
+                            {
                                 bump_inner_func_structural();
                                 local_type_counter += 1;
                                 continue;
@@ -1972,11 +1952,9 @@ fn build_encoded_instance_type(
                         }
                         crate::ir::InnerComponentType::Defined(dt) => {
                             structural_kind = Some("defined");
-                            if let Some(()) = try_emit_inner_defined_structural(
-                                enc.ty(),
-                                dt,
-                                &outer_ir_to_local,
-                            ) {
+                            if let Some(()) =
+                                try_emit_inner_defined_structural(enc.ty(), dt, &outer_ir_to_local)
+                            {
                                 bump_inner_defined_structural();
                                 local_type_counter += 1;
                                 continue;
@@ -2027,7 +2005,9 @@ fn build_encoded_instance_type(
                 use wasm_encoder::reencode::ReencodeComponent as _;
                 reencoder
                     .parse_component_type(enc.ty(), wp_ty)
-                    .map_err(|e| anyhow::anyhow!("reencode instance-type inner component-type: {e:?}"))?;
+                    .map_err(|e| {
+                        anyhow::anyhow!("reencode instance-type inner component-type: {e:?}")
+                    })?;
                 local_type_counter += 1;
             }
             InstanceDecl::OuterAlias {
@@ -2097,11 +2077,8 @@ fn build_encoded_instance_type(
                 local_target,
                 type_bounds_sub_resource,
             } => {
-                let ty_ref = extern_kind_to_type_ref(
-                    *kind,
-                    *local_target,
-                    *type_bounds_sub_resource,
-                );
+                let ty_ref =
+                    extern_kind_to_type_ref(*kind, *local_target, *type_bounds_sub_resource);
                 enc.export(name.as_str(), ty_ref);
                 if matches!(kind, crate::ir::ComponentExternKind::Type) {
                     local_type_counter += 1;
@@ -2145,10 +2122,7 @@ fn try_emit_inner_func_structural(
     let params_vec = ft
         .params
         .iter()
-        .map(|p| {
-            translate_ir_val_to_local(&p.ty, outer_ir_to_local)
-                .map(|v| (p.name.as_str(), v))
-        })
+        .map(|p| translate_ir_val_to_local(&p.ty, outer_ir_to_local).map(|v| (p.name.as_str(), v)))
         .collect::<Option<Vec<_>>>()?;
     let result_opt = match ft.result.as_ref() {
         None => None,
@@ -2239,9 +2213,7 @@ fn try_emit_inner_defined_structural(
                 .map(|c| {
                     let inner = match c.ty.as_ref() {
                         None => None,
-                        Some(t) => {
-                            Some(translate_ir_val_to_local(t, outer_ir_to_local)?)
-                        }
+                        Some(t) => Some(translate_ir_val_to_local(t, outer_ir_to_local)?),
                     };
                     Some((c.name.as_str(), inner))
                 })
@@ -2314,7 +2286,10 @@ fn parse_single_inner_core_type(raw: &[u8]) -> Result<wasmparser::CoreType<'_>> 
         .map_err(|e| anyhow::anyhow!("re-reading inner core-type decl: {e}"))?;
     match decl {
         InstanceTypeDeclaration::CoreType(ct) => Ok(ct),
-        other => bail!("expected CoreType decl but got {:?}", other_decl_label(&other)),
+        other => bail!(
+            "expected CoreType decl but got {:?}",
+            other_decl_label(&other)
+        ),
     }
 }
 
@@ -2339,7 +2314,9 @@ fn other_decl_label(d: &wasmparser::InstanceTypeDeclaration<'_>) -> &'static str
     }
 }
 
-fn translate_outer_alias_kind(k: crate::ir::OuterAliasKind) -> wasm_encoder::ComponentOuterAliasKind {
+fn translate_outer_alias_kind(
+    k: crate::ir::OuterAliasKind,
+) -> wasm_encoder::ComponentOuterAliasKind {
     match k {
         crate::ir::OuterAliasKind::CoreModule => wasm_encoder::ComponentOuterAliasKind::CoreModule,
         crate::ir::OuterAliasKind::CoreType => wasm_encoder::ComponentOuterAliasKind::CoreType,
@@ -2433,10 +2410,8 @@ fn build_encoded_component_type(
     // Func/Defined decls can route their ComponentTypeId refs
     // back to the local component-type-space slots this body
     // establishes via `alias outer 1 <bin_idx>` decls.
-    let outer_binary_to_ir: HashMap<u32, ComponentTypeId> = outer_type_idx
-        .iter()
-        .map(|(&id, &bin)| (bin, id))
-        .collect();
+    let outer_binary_to_ir: HashMap<u32, ComponentTypeId> =
+        outer_type_idx.iter().map(|(&id, &bin)| (bin, id)).collect();
     let mut outer_ir_to_local: HashMap<ComponentTypeId, u32> = HashMap::new();
     let mut local_type_counter: u32 = 0;
     for decl in &ct.decls {
@@ -2450,7 +2425,9 @@ fn build_encoded_component_type(
                 use wasm_encoder::reencode::ReencodeComponent as _;
                 reencoder
                     .parse_component_core_type(enc.core_type(), wp_core)
-                    .map_err(|e| anyhow::anyhow!("reencode component-type inner core-type: {e:?}"))?;
+                    .map_err(|e| {
+                        anyhow::anyhow!("reencode component-type inner core-type: {e:?}")
+                    })?;
                 // CoreType occupies the local core-type space, not
                 // component-type space.
             }
@@ -2467,11 +2444,9 @@ fn build_encoded_component_type(
                     match boxed {
                         crate::ir::InnerComponentType::Func(ft) => {
                             structural_kind = Some("func");
-                            if let Some(()) = try_emit_inner_func_structural(
-                                enc.ty(),
-                                ft,
-                                &outer_ir_to_local,
-                            ) {
+                            if let Some(()) =
+                                try_emit_inner_func_structural(enc.ty(), ft, &outer_ir_to_local)
+                            {
                                 bump_inner_func_structural();
                                 local_type_counter += 1;
                                 continue;
@@ -2479,11 +2454,9 @@ fn build_encoded_component_type(
                         }
                         crate::ir::InnerComponentType::Defined(dt) => {
                             structural_kind = Some("defined");
-                            if let Some(()) = try_emit_inner_defined_structural(
-                                enc.ty(),
-                                dt,
-                                &outer_ir_to_local,
-                            ) {
+                            if let Some(()) =
+                                try_emit_inner_defined_structural(enc.ty(), dt, &outer_ir_to_local)
+                            {
                                 bump_inner_defined_structural();
                                 local_type_counter += 1;
                                 continue;
@@ -2531,7 +2504,9 @@ fn build_encoded_component_type(
                 use wasm_encoder::reencode::ReencodeComponent as _;
                 reencoder
                     .parse_component_type(enc.ty(), wp_ty)
-                    .map_err(|e| anyhow::anyhow!("reencode component-type inner component-type: {e:?}"))?;
+                    .map_err(|e| {
+                        anyhow::anyhow!("reencode component-type inner component-type: {e:?}")
+                    })?;
                 local_type_counter += 1;
             }
             ComponentTypeDecl::OuterAlias {
@@ -2585,11 +2560,8 @@ fn build_encoded_component_type(
                 local_target,
                 type_bounds_sub_resource,
             } => {
-                let ty_ref = extern_kind_to_type_ref(
-                    *kind,
-                    *local_target,
-                    *type_bounds_sub_resource,
-                );
+                let ty_ref =
+                    extern_kind_to_type_ref(*kind, *local_target, *type_bounds_sub_resource);
                 enc.import(name.as_str(), ty_ref);
                 if matches!(kind, crate::ir::ComponentExternKind::Type) {
                     local_type_counter += 1;
@@ -2601,11 +2573,8 @@ fn build_encoded_component_type(
                 local_target,
                 type_bounds_sub_resource,
             } => {
-                let ty_ref = extern_kind_to_type_ref(
-                    *kind,
-                    *local_target,
-                    *type_bounds_sub_resource,
-                );
+                let ty_ref =
+                    extern_kind_to_type_ref(*kind, *local_target, *type_bounds_sub_resource);
                 enc.export(name.as_str(), ty_ref);
                 if matches!(kind, crate::ir::ComponentExternKind::Type) {
                     local_type_counter += 1;
@@ -2650,7 +2619,9 @@ fn parse_single_component_inner_core_type(raw: &[u8]) -> Result<wasmparser::Core
     }
 }
 
-fn parse_single_component_inner_component_type(raw: &[u8]) -> Result<wasmparser::ComponentType<'_>> {
+fn parse_single_component_inner_component_type(
+    raw: &[u8],
+) -> Result<wasmparser::ComponentType<'_>> {
     use wasmparser::{BinaryReader, ComponentTypeDeclaration, FromReader};
     let mut reader = BinaryReader::new(raw, 0);
     let decl = ComponentTypeDeclaration::from_reader(&mut reader)
@@ -2698,15 +2669,14 @@ fn emit_defined_type(
                 .collect::<Result<Vec<_>>>()?;
             encoder.variant(mapped);
         }
-        DefinedType::List(t) => {
-            encoder.list(translate_val_type_via_map(t, component_type_idx)?)
-        }
+        DefinedType::List(t) => encoder.list(translate_val_type_via_map(t, component_type_idx)?),
         DefinedType::Map(k, v) => encoder.map(
             translate_val_type_via_map(k, component_type_idx)?,
             translate_val_type_via_map(v, component_type_idx)?,
         ),
-        DefinedType::FixedLengthList(t, n) => encoder
-            .fixed_length_list(translate_val_type_via_map(t, component_type_idx)?, *n),
+        DefinedType::FixedLengthList(t, n) => {
+            encoder.fixed_length_list(translate_val_type_via_map(t, component_type_idx)?, *n)
+        }
         DefinedType::Tuple(elems) => {
             let mapped: Vec<wasm_encoder::ComponentValType> = elems
                 .iter()
@@ -2869,31 +2839,31 @@ fn translate_canonical_options(
             CanonicalOption::Utf8 => EncCanonicalOption::UTF8,
             CanonicalOption::Utf16 => EncCanonicalOption::UTF16,
             CanonicalOption::CompactUtf16 => EncCanonicalOption::CompactUTF16,
-            CanonicalOption::Memory(aid) => EncCanonicalOption::Memory(
-                *core_memory_idx.get(aid).with_context(|| {
+            CanonicalOption::Memory(aid) => {
+                EncCanonicalOption::Memory(*core_memory_idx.get(aid).with_context(|| {
                     format!(
                         "memory option references core-memory alias {aid:?} that never \
                          landed in the core-memory index space (missing / dropped \
                          core-instance-export alias?)"
                     )
-                })?,
-            ),
-            CanonicalOption::Realloc(cf) => EncCanonicalOption::Realloc(
-                *core_func_idx.get(cf).with_context(|| {
+                })?)
+            }
+            CanonicalOption::Realloc(cf) => {
+                EncCanonicalOption::Realloc(*core_func_idx.get(cf).with_context(|| {
                     format!("realloc option references unknown core func {cf:?}")
-                })?,
-            ),
-            CanonicalOption::PostReturn(cf) => EncCanonicalOption::PostReturn(
-                *core_func_idx.get(cf).with_context(|| {
+                })?)
+            }
+            CanonicalOption::PostReturn(cf) => {
+                EncCanonicalOption::PostReturn(*core_func_idx.get(cf).with_context(|| {
                     format!("post-return option references unknown core func {cf:?}")
-                })?,
-            ),
+                })?)
+            }
             CanonicalOption::Async => EncCanonicalOption::Async,
-            CanonicalOption::Callback(cf) => EncCanonicalOption::Callback(
-                *core_func_idx.get(cf).with_context(|| {
+            CanonicalOption::Callback(cf) => {
+                EncCanonicalOption::Callback(*core_func_idx.get(cf).with_context(|| {
                     format!("callback option references unknown core func {cf:?}")
-                })?,
-            ),
+                })?)
+            }
             CanonicalOption::CoreType(ct) => EncCanonicalOption::CoreType(
                 // Core-type index space isn't yet threaded through
                 // the writer's counter set — populate this reverse
@@ -2923,14 +2893,16 @@ fn emit_canonical_op(
             .with_context(|| format!("canonical op refs unknown component type {t:?}"))
     };
     let val = |v: &ComponentValType| translate_val_type(v);
-    let opts = |o: &[CanonicalOption]| {
-        translate_canonical_options(o, core_func_idx, core_memory_idx)
-    };
+    let opts =
+        |o: &[CanonicalOption]| translate_canonical_options(o, core_func_idx, core_memory_idx);
     let core_val = |cv: CoreValType| -> EncValType { translate_core_val_type_writer(cv) };
 
     Ok(match op {
         O::ThreadSpawnRef(t) => b.thread_spawn_ref(ty(t)?),
-        O::ThreadSpawnIndirect { func_ty, table_index } => {
+        O::ThreadSpawnIndirect {
+            func_ty,
+            table_index,
+        } => {
             b.thread_spawn_ref(ty(func_ty)?);
             // wasm-encoder's public API doesn't split spawn_ref/indirect
             // the same way wasmparser does; fall back to the shared
@@ -2968,14 +2940,21 @@ fn emit_canonical_op(
         O::ErrorContextDebugMessage { options } => b.error_context_debug_message(opts(options)?),
         O::ErrorContextDrop => b.error_context_drop(),
         O::WaitableSetNew => b.waitable_set_new(),
-        O::WaitableSetWait { cancellable, memory } => b.waitable_set_wait(*cancellable, *memory),
-        O::WaitableSetPoll { cancellable, memory } => b.waitable_set_poll(*cancellable, *memory),
+        O::WaitableSetWait {
+            cancellable,
+            memory,
+        } => b.waitable_set_wait(*cancellable, *memory),
+        O::WaitableSetPoll {
+            cancellable,
+            memory,
+        } => b.waitable_set_poll(*cancellable, *memory),
         O::WaitableSetDrop => b.waitable_set_drop(),
         O::WaitableJoin => b.waitable_join(),
         O::ThreadIndex => b.thread_index(),
-        O::ThreadNewIndirect { func_ty, table_index } => {
-            b.thread_new_indirect(ty(func_ty)?, *table_index)
-        }
+        O::ThreadNewIndirect {
+            func_ty,
+            table_index,
+        } => b.thread_new_indirect(ty(func_ty)?, *table_index),
         O::ThreadResumeLater => b.thread_resume_later(),
         O::ThreadSuspend { cancellable } => b.thread_suspend(*cancellable),
         O::ThreadSuspendThenResume { cancellable } => b.thread_suspend_then_resume(*cancellable),

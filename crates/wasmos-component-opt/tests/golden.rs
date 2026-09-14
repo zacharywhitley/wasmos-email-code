@@ -11,19 +11,19 @@
 //! export counts) stay in place alongside as fast fingerprint checks;
 //! the .txt snapshot is the human-readable ground truth.
 
-use wasmos_component_opt::inspect::inspect;
-use wasmos_component_opt::ir::ComponentType;
-use wasmos_component_opt::passes::{
-    DeadEntityElimination, DuplicateModuleElimination, OptLevel, Pass, PassContext, Pipeline,
-    TypeDeduplication, pipeline_boxes_for_level,
-};
-use wasmos_component_opt::verify::verify_ir;
-use wasmos_component_opt::{encode, parse, validate_binary};
 use wasm_encoder::{
     CanonicalOption, CodeSection, ComponentBuilder, ComponentExportKind, ComponentTypeRef,
     ComponentValType, ExportKind, ExportSection, Function, FunctionSection, Module, ModuleArg,
     TypeSection, ValType,
 };
+use wasmos_component_opt::inspect::inspect;
+use wasmos_component_opt::ir::ComponentType;
+use wasmos_component_opt::passes::{
+    pipeline_boxes_for_level, DeadEntityElimination, DuplicateModuleElimination, OptLevel, Pass,
+    PassContext, Pipeline, TypeDeduplication,
+};
+use wasmos_component_opt::verify::verify_ir;
+use wasmos_component_opt::{encode, parse, validate_binary};
 
 /// Assert `actual` matches `tests/golden/<name>.txt`. When
 /// `UPDATE_GOLDEN=1` is set, writes `actual` to that file instead
@@ -305,11 +305,7 @@ fn module_dedup_and_dce_compose() {
 
     let mut ctx = PassContext::default();
     let _ = DeadEntityElimination.run(&mut ir, &mut ctx).unwrap();
-    assert_eq!(
-        ir.core_modules.len(),
-        2,
-        "DCE alone can't merge duplicates"
-    );
+    assert_eq!(ir.core_modules.len(), 2, "DCE alone can't merge duplicates");
 
     let r = DuplicateModuleElimination.run(&mut ir, &mut ctx).unwrap();
     assert!(r.changed);

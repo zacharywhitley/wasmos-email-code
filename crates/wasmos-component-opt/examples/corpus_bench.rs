@@ -60,7 +60,7 @@ use wasmos_component_opt::passes::{
     FuseIdentityAdapters, Pipeline, StripCustom, StripCustomConfig, TypeDedupByAlias,
     TypeDeduplication, UnusedImportElimination,
 };
-use wasmos_component_opt::{Component, PassContext, encode, parse, validate_binary};
+use wasmos_component_opt::{encode, parse, validate_binary, Component, PassContext};
 
 #[derive(Clone, Copy)]
 struct Mode {
@@ -272,8 +272,7 @@ fn run_mode(mode: Mode, wasm_files: &[PathBuf]) -> (Vec<Row>, u64, u64) {
                     _ => true,
                 };
                 if !interface_preserved {
-                    if let (Some(before), Some(after)) =
-                        (&before_shape, interface_shape(&out).ok())
+                    if let (Some(before), Some(after)) = (&before_shape, interface_shape(&out).ok())
                     {
                         eprintln!(
                             "  {name}: SHAPE CHANGED — imports before/after: {} → {}, exports \
@@ -284,20 +283,16 @@ fn run_mode(mode: Mode, wasm_files: &[PathBuf]) -> (Vec<Row>, u64, u64) {
                             after.1.len(),
                         );
                         // Diff import name-sets to surface the drift.
-                        let before_imp: std::collections::BTreeSet<_> =
-                            before.0.iter().collect();
-                        let after_imp: std::collections::BTreeSet<_> =
-                            after.0.iter().collect();
+                        let before_imp: std::collections::BTreeSet<_> = before.0.iter().collect();
+                        let after_imp: std::collections::BTreeSet<_> = after.0.iter().collect();
                         for m in before_imp.difference(&after_imp) {
                             eprintln!("    - lost import: {} : {}", m.0, m.1);
                         }
                         for m in after_imp.difference(&before_imp) {
                             eprintln!("    + new import: {} : {}", m.0, m.1);
                         }
-                        let before_exp: std::collections::BTreeSet<_> =
-                            before.1.iter().collect();
-                        let after_exp: std::collections::BTreeSet<_> =
-                            after.1.iter().collect();
+                        let before_exp: std::collections::BTreeSet<_> = before.1.iter().collect();
+                        let after_exp: std::collections::BTreeSet<_> = after.1.iter().collect();
                         for m in before_exp.difference(&after_exp) {
                             eprintln!("    - lost export: {} : {}", m.0, m.1);
                         }
@@ -347,7 +342,11 @@ fn print_rows(mode: Mode, rows: &mut [Row], total_before: u64, total_after: u64)
             -r.delta(),
             r.pct(),
             if r.validates { "ok" } else { "INVALID" },
-            if r.interface_preserved { "preserved" } else { "CHANGED" }
+            if r.interface_preserved {
+                "preserved"
+            } else {
+                "CHANGED"
+            }
         );
     }
     let total_delta = total_before as i64 - total_after as i64;

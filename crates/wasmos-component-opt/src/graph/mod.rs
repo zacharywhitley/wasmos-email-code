@@ -72,7 +72,9 @@ impl Node {
             Node::ComponentFuncImport { id } => format!("component func #{id} (import)"),
             Node::CoreFuncAlias { id } => format!("core func #{id} (alias)"),
             Node::CoreFuncLower { id } => format!("core func #{id} (lower)"),
-            Node::CoreFuncResource { id, resource_op } => format!("core func #{id} (resource.{resource_op})"),
+            Node::CoreFuncResource { id, resource_op } => {
+                format!("core func #{id} (resource.{resource_op})")
+            }
             Node::Alias {
                 id,
                 core_kind,
@@ -106,17 +108,14 @@ pub fn render_text(c: &Component) -> String {
         return out;
     }
     for (_id, e) in c.exports.iter() {
-        let root = Node::Export { name: e.name.clone() };
+        let root = Node::Export {
+            name: e.name.clone(),
+        };
         write_tree(&mut out, c, &root, "", true, &mut HashSet::new());
         match e.target {
-            ComponentExportTarget::Func(cf_id) => walk_component_func_tree(
-                &mut out,
-                c,
-                cf_id,
-                "",
-                true,
-                &mut HashSet::new(),
-            ),
+            ComponentExportTarget::Func(cf_id) => {
+                walk_component_func_tree(&mut out, c, cf_id, "", true, &mut HashSet::new())
+            }
             ComponentExportTarget::Type(ct_id) => {
                 let _ = writeln!(&mut out, "  → component type ct{}", ct_id.index());
             }
@@ -331,9 +330,7 @@ fn walk_core_func_tree(
             walk_options_tree(out, c, &lower.options, &cprefix, false, visited);
             walk_component_func_tree(out, c, lower.func, &cprefix, true, visited);
         }
-        CoreFunc::ResourceNew(ty)
-        | CoreFunc::ResourceDrop(ty)
-        | CoreFunc::ResourceRep(ty) => {
+        CoreFunc::ResourceNew(ty) | CoreFunc::ResourceDrop(ty) | CoreFunc::ResourceRep(ty) => {
             let _ = writeln!(
                 out,
                 "{}component type #{}",
@@ -363,13 +360,19 @@ fn walk_alias_tree(
             kind,
             name,
             instance,
-        }) => (format!("{kind:?}").to_lowercase(), name.clone(), Some(*instance)),
+        }) => (
+            format!("{kind:?}").to_lowercase(),
+            name.clone(),
+            Some(*instance),
+        ),
         Some(Alias::InstanceExport { kind, name, .. }) => {
             (format!("{kind:?}").to_lowercase(), name.clone(), None)
         }
-        Some(Alias::Outer { kind, .. }) => {
-            (format!("outer-{kind:?}").to_lowercase(), String::new(), None)
-        }
+        Some(Alias::Outer { kind, .. }) => (
+            format!("outer-{kind:?}").to_lowercase(),
+            String::new(),
+            None,
+        ),
         None => return,
     };
     let mut label = Node::Alias {
@@ -413,12 +416,7 @@ fn walk_core_instance_tree(
         walk_core_module_tree(out, c, *module, &cprefix, args.is_empty(), visited);
         for (i, arg) in args.iter().enumerate() {
             let is_last_arg = i == args.len() - 1;
-            let _ = writeln!(
-                out,
-                "{}arg {:?}",
-                line(&cprefix, false),
-                arg.name
-            );
+            let _ = writeln!(out, "{}arg {:?}", line(&cprefix, false), arg.name);
             walk_core_instance_tree(
                 out,
                 c,
@@ -533,9 +531,7 @@ pub fn render_dot(c: &Component) -> String {
             Alias::InstanceExport { kind, name, .. } => {
                 (format!("{kind:?}").to_lowercase(), name.clone())
             }
-            Alias::Outer { kind, .. } => {
-                (format!("outer-{kind:?}").to_lowercase(), String::new())
-            }
+            Alias::Outer { kind, .. } => (format!("outer-{kind:?}").to_lowercase(), String::new()),
         };
         let n = Node::Alias {
             id: id.index(),
@@ -608,12 +604,7 @@ pub fn render_dot(c: &Component) -> String {
     for (id, e) in c.exports.iter() {
         match e.target {
             ComponentExportTarget::Func(cf_id) => {
-                let _ = writeln!(
-                    out,
-                    "  exp_{} -> compfn_{};",
-                    id.index(),
-                    cf_id.index()
-                );
+                let _ = writeln!(out, "  exp_{} -> compfn_{};", id.index(), cf_id.index());
             }
             ComponentExportTarget::Type(ct_id) => {
                 let _ = writeln!(out, "  exp_{} -> ct_{};", id.index(), ct_id.index());
@@ -657,24 +648,14 @@ pub fn render_dot(c: &Component) -> String {
                 );
             }
             ComponentFunc::Alias(a) => {
-                let _ = writeln!(
-                    out,
-                    "  compfn_{} -> alias_{};",
-                    id.index(),
-                    a.index()
-                );
+                let _ = writeln!(out, "  compfn_{} -> alias_{};", id.index(), a.index());
             }
         }
     }
     for (id, cf) in c.core_funcs.iter() {
         match cf {
             CoreFunc::Alias(a) => {
-                let _ = writeln!(
-                    out,
-                    "  corefn_{} -> alias_{};",
-                    id.index(),
-                    a.index()
-                );
+                let _ = writeln!(out, "  corefn_{} -> alias_{};", id.index(), a.index());
             }
             CoreFunc::Lower(l) => {
                 let _ = writeln!(
@@ -684,9 +665,7 @@ pub fn render_dot(c: &Component) -> String {
                     l.func.index()
                 );
             }
-            CoreFunc::ResourceNew(ty)
-            | CoreFunc::ResourceDrop(ty)
-            | CoreFunc::ResourceRep(ty) => {
+            CoreFunc::ResourceNew(ty) | CoreFunc::ResourceDrop(ty) | CoreFunc::ResourceRep(ty) => {
                 let _ = writeln!(
                     out,
                     "  corefn_{} -> ct_{} [label=\"resource\"];",
@@ -705,12 +684,7 @@ pub fn render_dot(c: &Component) -> String {
         // InstanceExport uses a binary index, Outer references an outer
         // scope. Neither has a graph edge we can render at this layer.
         if let Alias::CoreInstanceExport { instance, .. } = &c.aliases[id] {
-            let _ = writeln!(
-                out,
-                "  alias_{} -> inst_{};",
-                id.index(),
-                instance.index()
-            );
+            let _ = writeln!(out, "  alias_{} -> inst_{};", id.index(), instance.index());
         }
     }
     for (id, inst) in c.core_instances.iter() {
@@ -770,7 +744,9 @@ pub fn render_json(c: &Component) -> GraphJson {
     let mut exports = Vec::new();
     for (_eid, e) in c.exports.iter() {
         let mut chain = Vec::new();
-        chain.push(Node::Export { name: e.name.clone() });
+        chain.push(Node::Export {
+            name: e.name.clone(),
+        });
         match e.target {
             ComponentExportTarget::Func(cf_id) => collect_chain(&mut chain, c, cf_id),
             ComponentExportTarget::Type(_)
@@ -850,9 +826,7 @@ fn collect_chain_core(chain: &mut Vec<Node>, c: &Component, id: CoreFuncId) {
                 chain.push(Node::CoreFuncLower { id: id.index() });
                 collect_chain(chain, c, l.func);
             }
-            CoreFunc::ResourceNew(ty)
-            | CoreFunc::ResourceDrop(ty)
-            | CoreFunc::ResourceRep(ty) => {
+            CoreFunc::ResourceNew(ty) | CoreFunc::ResourceDrop(ty) | CoreFunc::ResourceRep(ty) => {
                 let resource_op = match cf {
                     CoreFunc::ResourceNew(_) => "new",
                     CoreFunc::ResourceDrop(_) => "drop",

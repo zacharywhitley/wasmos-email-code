@@ -55,9 +55,7 @@ impl Pass for DeadEntityElimination {
             if ctx.explain {
                 let cats = opaque_entry_categories(c);
                 let total: usize = cats.values().sum();
-                let mut note = format!(
-                    "skipped: {total} opaque entry(ies) block compaction —"
-                );
+                let mut note = format!("skipped: {total} opaque entry(ies) block compaction —");
                 use std::fmt::Write as _;
                 for (name, count) in &cats {
                     if *count > 0 {
@@ -202,7 +200,8 @@ pub fn has_opaque_entries(c: &Component) -> bool {
 ///
 /// Categories map 1:1 to the `has_opaque_entries` clauses.
 pub fn opaque_entry_categories(c: &Component) -> std::collections::BTreeMap<&'static str, usize> {
-    let mut out: std::collections::BTreeMap<&'static str, usize> = std::collections::BTreeMap::new();
+    let mut out: std::collections::BTreeMap<&'static str, usize> =
+        std::collections::BTreeMap::new();
     let mut incr = |k: &'static str| *out.entry(k).or_default() += 1;
     for (_, t) in c.component_types.iter() {
         match t {
@@ -211,9 +210,7 @@ pub fn opaque_entry_categories(c: &Component) -> std::collections::BTreeMap<&'st
             // opaque — remap through alias_remap / imp_remap /
             // stable exports respectively.
             ComponentType::Resource(_) => incr("type:Resource"),
-            ComponentType::Instance(it) if it.blocks_compaction() => {
-                incr("type:Instance(blocks)")
-            }
+            ComponentType::Instance(it) if it.blocks_compaction() => incr("type:Instance(blocks)"),
             ComponentType::Component(ct) if ct.blocks_compaction() => {
                 incr("type:Component(blocks)")
             }
@@ -329,9 +326,7 @@ pub fn compute_reachable(c: &Component) -> LiveSets {
     let has_opaque_seed = c.component_types.iter().any(|(_, t)| {
         matches!(
             t,
-            ComponentType::PassThrough(_)
-                | ComponentType::Instance(_)
-                | ComponentType::Resource(_)
+            ComponentType::PassThrough(_) | ComponentType::Instance(_) | ComponentType::Resource(_)
         )
     });
     if has_opaque_seed {
@@ -578,23 +573,14 @@ fn queue_option_refs(queue: &mut Vec<Ref>, options: &[CanonicalOption]) {
 /// Enqueue the transitive-live target of a ComponentInstanceItemRef.
 /// Covers every variant so DCE traces reachability through all
 /// arg-passing shapes (not just Func-kind items).
-fn enqueue_instance_item_target(
-    queue: &mut Vec<Ref>,
-    target: crate::ir::ComponentInstanceItemRef,
-) {
+fn enqueue_instance_item_target(queue: &mut Vec<Ref>, target: crate::ir::ComponentInstanceItemRef) {
     match target {
         crate::ir::ComponentInstanceItemRef::Func(f) => queue.push(Ref::ComponentFunc(f)),
         crate::ir::ComponentInstanceItemRef::Module(m) => queue.push(Ref::CoreModule(m)),
         crate::ir::ComponentInstanceItemRef::Type(ct) => queue.push(Ref::ComponentType(ct)),
-        crate::ir::ComponentInstanceItemRef::Component(n) => {
-            queue.push(Ref::NestedComponent(n))
-        }
-        crate::ir::ComponentInstanceItemRef::Instance(i) => {
-            queue.push(Ref::ComponentInstance(i))
-        }
-        crate::ir::ComponentInstanceItemRef::Value(v) => {
-            queue.push(Ref::ComponentValue(v))
-        }
+        crate::ir::ComponentInstanceItemRef::Component(n) => queue.push(Ref::NestedComponent(n)),
+        crate::ir::ComponentInstanceItemRef::Instance(i) => queue.push(Ref::ComponentInstance(i)),
+        crate::ir::ComponentInstanceItemRef::Value(v) => queue.push(Ref::ComponentValue(v)),
     }
 }
 
@@ -751,18 +737,14 @@ fn compact(c: &mut Component, live: &LiveSets, _explain: bool) -> RemovedCounts 
     let core_ty_remap = c
         .core_types
         .retain_remap(|id, _| live.core_types.contains(&id));
-    let imp_remap = c
-        .imports
-        .retain_remap(|id, _| live.imports.contains(&id));
+    let imp_remap = c.imports.retain_remap(|id, _| live.imports.contains(&id));
     let module_remap = c
         .core_modules
         .retain_remap(|id, _| live.core_modules.contains(&id));
     let instance_remap = c
         .core_instances
         .retain_remap(|id, _| live.core_instances.contains(&id));
-    let alias_remap = c
-        .aliases
-        .retain_remap(|id, _| live.aliases.contains(&id));
+    let alias_remap = c.aliases.retain_remap(|id, _| live.aliases.contains(&id));
     let cf_remap = c
         .core_funcs
         .retain_remap(|id, _| live.core_funcs.contains(&id));
@@ -780,12 +762,12 @@ fn compact(c: &mut Component, live: &LiveSets, _explain: bool) -> RemovedCounts 
     });
     c.core_instances
         .transform(|_, inst| remap_core_instance(inst, &module_remap, &instance_remap));
-    c.aliases
-        .transform(|_, a| remap_alias(a, &instance_remap));
+    c.aliases.transform(|_, a| remap_alias(a, &instance_remap));
     c.core_funcs
         .transform(|_, cf| remap_core_func(cf, &alias_remap, &compf_remap, &cf_remap, &ct_remap));
-    c.component_funcs
-        .transform(|_, cf| remap_component_func(cf, &cf_remap, &ct_remap, &imp_remap, &alias_remap));
+    c.component_funcs.transform(|_, cf| {
+        remap_component_func(cf, &cf_remap, &ct_remap, &imp_remap, &alias_remap)
+    });
 
     // Exports.
     for (_id, e) in c.exports.iter_mut() {
@@ -793,16 +775,15 @@ fn compact(c: &mut Component, live: &LiveSets, _explain: bool) -> RemovedCounts 
             ComponentExportTarget::Func(cf) => {
                 ComponentExportTarget::Func(look_up(&compf_remap, cf))
             }
-            ComponentExportTarget::Type(ct) => {
-                ComponentExportTarget::Type(look_up(&ct_remap, ct))
-            }
+            ComponentExportTarget::Type(ct) => ComponentExportTarget::Type(look_up(&ct_remap, ct)),
             ComponentExportTarget::Module(m) => {
                 ComponentExportTarget::Module(look_up(&module_remap, m))
             }
             // instances + nested_components aren't compacted by
             // DCE today, so their IDs stay valid across this pass.
-            other @ (ComponentExportTarget::Instance(_)
-            | ComponentExportTarget::Component(_)) => other,
+            other @ (ComponentExportTarget::Instance(_) | ComponentExportTarget::Component(_)) => {
+                other
+            }
             ComponentExportTarget::Raw { kind, index } => {
                 ComponentExportTarget::Raw { kind, index }
             }
@@ -833,76 +814,69 @@ fn compact(c: &mut Component, live: &LiveSets, _explain: bool) -> RemovedCounts 
     // by DCE today; keep them as-is.
     if !c.section_order.is_empty() {
         c.section_order.retain_mut(|item| match item {
-            crate::ir::SectionItem::ComponentType(id) => match ct_remap
-                .get(id.index() as usize)
-                .and_then(|x| *x)
-            {
-                Some(new) => {
-                    *id = new;
-                    true
+            crate::ir::SectionItem::ComponentType(id) => {
+                match ct_remap.get(id.index() as usize).and_then(|x| *x) {
+                    Some(new) => {
+                        *id = new;
+                        true
+                    }
+                    None => false,
                 }
-                None => false,
-            },
-            crate::ir::SectionItem::Import(id) => match imp_remap
-                .get(id.index() as usize)
-                .and_then(|x| *x)
-            {
-                Some(new) => {
-                    *id = new;
-                    true
+            }
+            crate::ir::SectionItem::Import(id) => {
+                match imp_remap.get(id.index() as usize).and_then(|x| *x) {
+                    Some(new) => {
+                        *id = new;
+                        true
+                    }
+                    None => false,
                 }
-                None => false,
-            },
-            crate::ir::SectionItem::CoreModule(id) => match module_remap
-                .get(id.index() as usize)
-                .and_then(|x| *x)
-            {
-                Some(new) => {
-                    *id = new;
-                    true
+            }
+            crate::ir::SectionItem::CoreModule(id) => {
+                match module_remap.get(id.index() as usize).and_then(|x| *x) {
+                    Some(new) => {
+                        *id = new;
+                        true
+                    }
+                    None => false,
                 }
-                None => false,
-            },
-            crate::ir::SectionItem::CoreInstance(id) => match instance_remap
-                .get(id.index() as usize)
-                .and_then(|x| *x)
-            {
-                Some(new) => {
-                    *id = new;
-                    true
+            }
+            crate::ir::SectionItem::CoreInstance(id) => {
+                match instance_remap.get(id.index() as usize).and_then(|x| *x) {
+                    Some(new) => {
+                        *id = new;
+                        true
+                    }
+                    None => false,
                 }
-                None => false,
-            },
-            crate::ir::SectionItem::Alias(id) => match alias_remap
-                .get(id.index() as usize)
-                .and_then(|x| *x)
-            {
-                Some(new) => {
-                    *id = new;
-                    true
+            }
+            crate::ir::SectionItem::Alias(id) => {
+                match alias_remap.get(id.index() as usize).and_then(|x| *x) {
+                    Some(new) => {
+                        *id = new;
+                        true
+                    }
+                    None => false,
                 }
-                None => false,
-            },
-            crate::ir::SectionItem::CanonicalLift(id) => match compf_remap
-                .get(id.index() as usize)
-                .and_then(|x| *x)
-            {
-                Some(new) => {
-                    *id = new;
-                    true
+            }
+            crate::ir::SectionItem::CanonicalLift(id) => {
+                match compf_remap.get(id.index() as usize).and_then(|x| *x) {
+                    Some(new) => {
+                        *id = new;
+                        true
+                    }
+                    None => false,
                 }
-                None => false,
-            },
-            crate::ir::SectionItem::CanonicalLower(id) => match cf_remap
-                .get(id.index() as usize)
-                .and_then(|x| *x)
-            {
-                Some(new) => {
-                    *id = new;
-                    true
+            }
+            crate::ir::SectionItem::CanonicalLower(id) => {
+                match cf_remap.get(id.index() as usize).and_then(|x| *x) {
+                    Some(new) => {
+                        *id = new;
+                        true
+                    }
+                    None => false,
                 }
-                None => false,
-            },
+            }
             // Not compacted by DCE:
             crate::ir::SectionItem::NestedComponent(_)
             | crate::ir::SectionItem::ComponentInstance(_)
@@ -1107,10 +1081,7 @@ fn remap_component_type_ct(
     }
 }
 
-fn remap_defined_refs(
-    dt: &mut Box<crate::ir::DefinedType>,
-    ct_remap: &[Option<ComponentTypeId>],
-) {
+fn remap_defined_refs(dt: &mut Box<crate::ir::DefinedType>, ct_remap: &[Option<ComponentTypeId>]) {
     use crate::ir::DefinedType as D;
     match dt.as_mut() {
         D::Primitive(_) | D::Flags(_) | D::Enum(_) => {}
@@ -1306,7 +1277,10 @@ fn remap_canonical_op(
     let map_opts = |o| remap_options(o, cf_remap, alias_remap);
     match op {
         O::ThreadSpawnRef(t) => O::ThreadSpawnRef(map_ty(t)),
-        O::ThreadSpawnIndirect { func_ty, table_index } => O::ThreadSpawnIndirect {
+        O::ThreadSpawnIndirect {
+            func_ty,
+            table_index,
+        } => O::ThreadSpawnIndirect {
             func_ty: map_ty(func_ty),
             table_index,
         },
@@ -1358,7 +1332,10 @@ fn remap_canonical_op(
         O::ErrorContextDebugMessage { options } => O::ErrorContextDebugMessage {
             options: map_opts(options),
         },
-        O::ThreadNewIndirect { func_ty, table_index } => O::ThreadNewIndirect {
+        O::ThreadNewIndirect {
+            func_ty,
+            table_index,
+        } => O::ThreadNewIndirect {
             func_ty: map_ty(func_ty),
             table_index,
         },
@@ -1406,4 +1383,3 @@ fn remap_options(
         })
         .collect()
 }
-

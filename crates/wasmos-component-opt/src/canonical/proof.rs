@@ -10,8 +10,8 @@
 
 use crate::canonical::barriers::ElisionBarrier;
 use crate::canonical::candidate::BoundaryCandidate;
-use crate::canonical::options::{NormalizedCanonicalOptions, normalize_options};
-use crate::canonical::requirements::{CanonicalRequirements, compute as compute_requirements};
+use crate::canonical::options::{normalize_options, NormalizedCanonicalOptions};
+use crate::canonical::requirements::{compute as compute_requirements, CanonicalRequirements};
 use crate::ir::{
     Component, ComponentExportTarget, ComponentFunc, ComponentFuncType, ComponentType,
     ComponentValType, CoreFunc,
@@ -188,15 +188,15 @@ fn candidate_options(
     let ComponentFunc::Lift(lift) = lift_entry else {
         return None;
     };
-    Some((normalize_options(&lower.options), normalize_options(&lift.options)))
+    Some((
+        normalize_options(&lower.options),
+        normalize_options(&lift.options),
+    ))
 }
 
 /// §12. Component function-type identity between the lower's source
 /// component function and the lift's declared result type.
-fn prove_type_equivalence(
-    candidate: &BoundaryCandidate,
-    c: &Component,
-) -> ProofResult {
+fn prove_type_equivalence(candidate: &BoundaryCandidate, c: &Component) -> ProofResult {
     let (src_ty, src_arena) = match resolve_func_type(candidate.lower_source_func, c) {
         FuncTypeResolution::Resolved { ty, arena } => (ty, arena),
         other => return ProofResult::Fail(other.to_barrier()),
@@ -242,8 +242,7 @@ pub fn func_type_carries_named_ref(ty: &ComponentFuncType) -> bool {
     fn val_has_ref(v: &ComponentValType) -> bool {
         matches!(v, ComponentValType::Ref(_))
     }
-    ty.params.iter().any(|p| val_has_ref(&p.ty))
-        || ty.result.as_ref().map_or(false, val_has_ref)
+    ty.params.iter().any(|p| val_has_ref(&p.ty)) || ty.result.as_ref().map_or(false, val_has_ref)
 }
 
 /// Result of `resolve_func_type`. CBE-6 substrate: distinguishes
@@ -299,10 +298,7 @@ impl FuncTypeResolution {
 /// diagnostic for a cross-component-instance boundary. Full
 /// CBE-6 positive elision (resolving through the nested's own
 /// arena) is a pending substrate slice.
-pub fn resolve_func_type(
-    f: crate::ir::ComponentFuncId,
-    c: &Component,
-) -> FuncTypeResolution {
+pub fn resolve_func_type(f: crate::ir::ComponentFuncId, c: &Component) -> FuncTypeResolution {
     resolve_func_type_inner(f, c, 0)
 }
 
@@ -561,8 +557,7 @@ fn cross_arena_val_equivalent(
     match (a, b) {
         (ComponentValType::Primitive(x), ComponentValType::Primitive(y)) => x == y,
         (ComponentValType::Ref(x), ComponentValType::Ref(y)) => {
-            let (Some(at), Some(bt)) =
-                (a_c.component_types.get(*x), b_c.component_types.get(*y))
+            let (Some(at), Some(bt)) = (a_c.component_types.get(*x), b_c.component_types.get(*y))
             else {
                 return false;
             };
@@ -609,8 +604,7 @@ fn peel_export_slot<'a>(t: &'a ComponentType, c: &'a Component) -> &'a Component
                 let Some(import) = c.imports.get(*iid) else {
                     return cur;
                 };
-                let crate::ir::ComponentTypeRef::Type(bounds) = &import.type_ref
-                else {
+                let crate::ir::ComponentTypeRef::Type(bounds) = &import.type_ref else {
                     return cur;
                 };
                 let crate::ir::TypeBounds::Eq(target) = bounds else {
@@ -649,8 +643,7 @@ fn resolve_alias_slot_to_type(
     arena: &Component,
 ) -> Option<(ComponentType, Component)> {
     use crate::ir::{Alias, ComponentExternKind, ComponentInstance};
-    let ComponentType::AliasSlot(alias_id) = arena.component_types.get(alias_slot_id)?
-    else {
+    let ComponentType::AliasSlot(alias_id) = arena.component_types.get(alias_slot_id)? else {
         return None;
     };
     let Alias::InstanceExport {
@@ -680,10 +673,7 @@ fn resolve_alias_slot_to_type(
     }
     let nested_ir = crate::reader::parse(&nested.bytes).ok()?;
     // Find the exported type by name.
-    let (_, export) = nested_ir
-        .exports
-        .iter()
-        .find(|(_, e)| e.name == *name)?;
+    let (_, export) = nested_ir.exports.iter().find(|(_, e)| e.name == *name)?;
     if export.kind != ComponentExternKind::Type {
         return None;
     }
@@ -724,9 +714,7 @@ fn cross_arena_component_types_equivalent(
             .find(|(_, t)| std::ptr::eq(*t as *const _, a as *const _))
             .map(|(id, _)| id)
         {
-            if let Some((resolved, resolved_arena)) =
-                resolve_alias_slot_to_type(a_ct_id, a_c)
-            {
+            if let Some((resolved, resolved_arena)) = resolve_alias_slot_to_type(a_ct_id, a_c) {
                 return cross_arena_component_types_equivalent(
                     &resolved,
                     &resolved_arena,
@@ -744,9 +732,7 @@ fn cross_arena_component_types_equivalent(
             .find(|(_, t)| std::ptr::eq(*t as *const _, b as *const _))
             .map(|(id, _)| id)
         {
-            if let Some((resolved, resolved_arena)) =
-                resolve_alias_slot_to_type(b_ct_id, b_c)
-            {
+            if let Some((resolved, resolved_arena)) = resolve_alias_slot_to_type(b_ct_id, b_c) {
                 return cross_arena_component_types_equivalent(
                     a,
                     a_c,
@@ -773,9 +759,7 @@ fn cross_arena_component_types_equivalent(
             }
             match (af.result.as_ref(), bf.result.as_ref()) {
                 (None, None) => true,
-                (Some(x), Some(y)) => {
-                    cross_arena_val_equivalent(x, a_c, y, b_c, depth + 1)
-                }
+                (Some(x), Some(y)) => cross_arena_val_equivalent(x, a_c, y, b_c, depth + 1),
                 _ => false,
             }
         }
@@ -808,13 +792,7 @@ fn cross_arena_defined_types_equivalent(
             x.len() == y.len()
                 && x.iter().zip(y).all(|(af, bf)| {
                     af.name == bf.name
-                        && cross_arena_val_equivalent(
-                            &af.ty,
-                            a_c,
-                            &bf.ty,
-                            b_c,
-                            depth + 1,
-                        )
+                        && cross_arena_val_equivalent(&af.ty, a_c, &bf.ty, b_c, depth + 1)
                 })
         }
         (D::Variant(x), D::Variant(y)) => {
@@ -823,22 +801,18 @@ fn cross_arena_defined_types_equivalent(
                     ac.name == bc.name
                         && match (ac.ty.as_ref(), bc.ty.as_ref()) {
                             (None, None) => true,
-                            (Some(av), Some(bv)) => cross_arena_val_equivalent(
-                                av,
-                                a_c,
-                                bv,
-                                b_c,
-                                depth + 1,
-                            ),
+                            (Some(av), Some(bv)) => {
+                                cross_arena_val_equivalent(av, a_c, bv, b_c, depth + 1)
+                            }
                             _ => false,
                         }
                 })
         }
         (D::Tuple(x), D::Tuple(y)) => {
             x.len() == y.len()
-                && x.iter().zip(y).all(|(av, bv)| {
-                    cross_arena_val_equivalent(av, a_c, bv, b_c, depth + 1)
-                })
+                && x.iter()
+                    .zip(y)
+                    .all(|(av, bv)| cross_arena_val_equivalent(av, a_c, bv, b_c, depth + 1))
         }
         (D::List(x), D::List(y)) | (D::Option(x), D::Option(y)) => {
             cross_arena_val_equivalent(x, a_c, y, b_c, depth + 1)
@@ -846,22 +820,15 @@ fn cross_arena_defined_types_equivalent(
         (D::FixedLengthList(x, xn), D::FixedLengthList(y, yn)) => {
             xn == yn && cross_arena_val_equivalent(x, a_c, y, b_c, depth + 1)
         }
-        (
-            D::Result { ok: aok, err: aerr },
-            D::Result { ok: bok, err: berr },
-        ) => {
+        (D::Result { ok: aok, err: aerr }, D::Result { ok: bok, err: berr }) => {
             let ok_eq = match (aok, bok) {
                 (None, None) => true,
-                (Some(x), Some(y)) => {
-                    cross_arena_val_equivalent(x, a_c, y, b_c, depth + 1)
-                }
+                (Some(x), Some(y)) => cross_arena_val_equivalent(x, a_c, y, b_c, depth + 1),
                 _ => false,
             };
             let err_eq = match (aerr, berr) {
                 (None, None) => true,
-                (Some(x), Some(y)) => {
-                    cross_arena_val_equivalent(x, a_c, y, b_c, depth + 1)
-                }
+                (Some(x), Some(y)) => cross_arena_val_equivalent(x, a_c, y, b_c, depth + 1),
                 _ => false,
             };
             ok_eq && err_eq
@@ -877,16 +844,12 @@ fn cross_arena_defined_types_equivalent(
         (D::Own(_), D::Own(_)) | (D::Borrow(_), D::Borrow(_)) => false,
         (D::Stream(x), D::Stream(y)) => match (x, y) {
             (None, None) => true,
-            (Some(av), Some(bv)) => {
-                cross_arena_val_equivalent(av, a_c, bv, b_c, depth + 1)
-            }
+            (Some(av), Some(bv)) => cross_arena_val_equivalent(av, a_c, bv, b_c, depth + 1),
             _ => false,
         },
         (D::Future(x), D::Future(y)) => match (x, y) {
             (None, None) => true,
-            (Some(av), Some(bv)) => {
-                cross_arena_val_equivalent(av, a_c, bv, b_c, depth + 1)
-            }
+            (Some(av), Some(bv)) => cross_arena_val_equivalent(av, a_c, bv, b_c, depth + 1),
             _ => false,
         },
         _ => false,
@@ -1001,7 +964,10 @@ fn prove_options_and_resources(
         FuncTypeResolution::Resolved { ty, arena: None } => ty,
         other => {
             let barrier = other.to_barrier();
-            return (ProofResult::Fail(barrier.clone()), ProofResult::Fail(barrier));
+            return (
+                ProofResult::Fail(barrier.clone()),
+                ProofResult::Fail(barrier),
+            );
         }
     };
     let req = compute_requirements(&ty, c);
@@ -1085,9 +1051,7 @@ fn domain_requirements(
     c: &Component,
 ) -> Option<CanonicalRequirements> {
     match resolve_func_type(candidate.lift_owner, c) {
-        FuncTypeResolution::Resolved { ty, arena: None } => {
-            Some(compute_requirements(&ty, c))
-        }
+        FuncTypeResolution::Resolved { ty, arena: None } => Some(compute_requirements(&ty, c)),
         _ => None,
     }
 }
@@ -1181,13 +1145,17 @@ mod tests {
         // Build a component with a fresh resource type and a
         // func signature: (borrow<res>) -> u32.
         let mut c = Component::new();
-        let res_id = c.component_types.push(ComponentType::Resource(ResourceType {
-            rep: CoreValType::I32,
-            dtor: None,
-        }));
-        let borrow_id = c.component_types.push(ComponentType::Defined(Box::new(
-            DefinedType::Borrow(res_id),
-        )));
+        let res_id = c
+            .component_types
+            .push(ComponentType::Resource(ResourceType {
+                rep: CoreValType::I32,
+                dtor: None,
+            }));
+        let borrow_id =
+            c.component_types
+                .push(ComponentType::Defined(Box::new(DefinedType::Borrow(
+                    res_id,
+                ))));
         let ty = ComponentFuncType {
             params: vec![ComponentFuncParam {
                 name: "h".into(),
@@ -1222,13 +1190,13 @@ mod tests {
         // transparent (uses_own_or_borrow), not
         // uses_non_transparent_resource.
         let mut c = Component::new();
-        let ft_id = c.component_types.push(ComponentType::Func(
-            ComponentFuncType {
+        let ft_id = c
+            .component_types
+            .push(ComponentType::Func(ComponentFuncType {
                 params: vec![],
                 result: None,
                 async_: false,
-            },
-        ));
+            }));
         let ty = ComponentFuncType {
             params: vec![ComponentFuncParam {
                 name: "callback".into(),
@@ -1306,9 +1274,9 @@ mod tests {
         // (Cbe7 is the sync-only domain). Cbe9 is what accepts
         // symmetric-async stream / future sandwiches.
         let mut c = Component::new();
-        let stream_id = c.component_types.push(ComponentType::Defined(Box::new(
-            DefinedType::Stream(None),
-        )));
+        let stream_id = c
+            .component_types
+            .push(ComponentType::Defined(Box::new(DefinedType::Stream(None))));
         let ty = ComponentFuncType {
             params: vec![ComponentFuncParam {
                 name: "s".into(),
@@ -1344,15 +1312,16 @@ mod tests {
     #[test]
     fn cbe6_instantiate_export_primitive_only_resolves() {
         use crate::ir::{
-            Alias, ComponentExternKind, ComponentFunc, ComponentInstance, Export,
-            ComponentExportTarget, Import, NestedComponent, ComponentTypeRef,
+            Alias, ComponentExportTarget, ComponentExternKind, ComponentFunc, ComponentInstance,
+            ComponentTypeRef, Export, Import, NestedComponent,
         };
 
         // Build a minimal nested component whose ONLY notable
         // structure is a Func-typed import + Export.
         let mut nested = Component::new();
-        let nested_ft = nested.component_types.push(ComponentType::Func(
-            ComponentFuncType {
+        let nested_ft = nested
+            .component_types
+            .push(ComponentType::Func(ComponentFuncType {
                 params: vec![ComponentFuncParam {
                     name: "n".into(),
                     ty: ComponentValType::Primitive(crate::ir::PrimitiveValType::U32),
@@ -1361,8 +1330,7 @@ mod tests {
                     crate::ir::PrimitiveValType::U32,
                 )),
                 async_: false,
-            },
-        ));
+            }));
         let imp_id = nested.imports.push(Import {
             name: "external".into(),
             type_ref: ComponentTypeRef::Func(nested_ft),
@@ -1413,7 +1381,9 @@ mod tests {
                 ));
                 assert!(matches!(
                     ft.result,
-                    Some(ComponentValType::Primitive(crate::ir::PrimitiveValType::U32))
+                    Some(ComponentValType::Primitive(
+                        crate::ir::PrimitiveValType::U32
+                    ))
                 ));
             }
             other => panic!(
@@ -1436,26 +1406,29 @@ mod tests {
     #[test]
     fn cbe6_instantiate_export_with_ref_resolves_cross_arena() {
         use crate::ir::{
-            Alias, ComponentExternKind, ComponentFunc, ComponentInstance, Export,
-            ComponentExportTarget, Import, NestedComponent, ComponentTypeRef,
-            DefinedType,
+            Alias, ComponentExportTarget, ComponentExternKind, ComponentFunc, ComponentInstance,
+            ComponentTypeRef, DefinedType, Export, Import, NestedComponent,
         };
 
         let mut nested = Component::new();
         // A DEFINED record type (has a ref shape).
-        let rec_id = nested.component_types.push(ComponentType::Defined(
-            Box::new(DefinedType::Enum(vec!["A".into(), "B".into()])),
-        ));
-        let ft_id = nested.component_types.push(ComponentType::Func(
-            ComponentFuncType {
+        let rec_id =
+            nested
+                .component_types
+                .push(ComponentType::Defined(Box::new(DefinedType::Enum(vec![
+                    "A".into(),
+                    "B".into(),
+                ]))));
+        let ft_id = nested
+            .component_types
+            .push(ComponentType::Func(ComponentFuncType {
                 params: vec![ComponentFuncParam {
                     name: "e".into(),
                     ty: ComponentValType::Ref(rec_id),
                 }],
                 result: None,
                 async_: false,
-            },
-        ));
+            }));
         let imp_id = nested.imports.push(Import {
             name: "external".into(),
             type_ref: ComponentTypeRef::Func(ft_id),
@@ -1494,8 +1467,7 @@ mod tests {
                 "expected Resolved with Some(arena) for ref-carrying \
                  nested export; got kind {}",
                 match other {
-                    FuncTypeResolution::Resolved { arena: None, .. } =>
-                        "Resolved(arena=None)",
+                    FuncTypeResolution::Resolved { arena: None, .. } => "Resolved(arena=None)",
                     FuncTypeResolution::CrossInstance => "CrossInstance",
                     FuncTypeResolution::Unknown => "Unknown",
                     FuncTypeResolution::Resolved { arena: Some(_), .. } => unreachable!(),
@@ -1514,14 +1486,20 @@ mod tests {
         use crate::ir::DefinedType;
 
         let mut ca = Component::new();
-        let en_a = ca.component_types.push(ComponentType::Defined(Box::new(
-            DefinedType::Enum(vec!["red".into(), "blue".into()]),
-        )));
+        let en_a = ca
+            .component_types
+            .push(ComponentType::Defined(Box::new(DefinedType::Enum(vec![
+                "red".into(),
+                "blue".into(),
+            ]))));
 
         let mut cb = Component::new();
-        let en_b = cb.component_types.push(ComponentType::Defined(Box::new(
-            DefinedType::Enum(vec!["red".into(), "blue".into()]),
-        )));
+        let en_b = cb
+            .component_types
+            .push(ComponentType::Defined(Box::new(DefinedType::Enum(vec![
+                "red".into(),
+                "blue".into(),
+            ]))));
 
         let a = ComponentFuncType {
             params: vec![ComponentFuncParam {
@@ -1547,14 +1525,20 @@ mod tests {
         use crate::ir::DefinedType;
 
         let mut ca = Component::new();
-        let en_a = ca.component_types.push(ComponentType::Defined(Box::new(
-            DefinedType::Enum(vec!["red".into(), "blue".into()]),
-        )));
+        let en_a = ca
+            .component_types
+            .push(ComponentType::Defined(Box::new(DefinedType::Enum(vec![
+                "red".into(),
+                "blue".into(),
+            ]))));
 
         let mut cb = Component::new();
-        let en_b = cb.component_types.push(ComponentType::Defined(Box::new(
-            DefinedType::Enum(vec!["red".into(), "green".into()]),
-        )));
+        let en_b = cb
+            .component_types
+            .push(ComponentType::Defined(Box::new(DefinedType::Enum(vec![
+                "red".into(),
+                "green".into(),
+            ]))));
 
         let a = ComponentFuncType {
             params: vec![ComponentFuncParam {
@@ -1585,9 +1569,12 @@ mod tests {
         use crate::ir::{ComponentExternKind, DefinedType};
 
         let mut ca = Component::new();
-        let en_a = ca.component_types.push(ComponentType::Defined(Box::new(
-            DefinedType::Enum(vec!["red".into(), "blue".into()]),
-        )));
+        let en_a = ca
+            .component_types
+            .push(ComponentType::Defined(Box::new(DefinedType::Enum(vec![
+                "red".into(),
+                "blue".into(),
+            ]))));
         let exp_a = ca.exports.push(crate::ir::Export {
             name: "color".into(),
             kind: ComponentExternKind::Type,
@@ -1597,9 +1584,12 @@ mod tests {
         let slot_a = ca.component_types.push(ComponentType::ExportSlot(exp_a));
 
         let mut cb = Component::new();
-        let en_b = cb.component_types.push(ComponentType::Defined(Box::new(
-            DefinedType::Enum(vec!["red".into(), "blue".into()]),
-        )));
+        let en_b = cb
+            .component_types
+            .push(ComponentType::Defined(Box::new(DefinedType::Enum(vec![
+                "red".into(),
+                "blue".into(),
+            ]))));
 
         let a = ComponentFuncType {
             params: vec![],
@@ -1624,14 +1614,15 @@ mod tests {
     /// rejecting on the `(ImportSlot, Defined)` catch-all.
     #[test]
     fn cross_arena_walker_peels_import_slot_via_eq_bound() {
-        use crate::ir::{
-            ComponentTypeRef, DefinedType, Import, TypeBounds,
-        };
+        use crate::ir::{ComponentTypeRef, DefinedType, Import, TypeBounds};
 
         let mut ca = Component::new();
-        let en_a = ca.component_types.push(ComponentType::Defined(Box::new(
-            DefinedType::Enum(vec!["red".into(), "blue".into()]),
-        )));
+        let en_a = ca
+            .component_types
+            .push(ComponentType::Defined(Box::new(DefinedType::Enum(vec![
+                "red".into(),
+                "blue".into(),
+            ]))));
         // Import bound `eq` to the local enum — projects an
         // ImportSlot at a new type-space slot.
         let imp_a = ca.imports.push(Import {
@@ -1641,9 +1632,12 @@ mod tests {
         let slot_a = ca.component_types.push(ComponentType::ImportSlot(imp_a));
 
         let mut cb = Component::new();
-        let en_b = cb.component_types.push(ComponentType::Defined(Box::new(
-            DefinedType::Enum(vec!["red".into(), "blue".into()]),
-        )));
+        let en_b = cb
+            .component_types
+            .push(ComponentType::Defined(Box::new(DefinedType::Enum(vec![
+                "red".into(),
+                "blue".into(),
+            ]))));
 
         let a = ComponentFuncType {
             params: vec![],
@@ -1664,9 +1658,7 @@ mod tests {
     /// default rejection stands.
     #[test]
     fn cross_arena_walker_does_not_peel_import_slot_subresource_bound() {
-        use crate::ir::{
-            ComponentTypeRef, DefinedType, Import, TypeBounds,
-        };
+        use crate::ir::{ComponentTypeRef, DefinedType, Import, TypeBounds};
 
         let mut ca = Component::new();
         let imp_a = ca.imports.push(Import {
@@ -1676,9 +1668,12 @@ mod tests {
         let slot_a = ca.component_types.push(ComponentType::ImportSlot(imp_a));
 
         let mut cb = Component::new();
-        let en_b = cb.component_types.push(ComponentType::Defined(Box::new(
-            DefinedType::Enum(vec!["red".into(), "blue".into()]),
-        )));
+        let en_b = cb
+            .component_types
+            .push(ComponentType::Defined(Box::new(DefinedType::Enum(vec![
+                "red".into(),
+                "blue".into(),
+            ]))));
 
         let a = ComponentFuncType {
             params: vec![],
@@ -1700,24 +1695,16 @@ mod tests {
     #[test]
     fn cross_arena_walker_peels_alias_slot_via_instantiate() {
         use crate::ir::{
-            Alias, ComponentExternKind, ComponentInstance, DefinedType,
-            NestedComponent,
+            Alias, ComponentExternKind, ComponentInstance, DefinedType, NestedComponent,
         };
-        use wasm_encoder::{
-            ComponentBuilder, ComponentExportKind,
-        };
+        use wasm_encoder::{ComponentBuilder, ComponentExportKind};
 
         // Deep-nested: declares + exports "traffic-light".
         let deep_bytes = {
             let mut d = ComponentBuilder::default();
             let (enum_ty, e_enc) = d.type_defined(None);
             e_enc.enum_type(["red", "amber", "green"]);
-            let _ = d.export(
-                "traffic-light",
-                ComponentExportKind::Type,
-                enum_ty,
-                None,
-            );
+            let _ = d.export("traffic-light", ComponentExportKind::Type, enum_ty, None);
             d.finish()
         };
 
@@ -1737,15 +1724,17 @@ mod tests {
             instance_index: 0,
             name: "traffic-light".into(),
         });
-        let slot_a = ca
-            .component_types
-            .push(ComponentType::AliasSlot(alias_id));
+        let slot_a = ca.component_types.push(ComponentType::AliasSlot(alias_id));
 
         // Arena B: plain Defined enum with the same shape.
         let mut cb = Component::new();
-        let en_b = cb.component_types.push(ComponentType::Defined(Box::new(
-            DefinedType::Enum(vec!["red".into(), "amber".into(), "green".into()]),
-        )));
+        let en_b = cb
+            .component_types
+            .push(ComponentType::Defined(Box::new(DefinedType::Enum(vec![
+                "red".into(),
+                "amber".into(),
+                "green".into(),
+            ]))));
 
         let a = ComponentFuncType {
             params: vec![],
@@ -1779,14 +1768,15 @@ mod tests {
             instance_index: 0,
             name: "missing".into(),
         });
-        let slot_a = ca
-            .component_types
-            .push(ComponentType::AliasSlot(alias_id));
+        let slot_a = ca.component_types.push(ComponentType::AliasSlot(alias_id));
 
         let mut cb = Component::new();
-        let en_b = cb.component_types.push(ComponentType::Defined(Box::new(
-            DefinedType::Enum(vec!["red".into(), "amber".into()]),
-        )));
+        let en_b = cb
+            .component_types
+            .push(ComponentType::Defined(Box::new(DefinedType::Enum(vec![
+                "red".into(),
+                "amber".into(),
+            ]))));
 
         let a = ComponentFuncType {
             params: vec![],
@@ -1809,16 +1799,20 @@ mod tests {
         use crate::ir::{CoreValType, ResourceType};
 
         let mut ca = Component::new();
-        let res_a = ca.component_types.push(ComponentType::Resource(ResourceType {
-            rep: CoreValType::I32,
-            dtor: None,
-        }));
+        let res_a = ca
+            .component_types
+            .push(ComponentType::Resource(ResourceType {
+                rep: CoreValType::I32,
+                dtor: None,
+            }));
 
         let mut cb = Component::new();
-        let res_b = cb.component_types.push(ComponentType::Resource(ResourceType {
-            rep: CoreValType::I32,
-            dtor: None,
-        }));
+        let res_b = cb
+            .component_types
+            .push(ComponentType::Resource(ResourceType {
+                rep: CoreValType::I32,
+                dtor: None,
+            }));
 
         let a = ComponentFuncType {
             params: vec![ComponentFuncParam {
@@ -1848,22 +1842,18 @@ mod tests {
         let build = || -> (Component, crate::ir::ComponentTypeId) {
             let mut c = Component::new();
             // record { name: string, age: u32 }
-            let rec = c.component_types.push(ComponentType::Defined(Box::new(
-                DefinedType::Record(vec![
-                    crate::ir::RecordField {
-                        name: "name".into(),
-                        ty: ComponentValType::Primitive(
-                            crate::ir::PrimitiveValType::String,
-                        ),
-                    },
-                    crate::ir::RecordField {
-                        name: "age".into(),
-                        ty: ComponentValType::Primitive(
-                            crate::ir::PrimitiveValType::U32,
-                        ),
-                    },
-                ]),
-            )));
+            let rec =
+                c.component_types
+                    .push(ComponentType::Defined(Box::new(DefinedType::Record(vec![
+                        crate::ir::RecordField {
+                            name: "name".into(),
+                            ty: ComponentValType::Primitive(crate::ir::PrimitiveValType::String),
+                        },
+                        crate::ir::RecordField {
+                            name: "age".into(),
+                            ty: ComponentValType::Primitive(crate::ir::PrimitiveValType::U32),
+                        },
+                    ]))));
             (c, rec)
         };
 

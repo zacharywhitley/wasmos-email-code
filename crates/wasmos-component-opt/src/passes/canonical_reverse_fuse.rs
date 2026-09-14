@@ -154,12 +154,10 @@ use super::{Pass, PassContext, PassResult, PassSafety, PassStats};
 use crate::canonical::options::StringEncoding;
 use crate::canonical::proof::prove_async;
 use crate::canonical::{
-    CanonicalRequirements, ElisionBarrier, NormalizedCanonicalOptions, ProofResult,
-    compute_requirements, normalize_options,
+    compute_requirements, normalize_options, CanonicalRequirements, ElisionBarrier,
+    NormalizedCanonicalOptions, ProofResult,
 };
-use crate::ir::{
-    CanonicalOption, Component, ComponentFunc, ComponentType, CoreFunc, CoreFuncId,
-};
+use crate::ir::{CanonicalOption, Component, ComponentFunc, ComponentType, CoreFunc, CoreFuncId};
 
 /// Which of the design's semantic-domain milestones the P2 pass
 /// accepts. Mirror of `canonical_boundary_elision::Milestone`
@@ -286,8 +284,7 @@ impl Pass for CanonicalReverseFuse {
                 continue;
             };
             n_lowers += 1;
-            let Some(ComponentFunc::Lift(inner_lift)) =
-                c.component_funcs.get(outer_lower.func)
+            let Some(ComponentFunc::Lift(inner_lift)) = c.component_funcs.get(outer_lower.func)
             else {
                 r_source_not_lift += 1;
                 continue;
@@ -352,8 +349,7 @@ impl Pass for CanonicalReverseFuse {
             // matching the P1 barrier taxonomy
             // (CanonicalMemoryMismatch / ReallocMismatch).
             if self.allows_matched_memory_options() {
-                if lower_norm.memory != lift_norm.memory
-                    || lower_norm.realloc != lift_norm.realloc
+                if lower_norm.memory != lift_norm.memory || lower_norm.realloc != lift_norm.realloc
                 {
                     r_options_non_default += 1;
                     continue;
@@ -395,9 +391,7 @@ impl Pass for CanonicalReverseFuse {
             // Non-transparent resources (first-class func handles,
             // direct `Resource(_)` values, opaque refs, cross-
             // instance handles) reject at every milestone.
-            let Some(ComponentType::Func(lift_ty)) =
-                c.component_types.get(inner_lift.ty)
-            else {
+            let Some(ComponentType::Func(lift_ty)) = c.component_types.get(inner_lift.ty) else {
                 r_type_lookup += 1;
                 continue;
             };
@@ -414,8 +408,7 @@ impl Pass for CanonicalReverseFuse {
             // pairs the type-side signal with the option-side signal
             // so a spec-illegal binary (async type + sync options,
             // or sync type + async options) does not slip past.
-            if lift_ty.async_ != lower_norm.async_ || lift_ty.async_ != lift_norm.async_
-            {
+            if lift_ty.async_ != lower_norm.async_ || lift_ty.async_ != lift_norm.async_ {
                 r_async_mismatch += 1;
                 continue;
             }
@@ -573,10 +566,9 @@ mod tests {
 
     use super::*;
     use crate::ir::{
-        Alias, CanonicalLift, CanonicalLower, Component, ComponentFunc,
-        ComponentFuncParam, ComponentFuncType, ComponentType, ComponentValType,
-        CoreExportItem, CoreExternKind, CoreFunc, CoreInstance, CoreValType,
-        DefinedType, PrimitiveValType, ResourceType,
+        Alias, CanonicalLift, CanonicalLower, Component, ComponentFunc, ComponentFuncParam,
+        ComponentFuncType, ComponentType, ComponentValType, CoreExportItem, CoreExternKind,
+        CoreFunc, CoreInstance, CoreValType, DefinedType, PrimitiveValType, ResourceType,
     };
 
     /// Build a `Lift(Lower(Lift(A)))` sandwich where A is a plain
@@ -592,11 +584,13 @@ mod tests {
     ) {
         let mut c = Component::new();
         // Nullary scalar type: () -> u32.
-        let ft = c.component_types.push(ComponentType::Func(ComponentFuncType {
-            params: vec![],
-            result: Some(ComponentValType::Primitive(PrimitiveValType::U32)),
-            async_: false,
-        }));
+        let ft = c
+            .component_types
+            .push(ComponentType::Func(ComponentFuncType {
+                params: vec![],
+                result: Some(ComponentValType::Primitive(PrimitiveValType::U32)),
+                async_: false,
+            }));
         // Provide A as a core func aliased out of a FromExports
         // bundle. Any CoreFunc that is not itself a Lower works.
         let inst = c.core_instances.push(CoreInstance::FromExports {
@@ -671,7 +665,10 @@ mod tests {
         }
         // Outer Lower is still present in the arena — DCE reclaims
         // it in a later pass.
-        assert!(matches!(c.core_funcs.get(outer_lower), Some(CoreFunc::Lower(_))));
+        assert!(matches!(
+            c.core_funcs.get(outer_lower),
+            Some(CoreFunc::Lower(_))
+        ));
     }
 
     #[test]
@@ -686,8 +683,7 @@ mod tests {
         c.component_funcs.transform(|id, cf| {
             if id == inner_lift {
                 if let ComponentFunc::Lift(mut l) = cf {
-                    l.options
-                        .push(CanonicalOption::PostReturn(outer_lower));
+                    l.options.push(CanonicalOption::PostReturn(outer_lower));
                     return ComponentFunc::Lift(l);
                 }
             }
@@ -711,12 +707,7 @@ mod tests {
             other => panic!("expected outer Lift, got {other:?}"),
         }
         // The `--explain` note must mention the rejection reason.
-        let note = r
-            .stats
-            .notes
-            .first()
-            .cloned()
-            .unwrap_or_default();
+        let note = r.stats.notes.first().cloned().unwrap_or_default();
         assert!(
             note.contains("options-non-default=1"),
             "explain note must attribute the reject: {note}"
@@ -738,21 +729,27 @@ mod tests {
         let mut c = Component::new();
         // Resource type defined in this arena — LocalDefinition
         // origin, so borrow<res> maps to uses_own_or_borrow.
-        let res_id = c.component_types.push(ComponentType::Resource(ResourceType {
-            rep: CoreValType::I32,
-            dtor: None,
-        }));
-        let borrow_id = c.component_types.push(ComponentType::Defined(Box::new(
-            DefinedType::Borrow(res_id),
-        )));
-        let ft = c.component_types.push(ComponentType::Func(ComponentFuncType {
-            params: vec![ComponentFuncParam {
-                name: "h".into(),
-                ty: ComponentValType::Ref(borrow_id),
-            }],
-            result: Some(ComponentValType::Primitive(PrimitiveValType::U32)),
-            async_: false,
-        }));
+        let res_id = c
+            .component_types
+            .push(ComponentType::Resource(ResourceType {
+                rep: CoreValType::I32,
+                dtor: None,
+            }));
+        let borrow_id =
+            c.component_types
+                .push(ComponentType::Defined(Box::new(DefinedType::Borrow(
+                    res_id,
+                ))));
+        let ft = c
+            .component_types
+            .push(ComponentType::Func(ComponentFuncType {
+                params: vec![ComponentFuncParam {
+                    name: "h".into(),
+                    ty: ComponentValType::Ref(borrow_id),
+                }],
+                result: Some(ComponentValType::Primitive(PrimitiveValType::U32)),
+                async_: false,
+            }));
         let inst = c.core_instances.push(CoreInstance::FromExports {
             items: vec![CoreExportItem {
                 name: "a".into(),
@@ -831,11 +828,13 @@ mod tests {
         crate::ir::CoreFuncId,
     ) {
         let mut c = Component::new();
-        let ft = c.component_types.push(ComponentType::Func(ComponentFuncType {
-            params: vec![],
-            result: Some(ComponentValType::Primitive(PrimitiveValType::U32)),
-            async_: true,
-        }));
+        let ft = c
+            .component_types
+            .push(ComponentType::Func(ComponentFuncType {
+                params: vec![],
+                result: Some(ComponentValType::Primitive(PrimitiveValType::U32)),
+                async_: true,
+            }));
         let inst = c.core_instances.push(CoreInstance::FromExports {
             items: vec![CoreExportItem {
                 name: "a".into(),

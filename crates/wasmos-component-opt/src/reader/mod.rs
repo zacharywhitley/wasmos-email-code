@@ -11,7 +11,7 @@
 //! The set of supported constructs grows one shape at a time as the
 //! corpus (§46) expands.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use wasmparser::{
     CanonicalFunction, CanonicalOption as WpCanonicalOption, ComponentAlias,
     ComponentDefinedType as WpComponentDefinedType, ComponentExternalKind,
@@ -27,8 +27,8 @@ use crate::ir::{
     ComponentExportTarget, ComponentExternKind, ComponentFunc, ComponentFuncId, ComponentFuncParam,
     ComponentFuncType, ComponentType, ComponentTypeId, ComponentTypeRef, ComponentValType,
     CoreExportItem, CoreExternKind, CoreFunc, CoreFuncId, CoreInstance, CoreInstanceId,
-    CoreInstantiateArg, CoreModule, CoreModuleId, CoreType, CoreTypeId, CoreValType, DefinedType, Export,
-    ExportId, Import, InstanceDecl, InstanceExportDecl, InstanceType, OuterAliasKind,
+    CoreInstantiateArg, CoreModule, CoreModuleId, CoreType, CoreTypeId, CoreValType, DefinedType,
+    Export, ExportId, Import, InstanceDecl, InstanceExportDecl, InstanceType, OuterAliasKind,
     PrimitiveValType, RecordField, ResourceType, SectionItem, TypeBounds, VariantCase,
 };
 
@@ -93,9 +93,7 @@ pub fn parse(bytes: &[u8]) -> Result<Component> {
                 depth += 1;
                 if depth == 1 {
                     if !matches!(encoding, Encoding::Component) {
-                        bail!(
-                            "expected a WebAssembly component at the root, got a core module"
-                        );
+                        bail!("expected a WebAssembly component at the root, got a core module");
                     }
                 }
                 continue;
@@ -174,14 +172,14 @@ fn translate_root_payload(
                 let entry = entry.context("failed to decode core instance entry")?;
                 match entry {
                     Instance::Instantiate { module_index, args } => {
-                        let module = *ctx
-                            .core_modules
-                            .get(module_index as usize)
-                            .with_context(|| {
-                                format!(
+                        let module =
+                            *ctx.core_modules
+                                .get(module_index as usize)
+                                .with_context(|| {
+                                    format!(
                                     "core instance references unknown module index {module_index}"
                                 )
-                            })?;
+                                })?;
                         let mut ir_args = Vec::with_capacity(args.len());
                         for arg in args.iter() {
                             match arg.kind {
@@ -282,14 +280,11 @@ fn translate_root_payload(
                         // reference them by binary index resolve.
                         match ir_kind {
                             ComponentExternKind::Type => {
-                                let ct = c
-                                    .component_types
-                                    .push(ComponentType::AliasSlot(alias_id));
+                                let ct = c.component_types.push(ComponentType::AliasSlot(alias_id));
                                 ctx.component_types.push(ct);
                             }
                             ComponentExternKind::Func => {
-                                let cf =
-                                    c.component_funcs.push(ComponentFunc::Alias(alias_id));
+                                let cf = c.component_funcs.push(ComponentFunc::Alias(alias_id));
                                 ctx.component_funcs.push(cf);
                             }
                             ComponentExternKind::Value => {
@@ -377,8 +372,7 @@ fn translate_root_payload(
                     WpComponentType::Instance(wp_decls) => {
                         let body_slice = &bytes[offset..end];
                         let decl_ranges = compute_instance_decl_ranges(body_slice);
-                        let local_type_map =
-                            build_instance_local_type_map(wp_decls, ctx, &[]);
+                        let local_type_map = build_instance_local_type_map(wp_decls, ctx, &[]);
                         let mut decls: Vec<InstanceDecl> = Vec::with_capacity(wp_decls.len());
                         let mut exports: Vec<InstanceExportDecl> = Vec::new();
                         for (i, d) in wp_decls.iter().enumerate() {
@@ -436,9 +430,7 @@ fn translate_root_payload(
                                                 kind,
                                                 WpComponentOuterAliasKind::Type
                                             ) {
-                                                resolve_outer_alias_type(
-                                                    *count, *index, ctx, &[],
-                                                )
+                                                resolve_outer_alias_type(*count, *index, ctx, &[])
                                             } else {
                                                 None
                                             };
@@ -478,8 +470,7 @@ fn translate_root_payload(
                                 WpInstanceTypeDeclaration::Export { name, ty } => {
                                     let ir_kind = type_ref_kind(ty);
                                     let local_target = type_ref_local_index(ty);
-                                    let type_bounds_sub_resource =
-                                        type_ref_is_sub_resource(ty);
+                                    let type_bounds_sub_resource = type_ref_is_sub_resource(ty);
                                     exports.push(InstanceExportDecl {
                                         name: name.name.to_string(),
                                         kind: ir_kind,
@@ -493,12 +484,10 @@ fn translate_root_payload(
                                 }
                             }
                         }
-                        let has_outer_alias_refs = wp_decls
-                            .iter()
-                            .any(instance_decl_has_outer_alias);
-                        let has_deep_outer_alias_refs = wp_decls
-                            .iter()
-                            .any(instance_decl_has_deep_outer_alias);
+                        let has_outer_alias_refs =
+                            wp_decls.iter().any(instance_decl_has_outer_alias);
+                        let has_deep_outer_alias_refs =
+                            wp_decls.iter().any(instance_decl_has_deep_outer_alias);
                         ComponentType::Instance(InstanceType {
                             decls,
                             exports,
@@ -514,8 +503,7 @@ fn translate_root_payload(
                     WpComponentType::Component(decls) => {
                         let body_slice = &bytes[offset..end];
                         let decl_ranges = compute_component_decl_ranges(body_slice);
-                        let local_type_map =
-                            build_component_local_type_map(decls, ctx, &[]);
+                        let local_type_map = build_component_local_type_map(decls, ctx, &[]);
                         let mut imports_flat = Vec::new();
                         let mut exports_flat = Vec::new();
                         let mut ir_decls: Vec<crate::ir::ComponentTypeDecl> =
@@ -535,10 +523,8 @@ fn translate_root_payload(
                                     });
                                 }
                                 wasmparser::ComponentTypeDeclaration::Type(inner_ty) => {
-                                    let is_resource = matches!(
-                                        inner_ty,
-                                        WpComponentType::Resource { .. }
-                                    );
+                                    let is_resource =
+                                        matches!(inner_ty, WpComponentType::Resource { .. });
                                     let inner = try_decompose_inner_component_type(
                                         inner_ty,
                                         ctx,
@@ -577,9 +563,7 @@ fn translate_root_payload(
                                                 kind,
                                                 WpComponentOuterAliasKind::Type
                                             ) {
-                                                resolve_outer_alias_type(
-                                                    *count, *index, ctx, &[],
-                                                )
+                                                resolve_outer_alias_type(*count, *index, ctx, &[])
                                             } else {
                                                 None
                                             };
@@ -627,8 +611,7 @@ fn translate_root_payload(
                                 wasmparser::ComponentTypeDeclaration::Export { name, ty } => {
                                     let ir_kind = type_ref_kind(ty);
                                     let local_target = type_ref_local_index(ty);
-                                    let type_bounds_sub_resource =
-                                        type_ref_is_sub_resource(ty);
+                                    let type_bounds_sub_resource = type_ref_is_sub_resource(ty);
                                     exports_flat.push(InstanceExportDecl {
                                         name: name.name.to_string(),
                                         kind: ir_kind,
@@ -642,12 +625,9 @@ fn translate_root_payload(
                                 }
                             }
                         }
-                        let has_outer_alias_refs = decls
-                            .iter()
-                            .any(component_decl_has_outer_alias);
-                        let has_deep_outer_alias_refs = decls
-                            .iter()
-                            .any(component_decl_has_deep_outer_alias);
+                        let has_outer_alias_refs = decls.iter().any(component_decl_has_outer_alias);
+                        let has_deep_outer_alias_refs =
+                            decls.iter().any(component_decl_has_deep_outer_alias);
                         ComponentType::Component(crate::ir::NestedComponentType {
                             imports: imports_flat,
                             exports: exports_flat,
@@ -690,15 +670,15 @@ fn translate_root_payload(
                                      index {core_func_index}"
                                 )
                             })?;
-                        let ty = *ctx
-                            .component_types
-                            .get(*type_index as usize)
-                            .with_context(|| {
-                                format!(
-                                    "canonical lift references unknown component type \
+                        let ty =
+                            *ctx.component_types
+                                .get(*type_index as usize)
+                                .with_context(|| {
+                                    format!(
+                                        "canonical lift references unknown component type \
                                      index {type_index}"
-                                )
-                            })?;
+                                    )
+                                })?;
                         let ir_options = translate_canonical_options(options, ctx)?;
                         let id = c.component_funcs.push(ComponentFunc::Lift(CanonicalLift {
                             core_func,
@@ -712,14 +692,15 @@ fn translate_root_payload(
                         func_index,
                         options,
                     } => {
-                        let func = *ctx.component_funcs.get(*func_index as usize).with_context(
-                            || {
-                                format!(
-                                    "canonical lower references unknown component function \
+                        let func =
+                            *ctx.component_funcs
+                                .get(*func_index as usize)
+                                .with_context(|| {
+                                    format!(
+                                        "canonical lower references unknown component function \
                                      index {func_index}"
-                                )
-                            },
-                        )?;
+                                    )
+                                })?;
                         let ir_options = translate_canonical_options(options, ctx)?;
                         let id = c.core_funcs.push(CoreFunc::Lower(CanonicalLower {
                             func,
@@ -774,15 +755,13 @@ fn translate_root_payload(
                 };
                 let target = match kind {
                     ComponentExternKind::Func => {
-                        let id = *ctx.component_funcs.get(e.index as usize).with_context(
-                            || {
-                                format!(
-                                    "component export references unknown component function \
+                        let id = *ctx.component_funcs.get(e.index as usize).with_context(|| {
+                            format!(
+                                "component export references unknown component function \
                                      index {}",
-                                    e.index
-                                )
-                            },
-                        )?;
+                                e.index
+                            )
+                        })?;
                         // An export projects the item into the current
                         // component's index space, so subsequent references
                         // to the next index resolve to the same underlying
@@ -805,33 +784,27 @@ fn translate_root_payload(
                             },
                         }
                     }
-                    ComponentExternKind::Module => {
-                        match ctx.core_modules.get(e.index as usize) {
-                            Some(&id) => ComponentExportTarget::Module(id),
-                            None => ComponentExportTarget::Raw {
-                                kind: ComponentExternKind::Module,
-                                index: e.index,
-                            },
-                        }
-                    }
-                    ComponentExternKind::Instance => {
-                        match ctx.instances.get(e.index as usize) {
-                            Some(&id) => ComponentExportTarget::Instance(id),
-                            None => ComponentExportTarget::Raw {
-                                kind: ComponentExternKind::Instance,
-                                index: e.index,
-                            },
-                        }
-                    }
-                    ComponentExternKind::Component => {
-                        match ctx.components.get(e.index as usize) {
-                            Some(&id) => ComponentExportTarget::Component(id),
-                            None => ComponentExportTarget::Raw {
-                                kind: ComponentExternKind::Component,
-                                index: e.index,
-                            },
-                        }
-                    }
+                    ComponentExternKind::Module => match ctx.core_modules.get(e.index as usize) {
+                        Some(&id) => ComponentExportTarget::Module(id),
+                        None => ComponentExportTarget::Raw {
+                            kind: ComponentExternKind::Module,
+                            index: e.index,
+                        },
+                    },
+                    ComponentExternKind::Instance => match ctx.instances.get(e.index as usize) {
+                        Some(&id) => ComponentExportTarget::Instance(id),
+                        None => ComponentExportTarget::Raw {
+                            kind: ComponentExternKind::Instance,
+                            index: e.index,
+                        },
+                    },
+                    ComponentExternKind::Component => match ctx.components.get(e.index as usize) {
+                        Some(&id) => ComponentExportTarget::Component(id),
+                        None => ComponentExportTarget::Raw {
+                            kind: ComponentExternKind::Component,
+                            index: e.index,
+                        },
+                    },
                     // Value kind stays Raw — the IR does not
                     // model the value index space yet.
                     other => ComponentExportTarget::Raw {
@@ -923,8 +896,8 @@ fn translate_root_payload(
             let section_end = rdr.range().end;
             let mut entries: Vec<(usize, wasmparser::CoreType<'_>)> = Vec::new();
             for entry in rdr.into_iter_with_offsets() {
-                let (offset, ct) = entry
-                    .context("failed to decode component-scope core type entry")?;
+                let (offset, ct) =
+                    entry.context("failed to decode component-scope core type entry")?;
                 entries.push((offset, ct));
             }
             for i in 0..entries.len() {
@@ -956,8 +929,7 @@ fn translate_root_payload(
             let section_end = rdr.range().end;
             let mut entries: Vec<(usize, wasmparser::ComponentInstance<'_>)> = Vec::new();
             for entry in rdr.into_iter_with_offsets() {
-                let (offset, inst) = entry
-                    .context("failed to decode component instance entry")?;
+                let (offset, inst) = entry.context("failed to decode component instance entry")?;
                 entries.push((offset, inst));
             }
             for i in 0..entries.len() {
@@ -969,9 +941,7 @@ fn translate_root_payload(
                 };
                 let ir_inst = match try_decompose_component_instance(wp_inst, &ctx) {
                     Some(s) => s,
-                    None => crate::ir::ComponentInstance::PassThrough(
-                        bytes[*offset..end].to_vec(),
-                    ),
+                    None => crate::ir::ComponentInstance::PassThrough(bytes[*offset..end].to_vec()),
                 };
                 let id = c.instances.push(ir_inst);
                 ctx.instances.push(id);
@@ -999,15 +969,12 @@ fn translate_root_payload(
                 .iter()
                 .enumerate()
                 .map(|(pos, arg_idx)| {
-                    ctx.values
-                        .get(*arg_idx as usize)
-                        .copied()
-                        .with_context(|| {
-                            format!(
-                                "component start argument #{pos} references \
+                    ctx.values.get(*arg_idx as usize).copied().with_context(|| {
+                        format!(
+                            "component start argument #{pos} references \
                                  unknown value index {arg_idx}"
-                            )
-                        })
+                        )
+                    })
                 })
                 .collect::<Result<_>>()?;
             let start_id = c.component_starts.push(crate::ir::ComponentStart {
@@ -1018,12 +985,10 @@ fn translate_root_payload(
             // Each produced result claims the next slot in the
             // component-value index space.
             for i in 0..start.results {
-                let vid = c
-                    .component_values
-                    .push(crate::ir::ComponentValue::Start {
-                        start: start_id,
-                        result_index: i,
-                    });
+                let vid = c.component_values.push(crate::ir::ComponentValue::Start {
+                    start: start_id,
+                    result_index: i,
+                });
                 ctx.values.push(vid);
             }
             c.section_order.push(SectionItem::ComponentStart(start_id));
@@ -1071,9 +1036,9 @@ fn translate_core_extern_kind(k: ExternalKind) -> Result<CoreExternKind> {
         ExternalKind::Memory => CoreExternKind::Memory,
         ExternalKind::Global => CoreExternKind::Global,
         ExternalKind::Tag => CoreExternKind::Tag,
-        ExternalKind::FuncExact => bail!(
-            "core extern kind FuncExact (exact-type function reference) is not yet supported"
-        ),
+        ExternalKind::FuncExact => {
+            bail!("core extern kind FuncExact (exact-type function reference) is not yet supported")
+        }
     })
 }
 
@@ -1105,7 +1070,6 @@ fn translate_component_val_type_ctx(
         }
     })
 }
-
 
 fn translate_primitive(p: WpPrimitiveValType) -> PrimitiveValType {
     match p {
@@ -1154,9 +1118,7 @@ fn translate_canonical_options(
             }
             WpCanonicalOption::PostReturn(idx) => {
                 let cf = *ctx.core_funcs.get(*idx as usize).with_context(|| {
-                    format!(
-                        "canonical post-return option references unknown core func {idx}"
-                    )
+                    format!("canonical post-return option references unknown core func {idx}")
                 })?;
                 CanonicalOption::PostReturn(cf)
             }
@@ -1273,10 +1235,9 @@ fn translate_defined_type(
             translate_component_val_type_ctx(k, ctx)?,
             translate_component_val_type_ctx(v, ctx)?,
         ),
-        WpComponentDefinedType::FixedLengthList(t, n) => DefinedType::FixedLengthList(
-            translate_component_val_type_ctx(t, ctx)?,
-            *n,
-        ),
+        WpComponentDefinedType::FixedLengthList(t, n) => {
+            DefinedType::FixedLengthList(translate_component_val_type_ctx(t, ctx)?, *n)
+        }
         WpComponentDefinedType::Tuple(elems) => DefinedType::Tuple(
             elems
                 .iter()
@@ -1303,9 +1264,10 @@ fn translate_defined_type(
                 .transpose()?,
         },
         WpComponentDefinedType::Own(idx) => {
-            let ty = *ctx.component_types.get(*idx as usize).with_context(|| {
-                format!("own type ref points at unknown component type {idx}")
-            })?;
+            let ty = *ctx
+                .component_types
+                .get(*idx as usize)
+                .with_context(|| format!("own type ref points at unknown component type {idx}"))?;
             DefinedType::Own(ty)
         }
         WpComponentDefinedType::Borrow(idx) => {
@@ -1380,9 +1342,7 @@ fn instance_decl_has_outer_alias(d: &WpInstanceTypeDeclaration<'_>) -> bool {
         WpInstanceTypeDeclaration::Alias(a) => {
             matches!(a, wasmparser::ComponentAlias::Outer { .. })
         }
-        WpInstanceTypeDeclaration::Type(inner) => {
-            component_type_has_outer_alias(inner)
-        }
+        WpInstanceTypeDeclaration::Type(inner) => component_type_has_outer_alias(inner),
         // CoreType inner bodies use the core-type declaration
         // stream which doesn't carry outer aliases directly (the
         // component-model spec routes those through the
@@ -1399,9 +1359,7 @@ fn instance_decl_has_outer_alias(d: &WpInstanceTypeDeclaration<'_>) -> bool {
 /// `resolved_type_id`.
 fn instance_decl_has_deep_outer_alias(d: &WpInstanceTypeDeclaration<'_>) -> bool {
     match d {
-        WpInstanceTypeDeclaration::Type(inner) => {
-            component_type_has_outer_alias(inner)
-        }
+        WpInstanceTypeDeclaration::Type(inner) => component_type_has_outer_alias(inner),
         WpInstanceTypeDeclaration::Alias(_)
         | WpInstanceTypeDeclaration::CoreType(_)
         | WpInstanceTypeDeclaration::Export { .. } => false,
@@ -1415,9 +1373,7 @@ fn component_decl_has_outer_alias(d: &wasmparser::ComponentTypeDeclaration<'_>) 
         wasmparser::ComponentTypeDeclaration::Alias(a) => {
             matches!(a, wasmparser::ComponentAlias::Outer { .. })
         }
-        wasmparser::ComponentTypeDeclaration::Type(inner) => {
-            component_type_has_outer_alias(inner)
-        }
+        wasmparser::ComponentTypeDeclaration::Type(inner) => component_type_has_outer_alias(inner),
         wasmparser::ComponentTypeDeclaration::CoreType(_) => false,
         wasmparser::ComponentTypeDeclaration::Import(_) => false,
         wasmparser::ComponentTypeDeclaration::Export { .. } => false,
@@ -1427,9 +1383,7 @@ fn component_decl_has_outer_alias(d: &wasmparser::ComponentTypeDeclaration<'_>) 
 /// Deep-only variant of `component_decl_has_outer_alias`.
 fn component_decl_has_deep_outer_alias(d: &wasmparser::ComponentTypeDeclaration<'_>) -> bool {
     match d {
-        wasmparser::ComponentTypeDeclaration::Type(inner) => {
-            component_type_has_outer_alias(inner)
-        }
+        wasmparser::ComponentTypeDeclaration::Type(inner) => component_type_has_outer_alias(inner),
         wasmparser::ComponentTypeDeclaration::Alias(_)
         | wasmparser::ComponentTypeDeclaration::CoreType(_)
         | wasmparser::ComponentTypeDeclaration::Import(_)
@@ -1505,7 +1459,12 @@ fn build_instance_local_type_map(
                     count,
                     index,
                 } => {
-                    map.push(resolve_outer_alias_type(*count, *index, ctx, enclosing_maps));
+                    map.push(resolve_outer_alias_type(
+                        *count,
+                        *index,
+                        ctx,
+                        enclosing_maps,
+                    ));
                 }
                 wasmparser::ComponentAlias::InstanceExport {
                     kind: ComponentExternalKind::Type,
@@ -1539,7 +1498,12 @@ fn build_component_local_type_map(
                     count,
                     index,
                 } => {
-                    map.push(resolve_outer_alias_type(*count, *index, ctx, enclosing_maps));
+                    map.push(resolve_outer_alias_type(
+                        *count,
+                        *index,
+                        ctx,
+                        enclosing_maps,
+                    ));
                 }
                 wasmparser::ComponentAlias::InstanceExport {
                     kind: ComponentExternalKind::Type,
@@ -1621,12 +1585,10 @@ fn try_decompose_inner_component_type(
                 crate::ir::InnerComponentType::RecursiveOpaque
             }
         }
-        WpComponentType::Defined(d) => {
-            match translate_inner_defined_type(d, local_map) {
-                Some(dt) => crate::ir::InnerComponentType::Defined(Box::new(dt)),
-                None => crate::ir::InnerComponentType::RecursiveOpaque,
-            }
-        }
+        WpComponentType::Defined(d) => match translate_inner_defined_type(d, local_map) {
+            Some(dt) => crate::ir::InnerComponentType::Defined(Box::new(dt)),
+            None => crate::ir::InnerComponentType::RecursiveOpaque,
+        },
         WpComponentType::Instance(wp_decls) => {
             // Extend the enclosing-scope stack with the current
             // body's local_map so nested `alias outer C X` decls
@@ -1675,16 +1637,11 @@ fn build_nested_instance_type_from_wp_decls(
                 });
             }
             WpInstanceTypeDeclaration::Type(inner_ty) => {
-                let is_resource =
-                    matches!(inner_ty, WpComponentType::Resource { .. });
-                let inner = try_decompose_inner_component_type(
-                    inner_ty,
-                    ctx,
-                    &local_map,
-                    enclosing_maps,
-                )
-                .ok()
-                .flatten();
+                let is_resource = matches!(inner_ty, WpComponentType::Resource { .. });
+                let inner =
+                    try_decompose_inner_component_type(inner_ty, ctx, &local_map, enclosing_maps)
+                        .ok()
+                        .flatten();
                 decls.push(InstanceDecl::Type {
                     body_hash: hash_component_type(inner_ty),
                     is_resource,
@@ -1777,16 +1734,11 @@ fn build_nested_component_type_from_wp_decls(
                 });
             }
             wasmparser::ComponentTypeDeclaration::Type(inner_ty) => {
-                let is_resource =
-                    matches!(inner_ty, WpComponentType::Resource { .. });
-                let inner = try_decompose_inner_component_type(
-                    inner_ty,
-                    ctx,
-                    &local_map,
-                    enclosing_maps,
-                )
-                .ok()
-                    .flatten();
+                let is_resource = matches!(inner_ty, WpComponentType::Resource { .. });
+                let inner =
+                    try_decompose_inner_component_type(inner_ty, ctx, &local_map, enclosing_maps)
+                        .ok()
+                        .flatten();
                 decls.push(CTD::Type {
                     body_hash: hash_component_type(inner_ty),
                     is_resource,
@@ -1893,15 +1845,11 @@ fn defined_type_has_typed_refs(d: &WpComponentDefinedType<'_>) -> bool {
     match d {
         W::Primitive(_) => false,
         W::Flags(_) | W::Enum(_) => false,
-        W::Record(fields) => {
-            fields.iter().any(|(_, t)| val_type_has_typed_ref(t))
-        }
-        W::Variant(cases) => cases.iter().any(|c| {
-            c.ty.as_ref().map(val_type_has_typed_ref).unwrap_or(false)
-        }),
-        W::List(t)
-        | W::FixedLengthList(t, _)
-        | W::Option(t) => val_type_has_typed_ref(t),
+        W::Record(fields) => fields.iter().any(|(_, t)| val_type_has_typed_ref(t)),
+        W::Variant(cases) => cases
+            .iter()
+            .any(|c| c.ty.as_ref().map(val_type_has_typed_ref).unwrap_or(false)),
+        W::List(t) | W::FixedLengthList(t, _) | W::Option(t) => val_type_has_typed_ref(t),
         W::Map(k, v) => val_type_has_typed_ref(k) || val_type_has_typed_ref(v),
         W::Tuple(ts) => ts.iter().any(val_type_has_typed_ref),
         W::Result { ok, err } => {
@@ -1912,9 +1860,7 @@ fn defined_type_has_typed_refs(d: &WpComponentDefinedType<'_>) -> bool {
         // body's LOCAL type space — count as a typed ref.
         W::Own(_) | W::Borrow(_) => true,
         // Stream/Future can carry inner val-types.
-        W::Stream(t) | W::Future(t) => {
-            t.as_ref().map(val_type_has_typed_ref).unwrap_or(false)
-        }
+        W::Stream(t) | W::Future(t) => t.as_ref().map(val_type_has_typed_ref).unwrap_or(false),
     }
 }
 
@@ -1925,9 +1871,7 @@ fn defined_type_has_typed_refs(d: &WpComponentDefinedType<'_>) -> bool {
 #[allow(dead_code)]
 fn translate_primitive_val_type(t: &WpComponentValType) -> ComponentValType {
     match t {
-        WpComponentValType::Primitive(p) => {
-            ComponentValType::Primitive(translate_primitive(*p))
-        }
+        WpComponentValType::Primitive(p) => ComponentValType::Primitive(translate_primitive(*p)),
         WpComponentValType::Type(_) => unreachable!(
             "translate_primitive_val_type invoked on a typed ref — \
              callers must gate with val_type_has_typed_ref first",
@@ -2000,10 +1944,9 @@ fn translate_inner_defined_type(
             translate_inner_val_type(k, local_map)?,
             translate_inner_val_type(v, local_map)?,
         ),
-        W::FixedLengthList(t, n) => DefinedType::FixedLengthList(
-            translate_inner_val_type(t, local_map)?,
-            *n,
-        ),
+        W::FixedLengthList(t, n) => {
+            DefinedType::FixedLengthList(translate_inner_val_type(t, local_map)?, *n)
+        }
         W::Tuple(ts) => {
             let mut out = Vec::with_capacity(ts.len());
             for t in ts.iter() {
@@ -2011,12 +1954,8 @@ fn translate_inner_defined_type(
             }
             DefinedType::Tuple(out)
         }
-        W::Flags(names) => {
-            DefinedType::Flags(names.iter().map(|n| (*n).to_string()).collect())
-        }
-        W::Enum(cases) => {
-            DefinedType::Enum(cases.iter().map(|n| (*n).to_string()).collect())
-        }
+        W::Flags(names) => DefinedType::Flags(names.iter().map(|n| (*n).to_string()).collect()),
+        W::Enum(cases) => DefinedType::Enum(cases.iter().map(|n| (*n).to_string()).collect()),
         W::Option(t) => DefinedType::Option(translate_inner_val_type(t, local_map)?),
         W::Result { ok, err } => DefinedType::Result {
             ok: match ok {
@@ -2054,12 +1993,8 @@ fn component_type_has_outer_alias(t: &WpComponentType<'_>) -> bool {
         WpComponentType::Defined(_) => false,
         WpComponentType::Func(_) => false,
         WpComponentType::Resource { .. } => false,
-        WpComponentType::Instance(decls) => {
-            decls.iter().any(instance_decl_has_outer_alias)
-        }
-        WpComponentType::Component(decls) => {
-            decls.iter().any(component_decl_has_outer_alias)
-        }
+        WpComponentType::Instance(decls) => decls.iter().any(instance_decl_has_outer_alias),
+        WpComponentType::Component(decls) => decls.iter().any(component_decl_has_outer_alias),
     }
 }
 
@@ -2131,31 +2066,21 @@ fn resolve_extern_kind_to_item_ref(
 ) -> Option<crate::ir::ComponentInstanceItemRef> {
     use crate::ir::ComponentInstanceItemRef;
     match kind {
-        ComponentExternalKind::Func => {
-            Some(ComponentInstanceItemRef::Func(
-                *ctx.component_funcs.get(index as usize)?,
-            ))
-        }
-        ComponentExternalKind::Type => {
-            Some(ComponentInstanceItemRef::Type(
-                *ctx.component_types.get(index as usize)?,
-            ))
-        }
-        ComponentExternalKind::Module => {
-            Some(ComponentInstanceItemRef::Module(
-                *ctx.core_modules.get(index as usize)?,
-            ))
-        }
-        ComponentExternalKind::Component => {
-            Some(ComponentInstanceItemRef::Component(
-                *ctx.components.get(index as usize)?,
-            ))
-        }
-        ComponentExternalKind::Instance => {
-            Some(ComponentInstanceItemRef::Instance(
-                *ctx.instances.get(index as usize)?,
-            ))
-        }
+        ComponentExternalKind::Func => Some(ComponentInstanceItemRef::Func(
+            *ctx.component_funcs.get(index as usize)?,
+        )),
+        ComponentExternalKind::Type => Some(ComponentInstanceItemRef::Type(
+            *ctx.component_types.get(index as usize)?,
+        )),
+        ComponentExternalKind::Module => Some(ComponentInstanceItemRef::Module(
+            *ctx.core_modules.get(index as usize)?,
+        )),
+        ComponentExternalKind::Component => Some(ComponentInstanceItemRef::Component(
+            *ctx.components.get(index as usize)?,
+        )),
+        ComponentExternalKind::Instance => Some(ComponentInstanceItemRef::Instance(
+            *ctx.instances.get(index as usize)?,
+        )),
         // §60 value substrate. Value imports and value instance-
         // export aliases both push a `ComponentValue` onto
         // `c.component_values` and populate `ctx.values`, so a
@@ -2163,11 +2088,9 @@ fn resolve_extern_kind_to_item_ref(
         // constructs (component start section, canonical
         // resource.new/etc. returns) are not yet modeled — the
         // caller falls back to `PassThrough` in those cases.
-        ComponentExternalKind::Value => {
-            Some(ComponentInstanceItemRef::Value(
-                *ctx.values.get(index as usize)?,
-            ))
-        }
+        ComponentExternalKind::Value => Some(ComponentInstanceItemRef::Value(
+            *ctx.values.get(index as usize)?,
+        )),
     }
 }
 
@@ -2271,9 +2194,7 @@ fn translate_abstract_heap_type(
     }
 }
 
-fn translate_unpacked_index(
-    ui: wasmparser::UnpackedIndex,
-) -> Option<crate::ir::CoreTypeIndex> {
+fn translate_unpacked_index(ui: wasmparser::UnpackedIndex) -> Option<crate::ir::CoreTypeIndex> {
     if let Some(m) = ui.as_module_index() {
         return Some(crate::ir::CoreTypeIndex::Module(m));
     }
@@ -2286,9 +2207,7 @@ fn translate_unpacked_index(
     None
 }
 
-fn translate_packed_index(
-    pi: wasmparser::PackedIndex,
-) -> Option<crate::ir::CoreTypeIndex> {
+fn translate_packed_index(pi: wasmparser::PackedIndex) -> Option<crate::ir::CoreTypeIndex> {
     translate_unpacked_index(pi.unpack())
 }
 
@@ -2312,10 +2231,7 @@ fn translate_packed_index(
 ///   * Any sub-type whose element / value types contain GC ref
 ///     shapes outside the modeled `CoreValType` subset (only
 ///     funcref and externref are structural today).
-fn try_decompose_core_type(
-    wp: &wasmparser::CoreType<'_>,
-    encoded: &[u8],
-) -> Option<CoreType> {
+fn try_decompose_core_type(wp: &wasmparser::CoreType<'_>, encoded: &[u8]) -> Option<CoreType> {
     use wasmparser::{CompositeInnerType, CoreType as WpCoreType};
     match wp {
         WpCoreType::Rec(rec) => {
@@ -2345,9 +2261,7 @@ fn try_decompose_core_type(
                             .iter()
                             .map(translate_field_type)
                             .collect::<Option<_>>()?;
-                        crate::ir::CoreCompositeType::Struct(crate::ir::CoreStructType {
-                            fields,
-                        })
+                        crate::ir::CoreCompositeType::Struct(crate::ir::CoreStructType { fields })
                     }
                     CompositeInnerType::Array(at) => {
                         let field = translate_field_type(&at.0)?;
@@ -2386,10 +2300,7 @@ fn try_decompose_core_type(
             // `CoreType::Rec` for structural inspection.
             if ir_subs.len() == 1 && !rec.is_explicit_rec_group() {
                 let sub = &ir_subs[0];
-                if sub.is_final
-                    && sub.supertype_idx.is_none()
-                    && !sub.shared
-                {
+                if sub.is_final && sub.supertype_idx.is_none() && !sub.shared {
                     if let crate::ir::CoreCompositeType::Func(sig) = &sub.composite {
                         return Some(CoreType::Func {
                             params: sig.params.clone(),
@@ -2411,16 +2322,12 @@ fn try_decompose_core_type(
 /// storage-type value can't be mapped through
 /// `translate_core_val_type` (any ref shape beyond funcref /
 /// externref).
-fn translate_field_type(
-    ft: &wasmparser::FieldType,
-) -> Option<crate::ir::CoreFieldType> {
+fn translate_field_type(ft: &wasmparser::FieldType) -> Option<crate::ir::CoreFieldType> {
     use wasmparser::StorageType as WpStorageType;
     let element = match ft.element_type {
         WpStorageType::I8 => crate::ir::CoreStorageType::I8,
         WpStorageType::I16 => crate::ir::CoreStorageType::I16,
-        WpStorageType::Val(v) => {
-            crate::ir::CoreStorageType::Val(translate_core_val_type_full(v)?)
-        }
+        WpStorageType::Val(v) => crate::ir::CoreStorageType::Val(translate_core_val_type_full(v)?),
     };
     Some(crate::ir::CoreFieldType {
         element_type: element,
@@ -2449,12 +2356,14 @@ fn translate_canonical_op(
         translate_component_val_type_ctx(v, ctx)
     };
 
-    let map_core_ty = |v: wasmparser::ValType| -> Result<CoreValType> {
-        translate_core_val_type(v)
-    };
+    let map_core_ty =
+        |v: wasmparser::ValType| -> Result<CoreValType> { translate_core_val_type(v) };
 
     Ok(match cf {
-        W::Lift { .. } | W::Lower { .. } | W::ResourceNew { .. } | W::ResourceDrop { .. }
+        W::Lift { .. }
+        | W::Lower { .. }
+        | W::ResourceNew { .. }
+        | W::ResourceDrop { .. }
         | W::ResourceRep { .. } => {
             bail!("translate_canonical_op called on a variant handled elsewhere: {cf:?}")
         }
@@ -2543,11 +2452,17 @@ fn translate_canonical_op(
         },
         W::ErrorContextDrop => CanonicalOp::ErrorContextDrop,
         W::WaitableSetNew => CanonicalOp::WaitableSetNew,
-        W::WaitableSetWait { cancellable, memory } => CanonicalOp::WaitableSetWait {
+        W::WaitableSetWait {
+            cancellable,
+            memory,
+        } => CanonicalOp::WaitableSetWait {
             cancellable: *cancellable,
             memory: *memory,
         },
-        W::WaitableSetPoll { cancellable, memory } => CanonicalOp::WaitableSetPoll {
+        W::WaitableSetPoll {
+            cancellable,
+            memory,
+        } => CanonicalOp::WaitableSetPoll {
             cancellable: *cancellable,
             memory: *memory,
         },

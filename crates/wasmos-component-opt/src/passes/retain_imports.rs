@@ -70,9 +70,9 @@ impl Pass for RetainImports {
             .iter()
             .filter_map(|s| s.split_once('#').map(|(prefix, _)| prefix))
             .collect();
-        let _ = c.imports.retain_remap(|_, i| {
-            keep.contains(&i.name) || reach_through.contains(i.name.as_str())
-        });
+        let _ = c
+            .imports
+            .retain_remap(|_, i| keep.contains(&i.name) || reach_through.contains(i.name.as_str()));
         let after = c.imports.len();
         if before == after {
             return Ok(PassResult::unchanged());

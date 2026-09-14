@@ -4,7 +4,7 @@
 //! CBE-2 (proof framework).
 
 use wasmos_component_opt::canonical::{
-    ElisionBarrier, ElisionVerdict, find_boundary_candidates, prove_elidable,
+    find_boundary_candidates, prove_elidable, ElisionBarrier, ElisionVerdict,
 };
 use wasmos_component_opt::parse;
 
@@ -48,9 +48,9 @@ fn scalar_lift_lower_sandwich() -> Vec<u8> {
     // Component-level type: () -> u32
     let (ty_idx, mut ty_enc) = c.type_function(None);
     let no_params: [(&str, ComponentValType); 0] = [];
-    ty_enc.params(no_params).result(Some(ComponentValType::Primitive(
-        PrimitiveValType::U32,
-    )));
+    ty_enc
+        .params(no_params)
+        .result(Some(ComponentValType::Primitive(PrimitiveValType::U32)));
 
     // Embed the module and instantiate it. Alias its "src" core
     // func out.
@@ -112,9 +112,9 @@ fn import_lift_lower_sandwich() -> Vec<u8> {
 
     let (ty_idx, mut ty_enc) = c.type_function(None);
     let np: [(&str, ComponentValType); 0] = [];
-    ty_enc.params(np).result(Some(ComponentValType::Primitive(
-        PrimitiveValType::U32,
-    )));
+    ty_enc
+        .params(np)
+        .result(Some(ComponentValType::Primitive(PrimitiveValType::U32)));
 
     // Import the source as a component func. F0 = ComponentFunc::Import.
     let f0 = c.import("src", ComponentTypeRef::Func(ty_idx));
@@ -171,9 +171,9 @@ fn plain_lift_no_lower() -> Vec<u8> {
     let mut c = ComponentBuilder::default();
     let (ty_idx, mut ty_enc) = c.type_function(None);
     let np: [(&str, ComponentValType); 0] = [];
-    ty_enc.params(np).result(Some(ComponentValType::Primitive(
-        PrimitiveValType::U32,
-    )));
+    ty_enc
+        .params(np)
+        .result(Some(ComponentValType::Primitive(PrimitiveValType::U32)));
     let mod_idx = c.core_module_raw(None, &core_bytes);
     let na: [(&str, ModuleArg); 0] = [];
     let mi = c.core_instantiate(None, mod_idx, na);
@@ -223,9 +223,9 @@ fn scalar_sandwich_with_post_return() -> Vec<u8> {
     let mut c = ComponentBuilder::default();
     let (ty_idx, mut ty_enc) = c.type_function(None);
     let np: [(&str, ComponentValType); 0] = [];
-    ty_enc.params(np).result(Some(ComponentValType::Primitive(
-        PrimitiveValType::U32,
-    )));
+    ty_enc
+        .params(np)
+        .result(Some(ComponentValType::Primitive(PrimitiveValType::U32)));
     let mod_idx = c.core_module_raw(None, &core_bytes);
     let na: [(&str, ModuleArg); 0] = [];
     let mi = c.core_instantiate(None, mod_idx, na);
@@ -238,7 +238,12 @@ fn scalar_sandwich_with_post_return() -> Vec<u8> {
     let bundle_inst = c.core_instantiate_exports(None, items);
     let bundled_cf = c.core_alias_export(None, bundle_inst, "run", ExportKind::Func);
     // Outer lift declares post-return.
-    let f1 = c.lift_func(None, bundled_cf, ty_idx, [CanonicalOption::PostReturn(post_cf)]);
+    let f1 = c.lift_func(
+        None,
+        bundled_cf,
+        ty_idx,
+        [CanonicalOption::PostReturn(post_cf)],
+    );
     c.export("run", ComponentExportKind::Func, f1, None);
     c.finish()
 }
@@ -275,10 +280,9 @@ fn string_sandwich_with_post_return() -> Vec<u8> {
         let mut m = Module::new();
         let mut types = TypeSection::new();
         // src: () -> (i32, i32)  [ptr, len]
-        types.ty().function(
-            [],
-            [wasm_encoder::ValType::I32, wasm_encoder::ValType::I32],
-        );
+        types
+            .ty()
+            .function([], [wasm_encoder::ValType::I32, wasm_encoder::ValType::I32]);
         // realloc: (i32, i32, i32, i32) -> i32
         types.ty().function(
             [
@@ -290,10 +294,9 @@ fn string_sandwich_with_post_return() -> Vec<u8> {
             [wasm_encoder::ValType::I32],
         );
         // post-return: (i32, i32) -> ()  [ptr, len]
-        types.ty().function(
-            [wasm_encoder::ValType::I32, wasm_encoder::ValType::I32],
-            [],
-        );
+        types
+            .ty()
+            .function([wasm_encoder::ValType::I32, wasm_encoder::ValType::I32], []);
         m.section(&types);
         let mut funcs = FunctionSection::new();
         funcs.function(0);
@@ -330,9 +333,9 @@ fn string_sandwich_with_post_return() -> Vec<u8> {
     let mut c = ComponentBuilder::default();
     let (ty_idx, mut ty_enc) = c.type_function(None);
     let np: [(&str, ComponentValType); 0] = [];
-    ty_enc.params(np).result(Some(ComponentValType::Primitive(
-        PrimitiveValType::String,
-    )));
+    ty_enc
+        .params(np)
+        .result(Some(ComponentValType::Primitive(PrimitiveValType::String)));
     let mod_idx = c.core_module_raw(None, &core_bytes);
     let na: [(&str, ModuleArg); 0] = [];
     let mi = c.core_instantiate(None, mod_idx, na);
@@ -396,10 +399,9 @@ fn string_sandwich_encoding_mismatch() -> Vec<u8> {
         let mut m = Module::new();
         let mut types = TypeSection::new();
         // src: () -> (i32, i32)
-        types.ty().function(
-            [],
-            [wasm_encoder::ValType::I32, wasm_encoder::ValType::I32],
-        );
+        types
+            .ty()
+            .function([], [wasm_encoder::ValType::I32, wasm_encoder::ValType::I32]);
         // realloc: (i32, i32, i32, i32) -> i32
         types.ty().function(
             [
@@ -442,9 +444,9 @@ fn string_sandwich_encoding_mismatch() -> Vec<u8> {
     let mut c = ComponentBuilder::default();
     let (ty_idx, mut ty_enc) = c.type_function(None);
     let np: [(&str, ComponentValType); 0] = [];
-    ty_enc.params(np).result(Some(ComponentValType::Primitive(
-        PrimitiveValType::String,
-    )));
+    ty_enc
+        .params(np)
+        .result(Some(ComponentValType::Primitive(PrimitiveValType::String)));
     let mod_idx = c.core_module_raw(None, &core_bytes);
     let na: [(&str, ModuleArg); 0] = [];
     let mi = c.core_instantiate(None, mod_idx, na);
@@ -496,9 +498,7 @@ fn string_encoding_mismatch_rejected() {
 
 #[test]
 fn import_sourced_sandwich_rewrite_landed_and_validates() {
-    use wasmos_component_opt::passes::{
-        CanonicalBoundaryElision, Pass, PassContext,
-    };
+    use wasmos_component_opt::passes::{CanonicalBoundaryElision, Pass, PassContext};
     use wasmos_component_opt::{encode, validate_binary};
 
     let bytes = import_lift_lower_sandwich();
@@ -538,9 +538,7 @@ fn import_sourced_sandwich_rewrite_landed_and_validates() {
 
 #[test]
 fn scalar_sandwich_rewrite_no_op_when_reentrant() {
-    use wasmos_component_opt::passes::{
-        CanonicalBoundaryElision, Pass, PassContext,
-    };
+    use wasmos_component_opt::passes::{CanonicalBoundaryElision, Pass, PassContext};
     // The self-referential sandwich is REJECTED by reentrancy
     // safety, so the pass must leave it alone.
     let bytes = scalar_lift_lower_sandwich();
@@ -548,17 +546,12 @@ fn scalar_sandwich_rewrite_no_op_when_reentrant() {
     let mut pass = CanonicalBoundaryElision::default();
     let mut ctx = PassContext::new();
     let result = pass.run(&mut ir, &mut ctx).expect("pass");
-    assert!(
-        !result.changed,
-        "reentrant sandwich must not be rewritten"
-    );
+    assert!(!result.changed, "reentrant sandwich must not be rewritten");
 }
 
 #[test]
 fn rewrite_no_op_on_shapes_without_sandwich() {
-    use wasmos_component_opt::passes::{
-        CanonicalBoundaryElision, Pass, PassContext,
-    };
+    use wasmos_component_opt::passes::{CanonicalBoundaryElision, Pass, PassContext};
 
     let bytes = plain_lift_no_lower();
     let mut ir = parse(&bytes).expect("parse");
@@ -596,31 +589,31 @@ fn make_bare_ir_with_lift_lower(
     let mut c = Component::new();
 
     // Component-type: func(x: param_ty) -> result_ty
-    let func_ty = c.component_types.push(ComponentType::Func(ComponentFuncType {
-        params: vec![ComponentFuncParam {
-            name: "x".into(),
-            ty: param_ty,
-        }],
-        result: result_ty,
-        async_: false,
-    }));
+    let func_ty = c
+        .component_types
+        .push(ComponentType::Func(ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "x".into(),
+                ty: param_ty,
+            }],
+            result: result_ty,
+            async_: false,
+        }));
 
     // Import "src" as a component func of that type.
     let import_id = c.imports.push(Import {
         name: "src".into(),
         type_ref: ComponentTypeRef::Func(func_ty),
     });
-    let f0 = c
-        .component_funcs
-        .push(ComponentFunc::Import(import_id));
+    let f0 = c.component_funcs.push(ComponentFunc::Import(import_id));
 
     // Lower F0 → core-func slot 0.
-    let _cf_lower = c.core_funcs.push(CoreFunc::Lower(
-        wasmos_component_opt::ir::CanonicalLower {
+    let _cf_lower = c
+        .core_funcs
+        .push(CoreFunc::Lower(wasmos_component_opt::ir::CanonicalLower {
             func: f0,
             options: vec![],
-        },
-    ));
+        }));
 
     // FromExports instance bundling that lower under name "run".
     // The `index` here is the binary index (0) of the lower's
@@ -653,13 +646,13 @@ fn make_bare_ir_with_lift_lower(
 
 #[test]
 fn cbe4_accepts_flat_composites_cbe3_rejects() {
+    use wasmos_component_opt::canonical::proof::{is_flat_composite_domain, is_scalar_domain};
     use wasmos_component_opt::canonical::{
         find_boundary_candidates, prove_elidable, ElisionVerdict,
     };
-    use wasmos_component_opt::canonical::proof::{
-        is_flat_composite_domain, is_scalar_domain,
+    use wasmos_component_opt::ir::{
+        ComponentType, ComponentValType, DefinedType, PrimitiveValType, RecordField,
     };
-    use wasmos_component_opt::ir::{ComponentType, ComponentValType, DefinedType, PrimitiveValType, RecordField};
 
     let mut ir = make_bare_ir_with_lift_lower(
         ComponentValType::Primitive(PrimitiveValType::U32),
@@ -667,8 +660,9 @@ fn cbe4_accepts_flat_composites_cbe3_rejects() {
     );
 
     // Add a record type and rewrite the func's param to reference it.
-    let rec_id = ir.component_types.push(ComponentType::Defined(Box::new(
-        DefinedType::Record(vec![
+    let rec_id = ir
+        .component_types
+        .push(ComponentType::Defined(Box::new(DefinedType::Record(vec![
             RecordField {
                 name: "x".into(),
                 ty: ComponentValType::Primitive(PrimitiveValType::U32),
@@ -677,8 +671,7 @@ fn cbe4_accepts_flat_composites_cbe3_rejects() {
                 name: "y".into(),
                 ty: ComponentValType::Primitive(PrimitiveValType::U32),
             },
-        ]),
-    )));
+        ]))));
     // The func_ty was inserted first; walk arena and rewrite.
     for (_, ty) in ir.component_types.iter_mut() {
         if let ComponentType::Func(ft) = ty {
@@ -707,11 +700,11 @@ fn cbe4_accepts_flat_composites_cbe3_rejects() {
 
 #[test]
 fn cbe5_accepts_strings_cbe4_rejects_them() {
-    use wasmos_component_opt::canonical::{
-        find_boundary_candidates, prove_elidable, ElisionVerdict,
-    };
     use wasmos_component_opt::canonical::proof::{
         is_flat_composite_domain, is_memory_based_domain, is_scalar_domain,
+    };
+    use wasmos_component_opt::canonical::{
+        find_boundary_candidates, prove_elidable, ElisionVerdict,
     };
     use wasmos_component_opt::ir::{ComponentValType, PrimitiveValType};
 
@@ -767,9 +760,7 @@ fn cbe7_borrow_sandwich_elides_under_cbe7_milestone() {
     use wasmos_component_opt::ir::{
         ComponentType, ComponentValType, CoreValType, DefinedType, ResourceType,
     };
-    use wasmos_component_opt::passes::{
-        CanonicalBoundaryElision, Milestone, Pass, PassContext,
-    };
+    use wasmos_component_opt::passes::{CanonicalBoundaryElision, Milestone, Pass, PassContext};
 
     // Build the standard import-sourced lift(lower(F)) sandwich
     // with scalar signature, then upgrade the param type to
@@ -782,13 +773,17 @@ fn cbe7_borrow_sandwich_elides_under_cbe7_milestone() {
     );
 
     // Push a Resource type + Borrow<Resource> defined type.
-    let res_id = ir.component_types.push(ComponentType::Resource(ResourceType {
-        rep: CoreValType::I32,
-        dtor: None,
-    }));
-    let borrow_id = ir.component_types.push(ComponentType::Defined(Box::new(
-        DefinedType::Borrow(res_id),
-    )));
+    let res_id = ir
+        .component_types
+        .push(ComponentType::Resource(ResourceType {
+            rep: CoreValType::I32,
+            dtor: None,
+        }));
+    let borrow_id = ir
+        .component_types
+        .push(ComponentType::Defined(Box::new(DefinedType::Borrow(
+            res_id,
+        ))));
 
     // Rewrite the sandwich's func-type param to `borrow<res>`.
     for (_, ty) in ir.component_types.iter_mut() {
@@ -859,9 +854,7 @@ fn cbe7_own_sandwich_elides_under_cbe7_milestone() {
     use wasmos_component_opt::ir::{
         ComponentType, ComponentValType, CoreValType, DefinedType, ResourceType,
     };
-    use wasmos_component_opt::passes::{
-        CanonicalBoundaryElision, Milestone, Pass, PassContext,
-    };
+    use wasmos_component_opt::passes::{CanonicalBoundaryElision, Milestone, Pass, PassContext};
 
     let mut ir = make_bare_ir_with_lift_lower(
         ComponentValType::Primitive(wasmos_component_opt::ir::PrimitiveValType::U32),
@@ -869,13 +862,15 @@ fn cbe7_own_sandwich_elides_under_cbe7_milestone() {
             wasmos_component_opt::ir::PrimitiveValType::U32,
         )),
     );
-    let res_id = ir.component_types.push(ComponentType::Resource(ResourceType {
-        rep: CoreValType::I32,
-        dtor: None,
-    }));
-    let own_id = ir.component_types.push(ComponentType::Defined(Box::new(
-        DefinedType::Own(res_id),
-    )));
+    let res_id = ir
+        .component_types
+        .push(ComponentType::Resource(ResourceType {
+            rep: CoreValType::I32,
+            dtor: None,
+        }));
+    let own_id = ir
+        .component_types
+        .push(ComponentType::Defined(Box::new(DefinedType::Own(res_id))));
     for (_, ty) in ir.component_types.iter_mut() {
         if let ComponentType::Func(ft) = ty {
             for p in ft.params.iter_mut() {
@@ -912,12 +907,8 @@ fn cbe7_stream_signature_rejected_by_cbe7_milestone() {
     // stream-carrying sandwich. Cbe9 is the milestone that
     // accepts symmetric-async streams (see
     // `cbe9_stream_of_primitive_elides_under_cbe9_milestone`).
-    use wasmos_component_opt::ir::{
-        ComponentType, ComponentValType, DefinedType,
-    };
-    use wasmos_component_opt::passes::{
-        CanonicalBoundaryElision, Milestone, Pass, PassContext,
-    };
+    use wasmos_component_opt::ir::{ComponentType, ComponentValType, DefinedType};
+    use wasmos_component_opt::passes::{CanonicalBoundaryElision, Milestone, Pass, PassContext};
 
     let mut ir = make_bare_ir_with_lift_lower(
         ComponentValType::Primitive(wasmos_component_opt::ir::PrimitiveValType::U32),
@@ -926,11 +917,11 @@ fn cbe7_stream_signature_rejected_by_cbe7_milestone() {
         )),
     );
     // Add stream<u32>.
-    let stream_id = ir.component_types.push(ComponentType::Defined(Box::new(
-        DefinedType::Stream(Some(ComponentValType::Primitive(
-            wasmos_component_opt::ir::PrimitiveValType::U32,
-        ))),
-    )));
+    let stream_id = ir
+        .component_types
+        .push(ComponentType::Defined(Box::new(DefinedType::Stream(Some(
+            ComponentValType::Primitive(wasmos_component_opt::ir::PrimitiveValType::U32),
+        )))));
     for (_, ty) in ir.component_types.iter_mut() {
         if let ComponentType::Func(ft) = ty {
             for p in ft.params.iter_mut() {
@@ -959,12 +950,8 @@ fn cbe7_first_class_func_sandwich_elides_under_cbe7_milestone() {
     use wasmos_component_opt::canonical::{
         find_boundary_candidates, prove_elidable, ElisionVerdict,
     };
-    use wasmos_component_opt::ir::{
-        ComponentFuncType, ComponentType, ComponentValType,
-    };
-    use wasmos_component_opt::passes::{
-        CanonicalBoundaryElision, Milestone, Pass, PassContext,
-    };
+    use wasmos_component_opt::ir::{ComponentFuncType, ComponentType, ComponentValType};
+    use wasmos_component_opt::passes::{CanonicalBoundaryElision, Milestone, Pass, PassContext};
 
     let mut ir = make_bare_ir_with_lift_lower(
         ComponentValType::Primitive(wasmos_component_opt::ir::PrimitiveValType::U32),
@@ -974,11 +961,13 @@ fn cbe7_first_class_func_sandwich_elides_under_cbe7_milestone() {
     );
     // Push a fresh Func type + rewrite the sandwich param to
     // reference it as a first-class func value.
-    let callback_ft = ir.component_types.push(ComponentType::Func(ComponentFuncType {
-        params: vec![],
-        result: None,
-        async_: false,
-    }));
+    let callback_ft = ir
+        .component_types
+        .push(ComponentType::Func(ComponentFuncType {
+            params: vec![],
+            result: None,
+            async_: false,
+        }));
     for (_, ty) in ir.component_types.iter_mut() {
         if let ComponentType::Func(ft) = ty {
             // Skip the callback_ft itself — rewrite only the
@@ -1025,12 +1014,10 @@ fn cbe9_stream_of_primitive_elides_under_cbe9_milestone() {
         find_boundary_candidates, prove_elidable, ElisionVerdict,
     };
     use wasmos_component_opt::ir::{
-        CanonicalLift, CanonicalOption, ComponentFunc, ComponentType, ComponentValType,
-        CoreFunc, DefinedType,
+        CanonicalLift, CanonicalOption, ComponentFunc, ComponentType, ComponentValType, CoreFunc,
+        DefinedType,
     };
-    use wasmos_component_opt::passes::{
-        CanonicalBoundaryElision, Milestone, Pass, PassContext,
-    };
+    use wasmos_component_opt::passes::{CanonicalBoundaryElision, Milestone, Pass, PassContext};
 
     let mut ir = make_bare_ir_with_lift_lower(
         ComponentValType::Primitive(wasmos_component_opt::ir::PrimitiveValType::U32),
@@ -1041,11 +1028,11 @@ fn cbe9_stream_of_primitive_elides_under_cbe9_milestone() {
 
     // Push stream<u32> and rewrite the sandwich param to
     // reference it, and flip the func-type's async_ flag on.
-    let stream_id = ir.component_types.push(ComponentType::Defined(Box::new(
-        DefinedType::Stream(Some(ComponentValType::Primitive(
-            wasmos_component_opt::ir::PrimitiveValType::U32,
-        ))),
-    )));
+    let stream_id = ir
+        .component_types
+        .push(ComponentType::Defined(Box::new(DefinedType::Stream(Some(
+            ComponentValType::Primitive(wasmos_component_opt::ir::PrimitiveValType::U32),
+        )))));
     for (_, ty) in ir.component_types.iter_mut() {
         if let ComponentType::Func(ft) = ty {
             for p in ft.params.iter_mut() {
@@ -1093,12 +1080,10 @@ fn cbe9_stream_of_primitive_elides_under_cbe9_milestone() {
 #[test]
 fn cbe9_stream_of_primitive_rejected_by_cbe7_milestone() {
     use wasmos_component_opt::ir::{
-        CanonicalLift, CanonicalOption, ComponentFunc, ComponentType, ComponentValType,
-        CoreFunc, DefinedType,
+        CanonicalLift, CanonicalOption, ComponentFunc, ComponentType, ComponentValType, CoreFunc,
+        DefinedType,
     };
-    use wasmos_component_opt::passes::{
-        CanonicalBoundaryElision, Milestone, Pass, PassContext,
-    };
+    use wasmos_component_opt::passes::{CanonicalBoundaryElision, Milestone, Pass, PassContext};
 
     let mut ir = make_bare_ir_with_lift_lower(
         ComponentValType::Primitive(wasmos_component_opt::ir::PrimitiveValType::U32),
@@ -1106,11 +1091,11 @@ fn cbe9_stream_of_primitive_rejected_by_cbe7_milestone() {
             wasmos_component_opt::ir::PrimitiveValType::U32,
         )),
     );
-    let stream_id = ir.component_types.push(ComponentType::Defined(Box::new(
-        DefinedType::Stream(Some(ComponentValType::Primitive(
-            wasmos_component_opt::ir::PrimitiveValType::U32,
-        ))),
-    )));
+    let stream_id = ir
+        .component_types
+        .push(ComponentType::Defined(Box::new(DefinedType::Stream(Some(
+            ComponentValType::Primitive(wasmos_component_opt::ir::PrimitiveValType::U32),
+        )))));
     for (_, ty) in ir.component_types.iter_mut() {
         if let ComponentType::Func(ft) = ty {
             for p in ft.params.iter_mut() {
@@ -1164,9 +1149,7 @@ fn cbe_fixed_point_pipeline_composes_with_dce() {
 
 #[test]
 fn explain_mode_emits_per_candidate_rationale() {
-    use wasmos_component_opt::passes::{
-        CanonicalBoundaryElision, Pass, PassContext,
-    };
+    use wasmos_component_opt::passes::{CanonicalBoundaryElision, Pass, PassContext};
 
     let bytes = import_lift_lower_sandwich();
     let mut ir = parse(&bytes).expect("parse");
@@ -1187,9 +1170,7 @@ fn explain_mode_emits_per_candidate_rationale() {
 
 #[test]
 fn barrier_breakdown_captured_for_rejected_candidates() {
-    use wasmos_component_opt::passes::{
-        CanonicalBoundaryElision, Pass, PassContext,
-    };
+    use wasmos_component_opt::passes::{CanonicalBoundaryElision, Pass, PassContext};
     let bytes = string_sandwich_with_post_return();
     let mut ir = parse(&bytes).expect("parse");
     let mut pass = CanonicalBoundaryElision::default();
@@ -1228,31 +1209,31 @@ fn barrier_breakdown_captured_for_rejected_candidates() {
 #[test]
 fn cbe6_alias_through_from_exports_resolves() {
     use wasmos_component_opt::ir::{
-        Alias, AliasId, CanonicalLift, CanonicalLower, Component,
-        ComponentExternKind, ComponentFunc, ComponentFuncParam, ComponentFuncType,
-        ComponentInstance, ComponentInstanceItem, ComponentInstanceItemRef, ComponentType,
-        ComponentTypeRef, ComponentValType, CoreExportItem, CoreExternKind, CoreFunc,
-        CoreInstance, Import, PrimitiveValType,
+        Alias, AliasId, CanonicalLift, CanonicalLower, Component, ComponentExternKind,
+        ComponentFunc, ComponentFuncParam, ComponentFuncType, ComponentInstance,
+        ComponentInstanceItem, ComponentInstanceItemRef, ComponentType, ComponentTypeRef,
+        ComponentValType, CoreExportItem, CoreExternKind, CoreFunc, CoreInstance, Import,
+        PrimitiveValType,
     };
 
     let mut c = Component::new();
-    let func_ty = c.component_types.push(ComponentType::Func(ComponentFuncType {
-        params: vec![ComponentFuncParam {
-            name: "x".into(),
-            ty: ComponentValType::Primitive(PrimitiveValType::U32),
-        }],
-        result: Some(ComponentValType::Primitive(PrimitiveValType::U32)),
-        async_: false,
-    }));
+    let func_ty = c
+        .component_types
+        .push(ComponentType::Func(ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "x".into(),
+                ty: ComponentValType::Primitive(PrimitiveValType::U32),
+            }],
+            result: Some(ComponentValType::Primitive(PrimitiveValType::U32)),
+            async_: false,
+        }));
 
     // Underlying source: an imported component func.
     let src_import = c.imports.push(Import {
         name: "raw".into(),
         type_ref: ComponentTypeRef::Func(func_ty),
     });
-    let src_cf = c
-        .component_funcs
-        .push(ComponentFunc::Import(src_import));
+    let src_cf = c.component_funcs.push(ComponentFunc::Import(src_import));
 
     // A component-instance bundling `raw` as `run` via FromExports.
     let bundled_inst = c.instances.push(ComponentInstance::FromExports(vec![
@@ -1270,9 +1251,7 @@ fn cbe6_alias_through_from_exports_resolves() {
         instance_index: 0,
         name: "run".into(),
     });
-    let alias_cf = c
-        .component_funcs
-        .push(ComponentFunc::Alias(alias_id));
+    let alias_cf = c.component_funcs.push(ComponentFunc::Alias(alias_id));
 
     // Lower the alias → core func 0.
     let _cf_lower = c.core_funcs.push(CoreFunc::Lower(CanonicalLower {
@@ -1322,21 +1301,22 @@ fn cbe6_alias_through_from_exports_resolves() {
 #[test]
 fn cbe6_alias_sourced_sandwich_pending_type_substrate() {
     use wasmos_component_opt::ir::{
-        Alias, AliasId, CanonicalLift, CanonicalLower, Component,
-        ComponentExternKind, ComponentFunc, ComponentFuncParam, ComponentFuncType,
-        ComponentType, ComponentValType, CoreExportItem, CoreExternKind, CoreFunc,
-        CoreInstance, PrimitiveValType,
+        Alias, AliasId, CanonicalLift, CanonicalLower, Component, ComponentExternKind,
+        ComponentFunc, ComponentFuncParam, ComponentFuncType, ComponentType, ComponentValType,
+        CoreExportItem, CoreExternKind, CoreFunc, CoreInstance, PrimitiveValType,
     };
 
     let mut c = Component::new();
-    let func_ty = c.component_types.push(ComponentType::Func(ComponentFuncType {
-        params: vec![ComponentFuncParam {
-            name: "x".into(),
-            ty: ComponentValType::Primitive(PrimitiveValType::U32),
-        }],
-        result: Some(ComponentValType::Primitive(PrimitiveValType::U32)),
-        async_: false,
-    }));
+    let func_ty = c
+        .component_types
+        .push(ComponentType::Func(ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "x".into(),
+                ty: ComponentValType::Primitive(PrimitiveValType::U32),
+            }],
+            result: Some(ComponentValType::Primitive(PrimitiveValType::U32)),
+            async_: false,
+        }));
     let alias_id: AliasId = c.aliases.push(Alias::InstanceExport {
         kind: ComponentExternKind::Func,
         instance_index: 0,
@@ -1393,22 +1373,23 @@ fn cbe6_alias_sourced_sandwich_pending_type_substrate() {
 #[test]
 fn cbe8_post_return_safe_when_only_params_use_memory() {
     use wasmos_component_opt::ir::{
-        Alias, AliasId, CanonicalLift, CanonicalLower, CanonicalOption, Component,
-        ComponentFunc, ComponentFuncParam, ComponentFuncType, ComponentType,
-        ComponentValType, CoreExportItem, CoreExternKind, CoreFunc, CoreInstance,
-        PrimitiveValType,
+        Alias, AliasId, CanonicalLift, CanonicalLower, CanonicalOption, Component, ComponentFunc,
+        ComponentFuncParam, ComponentFuncType, ComponentType, ComponentValType, CoreExportItem,
+        CoreExternKind, CoreFunc, CoreInstance, PrimitiveValType,
     };
 
     let mut c = Component::new();
     // Func type: (string) -> u32
-    let ft_id = c.component_types.push(ComponentType::Func(ComponentFuncType {
-        params: vec![ComponentFuncParam {
-            name: "s".into(),
-            ty: ComponentValType::Primitive(PrimitiveValType::String),
-        }],
-        result: Some(ComponentValType::Primitive(PrimitiveValType::U32)),
-        async_: false,
-    }));
+    let ft_id = c
+        .component_types
+        .push(ComponentType::Func(ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "s".into(),
+                ty: ComponentValType::Primitive(PrimitiveValType::String),
+            }],
+            result: Some(ComponentValType::Primitive(PrimitiveValType::U32)),
+            async_: false,
+        }));
 
     // Import that provides the source func.
     let src_import = c.imports.push(wasmos_component_opt::ir::Import {
@@ -1485,28 +1466,30 @@ fn cbe8_post_return_safe_when_only_params_use_memory() {
 fn cbe6_alias_through_instantiate_reports_domain_mismatch() {
     use wasmos_component_opt::ir::{
         Alias, AliasId, CanonicalLift, CanonicalLower, Component, ComponentExternKind,
-        ComponentFunc, ComponentFuncParam, ComponentFuncType, ComponentInstance,
-        ComponentType, ComponentValType, CoreExportItem, CoreExternKind, CoreFunc,
-        CoreInstance, NestedComponent, PrimitiveValType,
+        ComponentFunc, ComponentFuncParam, ComponentFuncType, ComponentInstance, ComponentType,
+        ComponentValType, CoreExportItem, CoreExternKind, CoreFunc, CoreInstance, NestedComponent,
+        PrimitiveValType,
     };
 
     let mut c = Component::new();
 
     // Outer func type — matches the shape the alias-target
     // would resolve to under a full CBE-6 substrate.
-    let func_ty = c.component_types.push(ComponentType::Func(ComponentFuncType {
-        params: vec![ComponentFuncParam {
-            name: "x".into(),
-            ty: ComponentValType::Primitive(PrimitiveValType::U32),
-        }],
-        result: Some(ComponentValType::Primitive(PrimitiveValType::U32)),
-        async_: false,
-    }));
+    let func_ty = c
+        .component_types
+        .push(ComponentType::Func(ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "x".into(),
+                ty: ComponentValType::Primitive(PrimitiveValType::U32),
+            }],
+            result: Some(ComponentValType::Primitive(PrimitiveValType::U32)),
+            async_: false,
+        }));
 
     // A nested component + an Instantiate instance at slot 0.
-    let nested_id = c.nested_components.push(NestedComponent {
-        bytes: Vec::new(),
-    });
+    let nested_id = c
+        .nested_components
+        .push(NestedComponent { bytes: Vec::new() });
     let _ = c.instances.push(ComponentInstance::Instantiate {
         component: nested_id,
         args: Vec::new(),
@@ -1583,7 +1566,7 @@ fn cbe7_resource_classifier_marks_uses_resources() {
     use wasmos_component_opt::canonical::compute_requirements;
     use wasmos_component_opt::ir::{
         Component, ComponentFuncParam, ComponentFuncType, ComponentType, ComponentValType,
-        DefinedType, PrimitiveValType, ResourceType, CoreValType,
+        CoreValType, DefinedType, PrimitiveValType, ResourceType,
     };
 
     let mut c = Component::new();
@@ -1652,9 +1635,8 @@ fn cbe9_async_lift_rejected() {
     let mut c = ComponentBuilder::default();
     let (ty_idx, mut te) = c.type_function(None);
     let np: [(&str, ComponentValType); 0] = [];
-    te.params(np).result(Some(ComponentValType::Primitive(
-        PrimitiveValType::U32,
-    )));
+    te.params(np)
+        .result(Some(ComponentValType::Primitive(PrimitiveValType::U32)));
     let mod_idx = c.core_module_raw(None, &core_bytes);
     let na: [(&str, ModuleArg); 0] = [];
     let mi = c.core_instantiate(None, mod_idx, na);

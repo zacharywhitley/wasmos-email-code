@@ -30,12 +30,11 @@ wasmtime::component::bindgen!({
     path: "wit/binaryen",
 });
 
-use exports::tegmentum::binaryen::optimizer::{
-    FeatureSet, FixpointIteration as WitFixpointIteration,
-    FixpointReport as WitFixpointReport, Options as OptimizerOptions,
-    PassRun as WitPassRun, Report as WitReport,
-};
 use exports::tegmentum::binaryen::analyzer::Analysis as WitAnalysis;
+use exports::tegmentum::binaryen::optimizer::{
+    FeatureSet, FixpointIteration as WitFixpointIteration, FixpointReport as WitFixpointReport,
+    Options as OptimizerOptions, PassRun as WitPassRun, Report as WitReport,
+};
 
 /// Public re-shape of the WIT `pass-run` record — surfaced by
 /// `optimize_with_report` so callers don't have to import the
@@ -115,7 +114,11 @@ impl From<WitFixpointReport> for FixpointReport {
     fn from(w: WitFixpointReport) -> Self {
         Self {
             wasm: w.wasm,
-            iterations: w.iterations.into_iter().map(FixpointIteration::from).collect(),
+            iterations: w
+                .iterations
+                .into_iter()
+                .map(FixpointIteration::from)
+                .collect(),
             hit_max: w.hit_max,
         }
     }
@@ -139,7 +142,12 @@ pub struct Analysis {
 impl From<WitAnalysis> for Analysis {
     fn from(w: WitAnalysis) -> Self {
         Self {
-            features_bits: w.features.as_array().iter().copied().fold(0u32, |a, b| a | (b as u32)),
+            features_bits: w
+                .features
+                .as_array()
+                .iter()
+                .copied()
+                .fold(0u32, |a, b| a | (b as u32)),
             num_functions: w.num_functions,
             num_exports: w.num_exports,
             num_globals: w.num_globals,
@@ -235,10 +243,9 @@ impl BinaryenComponentOptimizer {
             wasi,
         };
         let mut store = Store::new(&self.engine, state);
-        let binaryen =
-            BinaryenConsumer::instantiate(&mut store, &self.component, &linker)
-                .map_err(|e| anyhow!(e.to_string()))
-                .context("instantiate binaryen component")?;
+        let binaryen = BinaryenConsumer::instantiate(&mut store, &self.component, &linker)
+            .map_err(|e| anyhow!(e.to_string()))
+            .context("instantiate binaryen component")?;
         Ok((store, binaryen))
     }
 
@@ -402,9 +409,7 @@ impl CoreOptimizer for BinaryenComponentOptimizer {
         // `optimize` (the fixpoint call requires an explicit pass
         // list per the WIT contract). Falls through to the normal
         // path when either precondition is missing.
-        if let (Some(max_iters), false) =
-            (cfg.fixpoint_iterations, cfg.passes.is_empty())
-        {
+        if let (Some(max_iters), false) = (cfg.fixpoint_iterations, cfg.passes.is_empty()) {
             drop(_guard);
             return self
                 .optimize_until_fixpoint(module, cfg, &cfg.passes, max_iters)
@@ -488,7 +493,11 @@ fn extract_passes(extra_args: &[String]) -> Option<Vec<String>> {
         if trimmed.is_empty() || trimmed.contains('=') {
             continue;
         }
-        if !trimmed.chars().next().map_or(false, |c| c.is_ascii_alphabetic()) {
+        if !trimmed
+            .chars()
+            .next()
+            .map_or(false, |c| c.is_ascii_alphabetic())
+        {
             continue;
         }
         passes.push(trimmed.to_string());

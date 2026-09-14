@@ -14,7 +14,7 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 
 use crate::ir::Component;
 use crate::verify::validate_binary;
@@ -153,9 +153,8 @@ impl CoreOptimizer for ExternalCoreOptimizer {
         // does; temp files are the safe default.
         let tmp_in = temp_path("component-opt-in", "wasm")?;
         let tmp_out = temp_path("component-opt-out", "wasm")?;
-        std::fs::write(&tmp_in, module).with_context(|| {
-            format!("failed to write core-opt input to {}", tmp_in.display())
-        })?;
+        std::fs::write(&tmp_in, module)
+            .with_context(|| format!("failed to write core-opt input to {}", tmp_in.display()))?;
         let _guard = TempCleanup {
             paths: vec![tmp_in.clone(), tmp_out.clone()],
         };
@@ -286,8 +285,7 @@ pub fn optimize_all_modules(
     let used_by_module = compute_used_exports_by_module(c);
     for (id, module) in c.core_modules.iter_mut() {
         let before = module.bytes.len();
-        let mut input_bytes: std::borrow::Cow<[u8]> =
-            std::borrow::Cow::Borrowed(&module.bytes);
+        let mut input_bytes: std::borrow::Cow<[u8]> = std::borrow::Cow::Borrowed(&module.bytes);
         let mut exports_before: Option<usize> = None;
         let mut exports_after: Option<usize> = None;
         if let Some(used) = used_by_module.get(&id) {
@@ -312,9 +310,9 @@ pub fn optimize_all_modules(
                 }
             }
         }
-        let optimized = optimizer.optimize(&input_bytes, cfg).with_context(|| {
-            format!("core-opt failed on core module {id:?}")
-        })?;
+        let optimized = optimizer
+            .optimize(&input_bytes, cfg)
+            .with_context(|| format!("core-opt failed on core module {id:?}"))?;
         let after_bytes = optimized.len();
         // Byte-identical output ≡ "optimizer chose not to change
         // anything" (or the analyzer-gated skip fired in the
@@ -402,10 +400,8 @@ pub fn compute_used_exports_by_module(
         } = inst
         {
             // Build a lookup: arg-name → source module id.
-            let mut arg_to_module: std::collections::HashMap<
-                &str,
-                crate::ir::CoreModuleId,
-            > = std::collections::HashMap::new();
+            let mut arg_to_module: std::collections::HashMap<&str, crate::ir::CoreModuleId> =
+                std::collections::HashMap::new();
             for arg in args {
                 if let Some(src_mid) = inst_module.get(&arg.instance) {
                     arg_to_module.insert(arg.name.as_str(), *src_mid);
@@ -440,10 +436,7 @@ pub fn compute_used_exports_by_module(
                         };
                         match group {
                             wasmparser::Imports::Single(_, imp) => {
-                                per_import.push((
-                                    imp.module.to_string(),
-                                    imp.name.to_string(),
-                                ));
+                                per_import.push((imp.module.to_string(), imp.name.to_string()));
                             }
                             wasmparser::Imports::Compact1 { module, items } => {
                                 for it in items {
@@ -451,10 +444,7 @@ pub fn compute_used_exports_by_module(
                                         ok = false;
                                         break;
                                     };
-                                    per_import.push((
-                                        module.to_string(),
-                                        it.name.to_string(),
-                                    ));
+                                    per_import.push((module.to_string(), it.name.to_string()));
                                 }
                             }
                             wasmparser::Imports::Compact2 { module, names, .. } => {
@@ -549,9 +539,7 @@ pub fn strip_module_exports_to(
             // export from the tree-shake output; wasm-opt will still
             // see the ORIGINAL export section for this case since
             // the caller falls back to the input on any error.
-            _ => anyhow::bail!(
-                "unsupported ExternalKind variant during tree-shake: {kind:?}"
-            ),
+            _ => anyhow::bail!("unsupported ExternalKind variant during tree-shake: {kind:?}"),
         };
         new_exports.export(name, enc_kind, *idx);
     }
@@ -705,7 +693,9 @@ pub fn is_trivial_core_module(bytes: &[u8]) -> bool {
 
     let mut num_functions = 0u32;
     let mut has_memory = false;
-    let Ok(payloads) = Parser::new(0).parse_all(bytes).collect::<Result<Vec<_>, _>>()
+    let Ok(payloads) = Parser::new(0)
+        .parse_all(bytes)
+        .collect::<Result<Vec<_>, _>>()
     else {
         return false;
     };
@@ -724,11 +714,7 @@ pub fn is_trivial_core_module(bytes: &[u8]) -> bool {
                         Imports::Compact1 { items, .. } => {
                             for it in items {
                                 let Ok(it) = it else { return false };
-                                count_type_ref(
-                                    &it.ty,
-                                    &mut num_functions,
-                                    &mut has_memory,
-                                );
+                                count_type_ref(&it.ty, &mut num_functions, &mut has_memory);
                             }
                         }
                         Imports::Compact2 { ty, names, .. } => {
@@ -791,8 +777,7 @@ mod tests {
         // Two funcs: type () -> i32, one returns 42, other 99.
         // Exports: "keep" (func 0), "drop" (func 1).
         use wasm_encoder::{
-            CodeSection, ExportKind, ExportSection, Function, FunctionSection, Module,
-            TypeSection,
+            CodeSection, ExportKind, ExportSection, Function, FunctionSection, Module, TypeSection,
         };
         let mut m = Module::new();
         let mut types = TypeSection::new();
@@ -896,7 +881,9 @@ mod tests {
             extra_args: vec![],
         };
         let cfg = CoreOptConfig::default();
-        let out = opt.optimize(&bytes, &cfg).expect("trivial skip should succeed");
+        let out = opt
+            .optimize(&bytes, &cfg)
+            .expect("trivial skip should succeed");
         assert_eq!(out, bytes, "trivial skip returns input bytes unchanged");
     }
 
@@ -912,13 +899,12 @@ mod tests {
         };
         let mut cfg = CoreOptConfig::default();
         cfg.passes.push("dce".to_string());
-        let err = opt.optimize(&bytes, &cfg).expect_err(
-            "explicit passes must opt out of the skip and try the subprocess",
-        );
+        let err = opt
+            .optimize(&bytes, &cfg)
+            .expect_err("explicit passes must opt out of the skip and try the subprocess");
         let msg = format!("{err:#}");
         assert!(
-            msg.contains("wasm-opt-does-not-exist-abcdef")
-                || msg.contains("failed to spawn"),
+            msg.contains("wasm-opt-does-not-exist-abcdef") || msg.contains("failed to spawn"),
             "expected spawn failure, got: {msg}"
         );
     }

@@ -193,7 +193,11 @@ pub fn render_text(report: &CanonicalAnalysisReport) -> String {
     if !report.option_set_clusters.is_empty() {
         let _ = writeln!(out, "\nCanonical-option clusters:");
         for c in &report.option_set_clusters {
-            let _ = writeln!(out, "  {} ops share options: [{}]", c.canonical_ops, c.signature);
+            let _ = writeln!(
+                out,
+                "  {} ops share options: [{}]",
+                c.canonical_ops, c.signature
+            );
         }
     }
     out

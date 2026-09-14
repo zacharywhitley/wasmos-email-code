@@ -251,15 +251,19 @@ pub fn make_pass(name: &str) -> Option<Box<dyn Pass>> {
         )),
         // CBE-4: additionally accepts record / tuple / variant /
         // option / result / flags / enum whose leaves are scalars.
-        "cbe-4" => Some(Box::new(canonical_boundary_elision::CanonicalBoundaryElision::new(
-            canonical_boundary_elision::Milestone::Cbe4,
-        ))),
+        "cbe-4" => Some(Box::new(
+            canonical_boundary_elision::CanonicalBoundaryElision::new(
+                canonical_boundary_elision::Milestone::Cbe4,
+            ),
+        )),
         // CBE-5: additionally accepts strings / lists / large
         // composites — gated on canonical-options compatibility
         // (memory + realloc + encoding).
-        "cbe-5" => Some(Box::new(canonical_boundary_elision::CanonicalBoundaryElision::new(
-            canonical_boundary_elision::Milestone::Cbe5,
-        ))),
+        "cbe-5" => Some(Box::new(
+            canonical_boundary_elision::CanonicalBoundaryElision::new(
+                canonical_boundary_elision::Milestone::Cbe5,
+            ),
+        )),
         "cross-component-dedup" => Some(Box::new(cross_component_dedup::CrossComponentDedup)),
         // §53 P2 mirror of `canonical-boundary-elision`: rewrites
         // `lower(lift(A)) => A` on the configured milestone's
@@ -275,31 +279,31 @@ pub fn make_pass(name: &str) -> Option<Box<dyn Pass>> {
         // (scalar-only, empty options) is the safest slice;
         // `cbe-9-reverse` (symmetric-async, widest) is the same as
         // the default `canonical-reverse-fuse`.
-        "canonical-reverse-fuse-cbe3" | "cbe-3-reverse" => Some(Box::new(
-            canonical_reverse_fuse::CanonicalReverseFuse::new(
+        "canonical-reverse-fuse-cbe3" | "cbe-3-reverse" => {
+            Some(Box::new(canonical_reverse_fuse::CanonicalReverseFuse::new(
                 canonical_reverse_fuse::P2Milestone::Scalar,
-            ),
-        )),
-        "canonical-reverse-fuse-cbe4" | "cbe-4-reverse" => Some(Box::new(
-            canonical_reverse_fuse::CanonicalReverseFuse::new(
+            )))
+        }
+        "canonical-reverse-fuse-cbe4" | "cbe-4-reverse" => {
+            Some(Box::new(canonical_reverse_fuse::CanonicalReverseFuse::new(
                 canonical_reverse_fuse::P2Milestone::FlatComposite,
-            ),
-        )),
-        "canonical-reverse-fuse-cbe5" | "cbe-5-reverse" => Some(Box::new(
-            canonical_reverse_fuse::CanonicalReverseFuse::new(
+            )))
+        }
+        "canonical-reverse-fuse-cbe5" | "cbe-5-reverse" => {
+            Some(Box::new(canonical_reverse_fuse::CanonicalReverseFuse::new(
                 canonical_reverse_fuse::P2Milestone::MemoryBased,
-            ),
-        )),
-        "canonical-reverse-fuse-cbe7" | "cbe-7-reverse" => Some(Box::new(
-            canonical_reverse_fuse::CanonicalReverseFuse::new(
+            )))
+        }
+        "canonical-reverse-fuse-cbe7" | "cbe-7-reverse" => {
+            Some(Box::new(canonical_reverse_fuse::CanonicalReverseFuse::new(
                 canonical_reverse_fuse::P2Milestone::ResourceTransparent,
-            ),
-        )),
-        "canonical-reverse-fuse-cbe9" | "cbe-9-reverse" => Some(Box::new(
-            canonical_reverse_fuse::CanonicalReverseFuse::new(
+            )))
+        }
+        "canonical-reverse-fuse-cbe9" | "cbe-9-reverse" => {
+            Some(Box::new(canonical_reverse_fuse::CanonicalReverseFuse::new(
                 canonical_reverse_fuse::P2Milestone::SymmetricAsync,
-            ),
-        )),
+            )))
+        }
         _ => None,
     }
 }
@@ -477,11 +481,9 @@ pub fn pipeline_boxes_for_level(level: OptLevel) -> Vec<Box<dyn Pass>> {
             // callers who want a narrower slice on their own
             // pipeline construct the pass via
             // `CanonicalReverseFuse::new(...)` instead.
-            out.push(Box::new(
-                canonical_reverse_fuse::CanonicalReverseFuse::new(
-                    canonical_reverse_fuse::P2Milestone::SymmetricAsync,
-                ),
-            ));
+            out.push(Box::new(canonical_reverse_fuse::CanonicalReverseFuse::new(
+                canonical_reverse_fuse::P2Milestone::SymmetricAsync,
+            )));
             out.push(Box::new(dce::DeadEntityElimination));
             out.push(Box::new(unused_imports::UnusedImportElimination));
             out.push(Box::new(type_dedup::TypeDeduplication));
@@ -514,13 +516,17 @@ pub fn pipeline_for_canonical_elision(
     let mut p = Pipeline::new();
     // Round 1 — canonical-boundary-elision, then alias/DCE
     // cleanup so downstream analyses see the trimmed graph.
-    p.add(canonical_boundary_elision::CanonicalBoundaryElision::new(milestone));
+    p.add(canonical_boundary_elision::CanonicalBoundaryElision::new(
+        milestone,
+    ));
     p.add(alias_cleanup::AliasCleanup);
     p.add(dce::DeadEntityElimination);
     p.add(unused_imports::UnusedImportElimination);
     // Round 2 — a second elision pass catches chains that
     // became visible after the first cleanup (design §26).
-    p.add(canonical_boundary_elision::CanonicalBoundaryElision::new(milestone));
+    p.add(canonical_boundary_elision::CanonicalBoundaryElision::new(
+        milestone,
+    ));
     p.add(alias_cleanup::AliasCleanup);
     p.add(dce::DeadEntityElimination);
     p

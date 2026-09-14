@@ -32,12 +32,10 @@ use std::collections::BTreeMap;
 
 use crate::canonical::proof::{
     func_type_carries_named_ref, is_async_symmetric_domain, is_flat_composite_domain,
-    is_memory_based_domain, is_resource_transparent_domain, is_scalar_domain,
-    resolve_func_type, FuncTypeResolution,
+    is_memory_based_domain, is_resource_transparent_domain, is_scalar_domain, resolve_func_type,
+    FuncTypeResolution,
 };
-use crate::canonical::{
-    ElisionBarrier, ElisionVerdict, find_boundary_candidates, prove_elidable,
-};
+use crate::canonical::{find_boundary_candidates, prove_elidable, ElisionBarrier, ElisionVerdict};
 use crate::ir::{
     Component, ComponentExportTarget, ComponentFunc, ComponentFuncId, ComponentInstance,
     ComponentInstanceItemRef, ComponentType, CoreFunc,
@@ -142,8 +140,7 @@ impl Pass for CanonicalBoundaryElision {
                     }
                     in_domain_rejected += 1;
                     if ctx.explain {
-                        reject_explanations
-                            .push(format_reject_row(idx, cand, bs));
+                        reject_explanations.push(format_reject_row(idx, cand, bs));
                     }
                     continue;
                 }
@@ -504,9 +501,7 @@ fn plan_reprojection(
     // Extract the outer alias driving the lower's source. Only
     // `ComponentFunc::Alias -> Alias::InstanceExport` shapes are
     // supported in V1 — other cross-arena chains are refused.
-    let ComponentFunc::Alias(alias_id) =
-        c.component_funcs.get(cand.lower_source_func)?
-    else {
+    let ComponentFunc::Alias(alias_id) = c.component_funcs.get(cand.lower_source_func)? else {
         return None;
     };
     let Alias::InstanceExport {
@@ -568,8 +563,7 @@ fn plan_reprojection(
     //     func-type. Deferred.
     let mut aliases: Vec<TypeAliasSpec> = Vec::new();
     let mut visit_ref = |inner: &ComponentValType, outer: &ComponentValType| -> bool {
-        let (ComponentValType::Ref(inner_id), ComponentValType::Ref(outer_id)) =
-            (inner, outer)
+        let (ComponentValType::Ref(inner_id), ComponentValType::Ref(outer_id)) = (inner, outer)
         else {
             return true;
         };
@@ -581,7 +575,9 @@ fn plan_reprojection(
                 Some(ComponentType::ExportSlot(inner_export_id)),
             ) => {
                 let inner_export = nested.exports.get(*inner_export_id).cloned();
-                let Some(inner_export) = inner_export else { return false };
+                let Some(inner_export) = inner_export else {
+                    return false;
+                };
                 if inner_export.kind != ComponentExternKind::Type {
                     return false;
                 }
@@ -613,15 +609,16 @@ fn plan_reprojection(
                 // with either existing outer exports or synthesize
                 // specs already recorded for this candidate.
                 let inner_export = nested.exports.get(*inner_export_id).cloned();
-                let Some(inner_export) = inner_export else { return false };
+                let Some(inner_export) = inner_export else {
+                    return false;
+                };
                 if inner_export.kind != ComponentExternKind::Type {
                     return false;
                 }
                 if aliases.iter().any(|a| a.outer_ref_ct == *outer_id) {
                     return true;
                 }
-                let outer_name =
-                    pick_synthesize_export_name(&inner_export.name, c, &aliases);
+                let outer_name = pick_synthesize_export_name(&inner_export.name, c, &aliases);
                 aliases.push(TypeAliasSpec {
                     instance_index,
                     inner_export_name: inner_export.name,
@@ -638,8 +635,7 @@ fn plan_reprojection(
                 let Some(imp) = nested.imports.get(*inner_import_id) else {
                     return false;
                 };
-                let crate::ir::ComponentTypeRef::Type(bounds) = &imp.type_ref
-                else {
+                let crate::ir::ComponentTypeRef::Type(bounds) = &imp.type_ref else {
                     return false;
                 };
                 if !matches!(bounds, crate::ir::TypeBounds::Eq(_)) {
@@ -658,9 +654,7 @@ fn plan_reprojection(
                 // wasmparser's named-types-must-be-exported rule).
                 // Using the re-export's name, treat this like the
                 // (ExportSlot, ExportSlot) case: alias + retarget.
-                let Some(name) =
-                    nested_reexport_name_for_alias_slot(&nested, *inner_id)
-                else {
+                let Some(name) = nested_reexport_name_for_alias_slot(&nested, *inner_id) else {
                     return false;
                 };
                 if aliases
@@ -678,15 +672,10 @@ fn plan_reprojection(
                 });
                 true
             }
-            (
-                Some(ComponentType::ImportSlot(_)),
-                Some(ComponentType::AliasSlot(_)),
-            ) => {
+            (Some(ComponentType::ImportSlot(_)), Some(ComponentType::AliasSlot(_))) => {
                 // Same as (ImportSlot, ExportSlot) but sourced via
                 // the nested's re-export of the aliased type.
-                let Some(name) =
-                    nested_reexport_name_for_alias_slot(&nested, *inner_id)
-                else {
+                let Some(name) = nested_reexport_name_for_alias_slot(&nested, *inner_id) else {
                     return false;
                 };
                 if aliases.iter().any(|a| a.outer_ref_ct == *outer_id) {
@@ -711,16 +700,13 @@ fn plan_reprojection(
                 // instantiation substitution.
                 let ok = |c: &Component, iid: crate::ir::ImportId| {
                     c.imports.get(iid).and_then(|imp| {
-                        let crate::ir::ComponentTypeRef::Type(b) = &imp.type_ref
-                        else {
+                        let crate::ir::ComponentTypeRef::Type(b) = &imp.type_ref else {
                             return None;
                         };
                         matches!(b, crate::ir::TypeBounds::Eq(_)).then_some(())
                     })
                 };
-                if ok(c, *outer_import_id).is_none()
-                    || ok(&nested, *inner_import_id).is_none()
-                {
+                if ok(c, *outer_import_id).is_none() || ok(&nested, *inner_import_id).is_none() {
                     return false;
                 }
                 true
@@ -778,9 +764,7 @@ fn nested_reexport_name_for_alias_slot(
             return None;
         }
         match e.target {
-            ComponentExportTarget::Type(id) if id == alias_slot_ct_id => {
-                Some(e.name.clone())
-            }
+            ComponentExportTarget::Type(id) if id == alias_slot_ct_id => Some(e.name.clone()),
             _ => None,
         }
     })
@@ -830,14 +814,13 @@ fn apply_reprojection(
     redirected_export_target: ComponentFuncId,
 ) {
     use crate::ir::{
-        Alias, ComponentExternKind, ComponentFuncType, ComponentTypeRef,
-        ComponentValType, Export, SectionItem,
+        Alias, ComponentExternKind, ComponentFuncType, ComponentTypeRef, ComponentValType, Export,
+        SectionItem,
     };
     // Ref remap: old outer Ref ct → new outer Ref ct. Populated
     // by the Synthesize path; used at the end to rebuild lift.ty
     // into a fresh func-type for the ascription.
-    let mut ref_remap: Vec<(crate::ir::ComponentTypeId, crate::ir::ComponentTypeId)> =
-        Vec::new();
+    let mut ref_remap: Vec<(crate::ir::ComponentTypeId, crate::ir::ComponentTypeId)> = Vec::new();
 
     for spec in &plan.type_aliases {
         // 1. Add the type-alias entry.
@@ -849,9 +832,7 @@ fn apply_reprojection(
         c.sticky_aliases.insert(alias_id);
         // 2. Add the AliasSlot ct entry — occupies a fresh
         // type-space slot at the outer.
-        let alias_slot_ct = c
-            .component_types
-            .push(ComponentType::AliasSlot(alias_id));
+        let alias_slot_ct = c.component_types.push(ComponentType::AliasSlot(alias_id));
 
         match spec.outer_export_id {
             Some(existing) => {
@@ -866,9 +847,10 @@ fn apply_reprojection(
                     }
                     e
                 });
-                let export_pos = c.section_order.iter().position(|item| {
-                    matches!(item, SectionItem::Export(eid) if *eid == existing)
-                });
+                let export_pos = c
+                    .section_order
+                    .iter()
+                    .position(|item| matches!(item, SectionItem::Export(eid) if *eid == existing));
                 let insert_at = export_pos.unwrap_or(c.section_order.len());
                 c.section_order
                     .insert(insert_at, SectionItem::ComponentType(alias_slot_ct));
@@ -906,23 +888,21 @@ fn apply_reprojection(
                 // matches the redirected func — that's the run
                 // export — and insert before it. If not found (an
                 // unusual IR shape), fall back to appending.
-                let run_export_pos =
-                    c.section_order.iter().position(|item| match item {
-                        SectionItem::Export(eid) => c
-                            .exports
-                            .get(*eid)
-                            .map(|e| {
-                                matches!(
-                                    e.target,
-                                    ComponentExportTarget::Func(f)
-                                        if f == redirected_export_target
-                                )
-                            })
-                            .unwrap_or(false),
-                        _ => false,
-                    });
-                let insert_at =
-                    run_export_pos.unwrap_or(c.section_order.len());
+                let run_export_pos = c.section_order.iter().position(|item| match item {
+                    SectionItem::Export(eid) => c
+                        .exports
+                        .get(*eid)
+                        .map(|e| {
+                            matches!(
+                                e.target,
+                                ComponentExportTarget::Func(f)
+                                    if f == redirected_export_target
+                            )
+                        })
+                        .unwrap_or(false),
+                    _ => false,
+                });
+                let insert_at = run_export_pos.unwrap_or(c.section_order.len());
                 c.section_order
                     .insert(insert_at, SectionItem::ComponentType(new_export_slot_ct));
                 c.section_order
@@ -978,21 +958,20 @@ fn apply_reprojection(
         // Thread the new func-type into section_order BEFORE the
         // redirected run export so the writer resolves it via
         // `component_type_idx` when emitting the ascription.
-        let run_export_pos =
-            c.section_order.iter().position(|item| match item {
-                SectionItem::Export(eid) => c
-                    .exports
-                    .get(*eid)
-                    .map(|e| {
-                        matches!(
-                            e.target,
-                            ComponentExportTarget::Func(f)
-                                if f == redirected_export_target
-                        )
-                    })
-                    .unwrap_or(false),
-                _ => false,
-            });
+        let run_export_pos = c.section_order.iter().position(|item| match item {
+            SectionItem::Export(eid) => c
+                .exports
+                .get(*eid)
+                .map(|e| {
+                    matches!(
+                        e.target,
+                        ComponentExportTarget::Func(f)
+                            if f == redirected_export_target
+                    )
+                })
+                .unwrap_or(false),
+            _ => false,
+        });
         let insert_at = run_export_pos.unwrap_or(c.section_order.len());
         c.section_order
             .insert(insert_at, SectionItem::ComponentType(new_ft_id));

@@ -52,8 +52,7 @@ impl Pass for DeadNestedComponentElimination {
             if ctx.explain {
                 let cats = super::dce::opaque_entry_categories(c);
                 let total: usize = cats.values().sum();
-                let mut note =
-                    format!("skipped: {total} opaque entry(ies) block compaction —");
+                let mut note = format!("skipped: {total} opaque entry(ies) block compaction —");
                 use std::fmt::Write as _;
                 for (name, count) in &cats {
                     if *count > 0 {
@@ -101,9 +100,7 @@ impl Pass for DeadNestedComponentElimination {
             } => {
                 let new_component = look_up(&nested_remap, component);
                 for item in args.iter_mut() {
-                    if let crate::ir::ComponentInstanceItemRef::Component(id) =
-                        &mut item.target
-                    {
+                    if let crate::ir::ComponentInstanceItemRef::Component(id) = &mut item.target {
                         *id = look_up(&nested_remap, *id);
                     }
                 }
@@ -114,9 +111,7 @@ impl Pass for DeadNestedComponentElimination {
             }
             crate::ir::ComponentInstance::FromExports(mut items) => {
                 for item in items.iter_mut() {
-                    if let crate::ir::ComponentInstanceItemRef::Component(id) =
-                        &mut item.target
-                    {
+                    if let crate::ir::ComponentInstanceItemRef::Component(id) = &mut item.target {
                         *id = look_up(&nested_remap, *id);
                     }
                 }
@@ -126,16 +121,15 @@ impl Pass for DeadNestedComponentElimination {
         });
         if !c.section_order.is_empty() {
             c.section_order.retain_mut(|item| match item {
-                crate::ir::SectionItem::NestedComponent(id) => match nested_remap
-                    .get(id.index() as usize)
-                    .and_then(|x| *x)
-                {
-                    Some(new) => {
-                        *id = new;
-                        true
+                crate::ir::SectionItem::NestedComponent(id) => {
+                    match nested_remap.get(id.index() as usize).and_then(|x| *x) {
+                        Some(new) => {
+                            *id = new;
+                            true
+                        }
+                        None => false,
                     }
-                    None => false,
-                },
+                }
                 _ => true,
             });
         }
@@ -152,10 +146,7 @@ impl Pass for DeadNestedComponentElimination {
     }
 }
 
-fn look_up(
-    remap: &[Option<NestedComponentId>],
-    id: NestedComponentId,
-) -> NestedComponentId {
+fn look_up(remap: &[Option<NestedComponentId>], id: NestedComponentId) -> NestedComponentId {
     remap
         .get(id.index() as usize)
         .and_then(|x| *x)
@@ -165,9 +156,7 @@ fn look_up(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{
-        ComponentExternKind, Export, NestedComponent,
-    };
+    use crate::ir::{ComponentExternKind, Export, NestedComponent};
 
     /// One dead nested component and one live nested component
     /// (kept alive by an export). After the pass only the live one
@@ -209,8 +198,7 @@ mod tests {
         // compacted arena; the payload bytes prove it's the one
         // we tagged live.
         assert_eq!(c.nested_components.len(), 1);
-        let (surviving_id, surviving) =
-            c.nested_components.iter().next().expect("one entry left");
+        let (surviving_id, surviving) = c.nested_components.iter().next().expect("one entry left");
         assert_eq!(surviving.bytes, vec![0xAD]);
 
         // Export target has been remapped to the surviving ID.

@@ -61,9 +61,10 @@ pub fn analyze(c: &Component) -> FusionReport {
     report.duplicate_nested_module_bytes_across_units = dup_bytes;
 
     if c.instances.is_empty() && c.nested_components.is_empty() {
-        report
-            .notes
-            .push("No component-level instances or nested components present — nothing to fuse.".to_string());
+        report.notes.push(
+            "No component-level instances or nested components present — nothing to fuse."
+                .to_string(),
+        );
     }
     for (id, inst) in c.instances.iter() {
         match inst {

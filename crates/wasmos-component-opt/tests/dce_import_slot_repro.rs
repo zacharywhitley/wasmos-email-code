@@ -111,10 +111,9 @@ fn dce_roundtrip_with_import_slot_and_dead_types() {
     let mut ir = parse(&bytes).expect("shape parses");
     // Sanity: at least one ImportSlot exists.
     assert!(
-        ir.component_types.iter().any(|(_, t)| matches!(
-            t,
-            wasmos_component_opt::ir::ComponentType::ImportSlot(_)
-        )),
+        ir.component_types
+            .iter()
+            .any(|(_, t)| matches!(t, wasmos_component_opt::ir::ComponentType::ImportSlot(_))),
         "fixture must contain ImportSlot"
     );
 

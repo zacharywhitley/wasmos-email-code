@@ -28,7 +28,7 @@ use wasm_encoder::{
     PrimitiveValType,
 };
 use wasm_smith::{Config, Module};
-use wasmos_component_opt::{OptLevel, Optimizer, encode, parse, validate_binary};
+use wasmos_component_opt::{encode, parse, validate_binary, OptLevel, Optimizer};
 
 /// Wrap a valid core module in a trivial component so the
 /// component-level pipeline has something to chew on. No exports,
@@ -89,9 +89,7 @@ fn run_iteration(seed: u64) -> Result<()> {
     // Sanity — wasm-smith should always produce a valid module.
     // If not, the roundtrip test is meaningless; skip.
     if let Err(e) = wasmparser::Validator::new().validate_all(&module_bytes) {
-        anyhow::bail!(
-            "seed=0x{seed:016x}: wasm-smith produced invalid core module: {e}"
-        );
+        anyhow::bail!("seed=0x{seed:016x}: wasm-smith produced invalid core module: {e}");
     }
     let wrapped = wrap_module_in_component(&module_bytes);
     // wasm-smith targets the CORE-module spec, which permits some
@@ -104,10 +102,8 @@ fn run_iteration(seed: u64) -> Result<()> {
     if validate_binary(&wrapped).is_err() {
         return Ok(());
     }
-    let ir = parse(&wrapped)
-        .with_context(|| format!("seed=0x{seed:016x}: parse"))?;
-    let out = encode(&ir)
-        .with_context(|| format!("seed=0x{seed:016x}: encode"))?;
+    let ir = parse(&wrapped).with_context(|| format!("seed=0x{seed:016x}: parse"))?;
+    let out = encode(&ir).with_context(|| format!("seed=0x{seed:016x}: encode"))?;
     validate_binary(&out)
         .with_context(|| format!("seed=0x{seed:016x}: re-emitted output invalid"))?;
     Ok(())
@@ -313,8 +309,8 @@ fn try_run_call(
     expected: RunReturn,
     fuel: u64,
 ) -> Result<Option<RunValue>> {
-    use wasmtime::Store;
     use wasmtime::component::{Component, Linker};
+    use wasmtime::Store;
     let component = match Component::from_binary(engine, bytes) {
         Ok(c) => c,
         // Includes "feature required but not enabled" errors from features

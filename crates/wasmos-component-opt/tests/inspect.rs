@@ -3,12 +3,12 @@
 //! Builds a small synthetic component with `wasm-encoder` and asserts
 //! that `inspect_bytes` reports the exact structural counts.
 
-use wasmos_component_opt::inspect::UnitKind;
-use wasmos_component_opt::{inspect_bytes, validate_binary};
 use wasm_encoder::{
     CanonicalOption, CodeSection, ComponentBuilder, ComponentExportKind, ComponentValType,
     ExportKind, ExportSection, Function, FunctionSection, Module, ModuleArg, TypeSection,
 };
+use wasmos_component_opt::inspect::UnitKind;
+use wasmos_component_opt::{inspect_bytes, validate_binary};
 
 fn build_synthetic_component() -> Vec<u8> {
     let core_bytes = {
@@ -36,8 +36,7 @@ fn build_synthetic_component() -> Vec<u8> {
     let no_args: [(&str, ModuleArg); 0] = [];
     let core_instance_idx = c.core_instantiate(None, module_idx, no_args);
 
-    let core_func_idx =
-        c.core_alias_export(None, core_instance_idx, "run", ExportKind::Func);
+    let core_func_idx = c.core_alias_export(None, core_instance_idx, "run", ExportKind::Func);
 
     let (ty_idx, mut ty_enc) = c.type_function(None);
     let no_params: [(&str, ComponentValType); 0] = [];

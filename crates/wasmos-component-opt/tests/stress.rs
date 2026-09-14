@@ -3,6 +3,11 @@
 //! every step produces valid output. Not a fuzzing framework (§35
 //! belongs to `wasm-mutate`/`wasm-smith`), just a coverage sweep.
 
+use wasm_encoder::{
+    CanonicalOption, CodeSection, ComponentBuilder, ComponentExportKind, ComponentTypeRef,
+    ComponentValType, ExportKind, ExportSection, Function, FunctionSection, Module, ModuleArg,
+    TypeSection,
+};
 use wasmos_component_opt::inspect::inspect;
 use wasmos_component_opt::passes::{
     AliasCleanup, DeadEntityElimination, DuplicateModuleElimination, PassContext, Pipeline,
@@ -10,11 +15,6 @@ use wasmos_component_opt::passes::{
 };
 use wasmos_component_opt::verify::verify_ir;
 use wasmos_component_opt::{encode, parse, validate_binary};
-use wasm_encoder::{
-    CanonicalOption, CodeSection, ComponentBuilder, ComponentExportKind, ComponentTypeRef,
-    ComponentValType, ExportKind, ExportSection, Function, FunctionSection, Module, ModuleArg,
-    TypeSection,
-};
 
 fn tiny_core_module(export_name: &str) -> Vec<u8> {
     let mut m = Module::new();
@@ -46,10 +46,7 @@ fn synthetic(seed: usize, imports: usize, dup_modules: usize, extra_exports: usi
 
     // Unused imports. Component external names must be kebab-case.
     for i in 0..imports {
-        c.import(
-            format!("unused-{}", i).as_str(),
-            ComponentTypeRef::Func(ft),
-        );
+        c.import(format!("unused-{}", i).as_str(), ComponentTypeRef::Func(ft));
     }
 
     // dup_modules identical core modules.
@@ -137,8 +134,7 @@ fn roundtrip_matrix() {
         );
         // The user exports must all survive.
         assert_eq!(
-            after.sections.component_exports,
-            before.sections.component_exports,
+            after.sections.component_exports, before.sections.component_exports,
             "exports must all survive (case {seed},{imports},{dup_modules},{extra_exports})"
         );
     }

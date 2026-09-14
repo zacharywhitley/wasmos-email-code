@@ -120,8 +120,7 @@ impl Pass for TypeDeduplication {
 
         let resolve = |id: ComponentTypeId| -> ComponentTypeId {
             let target = merge.get(&id).copied().unwrap_or(id);
-            ct_remap[target.index() as usize]
-                .expect("survivor type must remain after dedup")
+            ct_remap[target.index() as usize].expect("survivor type must remain after dedup")
         };
 
         // Remap references everywhere.
@@ -527,8 +526,7 @@ fn fingerprint_instance_decls(out: &mut String, decls: &[crate::ir::InstanceDecl
                             ct.has_outer_alias_refs as u8,
                         ));
                     }
-                    Some(crate::ir::InnerComponentType::RecursiveOpaque)
-                    | None => {
+                    Some(crate::ir::InnerComponentType::RecursiveOpaque) | None => {
                         out.push_str(&format!("type:{body_hash:x}"));
                     }
                 }

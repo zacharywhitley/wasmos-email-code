@@ -2,12 +2,12 @@
 
 use std::fs;
 
-use wasmos_component_opt::inspect::UnitKind;
-use wasmos_component_opt::survey::{CorpusOutcome, format_markdown, survey_dir};
 use wasm_encoder::{
     CanonicalOption, CodeSection, ComponentBuilder, ComponentExportKind, ComponentValType,
     ExportKind, ExportSection, Function, FunctionSection, Module, ModuleArg, TypeSection,
 };
+use wasmos_component_opt::inspect::UnitKind;
+use wasmos_component_opt::survey::{format_markdown, survey_dir, CorpusOutcome};
 
 fn synthetic_component() -> Vec<u8> {
     let core_bytes = {

@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use wasmparser::{Validator, WasmFeatures};
 
 use crate::ir::{
@@ -29,9 +29,7 @@ pub fn verify_ir(c: &Component) -> Result<()> {
         match inst {
             CoreInstance::Instantiate { module, args } => {
                 if c.core_modules.get(*module).is_none() {
-                    bail!(
-                        "core instance {id:?} references missing core module {module:?}"
-                    );
+                    bail!("core instance {id:?} references missing core module {module:?}");
                 }
                 for arg in args {
                     if c.core_instances.get(arg.instance).is_none() {
@@ -59,9 +57,7 @@ pub fn verify_ir(c: &Component) -> Result<()> {
         match alias {
             Alias::CoreInstanceExport { instance, .. } => {
                 if c.core_instances.get(*instance).is_none() {
-                    bail!(
-                        "alias {id:?} references missing core instance {instance:?}"
-                    );
+                    bail!("alias {id:?} references missing core instance {instance:?}");
                 }
             }
             Alias::InstanceExport { .. } | Alias::Outer { .. } => {
@@ -108,9 +104,7 @@ pub fn verify_ir(c: &Component) -> Result<()> {
                     format!("canonical options for lower feeding core func {id:?}")
                 })?;
             }
-            CoreFunc::ResourceNew(ty)
-            | CoreFunc::ResourceDrop(ty)
-            | CoreFunc::ResourceRep(ty) => {
+            CoreFunc::ResourceNew(ty) | CoreFunc::ResourceDrop(ty) | CoreFunc::ResourceRep(ty) => {
                 if c.component_types.get(*ty).is_none() {
                     bail!(
                         "core function {id:?} (resource canonical) references unknown \
@@ -119,9 +113,8 @@ pub fn verify_ir(c: &Component) -> Result<()> {
                 }
             }
             CoreFunc::Canonical(op) => {
-                verify_canonical_op(c, op, id).with_context(|| {
-                    format!("verifying canonical op behind core func {id:?}")
-                })?;
+                verify_canonical_op(c, op, id)
+                    .with_context(|| format!("verifying canonical op behind core func {id:?}"))?;
             }
         }
     }
@@ -204,9 +197,8 @@ pub fn verify_ir(c: &Component) -> Result<()> {
 
     // Imports must resolve any type refs.
     for (id, imp) in c.imports.iter() {
-        verify_type_ref(c, &imp.type_ref).with_context(|| {
-            format!("import {id:?} ({:?}) references invalid type", imp.name)
-        })?;
+        verify_type_ref(c, &imp.type_ref)
+            .with_context(|| format!("import {id:?} ({:?}) references invalid type", imp.name))?;
     }
 
     // Component funcs must resolve their sources.
@@ -231,9 +223,7 @@ pub fn verify_ir(c: &Component) -> Result<()> {
             }
             ComponentFunc::Import(iid) => {
                 let imp = c.imports.get(*iid).with_context(|| {
-                    format!(
-                        "component function {id:?} claims to come from missing import {iid:?}"
-                    )
+                    format!("component function {id:?} claims to come from missing import {iid:?}")
                 })?;
                 if !matches!(imp.type_ref, ComponentTypeRef::Func(_)) {
                     bail!(
@@ -244,9 +234,7 @@ pub fn verify_ir(c: &Component) -> Result<()> {
             }
             ComponentFunc::Alias(a) => {
                 let alias = c.aliases.get(*a).with_context(|| {
-                    format!(
-                        "component function {id:?} references missing alias {a:?}"
-                    )
+                    format!("component function {id:?} references missing alias {a:?}")
                 })?;
                 match alias {
                     Alias::InstanceExport {
@@ -270,9 +258,7 @@ pub fn verify_ir(c: &Component) -> Result<()> {
         for (_id, cf) in c.component_funcs.iter() {
             if let ComponentFunc::Import(iid) = cf {
                 if !seen.insert(iid.index()) {
-                    bail!(
-                        "import {iid:?} is referenced by more than one component function"
-                    );
+                    bail!("import {iid:?} is referenced by more than one component function");
                 }
             }
         }
@@ -342,9 +328,7 @@ fn verify_component_val_type_ref(
 ) -> Result<()> {
     if let crate::ir::ComponentValType::Ref(rid) = t {
         if c.component_types.get(*rid).is_none() {
-            bail!(
-                "component type {parent_ty_id:?} references missing component type {rid:?}"
-            );
+            bail!("component type {parent_ty_id:?} references missing component type {rid:?}");
         }
     }
     Ok(())
@@ -361,7 +345,10 @@ fn verify_instance_decls_inner(
 ) -> Result<()> {
     use crate::ir::InstanceDecl as D;
     for d in decls {
-        if let D::Type { inner: Some(inner), .. } = d {
+        if let D::Type {
+            inner: Some(inner), ..
+        } = d
+        {
             verify_inner_component_type(c, parent, inner)?;
         }
     }
@@ -375,7 +362,10 @@ fn verify_component_decls_inner(
 ) -> Result<()> {
     use crate::ir::ComponentTypeDecl as D;
     for d in decls {
-        if let D::Type { inner: Some(inner), .. } = d {
+        if let D::Type {
+            inner: Some(inner), ..
+        } = d
+        {
             verify_inner_component_type(c, parent, inner)?;
         }
     }
@@ -505,9 +495,7 @@ fn verify_canonical_options(c: &Component, options: &[CanonicalOption]) -> Resul
             | CanonicalOption::Gc => {}
             CanonicalOption::CoreType(ct) => {
                 if c.core_types.get(*ct).is_none() {
-                    bail!(
-                        "canonical core-type option references missing core type {ct:?}"
-                    );
+                    bail!("canonical core-type option references missing core type {ct:?}");
                 }
             }
             CanonicalOption::Memory(aid) => {
@@ -558,8 +546,7 @@ fn verify_canonical_op(
         .with_context(|| format!("canonical op {label} value type"))
     };
     let check_options = |opts: &[CanonicalOption], label: &str| -> Result<()> {
-        verify_canonical_options(c, opts)
-            .with_context(|| format!("canonical op {label} options"))
+        verify_canonical_options(c, opts).with_context(|| format!("canonical op {label} options"))
     };
     match op {
         O::ThreadSpawnRef(ty) => check_ty(ty, "thread.spawn_ref")?,
@@ -587,8 +574,7 @@ fn verify_canonical_op(
         | O::StreamCancelWrite { ty, .. }
         | O::FutureCancelRead { ty, .. }
         | O::FutureCancelWrite { ty, .. } => check_ty(ty, "stream/future cancel")?,
-        O::ErrorContextNew { options }
-        | O::ErrorContextDebugMessage { options } => {
+        O::ErrorContextNew { options } | O::ErrorContextDebugMessage { options } => {
             check_options(options, "error-context canonical")?;
         }
         O::ThreadNewIndirect { func_ty, .. } => check_ty(func_ty, "thread.new_indirect")?,

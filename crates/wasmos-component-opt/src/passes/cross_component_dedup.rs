@@ -36,8 +36,8 @@ use anyhow::Result;
 
 use super::{Pass, PassContext, PassResult, PassSafety, PassStats};
 use crate::ir::{
-    Alias, ArenaId, Component, ComponentType, ComponentTypeId, InstanceType,
-    OuterAliasKind, SectionItem,
+    Alias, ArenaId, Component, ComponentType, ComponentTypeId, InstanceType, OuterAliasKind,
+    SectionItem,
 };
 
 pub struct CrossComponentDedup;
@@ -75,8 +75,7 @@ impl Pass for CrossComponentDedup {
         // Snapshot iterable ids to avoid holding a borrow while we
         // read the bytes. The arena's insertion order fixes the
         // iteration order deterministically.
-        let nested_ids: Vec<crate::ir::NestedComponentId> =
-            c.nested_components.ids().collect();
+        let nested_ids: Vec<crate::ir::NestedComponentId> = c.nested_components.ids().collect();
 
         for nested_id in nested_ids {
             let bytes = &c.nested_components[nested_id].bytes;
@@ -195,7 +194,6 @@ fn outer_instance_fingerprints(c: &Component) -> HashMap<String, u32> {
     out
 }
 
-
 /// Fingerprint one structural instance type. Uses the decl list
 /// so outer-alias raw index values (which differ across scopes)
 /// don't defeat the match. `depth` is subtracted from every
@@ -215,11 +213,7 @@ fn fingerprint_instance_at_depth(it: &InstanceType, depth: u32) -> String {
     s
 }
 
-fn fingerprint_instance_decls(
-    out: &mut String,
-    decls: &[crate::ir::InstanceDecl],
-    depth: u32,
-) {
+fn fingerprint_instance_decls(out: &mut String, decls: &[crate::ir::InstanceDecl], depth: u32) {
     use crate::ir::InstanceDecl as D;
     for (i, d) in decls.iter().enumerate() {
         if i > 0 {
@@ -251,7 +245,6 @@ fn fingerprint_instance_decls(
         }
     }
 }
-
 
 /// True iff hoisting the given instance type across a component
 /// boundary is safe. Per Component Model §17.4, an outer alias
@@ -316,8 +309,7 @@ fn safe_for_cross_hoist(
                 } => return false,
                 // Locally-declared non-resource type. Safe.
                 InstanceDecl::Type {
-                    is_resource: false,
-                    ..
+                    is_resource: false, ..
                 } => {}
                 // Aliased from outer scope — walk to outer's
                 // ComponentTypeId at that binary index and
@@ -399,23 +391,25 @@ fn outer_type_slots(c: &Component) -> Vec<ComponentTypeId> {
         match slot.source {
             crate::ir::TypeSpaceSource::ComponentType(id) => out.push(id),
             crate::ir::TypeSpaceSource::Alias(aid) => {
-                if let Some(ct_id) = find_slot_matching(c, |t| {
-                    matches!(t, ComponentType::AliasSlot(x) if *x == aid)
-                }) {
+                if let Some(ct_id) =
+                    find_slot_matching(c, |t| matches!(t, ComponentType::AliasSlot(x) if *x == aid))
+                {
                     out.push(ct_id);
                 }
             }
             crate::ir::TypeSpaceSource::Import(iid) => {
-                if let Some(ct_id) = find_slot_matching(c, |t| {
-                    matches!(t, ComponentType::ImportSlot(x) if *x == iid)
-                }) {
+                if let Some(ct_id) = find_slot_matching(
+                    c,
+                    |t| matches!(t, ComponentType::ImportSlot(x) if *x == iid),
+                ) {
                     out.push(ct_id);
                 }
             }
             crate::ir::TypeSpaceSource::Export(eid) => {
-                if let Some(ct_id) = find_slot_matching(c, |t| {
-                    matches!(t, ComponentType::ExportSlot(x) if *x == eid)
-                }) {
+                if let Some(ct_id) = find_slot_matching(
+                    c,
+                    |t| matches!(t, ComponentType::ExportSlot(x) if *x == eid),
+                ) {
                     out.push(ct_id);
                 }
             }

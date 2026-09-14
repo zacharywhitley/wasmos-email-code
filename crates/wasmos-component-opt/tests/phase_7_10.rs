@@ -4,17 +4,15 @@
 //!  - Phase 9 (§55): cost models
 //!  - Phase 10 (§56): Metabolix policy selection
 
-use wasmos_component_opt::cost::{
-    CapabilityCostModel, CostModel, SizeCostModel, StartupCostModel,
-};
-use wasmos_component_opt::metabolix::{RuleBasedMetabolix, select_best};
-use wasmos_component_opt::passes::{FuseIdentityAdapters, Pass, PassContext};
-use wasmos_component_opt::{encode, parse, validate_binary};
 use wasm_encoder::{
     CanonicalOption, CodeSection, ComponentBuilder, ComponentExportKind, ComponentTypeRef,
     ComponentValType, ExportKind, ExportSection, Function, FunctionSection, Module, ModuleArg,
     TypeSection,
 };
+use wasmos_component_opt::cost::{CapabilityCostModel, CostModel, SizeCostModel, StartupCostModel};
+use wasmos_component_opt::metabolix::{select_best, RuleBasedMetabolix};
+use wasmos_component_opt::passes::{FuseIdentityAdapters, Pass, PassContext};
+use wasmos_component_opt::{encode, parse, validate_binary};
 
 fn tiny_core_module_run() -> Vec<u8> {
     let mut m = Module::new();

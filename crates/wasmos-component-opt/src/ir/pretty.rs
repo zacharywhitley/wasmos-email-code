@@ -59,10 +59,7 @@ pub fn render(c: &Component) -> String {
                         }
                         let _ = write!(argstr, "{}: ci{}", a.name, a.instance.index());
                     }
-                    format!(
-                        "instantiate cm{} with [{argstr}]",
-                        module.index()
-                    )
+                    format!("instantiate cm{} with [{argstr}]", module.index())
                 }
                 CoreInstance::FromExports { items } => {
                     let mut s = String::from("from-exports [");
@@ -111,11 +108,7 @@ pub fn render(c: &Component) -> String {
         for (id, cf) in c.core_funcs.iter() {
             let s = match cf {
                 CoreFunc::Alias(a) => format!("alias-of a{}", a.index()),
-                CoreFunc::Lower(l) => format!(
-                    "lower cf{} options={:?}",
-                    l.func.index(),
-                    l.options
-                ),
+                CoreFunc::Lower(l) => format!("lower cf{} options={:?}", l.func.index(), l.options),
                 CoreFunc::ResourceNew(ty) => format!("resource.new ct{}", ty.index()),
                 CoreFunc::ResourceDrop(ty) => format!("resource.drop ct{}", ty.index()),
                 CoreFunc::ResourceRep(ty) => format!("resource.rep ct{}", ty.index()),
@@ -165,12 +158,7 @@ pub fn render(c: &Component) -> String {
     if !c.custom_sections.is_empty() {
         let _ = writeln!(out, "; custom sections");
         for cs in &c.custom_sections {
-            let _ = writeln!(
-                out,
-                "custom \"{}\" ({} B)",
-                cs.name,
-                cs.data.len()
-            );
+            let _ = writeln!(out, "custom \"{}\" ({} B)", cs.name, cs.data.len());
         }
     }
     out
@@ -234,8 +222,7 @@ fn render_type(ty: &ComponentType) -> String {
             None => format!("resource(rep={:?})", r.rep),
         },
         ComponentType::Component(ct) => {
-            let (typed, opaque, none) =
-                classify_component_inner_coverage(&ct.decls);
+            let (typed, opaque, none) = classify_component_inner_coverage(&ct.decls);
             format!(
                 "component(imports={}, exports={}, inner=[decomposed={typed}, opaque={opaque}, unset={none}]; outer_alias_refs={})",
                 ct.imports.len(),
@@ -246,11 +233,9 @@ fn render_type(ty: &ComponentType) -> String {
     }
 }
 
-fn classify_instance_inner_coverage(
-    decls: &[crate::ir::InstanceDecl],
-) -> (usize, usize, usize) {
-    use crate::ir::InstanceDecl as D;
+fn classify_instance_inner_coverage(decls: &[crate::ir::InstanceDecl]) -> (usize, usize, usize) {
     use crate::ir::InnerComponentType as I;
+    use crate::ir::InstanceDecl as D;
     let mut decomposed = 0;
     let mut opaque = 0;
     let mut unset = 0;
@@ -342,11 +327,15 @@ fn render_defined_type(dt: &crate::ir::DefinedType) -> String {
         D::Borrow(ty) => format!("borrow(ct{})", ty.index()),
         D::Stream(t) => format!(
             "stream({})",
-            t.as_ref().map(render_val_type).unwrap_or_else(|| "()".into())
+            t.as_ref()
+                .map(render_val_type)
+                .unwrap_or_else(|| "()".into())
         ),
         D::Future(t) => format!(
             "future({})",
-            t.as_ref().map(render_val_type).unwrap_or_else(|| "()".into())
+            t.as_ref()
+                .map(render_val_type)
+                .unwrap_or_else(|| "()".into())
         ),
     }
 }

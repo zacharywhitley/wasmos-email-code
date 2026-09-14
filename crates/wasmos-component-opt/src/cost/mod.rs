@@ -114,7 +114,11 @@ pub fn render_text(name: &str, cost: &Cost, scalar: f64) -> String {
     let _ = writeln!(out, "Cost model: {name}");
     let _ = writeln!(out);
     let _ = writeln!(out, "  binary bytes:                {}", cost.binary_size);
-    let _ = writeln!(out, "  embedded core-module bytes:  {}", cost.core_module_bytes);
+    let _ = writeln!(
+        out,
+        "  embedded core-module bytes:  {}",
+        cost.core_module_bytes
+    );
     let _ = writeln!(out, "  imports:                     {}", cost.imports);
     let _ = writeln!(out, "  exports:                     {}", cost.exports);
     let _ = writeln!(out, "  canonical ops (lift+lower):  {}", cost.canonical_ops);

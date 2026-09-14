@@ -65,9 +65,9 @@ impl Pass for RetainExports {
             .iter()
             .filter_map(|s| s.split_once('#').map(|(prefix, _)| prefix))
             .collect();
-        let _ = c.exports.retain_remap(|_, e| {
-            keep.contains(&e.name) || reach_through.contains(e.name.as_str())
-        });
+        let _ = c
+            .exports
+            .retain_remap(|_, e| keep.contains(&e.name) || reach_through.contains(e.name.as_str()));
         let after = c.exports.len();
         if before == after {
             return Ok(PassResult::unchanged());

@@ -158,9 +158,7 @@ fn derive_export_decls(decls: &[InstanceDecl]) -> Vec<InstanceExportDecl> {
         .collect()
 }
 
-fn count_component_type_uses(
-    c: &Component,
-) -> HashMap<crate::ir::ComponentTypeId, usize> {
+fn count_component_type_uses(c: &Component) -> HashMap<crate::ir::ComponentTypeId, usize> {
     let mut count: HashMap<crate::ir::ComponentTypeId, usize> = HashMap::new();
     let bump = |m: &mut HashMap<crate::ir::ComponentTypeId, usize>, ct| {
         *m.entry(ct).or_default() += 1;
@@ -182,9 +180,7 @@ fn count_component_type_uses(
                 ComponentTypeRef::Instance(ct)
                 | ComponentTypeRef::Component(ct)
                 | ComponentTypeRef::Func(ct) => bump(&mut count, *ct),
-                ComponentTypeRef::Type(crate::ir::TypeBounds::Eq(ct)) => {
-                    bump(&mut count, *ct)
-                }
+                ComponentTypeRef::Type(crate::ir::TypeBounds::Eq(ct)) => bump(&mut count, *ct),
                 _ => {}
             }
         }

@@ -1,13 +1,13 @@
 //! Embedding-facade tests (§44). Exercises the fluent `Optimizer`
 //! builder end-to-end without going through the CLI.
 
-use wasmos_component_opt::inspect::inspect;
-use wasmos_component_opt::{OptLevel, Optimizer, validate_binary};
 use wasm_encoder::{
     CanonicalOption, CodeSection, ComponentBuilder, ComponentExportKind, ComponentTypeRef,
     ComponentValType, ExportKind, ExportSection, Function, FunctionSection, Module, ModuleArg,
     TypeSection,
 };
+use wasmos_component_opt::inspect::inspect;
+use wasmos_component_opt::{validate_binary, OptLevel, Optimizer};
 
 fn tiny_core_module_run() -> Vec<u8> {
     let mut m = Module::new();

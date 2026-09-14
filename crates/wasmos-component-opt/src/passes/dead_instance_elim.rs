@@ -50,8 +50,7 @@ impl Pass for DeadInstanceElimination {
             if ctx.explain {
                 let cats = super::dce::opaque_entry_categories(c);
                 let total: usize = cats.values().sum();
-                let mut note =
-                    format!("skipped: {total} opaque entry(ies) block compaction —");
+                let mut note = format!("skipped: {total} opaque entry(ies) block compaction —");
                 use std::fmt::Write as _;
                 for (name, count) in &cats {
                     if *count > 0 {
@@ -97,9 +96,7 @@ impl Pass for DeadInstanceElimination {
                 mut args,
             } => {
                 for item in args.iter_mut() {
-                    if let crate::ir::ComponentInstanceItemRef::Instance(id) =
-                        &mut item.target
-                    {
+                    if let crate::ir::ComponentInstanceItemRef::Instance(id) = &mut item.target {
                         *id = look_up(&instance_remap, *id);
                     }
                 }
@@ -107,9 +104,7 @@ impl Pass for DeadInstanceElimination {
             }
             crate::ir::ComponentInstance::FromExports(mut items) => {
                 for item in items.iter_mut() {
-                    if let crate::ir::ComponentInstanceItemRef::Instance(id) =
-                        &mut item.target
-                    {
+                    if let crate::ir::ComponentInstanceItemRef::Instance(id) = &mut item.target {
                         *id = look_up(&instance_remap, *id);
                     }
                 }
@@ -119,16 +114,15 @@ impl Pass for DeadInstanceElimination {
         });
         if !c.section_order.is_empty() {
             c.section_order.retain_mut(|item| match item {
-                crate::ir::SectionItem::ComponentInstance(id) => match instance_remap
-                    .get(id.index() as usize)
-                    .and_then(|x| *x)
-                {
-                    Some(new) => {
-                        *id = new;
-                        true
+                crate::ir::SectionItem::ComponentInstance(id) => {
+                    match instance_remap.get(id.index() as usize).and_then(|x| *x) {
+                        Some(new) => {
+                            *id = new;
+                            true
+                        }
+                        None => false,
                     }
-                    None => false,
-                },
+                }
                 _ => true,
             });
         }
@@ -155,9 +149,7 @@ fn look_up(remap: &[Option<InstanceId>], id: InstanceId) -> InstanceId {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{
-        ComponentExternKind, ComponentInstance, Export, NestedComponent,
-    };
+    use crate::ir::{ComponentExternKind, ComponentInstance, Export, NestedComponent};
 
     /// One dead component-instance and one live component-instance
     /// (kept alive by an export). After the pass only the live one
@@ -212,8 +204,7 @@ mod tests {
         // compacted arena; its `component` field pointing at
         // `nested_live` proves it's the one we tagged live.
         assert_eq!(c.instances.len(), 1);
-        let (surviving_id, surviving) =
-            c.instances.iter().next().expect("one entry left");
+        let (surviving_id, surviving) = c.instances.iter().next().expect("one entry left");
         match surviving {
             ComponentInstance::Instantiate { component, .. } => {
                 assert_eq!(*component, nested_live);

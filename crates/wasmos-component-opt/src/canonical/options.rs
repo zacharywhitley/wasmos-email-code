@@ -71,9 +71,7 @@ pub fn normalize_options(opts: &[CanonicalOption]) -> NormalizedCanonicalOptions
         match opt {
             CanonicalOption::Utf8 => out.string_encoding = StringEncoding::Utf8,
             CanonicalOption::Utf16 => out.string_encoding = StringEncoding::Utf16,
-            CanonicalOption::CompactUtf16 => {
-                out.string_encoding = StringEncoding::CompactUtf16
-            }
+            CanonicalOption::CompactUtf16 => out.string_encoding = StringEncoding::CompactUtf16,
             CanonicalOption::Memory(idx) => out.memory = Some(*idx),
             CanonicalOption::Realloc(id) => out.realloc = Some(*id),
             CanonicalOption::PostReturn(id) => out.post_return = Some(*id),

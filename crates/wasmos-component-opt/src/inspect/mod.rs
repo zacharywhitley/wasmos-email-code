@@ -9,7 +9,7 @@
 
 use std::fmt::{self, Write as _};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use wasmparser::{CanonicalFunction, Encoding, Parser, Payload};
 
@@ -189,18 +189,16 @@ pub fn inspect(bytes: &[u8]) -> Result<UnitReport> {
             } => {
                 let cur = cur(&mut stack)?;
                 cur.sections.component_nested_modules += 1;
-                pending_nested_size = Some(
-                    (unchecked_range.end as u64).saturating_sub(unchecked_range.start as u64),
-                );
+                pending_nested_size =
+                    Some((unchecked_range.end as u64).saturating_sub(unchecked_range.start as u64));
             }
             Payload::ComponentSection {
                 unchecked_range, ..
             } => {
                 let cur = cur(&mut stack)?;
                 cur.sections.component_nested_components += 1;
-                pending_nested_size = Some(
-                    (unchecked_range.end as u64).saturating_sub(unchecked_range.start as u64),
-                );
+                pending_nested_size =
+                    Some((unchecked_range.end as u64).saturating_sub(unchecked_range.start as u64));
             }
             Payload::InstanceSection(s) => {
                 cur(&mut stack)?.sections.component_core_instances += s.count();

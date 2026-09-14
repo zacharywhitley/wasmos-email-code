@@ -13,8 +13,8 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::inspect::{
-    CanonicalCounts, CustomSectionInfo, SectionCounts, UnitKind, UnitReport, human_bytes,
-    inspect as inspect_bytes,
+    human_bytes, inspect as inspect_bytes, CanonicalCounts, CustomSectionInfo, SectionCounts,
+    UnitKind, UnitReport,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,8 +60,8 @@ pub struct CorpusAggregate {
 }
 
 pub fn survey_dir(root: &Path) -> Result<CorpusReport> {
-    let files = find_wasm_files(root)
-        .with_context(|| format!("failed to walk {}", root.display()))?;
+    let files =
+        find_wasm_files(root).with_context(|| format!("failed to walk {}", root.display()))?;
 
     let mut entries = Vec::with_capacity(files.len());
     let mut aggregate = CorpusAggregate::default();
@@ -69,9 +69,7 @@ pub fn survey_dir(root: &Path) -> Result<CorpusReport> {
     let mut failed = 0usize;
 
     for path in &files {
-        let file_size = std::fs::metadata(path)
-            .map(|m| m.len())
-            .unwrap_or_default();
+        let file_size = std::fs::metadata(path).map(|m| m.len()).unwrap_or_default();
         aggregate.total_bytes_scanned += file_size;
 
         let entry = match std::fs::read(path)
@@ -253,7 +251,11 @@ pub fn format_markdown(report: &CorpusReport) -> String {
     let _ = writeln!(out, "| Components (roots + nested) | {} |", a.components);
     let _ = writeln!(out, "| Modules (roots + nested) | {} |", a.modules);
     let _ = writeln!(out, "| Max nesting depth | {} |", a.max_nesting_depth);
-    let _ = writeln!(out, "| Nested modules (total) | {} |", a.total_nested_modules);
+    let _ = writeln!(
+        out,
+        "| Nested modules (total) | {} |",
+        a.total_nested_modules
+    );
     let _ = writeln!(
         out,
         "| Nested components (total) | {} |",
@@ -292,7 +294,10 @@ pub fn format_markdown(report: &CorpusReport) -> String {
         ("component: aliases", s.component_aliases),
         ("component: canonicals", s.component_canonicals),
         ("component: nested modules", s.component_nested_modules),
-        ("component: nested components", s.component_nested_components),
+        (
+            "component: nested components",
+            s.component_nested_components,
+        ),
     ] {
         if n > 0 {
             let _ = writeln!(out, "| {label} | {n} |");
@@ -312,7 +317,10 @@ pub fn format_markdown(report: &CorpusReport) -> String {
             ("resource.new", c.resource_new),
             ("resource.drop", c.resource_drop),
             ("resource.rep", c.resource_rep),
-            ("async / thread / stream / future / waitable / etc.", c.async_or_thread_ops),
+            (
+                "async / thread / stream / future / waitable / etc.",
+                c.async_or_thread_ops,
+            ),
             ("other", c.other),
         ] {
             if n > 0 {

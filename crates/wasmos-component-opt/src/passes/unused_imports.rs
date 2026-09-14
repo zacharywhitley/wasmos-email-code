@@ -38,9 +38,7 @@ impl Pass for UnusedImportElimination {
             if ctx.explain {
                 let cats = super::dce::opaque_entry_categories(c);
                 let total: usize = cats.values().sum();
-                let mut note = format!(
-                    "skipped: {total} opaque entry(ies) block compaction —"
-                );
+                let mut note = format!("skipped: {total} opaque entry(ies) block compaction —");
                 use std::fmt::Write as _;
                 for (name, count) in &cats {
                     if *count > 0 {
@@ -86,9 +84,7 @@ impl Pass for UnusedImportElimination {
 
         let removed_imports = dead_imports.len();
         let removed_component_funcs = dead_component_funcs.len();
-        let import_remap = c
-            .imports
-            .retain_remap(|id, _| !dead_imports.contains(&id));
+        let import_remap = c.imports.retain_remap(|id, _| !dead_imports.contains(&id));
         let compf_remap = c
             .component_funcs
             .retain_remap(|id, _| !dead_component_funcs.contains(&id));
@@ -122,26 +118,24 @@ impl Pass for UnusedImportElimination {
         // Fix up section_order for the two arenas we compacted.
         if !c.section_order.is_empty() {
             c.section_order.retain_mut(|item| match item {
-                crate::ir::SectionItem::Import(id) => match import_remap
-                    .get(id.index() as usize)
-                    .and_then(|x| *x)
-                {
-                    Some(new) => {
-                        *id = new;
-                        true
+                crate::ir::SectionItem::Import(id) => {
+                    match import_remap.get(id.index() as usize).and_then(|x| *x) {
+                        Some(new) => {
+                            *id = new;
+                            true
+                        }
+                        None => false,
                     }
-                    None => false,
-                },
-                crate::ir::SectionItem::CanonicalLift(id) => match compf_remap
-                    .get(id.index() as usize)
-                    .and_then(|x| *x)
-                {
-                    Some(new) => {
-                        *id = new;
-                        true
+                }
+                crate::ir::SectionItem::CanonicalLift(id) => {
+                    match compf_remap.get(id.index() as usize).and_then(|x| *x) {
+                        Some(new) => {
+                            *id = new;
+                            true
+                        }
+                        None => false,
                     }
-                    None => false,
-                },
+                }
                 _ => true,
             });
         }

@@ -103,8 +103,7 @@ impl Pass for DuplicateModuleElimination {
         // survivor's new ID.
         let resolve = |id: CoreModuleId| -> CoreModuleId {
             let target = merge.get(&id).copied().unwrap_or(id);
-            module_remap[target.index() as usize]
-                .expect("survivor module must remain after dedup")
+            module_remap[target.index() as usize].expect("survivor module must remain after dedup")
         };
 
         c.core_instances.transform(|_, inst| match inst {

@@ -8,8 +8,8 @@
 #[cfg(feature = "binaryen-component")]
 fn main() -> anyhow::Result<()> {
     use wasm_encoder::{
-        CodeSection, ExportKind, ExportSection, Function, FunctionSection, Module,
-        TypeSection, ValType,
+        CodeSection, ExportKind, ExportSection, Function, FunctionSection, Module, TypeSection,
+        ValType,
     };
     use wasmos_component_opt::core_opt::{
         BinaryenComponentOptimizer, CoreOptConfig, CoreOptLevel, CoreOptimizer,
@@ -38,11 +38,7 @@ fn main() -> anyhow::Result<()> {
         m.section(&es);
         let mut cs = CodeSection::new();
         let mut f = Function::new([]);
-        f.instructions()
-            .i32_const(41)
-            .i32_const(1)
-            .i32_add()
-            .end();
+        f.instructions().i32_const(41).i32_const(1).i32_add().end();
         cs.function(&f);
         m.section(&cs);
         m.finish()
@@ -53,16 +49,16 @@ fn main() -> anyhow::Result<()> {
         ..CoreOptConfig::default()
     };
     let optimized = opt.optimize(&trivial, &cfg)?;
-    println!("optimized: {} bytes ({:+} bytes)",
+    println!(
+        "optimized: {} bytes ({:+} bytes)",
         optimized.len(),
-        optimized.len() as i64 - trivial.len() as i64);
+        optimized.len() as i64 - trivial.len() as i64
+    );
     Ok(())
 }
 
 #[cfg(not(feature = "binaryen-component"))]
 fn main() {
-    eprintln!(
-        "binaryen_smoke: rebuild with `--features binaryen-component` to run this."
-    );
+    eprintln!("binaryen_smoke: rebuild with `--features binaryen-component` to run this.");
     std::process::exit(1);
 }

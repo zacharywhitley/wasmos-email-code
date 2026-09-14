@@ -3,6 +3,10 @@
 
 use std::collections::HashSet;
 
+use wasm_encoder::{
+    CanonicalOption, CodeSection, ComponentBuilder, ComponentExportKind, ComponentValType,
+    ExportKind, ExportSection, Function, FunctionSection, Module, ModuleArg, TypeSection,
+};
 use wasmos_component_opt::ir::{ArenaId, Component, CustomSection};
 use wasmos_component_opt::passes::{
     DeadEntityElimination, NarrowInstanceExports, Pass, PassContext, Pipeline, RetainExports,
@@ -10,10 +14,6 @@ use wasmos_component_opt::passes::{
 };
 use wasmos_component_opt::verify::verify_ir;
 use wasmos_component_opt::{encode, parse, validate_binary};
-use wasm_encoder::{
-    CanonicalOption, CodeSection, ComponentBuilder, ComponentExportKind, ComponentValType,
-    ExportKind, ExportSection, Function, FunctionSection, Module, ModuleArg, TypeSection,
-};
 
 fn tiny_core_module_run() -> Vec<u8> {
     let mut m = Module::new();
@@ -63,14 +63,8 @@ fn two_import_component() -> Vec<u8> {
     let (ty, mut ty_enc) = c.type_function(None);
     let np: [(&str, ComponentValType); 0] = [];
     ty_enc.params(np).result(None);
-    c.import(
-        "keep-import",
-        wasm_encoder::ComponentTypeRef::Func(ty),
-    );
-    c.import(
-        "drop-import",
-        wasm_encoder::ComponentTypeRef::Func(ty),
-    );
+    c.import("keep-import", wasm_encoder::ComponentTypeRef::Func(ty));
+    c.import("drop-import", wasm_encoder::ComponentTypeRef::Func(ty));
     c.finish()
 }
 
@@ -133,48 +127,50 @@ fn narrow_instance_exports_drops_unlisted_inner_exports() {
     // points at a structural Instance type with three inner
     // `Export` decls. Narrowing should drop the two unlisted ones.
     use wasmos_component_opt::ir::{
-        ComponentExportTarget, ComponentExternKind, ComponentType, ComponentTypeRef,
-        Export, ExportId, InstanceDecl, InstanceExportDecl, InstanceType,
+        ComponentExportTarget, ComponentExternKind, ComponentType, ComponentTypeRef, Export,
+        ExportId, InstanceDecl, InstanceExportDecl, InstanceType,
     };
     let mut c = Component::new();
-    let ct = c.component_types.push(ComponentType::Instance(InstanceType {
-        decls: vec![
-            InstanceDecl::Export {
-                name: "keep-me".to_string(),
-                kind: ComponentExternKind::Func,
-                local_target: 0,
-                type_bounds_sub_resource: false,
-            },
-            InstanceDecl::Export {
-                name: "drop-me".to_string(),
-                kind: ComponentExternKind::Func,
-                local_target: 0,
-                type_bounds_sub_resource: false,
-            },
-            InstanceDecl::Export {
-                name: "drop-me-too".to_string(),
-                kind: ComponentExternKind::Func,
-                local_target: 0,
-                type_bounds_sub_resource: false,
-            },
-        ],
-        exports: vec![
-            InstanceExportDecl {
-                name: "keep-me".to_string(),
-                kind: ComponentExternKind::Func,
-            },
-            InstanceExportDecl {
-                name: "drop-me".to_string(),
-                kind: ComponentExternKind::Func,
-            },
-            InstanceExportDecl {
-                name: "drop-me-too".to_string(),
-                kind: ComponentExternKind::Func,
-            },
-        ],
-        has_outer_alias_refs: false,
-        has_deep_outer_alias_refs: false,
-    }));
+    let ct = c
+        .component_types
+        .push(ComponentType::Instance(InstanceType {
+            decls: vec![
+                InstanceDecl::Export {
+                    name: "keep-me".to_string(),
+                    kind: ComponentExternKind::Func,
+                    local_target: 0,
+                    type_bounds_sub_resource: false,
+                },
+                InstanceDecl::Export {
+                    name: "drop-me".to_string(),
+                    kind: ComponentExternKind::Func,
+                    local_target: 0,
+                    type_bounds_sub_resource: false,
+                },
+                InstanceDecl::Export {
+                    name: "drop-me-too".to_string(),
+                    kind: ComponentExternKind::Func,
+                    local_target: 0,
+                    type_bounds_sub_resource: false,
+                },
+            ],
+            exports: vec![
+                InstanceExportDecl {
+                    name: "keep-me".to_string(),
+                    kind: ComponentExternKind::Func,
+                },
+                InstanceExportDecl {
+                    name: "drop-me".to_string(),
+                    kind: ComponentExternKind::Func,
+                },
+                InstanceExportDecl {
+                    name: "drop-me-too".to_string(),
+                    kind: ComponentExternKind::Func,
+                },
+            ],
+            has_outer_alias_refs: false,
+            has_deep_outer_alias_refs: false,
+        }));
     c.exports.push(Export {
         name: "wasi:cli/env@0.2.0".to_string(),
         kind: ComponentExternKind::Instance,
@@ -185,9 +181,7 @@ fn narrow_instance_exports_drops_unlisted_inner_exports() {
         ascribed_type: Some(ComponentTypeRef::Instance(ct)),
     });
 
-    let mut narrow = NarrowInstanceExports::from_retain_list([
-        "wasi:cli/env@0.2.0#keep-me",
-    ]);
+    let mut narrow = NarrowInstanceExports::from_retain_list(["wasi:cli/env@0.2.0#keep-me"]);
     let mut ctx = PassContext::default();
     let res = narrow.run(&mut c, &mut ctx).unwrap();
     assert!(res.changed);
@@ -211,7 +205,10 @@ fn narrow_instance_exports_no_op_when_no_reach_through() {
     let narrow = NarrowInstanceExports::from_retain_list([
         "wasi:cli/env@0.2.0", // no `#item`
     ]);
-    assert!(narrow.keep.is_empty(), "no `#item` entries → nothing to narrow");
+    assert!(
+        narrow.keep.is_empty(),
+        "no `#item` entries → nothing to narrow"
+    );
 }
 
 #[test]
@@ -219,38 +216,40 @@ fn narrow_instance_exports_skips_shared_instance_type() {
     // Two exports both point at the same InstanceType — narrowing
     // one would clobber the other, so the pass must skip.
     use wasmos_component_opt::ir::{
-        ComponentExportTarget, ComponentExternKind, ComponentType, ComponentTypeRef,
-        Export, InstanceDecl, InstanceExportDecl, InstanceType,
+        ComponentExportTarget, ComponentExternKind, ComponentType, ComponentTypeRef, Export,
+        InstanceDecl, InstanceExportDecl, InstanceType,
     };
     let mut c = Component::new();
-    let ct = c.component_types.push(ComponentType::Instance(InstanceType {
-        decls: vec![
-            InstanceDecl::Export {
-                name: "keep-me".to_string(),
-                kind: ComponentExternKind::Func,
-                local_target: 0,
-                type_bounds_sub_resource: false,
-            },
-            InstanceDecl::Export {
-                name: "drop-me".to_string(),
-                kind: ComponentExternKind::Func,
-                local_target: 0,
-                type_bounds_sub_resource: false,
-            },
-        ],
-        exports: vec![
-            InstanceExportDecl {
-                name: "keep-me".to_string(),
-                kind: ComponentExternKind::Func,
-            },
-            InstanceExportDecl {
-                name: "drop-me".to_string(),
-                kind: ComponentExternKind::Func,
-            },
-        ],
-        has_outer_alias_refs: false,
-        has_deep_outer_alias_refs: false,
-    }));
+    let ct = c
+        .component_types
+        .push(ComponentType::Instance(InstanceType {
+            decls: vec![
+                InstanceDecl::Export {
+                    name: "keep-me".to_string(),
+                    kind: ComponentExternKind::Func,
+                    local_target: 0,
+                    type_bounds_sub_resource: false,
+                },
+                InstanceDecl::Export {
+                    name: "drop-me".to_string(),
+                    kind: ComponentExternKind::Func,
+                    local_target: 0,
+                    type_bounds_sub_resource: false,
+                },
+            ],
+            exports: vec![
+                InstanceExportDecl {
+                    name: "keep-me".to_string(),
+                    kind: ComponentExternKind::Func,
+                },
+                InstanceExportDecl {
+                    name: "drop-me".to_string(),
+                    kind: ComponentExternKind::Func,
+                },
+            ],
+            has_outer_alias_refs: false,
+            has_deep_outer_alias_refs: false,
+        }));
     for name in ["export-a", "export-b"] {
         c.exports.push(Export {
             name: name.to_string(),
@@ -280,7 +279,9 @@ fn retain_imports_empty_keep_drops_everything() {
     let bytes = two_import_component();
     let mut ir = parse(&bytes).expect("parse");
     let mut p = Pipeline::new();
-    p.add(RetainImports { keep: HashSet::new() });
+    p.add(RetainImports {
+        keep: HashSet::new(),
+    });
     let mut ctx = PassContext::default();
     p.run_fixed_point(&mut ir, &mut ctx, 4).unwrap();
     assert_eq!(ir.imports.len(), 0);
@@ -307,7 +308,10 @@ fn retain_export_then_dce_prunes_dropped_export() {
     p.run_fixed_point(&mut ir, &mut ctx, 8).unwrap();
 
     assert_eq!(ir.exports.len(), 1);
-    assert_eq!(ir.exports[wasmos_component_opt::ir::ExportId(0)].name, "keep");
+    assert_eq!(
+        ir.exports[wasmos_component_opt::ir::ExportId(0)].name,
+        "keep"
+    );
     // The second lift becomes dead.
     assert_eq!(ir.component_funcs.len(), 1);
 

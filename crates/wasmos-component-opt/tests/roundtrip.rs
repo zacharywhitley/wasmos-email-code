@@ -3,14 +3,14 @@
 //! and confirm the re-emitted binary is structurally equivalent per
 //! `inspect`. Byte identity is explicitly not required (§34).
 
-use wasmos_component_opt::inspect::{UnitKind, inspect};
-use wasmos_component_opt::verify::verify_ir;
-use wasmos_component_opt::{encode, parse, validate_binary};
 use wasm_encoder::{
     CanonicalOption, CodeSection, ComponentBuilder, ComponentExportKind, ComponentTypeRef,
     ComponentValType, ExportKind, ExportSection, Function, FunctionSection, Module, ModuleArg,
     PrimitiveValType, TypeSection,
 };
+use wasmos_component_opt::inspect::{inspect, UnitKind};
+use wasmos_component_opt::verify::verify_ir;
+use wasmos_component_opt::{encode, parse, validate_binary};
 
 fn synthetic_component() -> Vec<u8> {
     let core_bytes = {
@@ -90,13 +90,22 @@ fn synthetic_component_roundtrips_through_ir() {
 
     let before_mod = &before.nested_modules[0];
     let after_mod = &after.nested_modules[0];
-    assert_eq!(before_mod.sections.core_exports, after_mod.sections.core_exports);
-    assert_eq!(before_mod.sections.core_functions, after_mod.sections.core_functions);
+    assert_eq!(
+        before_mod.sections.core_exports,
+        after_mod.sections.core_exports
+    );
+    assert_eq!(
+        before_mod.sections.core_functions,
+        after_mod.sections.core_functions
+    );
     assert_eq!(
         before_mod.sections.core_function_bodies,
         after_mod.sections.core_function_bodies
     );
-    assert_eq!(before_mod.sections.core_types, after_mod.sections.core_types);
+    assert_eq!(
+        before_mod.sections.core_types,
+        after_mod.sections.core_types
+    );
     assert_eq!(before_mod.byte_size, after_mod.byte_size);
 }
 
@@ -114,10 +123,8 @@ fn import_plus_unused_component() -> Vec<u8> {
 fn import_and_reexport_component() -> Vec<u8> {
     let mut c = ComponentBuilder::default();
     let (ty_idx, mut ty_enc) = c.type_function(None);
-    let params: [(&str, ComponentValType); 1] = [(
-        "msg",
-        ComponentValType::Primitive(PrimitiveValType::String),
-    )];
+    let params: [(&str, ComponentValType); 1] =
+        [("msg", ComponentValType::Primitive(PrimitiveValType::String))];
     ty_enc.params(params).result(None);
     let import_func_idx = c.import("log", ComponentTypeRef::Func(ty_idx));
     // Re-export the imported function directly.
@@ -185,8 +192,7 @@ fn component_instance_from_exports() -> Vec<u8> {
     let module_idx = c.core_module_raw(None, &core_bytes);
     let no_args: [(&str, ModuleArg); 0] = [];
     let core_instance_idx = c.core_instantiate(None, module_idx, no_args);
-    let core_func_idx =
-        c.core_alias_export(None, core_instance_idx, "run", ExportKind::Func);
+    let core_func_idx = c.core_alias_export(None, core_instance_idx, "run", ExportKind::Func);
     let (ty_idx, mut ty_enc) = c.type_function(None);
     let no_params: [(&str, ComponentValType); 0] = [];
     ty_enc.params(no_params).result(None);
@@ -214,11 +220,8 @@ fn value_import_reexported() -> Vec<u8> {
         "answer",
         ComponentTypeRef::Value(ComponentValType::Primitive(PrimitiveValType::U32)),
     );
-    let bundle_items: [(&str, ComponentExportKind, u32); 1] = [(
-        "answer",
-        ComponentExportKind::Value,
-        value_import_idx,
-    )];
+    let bundle_items: [(&str, ComponentExportKind, u32); 1] =
+        [("answer", ComponentExportKind::Value, value_import_idx)];
     let _bundled_idx = c.instantiate_exports(None, bundle_items);
     c.finish()
 }
@@ -279,18 +282,16 @@ fn component_instance_from_exports_roundtrips() {
 /// validates, the writer used the (now sole) structural path.
 #[test]
 fn instance_type_structural_writer_uses_decls_only() {
-    use wasm_encoder::{
-        InstanceType as EncInstanceType, PrimitiveValType as EncPrimitiveValType,
-    };
+    use wasm_encoder::{InstanceType as EncInstanceType, PrimitiveValType as EncPrimitiveValType};
 
     // Build a component with an instance type body.
     let mut c = ComponentBuilder::default();
     let mut it = EncInstanceType::new();
     let np: [(&str, ComponentValType); 0] = [];
     let mut ty_enc = it.ty().function();
-    ty_enc.params(np).result(Some(ComponentValType::Primitive(
-        EncPrimitiveValType::U32,
-    )));
+    ty_enc
+        .params(np)
+        .result(Some(ComponentValType::Primitive(EncPrimitiveValType::U32)));
     it.export("run", wasm_encoder::ComponentTypeRef::Func(0));
     let _ = c.type_instance(None, &it);
     let bytes = c.finish();
@@ -313,9 +314,7 @@ fn instance_type_inner_func_resolves_borrow_through_local_type_map() {
         ComponentTypeRef as CTR, ComponentValType as EncComponentValType,
         InstanceType as EncInstanceType, PrimitiveValType as PVT, TypeBounds,
     };
-    use wasmos_component_opt::ir::{
-        ComponentType, DefinedType, InnerComponentType, InstanceDecl,
-    };
+    use wasmos_component_opt::ir::{ComponentType, DefinedType, InnerComponentType, InstanceDecl};
 
     // Outer component: import a fresh resource type at slot 0,
     // then declare an instance type that (a) aliases outer 1 to
@@ -323,10 +322,7 @@ fn instance_type_inner_func_resolves_borrow_through_local_type_map() {
     // `borrow<local-slot>`.
     let mut c = ComponentBuilder::default();
     // Import resource: adds ComponentType slot 0 in outer.
-    let res_import = c.import(
-        "res",
-        CTR::Type(TypeBounds::SubResource),
-    );
+    let res_import = c.import("res", CTR::Type(TypeBounds::SubResource));
     let _ = res_import;
 
     // Build an instance type body:
@@ -345,8 +341,7 @@ fn instance_type_inner_func_resolves_borrow_through_local_type_map() {
     // Func using slot 1 as param (local slot 2).
     {
         let mut fn_enc = it.ty().function();
-        let params: [(&str, EncComponentValType); 1] =
-            [("x", EncComponentValType::Type(1))];
+        let params: [(&str, EncComponentValType); 1] = [("x", EncComponentValType::Type(1))];
         fn_enc
             .params(params)
             .result(Some(EncComponentValType::Primitive(PVT::U32)));
@@ -412,14 +407,10 @@ fn instance_type_inner_func_resolves_borrow_through_local_type_map() {
                         wasmos_component_opt::ir::ComponentValType::LocalRef(n) => {
                             assert_eq!(*n, 1, "func param must ref local slot 1 (the borrow)");
                         }
-                        other => panic!(
-                            "expected LocalRef(1) for func param; got {other:?}"
-                        ),
+                        other => panic!("expected LocalRef(1) for func param; got {other:?}"),
                     }
                 }
-                other => panic!(
-                    "expected structural Func with LocalRef param; got {other:?}"
-                ),
+                other => panic!("expected structural Func with LocalRef param; got {other:?}"),
             }
         }
         _ => unreachable!(),
@@ -468,21 +459,17 @@ fn instance_type_decls_populate_inner_component_type() {
     // types are ref-safe and get a full structural
     // `InnerComponentType::Resource`; Func / Defined variants
     // still map to `RecursiveOpaque` pending inner-ctx substrate.
-    use wasm_encoder::{
-        InstanceType as EncInstanceType, PrimitiveValType as EncPrimitiveValType,
-    };
-    use wasmos_component_opt::ir::{
-        ComponentType, InnerComponentType, InstanceDecl,
-    };
+    use wasm_encoder::{InstanceType as EncInstanceType, PrimitiveValType as EncPrimitiveValType};
+    use wasmos_component_opt::ir::{ComponentType, InnerComponentType, InstanceDecl};
 
     let mut c = ComponentBuilder::default();
     let mut it = EncInstanceType::new();
     // Emit a Func inner Type decl.
     let np: [(&str, ComponentValType); 0] = [];
     let mut fn_enc = it.ty().function();
-    fn_enc.params(np).result(Some(ComponentValType::Primitive(
-        EncPrimitiveValType::U32,
-    )));
+    fn_enc
+        .params(np)
+        .result(Some(ComponentValType::Primitive(EncPrimitiveValType::U32)));
     let _ = c.type_instance(None, &it);
     let bytes = c.finish();
     validate_binary(&bytes).expect("input validates");
@@ -508,7 +495,11 @@ fn instance_type_decls_populate_inner_component_type() {
             match inner.as_ref() {
                 InnerComponentType::Func(ft) => {
                     // params: (); result: u32
-                    assert!(ft.params.is_empty(), "expected () params; got {:?}", ft.params);
+                    assert!(
+                        ft.params.is_empty(),
+                        "expected () params; got {:?}",
+                        ft.params
+                    );
                     use wasmos_component_opt::ir::PrimitiveValType;
                     match ft.result.as_ref() {
                         Some(wasmos_component_opt::ir::ComponentValType::Primitive(
@@ -517,9 +508,9 @@ fn instance_type_decls_populate_inner_component_type() {
                         other => panic!("expected u32 result; got {other:?}"),
                     }
                 }
-                other => panic!(
-                    "expected structural Func inner for pure-primitive sig; got {other:?}"
-                ),
+                other => {
+                    panic!("expected structural Func inner for pure-primitive sig; got {other:?}")
+                }
             }
         }
         _ => unreachable!(),
@@ -533,12 +524,8 @@ fn instance_type_decls_populate_nested_instance_inner() {
     // instance-type body should now materialize as
     // `InnerComponentType::Instance(...)` with structural
     // sub-decls, rather than collapsing to `RecursiveOpaque`.
-    use wasm_encoder::{
-        InstanceType as EncInstanceType, PrimitiveValType as EncPrimitiveValType,
-    };
-    use wasmos_component_opt::ir::{
-        ComponentType, InnerComponentType, InstanceDecl,
-    };
+    use wasm_encoder::{InstanceType as EncInstanceType, PrimitiveValType as EncPrimitiveValType};
+    use wasmos_component_opt::ir::{ComponentType, InnerComponentType, InstanceDecl};
 
     let mut c = ComponentBuilder::default();
     let mut outer_it = EncInstanceType::new();
@@ -548,9 +535,9 @@ fn instance_type_decls_populate_nested_instance_inner() {
     {
         let np: [(&str, ComponentValType); 0] = [];
         let mut fn_enc = inner_it.ty().function();
-        fn_enc.params(np).result(Some(ComponentValType::Primitive(
-            EncPrimitiveValType::U32,
-        )));
+        fn_enc
+            .params(np)
+            .result(Some(ComponentValType::Primitive(EncPrimitiveValType::U32)));
     }
     outer_it.ty().instance(&inner_it);
     let _ = c.type_instance(None, &outer_it);
@@ -610,9 +597,7 @@ fn nested_instance_inner_resolves_alias_outer_count_2() {
         Alias as EncAlias, ComponentOuterAliasKind, ComponentTypeRef as CTR,
         InstanceType as EncInstanceType, PrimitiveValType as PVT, TypeBounds,
     };
-    use wasmos_component_opt::ir::{
-        ComponentType, DefinedType, InnerComponentType, InstanceDecl,
-    };
+    use wasmos_component_opt::ir::{ComponentType, DefinedType, InnerComponentType, InstanceDecl};
 
     // Outer component: import a resource so slot 0 in the outer's
     // type space is a real resource.
@@ -638,10 +623,7 @@ fn nested_instance_inner_resolves_alias_outer_count_2() {
     // A func with a param typed as slot 1 (the borrow).
     {
         let mut fn_enc = nested_it.ty().function();
-        let params: [(&str, ComponentValType); 1] = [(
-            "x",
-            ComponentValType::Type(1),
-        )];
+        let params: [(&str, ComponentValType); 1] = [("x", ComponentValType::Type(1))];
         fn_enc
             .params(params)
             .result(Some(ComponentValType::Primitive(PVT::U32)));
@@ -829,25 +811,23 @@ fn async_component_func_type_roundtrips() {
     validate_binary(&bytes).expect("input validates");
 
     let ir = parse(&bytes).expect("parse");
-    let async_seen = ir
-        .component_types
-        .iter()
-        .any(|(_, t)| matches!(
+    let async_seen = ir.component_types.iter().any(|(_, t)| {
+        matches!(
             t,
             wasmos_component_opt::ir::ComponentType::Func(ft) if ft.async_
-        ));
+        )
+    });
     assert!(async_seen, "reader must preserve async_ flag");
 
     let re = encode(&ir).expect("encode");
     validate_binary(&re).expect("re-emit validates");
     let ir2 = parse(&re).expect("re-parse");
-    let async_seen2 = ir2
-        .component_types
-        .iter()
-        .any(|(_, t)| matches!(
+    let async_seen2 = ir2.component_types.iter().any(|(_, t)| {
+        matches!(
             t,
             wasmos_component_opt::ir::ComponentType::Func(ft) if ft.async_
-        ));
+        )
+    });
     assert!(async_seen2, "async_ flag must survive round-trip");
 }
 
@@ -855,9 +835,7 @@ fn async_component_func_type_roundtrips() {
 fn writer_stats_records_structural_emit_of_instance_type() {
     // Diagnostic pin: an InstanceType round-tripped through the
     // structural writer bumps `instance_structural`.
-    use wasm_encoder::{
-        InstanceType as EncInstanceType, PrimitiveValType as EncPrimitiveValType,
-    };
+    use wasm_encoder::{InstanceType as EncInstanceType, PrimitiveValType as EncPrimitiveValType};
     use wasmos_component_opt::{reset_writer_stats, take_writer_stats};
 
     let mut c = ComponentBuilder::default();
@@ -866,13 +844,10 @@ fn writer_stats_records_structural_emit_of_instance_type() {
     // pulling in outer aliases.
     let np: [(&str, ComponentValType); 0] = [];
     let mut fn_enc = it.ty().function();
-    fn_enc.params(np).result(Some(ComponentValType::Primitive(
-        EncPrimitiveValType::U32,
-    )));
-    it.export(
-        "run",
-        wasm_encoder::ComponentTypeRef::Func(0),
-    );
+    fn_enc
+        .params(np)
+        .result(Some(ComponentValType::Primitive(EncPrimitiveValType::U32)));
+    it.export("run", wasm_encoder::ComponentTypeRef::Func(0));
     let _ = c.type_instance(None, &it);
     let bytes = c.finish();
     validate_binary(&bytes).expect("input validates");
@@ -897,9 +872,7 @@ fn instance_type_decls_capture_raw_bytes() {
     // (a) at least one such decl exists, (b) its `raw` is non-
     // empty, (c) the bytes it points at actually re-parse as an
     // `InstanceTypeDeclaration`.
-    use wasm_encoder::{
-        InstanceType as EncInstanceType, PrimitiveValType as EncPrimitiveValType,
-    };
+    use wasm_encoder::{InstanceType as EncInstanceType, PrimitiveValType as EncPrimitiveValType};
     use wasmos_component_opt::ir::{ComponentType, InstanceDecl};
 
     let mut c = ComponentBuilder::default();
@@ -909,13 +882,10 @@ fn instance_type_decls_capture_raw_bytes() {
     // with a non-empty `raw`.
     let np: [(&str, ComponentValType); 0] = [];
     let mut ty_enc = it.ty().function();
-    ty_enc.params(np).result(Some(ComponentValType::Primitive(
-        EncPrimitiveValType::U32,
-    )));
-    it.export(
-        "run",
-        wasm_encoder::ComponentTypeRef::Func(0),
-    );
+    ty_enc
+        .params(np)
+        .result(Some(ComponentValType::Primitive(EncPrimitiveValType::U32)));
+    it.export("run", wasm_encoder::ComponentTypeRef::Func(0));
     let _ = c.type_instance(None, &it);
     let bytes = c.finish();
     validate_binary(&bytes).expect("input must validate");
@@ -971,7 +941,11 @@ fn structural_component_instance_from_exports_emits() {
     // (the FromExports bundle). Rewrite its IR entry from PassThrough
     // to a structural FromExports referencing the same func by
     // typed ID.
-    assert_eq!(ir.instances.len(), 1, "expected one component-instance entry");
+    assert_eq!(
+        ir.instances.len(),
+        1,
+        "expected one component-instance entry"
+    );
     let (inst_id, _) = ir.instances.iter().next().unwrap();
     let cf_id = ir
         .component_funcs
@@ -1010,17 +984,15 @@ fn ir_verify_catches_stale_inner_component_type_ref() {
     // check that would fire if a future pass mutated the
     // outer arena without updating an `inner` payload.
     use wasmos_component_opt::ir::{
-        Component, ComponentType, ComponentTypeId, DefinedType, InnerComponentType,
-        InstanceDecl, InstanceType,
+        Component, ComponentType, ComponentTypeId, DefinedType, InnerComponentType, InstanceDecl,
+        InstanceType,
     };
     use wasmos_component_opt::verify::verify_ir;
 
     let mut c = Component::new();
     // Instance type carrying a Type sub-decl whose `inner`
     // Defined:Own points at a bogus ComponentTypeId(999).
-    let bad_inner = InnerComponentType::Defined(Box::new(DefinedType::Own(
-        ComponentTypeId(999),
-    )));
+    let bad_inner = InnerComponentType::Defined(Box::new(DefinedType::Own(ComponentTypeId(999))));
     let it = InstanceType {
         decls: vec![InstanceDecl::Type {
             body_hash: 0,
@@ -1044,7 +1016,7 @@ fn ir_verify_catches_stale_inner_component_type_ref() {
 #[test]
 fn ir_verify_catches_dangling_export() {
     use wasmos_component_opt::ir::{
-        ComponentExportTarget, ComponentFuncId, ComponentExternKind, Export,
+        ComponentExportTarget, ComponentExternKind, ComponentFuncId, Export,
     };
 
     let mut c = wasmos_component_opt::ir::Component::new();
@@ -1081,10 +1053,7 @@ fn component_start_section_roundtrips() {
     ty_enc
         .params(params)
         .result(Some(EncComponentValType::Primitive(EncPrim::U32)));
-    let f_import = c.import(
-        "identity",
-        wasm_encoder::ComponentTypeRef::Func(ty_idx),
-    );
+    let f_import = c.import("identity", wasm_encoder::ComponentTypeRef::Func(ty_idx));
     // Start section: invoke identity(in) → 1 result value.
     let first_value_idx = c.start(f_import, vec![0], 1);
     // Export the produced value so the component is
@@ -1114,8 +1083,7 @@ fn component_start_section_roundtrips() {
     ));
     match &ir.component_values[wasmos_component_opt::ir::ValueId(1)] {
         wasmos_component_opt::ir::ComponentValue::Start {
-            result_index: 0,
-            ..
+            result_index: 0, ..
         } => {}
         other => panic!("expected Start {{ result_index: 0 }}, got {other:?}"),
     }
@@ -1138,10 +1106,9 @@ fn component_start_section_roundtrips() {
 #[test]
 fn component_scope_core_type_rec_group_relative_refs_roundtrip() {
     use wasm_encoder::{
-        AbstractHeapType as EncAbstractHeapType,
-        CompositeInnerType as EncCompositeInnerType, CompositeType as EncCompositeType,
-        FieldType as EncFieldType, HeapType as EncHeapType, RefType as EncRefType,
-        StorageType as EncStorageType, StructType as EncStructType,
+        AbstractHeapType as EncAbstractHeapType, CompositeInnerType as EncCompositeInnerType,
+        CompositeType as EncCompositeType, FieldType as EncFieldType, HeapType as EncHeapType,
+        RefType as EncRefType, StorageType as EncStorageType, StructType as EncStructType,
         SubType as EncSubType, ValType as EncValType,
     };
     let mut c = ComponentBuilder::default();
@@ -1228,8 +1195,7 @@ fn component_scope_core_type_rec_group_relative_refs_roundtrip() {
         wasmos_component_opt::ir::CoreType::Rec { types } => {
             assert_eq!(types.len(), 2);
             for (i, sub) in types.iter().enumerate() {
-                let wasmos_component_opt::ir::CoreCompositeType::Struct(st) = &sub.composite
-                else {
+                let wasmos_component_opt::ir::CoreCompositeType::Struct(st) = &sub.composite else {
                     panic!("entry 0 sub {i}: expected Struct");
                 };
                 assert_eq!(st.fields.len(), 1);
@@ -1251,9 +1217,7 @@ fn component_scope_core_type_rec_group_relative_refs_roundtrip() {
                     wasmos_component_opt::ir::CoreHeapType::Concrete(
                         wasmos_component_opt::ir::CoreTypeIndex::Module(_),
                     ) => {}
-                    other => panic!(
-                        "entry 0 sub {i}: expected Concrete Module ref, got {other:?}"
-                    ),
+                    other => panic!("entry 0 sub {i}: expected Concrete Module ref, got {other:?}"),
                 }
             }
         }
@@ -1299,8 +1263,8 @@ fn component_scope_core_type_rec_group_relative_refs_roundtrip() {
 fn component_scope_core_type_struct_roundtrips() {
     use wasm_encoder::{
         CompositeInnerType as EncCompositeInnerType, CompositeType as EncCompositeType,
-        FieldType as EncFieldType, StorageType as EncStorageType,
-        StructType as EncStructType, SubType as EncSubType, ValType as EncValType,
+        FieldType as EncFieldType, StorageType as EncStorageType, StructType as EncStructType,
+        SubType as EncSubType, ValType as EncValType,
     };
     let mut c = ComponentBuilder::default();
     let (_ct_idx, encoder) = c.core_type(None);
@@ -1433,9 +1397,7 @@ fn component_scope_core_type_func_roundtrips() {
             assert_eq!(params.len(), 2);
             assert_eq!(results.len(), 1);
         }
-        other => panic!(
-            "expected structural CoreType::Func, got {other:?}"
-        ),
+        other => panic!("expected structural CoreType::Func, got {other:?}"),
     }
 
     let re = encode(&ir).expect("encode");

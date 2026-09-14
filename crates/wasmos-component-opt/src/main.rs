@@ -6,11 +6,11 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 use wasmos_component_opt::inspect::format_report;
 use wasmos_component_opt::survey::{format_markdown, survey_dir};
-use wasmos_component_opt::{
-    OptLevel, PassContext, Pipeline, encode, inspect_bytes, make_pass, parse, registered_passes,
-    validate_binary,
-};
 use wasmos_component_opt::verify::verify_ir;
+use wasmos_component_opt::{
+    encode, inspect_bytes, make_pass, parse, registered_passes, validate_binary, OptLevel,
+    PassContext, Pipeline,
+};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -499,39 +499,41 @@ fn main() -> Result<()> {
                 )
             };
             cmd_optimize(OptimizeArgs {
-            input: input.clone(),
-            level: level.into(),
-            passes: passes.clone(),
-            retain_export,
-            retain_import,
-            strip_names,
-            strip_producers,
-            strip_debug,
-            strip_custom,
-            core_opt: effective_core_opt,
-            core_opt_level,
-            core_opt_cmd,
-            core_opt_pass,
-            core_opt_fixpoint,
-            explain,
-            stats,
-            verify_each,
-            timings,
-            no_validate,
-            no_recurse_nested,
-            experimental_canonical_elision,
-            canonical_elision_milestone: canonical_elision_milestone.into(),
-            output,
-        })
+                input: input.clone(),
+                level: level.into(),
+                passes: passes.clone(),
+                retain_export,
+                retain_import,
+                strip_names,
+                strip_producers,
+                strip_debug,
+                strip_custom,
+                core_opt: effective_core_opt,
+                core_opt_level,
+                core_opt_cmd,
+                core_opt_pass,
+                core_opt_fixpoint,
+                explain,
+                stats,
+                verify_each,
+                timings,
+                no_validate,
+                no_recurse_nested,
+                experimental_canonical_elision,
+                canonical_elision_milestone: canonical_elision_milestone.into(),
+                output,
+            })
         }
         Command::Passes => cmd_passes(),
         Command::Graph { input, format } => cmd_graph(&input, format),
         Command::Capabilities { input, format } => cmd_capabilities(&input, format),
-        Command::Diff { before, after, format } => cmd_diff(&before, &after, format),
+        Command::Diff {
+            before,
+            after,
+            format,
+        } => cmd_diff(&before, &after, format),
         Command::Canonical { input, format } => cmd_canonical(&input, format),
-        Command::CanonicalBoundaries { input, format } => {
-            cmd_canonical_boundaries(&input, format)
-        }
+        Command::CanonicalBoundaries { input, format } => cmd_canonical_boundaries(&input, format),
         Command::ContentHash { input } => cmd_content_hash(&input),
         Command::Wat { input } => cmd_wat(&input),
         Command::Bench {
@@ -552,7 +554,7 @@ fn main() -> Result<()> {
 
 fn cmd_cost(input: &Path, model: CostModelKind) -> Result<()> {
     use wasmos_component_opt::cost::{
-        CapabilityCostModel, CostModel, SizeCostModel, StartupCostModel, render_text,
+        render_text, CapabilityCostModel, CostModel, SizeCostModel, StartupCostModel,
     };
     let bytes = read_input(input)?;
     let ir = parse(&bytes)?;
@@ -586,7 +588,7 @@ fn cmd_fusion(input: &Path) -> Result<()> {
 
 fn cmd_metabolix(input: &Path, model: CostModelKind, output: Option<&Path>) -> Result<()> {
     use wasmos_component_opt::cost::{CapabilityCostModel, SizeCostModel, StartupCostModel};
-    use wasmos_component_opt::metabolix::{RuleBasedMetabolix, select_best};
+    use wasmos_component_opt::metabolix::{select_best, RuleBasedMetabolix};
     let bytes = read_input(input)?;
     let ir = parse(&bytes)?;
     let outcome = match model {
@@ -623,7 +625,12 @@ fn cmd_content_hash(input: &Path) -> Result<()> {
     use wasmos_component_opt::ir::ArenaId;
     for (id, module) in ir.core_modules.iter() {
         let hash = sha256_hex(&module.bytes);
-        println!("core module #{}  {}  {} B", id.index(), hash, module.bytes.len());
+        println!(
+            "core module #{}  {}  {} B",
+            id.index(),
+            hash,
+            module.bytes.len()
+        );
     }
     Ok(())
 }
@@ -754,10 +761,7 @@ fn cmd_bench(input: &Path, level: OptLevel, iterations: usize) -> Result<()> {
         encode_total += t.elapsed();
     }
     let n = iterations as u32;
-    eprintln!(
-        "input:  {} bytes over {n} iterations",
-        bytes.len()
-    );
+    eprintln!("input:  {} bytes over {n} iterations", bytes.len());
     eprintln!("parse   avg: {:?}", parse_total / n);
     eprintln!("passes  avg: {:?}", pipe_total / n);
     eprintln!("encode  avg: {:?}", encode_total / n);
@@ -774,7 +778,10 @@ fn cmd_diff(before_path: &Path, after_path: &Path, format: DiffFormat) -> Result
     let before = wasmos_component_opt::inspect_bytes(&before_bytes)?;
     let after = wasmos_component_opt::inspect_bytes(&after_bytes)?;
     match format {
-        DiffFormat::Text => print!("{}", format_diff_text(&before_bytes, &after_bytes, &before, &after)),
+        DiffFormat::Text => print!(
+            "{}",
+            format_diff_text(&before_bytes, &after_bytes, &before, &after)
+        ),
         DiffFormat::Json => {
             #[derive(serde::Serialize)]
             struct DiffJson<'a> {
@@ -862,7 +869,11 @@ fn format_diff_text(
             before.sections.component_nested_components as i64,
             after.sections.component_nested_components as i64,
         ),
-        ("lifts", before.canonicals.lifts as i64, after.canonicals.lifts as i64),
+        (
+            "lifts",
+            before.canonicals.lifts as i64,
+            after.canonicals.lifts as i64,
+        ),
         (
             "lowers",
             before.canonicals.lowers as i64,
@@ -875,7 +886,10 @@ fn format_diff_text(
         }
     }
     if let Some(_i) = if bb == ab { Some(()) } else { None } {
-        let _ = writeln!(out, "\n(no size delta; structural differences above are the only changes)");
+        let _ = writeln!(
+            out,
+            "\n(no size delta; structural differences above are the only changes)"
+        );
     }
     out
 }
@@ -885,7 +899,10 @@ fn cmd_canonical(input: &Path, format: CanonicalFormat) -> Result<()> {
     let ir = parse(&bytes)?;
     let report = wasmos_component_opt::canonical_analysis::analyze(&ir);
     match format {
-        CanonicalFormat::Text => print!("{}", wasmos_component_opt::canonical_analysis::render_text(&report)),
+        CanonicalFormat::Text => print!(
+            "{}",
+            wasmos_component_opt::canonical_analysis::render_text(&report)
+        ),
         CanonicalFormat::Json => println!(
             "{}",
             serde_json::to_string_pretty(&report).context("failed to serialize canonical")?
@@ -896,7 +913,7 @@ fn cmd_canonical(input: &Path, format: CanonicalFormat) -> Result<()> {
 
 fn cmd_canonical_boundaries(input: &Path, format: CanonicalFormat) -> Result<()> {
     use wasmos_component_opt::canonical::{
-        ElisionVerdict, find_boundary_candidates, prove_elidable,
+        find_boundary_candidates, prove_elidable, ElisionVerdict,
     };
     let bytes = read_input(input)?;
     let ir = parse(&bytes)?;
@@ -906,7 +923,10 @@ fn cmd_canonical_boundaries(input: &Path, format: CanonicalFormat) -> Result<()>
             let mut out = String::new();
             use std::fmt::Write as _;
             if candidates.is_empty() {
-                let _ = writeln!(out, "no lift(lower(F)) sandwich candidates in this component");
+                let _ = writeln!(
+                    out,
+                    "no lift(lower(F)) sandwich candidates in this component"
+                );
             }
             let mut elidable = 0usize;
             for (i, cand) in candidates.iter().enumerate() {
@@ -923,18 +943,17 @@ fn cmd_canonical_boundaries(input: &Path, format: CanonicalFormat) -> Result<()>
                 let _ = writeln!(out, "core path:");
                 for node in &cand.core_path {
                     match node {
-                        wasmos_component_opt::canonical::CorePathNode::Alias { core_func, name } => {
+                        wasmos_component_opt::canonical::CorePathNode::Alias {
+                            core_func,
+                            name,
+                        } => {
                             let _ = writeln!(out, "  alias {:?} ({})", core_func, name);
                         }
                         wasmos_component_opt::canonical::CorePathNode::InstanceItem {
                             core_func,
                             name,
                         } => {
-                            let _ = writeln!(
-                                out,
-                                "  instance item {:?} ({})",
-                                core_func, name
-                            );
+                            let _ = writeln!(out, "  instance item {:?} ({})", core_func, name);
                         }
                     }
                 }
@@ -943,14 +962,46 @@ fn cmd_canonical_boundaries(input: &Path, format: CanonicalFormat) -> Result<()>
                 let _ = writeln!(out, "result:");
                 let _ = writeln!(out, "  component func {:?}", cand.result_func);
                 let _ = writeln!(out);
-                let _ = writeln!(out, "type equivalence:       {}", render_row(&proof.type_equivalence));
-                let _ = writeln!(out, "core path identity:     {}", render_row(&proof.core_path_identity));
-                let _ = writeln!(out, "canonical options:      {}", render_row(&proof.canonical_option_equivalence));
-                let _ = writeln!(out, "resource safety:        {}", render_row(&proof.resource_safety));
-                let _ = writeln!(out, "post-return:            {}", render_row(&proof.post_return_safety));
-                let _ = writeln!(out, "async:                  {}", render_row(&proof.async_safety));
-                let _ = writeln!(out, "reentrancy:             {}", render_row(&proof.reentrancy_safety));
-                let _ = writeln!(out, "start-effect:           {}", render_row(&proof.start_effect_safety));
+                let _ = writeln!(
+                    out,
+                    "type equivalence:       {}",
+                    render_row(&proof.type_equivalence)
+                );
+                let _ = writeln!(
+                    out,
+                    "core path identity:     {}",
+                    render_row(&proof.core_path_identity)
+                );
+                let _ = writeln!(
+                    out,
+                    "canonical options:      {}",
+                    render_row(&proof.canonical_option_equivalence)
+                );
+                let _ = writeln!(
+                    out,
+                    "resource safety:        {}",
+                    render_row(&proof.resource_safety)
+                );
+                let _ = writeln!(
+                    out,
+                    "post-return:            {}",
+                    render_row(&proof.post_return_safety)
+                );
+                let _ = writeln!(
+                    out,
+                    "async:                  {}",
+                    render_row(&proof.async_safety)
+                );
+                let _ = writeln!(
+                    out,
+                    "reentrancy:             {}",
+                    render_row(&proof.reentrancy_safety)
+                );
+                let _ = writeln!(
+                    out,
+                    "start-effect:           {}",
+                    render_row(&proof.start_effect_safety)
+                );
                 let _ = writeln!(out);
                 match &proof.verdict {
                     ElisionVerdict::Elidable => {
@@ -1058,12 +1109,16 @@ fn cmd_capabilities(input: &Path, format: CapabilitiesFormat) -> Result<()> {
     let report = wasmos_component_opt::capabilities::analyze(&ir);
     match format {
         CapabilitiesFormat::Text => {
-            print!("{}", wasmos_component_opt::capabilities::render_text(&report))
+            print!(
+                "{}",
+                wasmos_component_opt::capabilities::render_text(&report)
+            )
         }
         CapabilitiesFormat::Json => {
             println!(
                 "{}",
-                serde_json::to_string_pretty(&report).context("failed to serialize capabilities")?
+                serde_json::to_string_pretty(&report)
+                    .context("failed to serialize capabilities")?
             );
         }
     }
@@ -1105,8 +1160,7 @@ fn cmd_survey(dir: &Path, format: SurveyFormat, output: Option<&Path>) -> Result
     let rendered = match format {
         SurveyFormat::Text => format_survey_text(&report),
         SurveyFormat::Json => {
-            serde_json::to_string_pretty(&report)
-                .context("failed to serialize survey report")?
+            serde_json::to_string_pretty(&report).context("failed to serialize survey report")?
         }
         SurveyFormat::Markdown => format_markdown(&report),
     };
@@ -1179,11 +1233,11 @@ struct OptimizeArgs {
 /// bytes using the same config as the outer run. Avoids the file-I/O
 /// path — takes bytes in, returns bytes out.
 fn optimize_bytes(bytes: &[u8], args: &OptimizeArgs) -> Result<Vec<u8>> {
+    use std::collections::HashSet;
     use wasmos_component_opt::core_opt::{CoreOptConfig, CoreOptimizer, ExternalCoreOptimizer};
     use wasmos_component_opt::passes::{
         NarrowInstanceExports, RetainExports, RetainImports, StripCustom, StripCustomConfig,
     };
-    use std::collections::HashSet;
 
     let mut component = parse(bytes)?;
 
@@ -1193,16 +1247,13 @@ fn optimize_bytes(bytes: &[u8], args: &OptimizeArgs) -> Result<Vec<u8>> {
         strip_debug: args.strip_debug,
         strip_all_custom: args.strip_custom,
     };
-    let has_strip = args.strip_names
-        || args.strip_producers
-        || args.strip_debug
-        || args.strip_custom;
+    let has_strip =
+        args.strip_names || args.strip_producers || args.strip_debug || args.strip_custom;
 
     let mut pipeline: Pipeline = if let Some(names) = &args.passes {
         let mut p = Pipeline::new();
         for name in names {
-            let pass = make_pass(name)
-                .with_context(|| format!("unknown pass name {name:?}"))?;
+            let pass = make_pass(name).with_context(|| format!("unknown pass name {name:?}"))?;
             p.add_boxed(pass);
         }
         p
@@ -1233,9 +1284,8 @@ fn optimize_bytes(bytes: &[u8], args: &OptimizeArgs) -> Result<Vec<u8>> {
     // set, run the CBE fixed-point BEFORE the standard pipeline
     // so downstream DCE / dedup passes see the trimmed graph.
     if args.experimental_canonical_elision {
-        let mut cbe = wasmos_component_opt::pipeline_for_canonical_elision(
-            args.canonical_elision_milestone,
-        );
+        let mut cbe =
+            wasmos_component_opt::pipeline_for_canonical_elision(args.canonical_elision_milestone);
         cbe.run_fixed_point(&mut component, &mut ctx, 8)?;
     }
     pipeline.run_fixed_point(&mut component, &mut ctx, 16)?;
@@ -1274,12 +1324,12 @@ fn optimize_bytes(bytes: &[u8], args: &OptimizeArgs) -> Result<Vec<u8>> {
 }
 
 fn cmd_optimize(args: OptimizeArgs) -> Result<()> {
+    use std::collections::HashSet;
+    use std::fmt::Write as _;
     use wasmos_component_opt::core_opt::{CoreOptConfig, CoreOptimizer, ExternalCoreOptimizer};
     use wasmos_component_opt::passes::{
         NarrowInstanceExports, RetainExports, RetainImports, StripCustom, StripCustomConfig,
     };
-    use std::collections::HashSet;
-    use std::fmt::Write as _;
 
     let bytes = read_input(&args.input)?;
     let before_len = bytes.len();
@@ -1299,16 +1349,13 @@ fn cmd_optimize(args: OptimizeArgs) -> Result<()> {
         strip_debug: args.strip_debug,
         strip_all_custom: args.strip_custom,
     };
-    let has_strip = args.strip_names
-        || args.strip_producers
-        || args.strip_debug
-        || args.strip_custom;
+    let has_strip =
+        args.strip_names || args.strip_producers || args.strip_debug || args.strip_custom;
 
     let mut pipeline: Pipeline = if let Some(names) = &args.passes {
         let mut p = Pipeline::new();
         for name in names {
-            let pass = make_pass(name)
-                .with_context(|| format!("unknown pass name {name:?}"))?;
+            let pass = make_pass(name).with_context(|| format!("unknown pass name {name:?}"))?;
             p.add_boxed(pass);
         }
         p
@@ -1467,7 +1514,12 @@ fn parse_core_opt_level(s: Option<&str>) -> Result<wasmos_component_opt::core_op
 
 fn cmd_passes() -> Result<()> {
     for info in registered_passes() {
-        println!("{:<20} {:<14} {}", info.name, info.safety.to_string(), info.description);
+        println!(
+            "{:<20} {:<14} {}",
+            info.name,
+            info.safety.to_string(),
+            info.description
+        );
     }
     Ok(())
 }
@@ -1517,8 +1569,9 @@ fn read_input(path: &Path) -> Result<Vec<u8>> {
 
 fn write_output(path: Option<&Path>, bytes: &[u8]) -> Result<()> {
     match path {
-        Some(p) => std::fs::write(p, bytes)
-            .with_context(|| format!("failed to write {}", p.display())),
+        Some(p) => {
+            std::fs::write(p, bytes).with_context(|| format!("failed to write {}", p.display()))
+        }
         None => std::io::stdout()
             .write_all(bytes)
             .context("failed to write stdout"),

@@ -20,7 +20,7 @@ pub mod proof;
 pub mod requirements;
 
 pub use barriers::ElisionBarrier;
-pub use candidate::{BoundaryCandidate, CorePathNode, find_boundary_candidates};
-pub use options::{NormalizedCanonicalOptions, StringEncoding, normalize_options};
-pub use proof::{BoundaryElisionProof, ElisionVerdict, ProofResult, prove_elidable};
-pub use requirements::{CanonicalRequirements, compute as compute_requirements};
+pub use candidate::{find_boundary_candidates, BoundaryCandidate, CorePathNode};
+pub use options::{normalize_options, NormalizedCanonicalOptions, StringEncoding};
+pub use proof::{prove_elidable, BoundaryElisionProof, ElisionVerdict, ProofResult};
+pub use requirements::{compute as compute_requirements, CanonicalRequirements};

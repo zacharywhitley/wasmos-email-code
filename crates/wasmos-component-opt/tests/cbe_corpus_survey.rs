@@ -19,10 +19,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use wasmos_component_opt::canonical::{
-    ElisionVerdict, find_boundary_candidates, prove_elidable,
-};
-use wasmos_component_opt::{OptLevel, Optimizer, parse};
+use wasmos_component_opt::canonical::{find_boundary_candidates, prove_elidable, ElisionVerdict};
+use wasmos_component_opt::{parse, OptLevel, Optimizer};
 
 #[derive(Default, Debug)]
 struct ArtifactStats {
@@ -89,7 +87,11 @@ fn survey_dir(root: &Path) -> Vec<(PathBuf, ArtifactStats)> {
 #[ignore]
 fn cbe_corpus_survey() {
     let roots: Vec<PathBuf> = match std::env::var("CBE_SURVEY_ROOTS") {
-        Ok(v) => v.split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect(),
+        Ok(v) => v
+            .split(':')
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .collect(),
         Err(_) => {
             let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let fixtures = crate_dir.join("tests").join("e2e-fixtures");
@@ -179,7 +181,11 @@ struct PipelineStats {
 #[ignore]
 fn pipeline_size_delta_survey() {
     let roots: Vec<PathBuf> = match std::env::var("CBE_SURVEY_ROOTS") {
-        Ok(v) => v.split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect(),
+        Ok(v) => v
+            .split(':')
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .collect(),
         Err(_) => {
             let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let fixtures = crate_dir.join("tests").join("e2e-fixtures");
@@ -200,9 +206,7 @@ fn pipeline_size_delta_survey() {
     // (adds Binaryen wasm-opt on every embedded core module).
     // Deferred.md's landed-numbers reference the second; the
     // first is a floor for what CBE + dedup + fusion alone can do.
-    let opt_plain = Optimizer::new()
-        .disable_auto_wasm_opt()
-        .level(OptLevel::O2);
+    let opt_plain = Optimizer::new().disable_auto_wasm_opt().level(OptLevel::O2);
     let with_wasm_opt = std::process::Command::new("wasm-opt")
         .arg("--version")
         .stdout(std::process::Stdio::null())
@@ -329,8 +333,7 @@ fn pipeline_size_delta_survey() {
             grand_core.total_before, grand_core.total_after
         );
         if grand_core.total_before > 0 {
-            let pct = (grand_core.total_after as f64
-                - grand_core.total_before as f64)
+            let pct = (grand_core.total_after as f64 - grand_core.total_before as f64)
                 / (grand_core.total_before as f64)
                 * 100.0;
             eprintln!("    aggregate:   {:+.2}%", pct);
@@ -368,7 +371,11 @@ fn is_skipped(msg: &str) -> bool {
 #[ignore]
 fn per_pass_activity_survey() {
     let roots: Vec<PathBuf> = match std::env::var("CBE_SURVEY_ROOTS") {
-        Ok(v) => v.split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect(),
+        Ok(v) => v
+            .split(':')
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .collect(),
         Err(_) => {
             let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             vec![crate_dir.join("tests").join("e2e-fixtures")]
@@ -504,7 +511,11 @@ fn per_pass_activity_survey() {
 #[ignore]
 fn pass_rejection_reason_survey() {
     let roots: Vec<PathBuf> = match std::env::var("CBE_SURVEY_ROOTS") {
-        Ok(v) => v.split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect(),
+        Ok(v) => v
+            .split(':')
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .collect(),
         Err(_) => {
             let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             vec![crate_dir.join("tests").join("e2e-fixtures")]
@@ -512,17 +523,12 @@ fn pass_rejection_reason_survey() {
     };
 
     // Aggregate: pass name -> reason line -> artifact count
-    let mut agg: std::collections::BTreeMap<
-        String,
-        std::collections::BTreeMap<String, usize>,
-    > = std::collections::BTreeMap::new();
+    let mut agg: std::collections::BTreeMap<String, std::collections::BTreeMap<String, usize>> =
+        std::collections::BTreeMap::new();
 
     fn walk_and_collect(
         bytes: &[u8],
-        agg: &mut std::collections::BTreeMap<
-            String,
-            std::collections::BTreeMap<String, usize>,
-        >,
+        agg: &mut std::collections::BTreeMap<String, std::collections::BTreeMap<String, usize>>,
     ) {
         let opt_no_recurse = Optimizer::new()
             .disable_auto_wasm_opt()
@@ -569,7 +575,10 @@ fn pass_rejection_reason_survey() {
     }
 
     eprintln!();
-    eprintln!("=== pass rejection reasons ({} artifacts + all nested) ===", artifacts);
+    eprintln!(
+        "=== pass rejection reasons ({} artifacts + all nested) ===",
+        artifacts
+    );
     for (pass, reasons) in &agg {
         let total: usize = reasons.values().sum();
         eprintln!("  {pass}: {total} skip event(s)");
@@ -605,7 +614,11 @@ fn tree_shake_per_module_survey() {
     use wasmos_component_opt::core_opt::CoreOptLevel;
 
     let roots: Vec<PathBuf> = match std::env::var("CBE_SURVEY_ROOTS") {
-        Ok(v) => v.split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect(),
+        Ok(v) => v
+            .split(':')
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .collect(),
         Err(_) => {
             let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             vec![crate_dir.join("tests").join("e2e-fixtures")]
@@ -722,7 +735,11 @@ fn writer_inner_decl_survey() {
     };
 
     let roots: Vec<PathBuf> = match std::env::var("CBE_SURVEY_ROOTS") {
-        Ok(v) => v.split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect(),
+        Ok(v) => v
+            .split(':')
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .collect(),
         Err(_) => {
             let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             vec![crate_dir.join("tests").join("e2e-fixtures")]
@@ -789,7 +806,10 @@ fn writer_inner_decl_survey() {
     }
 
     eprintln!();
-    eprintln!("=== writer inner-decl aggregate ({} artifacts) ===", artifacts);
+    eprintln!(
+        "=== writer inner-decl aggregate ({} artifacts) ===",
+        artifacts
+    );
     eprintln!("  instance-body structural:   {}", agg.instance_structural);
     eprintln!("  component-body structural:  {}", agg.component_structural);
     eprintln!(

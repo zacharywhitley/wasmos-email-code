@@ -39,9 +39,7 @@ impl Pass for AliasCleanup {
             if ctx.explain {
                 let cats = super::dce::opaque_entry_categories(c);
                 let total: usize = cats.values().sum();
-                let mut note = format!(
-                    "skipped: {total} opaque entry(ies) block compaction —"
-                );
+                let mut note = format!("skipped: {total} opaque entry(ies) block compaction —");
                 use std::fmt::Write as _;
                 for (name, count) in &cats {
                     if *count > 0 {
@@ -91,9 +89,7 @@ impl Pass for AliasCleanup {
         }
 
         let before = c.aliases.len();
-        let alias_remap = c
-            .aliases
-            .retain_remap(|id, _| used_aliases.contains(&id));
+        let alias_remap = c.aliases.retain_remap(|id, _| used_aliases.contains(&id));
         let removed = before - c.aliases.len();
         if removed == 0 {
             return Ok(PassResult::unchanged());
@@ -102,8 +98,7 @@ impl Pass for AliasCleanup {
         // Rewrite core-func alias refs (surviving CoreFunc::Alias only).
         c.core_funcs.transform(|_, cf| match cf {
             CoreFunc::Alias(a) => CoreFunc::Alias(
-                alias_remap[a.index() as usize]
-                    .expect("live alias ref must survive alias cleanup"),
+                alias_remap[a.index() as usize].expect("live alias ref must survive alias cleanup"),
             ),
             other => other,
         });
@@ -122,8 +117,7 @@ impl Pass for AliasCleanup {
         // AliasSlot in component_types + sticky_aliases likewise.
         c.component_types.transform(|_, ty| match ty {
             crate::ir::ComponentType::AliasSlot(a) => crate::ir::ComponentType::AliasSlot(
-                alias_remap[a.index() as usize]
-                    .expect("live AliasSlot must survive alias cleanup"),
+                alias_remap[a.index() as usize].expect("live AliasSlot must survive alias cleanup"),
             ),
             other => other,
         });
@@ -139,16 +133,15 @@ impl Pass for AliasCleanup {
         // section_order carries AliasIds too.
         if !c.section_order.is_empty() {
             c.section_order.retain_mut(|item| match item {
-                crate::ir::SectionItem::Alias(id) => match alias_remap
-                    .get(id.index() as usize)
-                    .and_then(|x| *x)
-                {
-                    Some(new) => {
-                        *id = new;
-                        true
+                crate::ir::SectionItem::Alias(id) => {
+                    match alias_remap.get(id.index() as usize).and_then(|x| *x) {
+                        Some(new) => {
+                            *id = new;
+                            true
+                        }
+                        None => false,
                     }
-                    None => false,
-                },
+                }
                 _ => true,
             });
         }

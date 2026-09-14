@@ -23,8 +23,8 @@ use anyhow::{Context, Result};
 use crate::core_opt::{CoreOptConfig, CoreOptLevel, CoreOptimizer, ExternalCoreOptimizer};
 use crate::ir::Component;
 use crate::passes::{
-    NarrowInstanceExports, PassContext, Pipeline, RetainExports, RetainImports, StripCustom,
-    StripCustomConfig, pipeline_boxes_for_level,
+    pipeline_boxes_for_level, NarrowInstanceExports, PassContext, Pipeline, RetainExports,
+    RetainImports, StripCustom, StripCustomConfig,
 };
 use crate::{encode, parse, validate_binary};
 
@@ -186,10 +186,7 @@ impl Optimizer {
     /// `binaryen_component_from_path` for the from-path variant.
     /// Feature-gated on `binaryen-component`.
     #[cfg(feature = "binaryen-component")]
-    pub fn binaryen_component_from_bytes(
-        mut self,
-        bytes: &[u8],
-    ) -> anyhow::Result<Self> {
+    pub fn binaryen_component_from_bytes(mut self, bytes: &[u8]) -> anyhow::Result<Self> {
         let opt = crate::core_opt::BinaryenComponentOptimizer::from_bytes(bytes)?;
         self.core_optimizer = Some(Box::new(opt));
         self.core_opt_config.level = CoreOptLevel::Oz;
@@ -238,7 +235,10 @@ impl Optimizer {
         // after `.level()` to override, or pre-set the optimizer
         // (this path skips auto-enable when one is already set).
         if !self.disable_auto_wasm_opt
-            && matches!(level, OptLevel::O2 | OptLevel::O3 | OptLevel::Os | OptLevel::Oz)
+            && matches!(
+                level,
+                OptLevel::O2 | OptLevel::O3 | OptLevel::Os | OptLevel::Oz
+            )
         {
             self = self.wasm_opt_if_available();
         }

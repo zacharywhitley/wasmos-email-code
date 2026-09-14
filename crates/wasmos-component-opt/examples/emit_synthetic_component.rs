@@ -38,8 +38,7 @@ fn main() {
 
     let no_args: [(&str, ModuleArg); 0] = [];
     let core_instance_idx = c.core_instantiate(None, module_idx, no_args);
-    let core_func_idx =
-        c.core_alias_export(None, core_instance_idx, "run", ExportKind::Func);
+    let core_func_idx = c.core_alias_export(None, core_instance_idx, "run", ExportKind::Func);
 
     let (ty_idx, mut ty_enc) = c.type_function(None);
     let no_params: [(&str, ComponentValType); 0] = [];

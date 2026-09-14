@@ -5,6 +5,12 @@
 //! effect (arena counts) and the output's structural shape via
 //! `inspect`.
 
+use wasm_encoder::{
+    Alias as EncAlias, CanonicalOption, CodeSection, ComponentBuilder, ComponentExportKind,
+    ComponentOuterAliasKind, ComponentTypeRef, ComponentValType, ExportKind, ExportSection,
+    Function, FunctionSection, InstanceType as EncInstanceType, Module, ModuleArg,
+    PrimitiveValType as EncPrimitiveValType, TypeBounds as EncTypeBounds, TypeSection,
+};
 use wasmos_component_opt::inspect::inspect;
 use wasmos_component_opt::passes::{
     AliasCleanup, CrossComponentDedup, DeadEntityElimination, DuplicateModuleElimination, Pass,
@@ -12,12 +18,6 @@ use wasmos_component_opt::passes::{
 };
 use wasmos_component_opt::verify::verify_ir;
 use wasmos_component_opt::{encode, parse, validate_binary};
-use wasm_encoder::{
-    Alias as EncAlias, CanonicalOption, CodeSection, ComponentBuilder, ComponentExportKind,
-    ComponentOuterAliasKind, ComponentTypeRef, ComponentValType, ExportKind, ExportSection,
-    Function, FunctionSection, InstanceType as EncInstanceType, Module, ModuleArg,
-    PrimitiveValType as EncPrimitiveValType, TypeBounds as EncTypeBounds, TypeSection,
-};
 
 fn tiny_core_module_run() -> Vec<u8> {
     let mut m = Module::new();
@@ -222,10 +222,7 @@ fn populate_wide_instance_type(it: &mut EncInstanceType, n_exports: usize) {
     let mut ty_enc = it.ty().function();
     ty_enc.params(np).result(None);
     for i in 0..n_exports {
-        it.export(
-            &format!("op-{i}"),
-            wasm_encoder::ComponentTypeRef::Func(0),
-        );
+        it.export(&format!("op-{i}"), wasm_encoder::ComponentTypeRef::Func(0));
     }
 }
 
@@ -296,7 +293,9 @@ fn cross_component_dedup_binary_index_survives_type_imports() {
     let mut ir = parse(&bytes).expect("parse");
     verify_ir(&ir).expect("verify");
     let mut ctx = PassContext::default();
-    let r = CrossComponentDedup.run(&mut ir, &mut ctx).expect("pass ran");
+    let r = CrossComponentDedup
+        .run(&mut ir, &mut ctx)
+        .expect("pass ran");
     assert!(r.changed, "matching instance types must hoist");
     assert_eq!(r.stats.removed_entities, 2, "one per nested");
 
@@ -566,7 +565,10 @@ fn dce_runs_with_self_contained_instance_type_in_the_arena() {
         "populate_wide_instance_type must not emit outer aliases; \
          if it does, this test is exercising the wrong code path"
     );
-    assert!(!ir.imports.is_empty(), "input must start with an unused import");
+    assert!(
+        !ir.imports.is_empty(),
+        "input must start with an unused import"
+    );
 
     let mut ctx = PassContext::default();
     let r = DeadEntityElimination.run(&mut ir, &mut ctx).unwrap();
@@ -575,11 +577,7 @@ fn dce_runs_with_self_contained_instance_type_in_the_arena() {
         "DCE must fire on a self-contained Instance-type component; \
          the compaction gate refinement is regressed if this fails"
     );
-    assert_eq!(
-        ir.imports.len(),
-        0,
-        "unused import must be pruned by DCE"
-    );
+    assert_eq!(ir.imports.len(), 0, "unused import must be pruned by DCE");
 
     let out = encode_verify(&ir);
     let after = inspect(&out).unwrap();
@@ -689,11 +687,7 @@ fn dce_runs_with_outer_aliasing_instance_when_alias_resolved() {
     );
     // The unused "log" import must be pruned; the "res" import
     // stays because the Instance type's alias references it.
-    let import_names: Vec<&str> = ir
-        .imports
-        .iter()
-        .map(|(_, i)| i.name.as_str())
-        .collect();
+    let import_names: Vec<&str> = ir.imports.iter().map(|(_, i)| i.name.as_str()).collect();
     assert!(
         !import_names.contains(&"log"),
         "unused log import must be dropped; imports left: {:?}",
@@ -744,9 +738,7 @@ fn type_dedup_merges_instance_types_without_outer_alias_refs() {
     let inst_count = ir
         .component_types
         .iter()
-        .filter(|(_, t)| {
-            matches!(t, wasmos_component_opt::ir::ComponentType::Instance(_))
-        })
+        .filter(|(_, t)| matches!(t, wasmos_component_opt::ir::ComponentType::Instance(_)))
         .count();
     assert_eq!(
         inst_count, 1,
@@ -836,7 +828,9 @@ fn cross_component_dedup_hoists_matching_instance_types() {
     }
 
     let mut ctx = PassContext::default();
-    let r = CrossComponentDedup.run(&mut ir, &mut ctx).expect("pass ran");
+    let r = CrossComponentDedup
+        .run(&mut ir, &mut ctx)
+        .expect("pass ran");
     assert!(r.changed, "pass must report hoisted matches");
     assert_eq!(
         r.stats.removed_entities, 2,

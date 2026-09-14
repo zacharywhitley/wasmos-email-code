@@ -71,10 +71,7 @@ define_id!(ComponentStartId);
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Arena<I: ArenaId, T> {
-    #[serde(bound(
-        serialize = "T: Serialize",
-        deserialize = "T: Deserialize<'de>",
-    ))]
+    #[serde(bound(serialize = "T: Serialize", deserialize = "T: Deserialize<'de>",))]
     items: Vec<T>,
     #[serde(skip)]
     _marker: PhantomData<fn() -> I>,
@@ -373,9 +370,7 @@ pub enum CoreType {
     /// `CoreValType` can't represent — the reader translates leaf
     /// value types through `translate_core_val_type`, which
     /// accepts only funcref / externref among ref shapes today.
-    Rec {
-        types: Vec<CoreSubType>,
-    },
+    Rec { types: Vec<CoreSubType> },
     /// Core module type declaration. The reader captures the raw
     /// module-type body bytes verbatim (starting after the 0x50
     /// tag) and the writer feeds them back through wasm-encoder's
