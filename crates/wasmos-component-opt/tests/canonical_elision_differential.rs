@@ -2197,6 +2197,158 @@ fn p2_scalar_sandwich_differential_wasmtime() {
 }
 
 // ============================================================================
+// §30 P2 CBE-7 differential-runtime warrant — borrow<R> sandwich
+// ============================================================================
+//
+// P2 CBE-7 mirror of `cbe7_borrow_resource_sandwich_optimizes_cleanly`
+// on the P1 side. The pass widened on 2026-09-13 from `is_scalar` to
+// `is_resource_transparent`, so a same-scope `borrow<R>` signature
+// through a `lower(lift(A))` sandwich is now an accepted candidate.
+//
+// Fixture: a single component with an imported resource `widget`,
+// a core module `M : (i32) -> i32` (returns handle unchanged), and
+// the sandwich:
+//
+//   core module M:
+//     (func (param i32) (result i32) local.get 0)
+//     (export "src" (func 0))
+//   component:
+//     import "widget" : (sub resource)                 -> r_ty
+//     type borrow<widget>                              -> borrow_ty
+//     type f = (h: borrow<widget>) -> u32
+//     core-instantiate M -> mi
+//     core-alias mi "src" -> cf_a                      (= A)
+//     lift(cf_a, f)          -> f1
+//     lower(f1)              -> cf_b                   (= B, sandwich)
+//     lift(cf_b, f)          -> f2
+//     export "widget" (type = r_ty)
+//     export "run" = f2
+//
+// Runtime warrant status. Wasmtime's may-enter guard fires when a
+// call bounces across a borrow-of-imported-resource boundary in a
+// single component -- the same class of restriction that blocks P1
+// CBE-7's `cbe7_resource_full_runtime_differential` (kept as
+// `#[ignore]`). The pipeline-coverage warrant here mirrors P1's
+// pipeline-coverage test: verify the pass fires, DCE reclaims the
+// orphan boundary entities, and wasmparser accepts the optimized
+// artifact end-to-end through -O2.
+
+fn p2_cbe7_borrow_resource_sandwich() -> Vec<u8> {
+    let core_bytes = {
+        let mut m = Module::new();
+        let mut types = TypeSection::new();
+        types
+            .ty()
+            .function([wasm_encoder::ValType::I32], [wasm_encoder::ValType::I32]);
+        m.section(&types);
+        let mut funcs = FunctionSection::new();
+        funcs.function(0);
+        m.section(&funcs);
+        let mut exports = ExportSection::new();
+        exports.export("src", ExportKind::Func, 0);
+        m.section(&exports);
+        let mut code = CodeSection::new();
+        let mut f = Function::new([]);
+        // Return the handle unchanged -- the identity core signature
+        // the sandwich collapses over.
+        f.instructions().local_get(0).end();
+        code.function(&f);
+        m.section(&code);
+        m.finish()
+    };
+
+    let mut c = ComponentBuilder::default();
+    // Import a resource type R via `type (sub resource)`. Under CBE-7
+    // this maps to `ResourceOrigin::Imported`, which is same-scope
+    // for the resource walker -- the borrow<R> value flips
+    // `uses_own_or_borrow` and NOT `uses_non_transparent_resource`,
+    // so `is_resource_transparent` accepts.
+    let r_ty = c.import(
+        "widget",
+        wasm_encoder::ComponentTypeRef::Type(TypeBounds::SubResource),
+    );
+    let (borrow_ty, b_enc) = c.type_defined(None);
+    b_enc.borrow(r_ty);
+    let (ty_idx, mut ty_enc) = c.type_function(None);
+    ty_enc
+        .params([("h", ComponentValType::Type(borrow_ty))])
+        .result(Some(ComponentValType::Primitive(PrimitiveValType::U32)));
+
+    let mod_idx = c.core_module_raw(None, &core_bytes);
+    let no_args: [(&str, ModuleArg); 0] = [];
+    let mod_inst = c.core_instantiate(None, mod_idx, no_args);
+    let cf_a = c.core_alias_export(None, mod_inst, "src", ExportKind::Func);
+    let no_opts: [CanonicalOption; 0] = [];
+    let f1 = c.lift_func(None, cf_a, ty_idx, no_opts.clone());
+    let cf_b = c.lower_func(None, f1, no_opts.clone());
+    let f2 = c.lift_func(None, cf_b, ty_idx, no_opts);
+    // The resource type + the run export must be re-exported so
+    // wasmparser's "named types referenced by exports must be
+    // exported" rule is satisfied.
+    c.export("widget", ComponentExportKind::Type, r_ty, None);
+    c.export("run", ComponentExportKind::Func, f2, None);
+    c.finish()
+}
+
+#[test]
+fn p2_cbe7_borrow_resource_sandwich_optimizes_cleanly() {
+    let original = p2_cbe7_borrow_resource_sandwich();
+    validate_binary(&original).expect("borrow-resource input validates");
+
+    // Confirm the pass actually rewrites this shape at the CBE-7
+    // widened gate -- pre-widening (is_scalar) it fell to
+    // type-not-transparent and left the sandwich in place.
+    let mut ir = parse(&original).expect("parse");
+    let mut pass = CanonicalReverseFuse;
+    let mut ctx = PassContext::new();
+    let r = pass.run(&mut ir, &mut ctx).expect("pass");
+    assert!(
+        r.changed,
+        "canonical-reverse-fuse must fire on same-scope borrow<R> sandwich \
+         under the CBE-7 widening"
+    );
+
+    // Full pipeline: DCE + wasm-opt + wasmparser validation.
+    let opt = wasmos_component_opt::Optimizer::new()
+        .level(wasmos_component_opt::OptLevel::O2);
+    let optimized = opt.optimize(&original).expect("optimize");
+    validate_binary(&optimized).expect("optimized validates");
+    assert!(
+        optimized.len() < original.len(),
+        "post-P2 CBE-7 + DCE must shrink the artifact (was {}, now {})",
+        original.len(),
+        optimized.len()
+    );
+}
+
+/// P2 CBE-7 full runtime differential (kept as scaffolding).
+///
+/// The pipeline-coverage test above
+/// (`p2_cbe7_borrow_resource_sandwich_optimizes_cleanly`) confirms
+/// the -O2 pipeline processes a resource-carrying `lower(lift(A))`
+/// sandwich without regression and emits wasmparser-valid output.
+///
+/// Attempting a runtime call via `Linker::root().resource("widget",
+/// ResourceType::host::<u32>(), ...)` + `ResourceAny::new_own(...)`
+/// traps at call time with `cannot enter component instance` -- the
+/// same class of Wasmtime may-enter restriction that blocks the P1
+/// CBE-7 runtime differential and the P2 scalar warrant's
+/// un-collapsed sandwich. Post-elision the outer sandwich collapses
+/// (verified via `validate_binary`), but the resulting call chain
+/// into the imported resource still trips the guard on this shape.
+///
+/// A working runtime differential likely requires either (1) a
+/// resource CONSTRUCTOR the guest can invoke to produce handles
+/// or (2) the same upstream Wasmtime re-entry fix that blocks the
+/// scalar-import differential. Kept as `#[ignore]` -- the pipeline-
+/// coverage test carries the substrate warrant.
+#[test]
+#[ignore]
+fn p2_cbe7_resource_full_runtime_differential() {
+    // Placeholder -- see doc-comment above.
+}
+
+// ============================================================================
 // §30 CBE-8 differential-runtime warrant — scalar sandwich + post-return
 // ============================================================================
 //

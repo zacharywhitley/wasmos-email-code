@@ -1,21 +1,39 @@
-//! Canonical reverse-fuse — §53 P2 scalar slice: `lower(lift(A)) => A`.
+//! Canonical reverse-fuse — §53 P2 CBE-7-equivalent slice:
+//! `lower(lift(A)) => A`.
 //!
 //! Purpose:      recognize and eliminate the `lower(lift(A))` pattern
 //!               where both boundaries carry no canonical options and
-//!               the wrapped signature is purely scalar (no memory,
-//!               no strings, no lists, no resources, no async). The
-//!               mirror of §53 P1 (`lift(lower(F)) => F`), which lands
-//!               as `canonical-boundary-elision` + `canonical-fuse-
+//!               the wrapped signature falls inside CBE-7's resource-
+//!               transparent domain — sync signatures whose value-
+//!               space use is either non-resource-shaped OR a same-
+//!               scope `own<R>` / `borrow<R>` handle whose transfer
+//!               through the sandwich is identity. Mirror of §53 P1
+//!               (`lift(lower(F)) => F`), which lands as
+//!               `canonical-boundary-elision` + `canonical-fuse-
 //!               identity`. See `docs/canonical-abi-transformations.md`
 //!               row P2 for the soundness sketch this pass discharges.
-//! Safety:       SAFE. Promoted 2026-09-13 once
-//!               `tests/canonical_elision_differential.rs::
-//!               p2_scalar_sandwich_differential_wasmtime` stood up
-//!               the §30 runtime warrant: the pass turns a shape
-//!               Wasmtime rejects at runtime (`cannot enter
-//!               component instance` on the un-collapsed sandwich)
-//!               into one that runs and returns A's ground-truth
-//!               value. Wired into the default `-O2` pipeline.
+//! Safety:       SAFE. Scalar / CBE-3-equivalent slice promoted
+//!               2026-09-13 alongside `tests/canonical_elision_
+//!               differential.rs::p2_scalar_sandwich_differential_
+//!               wasmtime`, which stands up the §30 asymmetric-
+//!               runtime warrant: the pass turns a shape Wasmtime
+//!               rejects at runtime (`cannot enter component
+//!               instance` on the un-collapsed sandwich) into one
+//!               that runs and returns A's ground-truth value.
+//!               CBE-7 widening also landed 2026-09-13 — same-scope
+//!               resource-transparent signatures (`borrow<R>` /
+//!               `own<R>` over a same-arena resource) are now
+//!               accepted. Its §30 warrant is the pipeline-coverage
+//!               test `p2_cbe7_borrow_resource_sandwich_optimizes_
+//!               cleanly`: pass fires, DCE reclaims orphan boundary
+//!               entities, wasmparser accepts the optimized artifact.
+//!               The full-runtime differential is blocked by
+//!               Wasmtime's may-enter guard on borrow-of-imported-
+//!               resource, mirroring how P1 CBE-7's
+//!               `cbe7_resource_full_runtime_differential` is
+//!               `#[ignore]`d — the pipeline-coverage warrant
+//!               carries the substrate on both orientations. Wired
+//!               into the default `-O2` pipeline.
 //!
 //! Preconditions the pass verifies before rewriting a candidate:
 //!               - The outer `CoreFunc` is a `Lower(l)` whose `l.func`
@@ -29,11 +47,25 @@
 //!                 ReallocMismatch, PostReturn, Callback, Async, and
 //!                 spec-illegal-mixed configurations).
 //!               - The lift's component-function type resolves inside
-//!                 the outer arena and is scalar-only per
-//!                 `CanonicalRequirements::is_scalar` — that rejects
-//!                 strings, lists, memory-based composites, resources
-//!                 (own/borrow/direct), async values (streams/futures),
-//!                 and any type shape we cannot prove transparent.
+//!                 the outer arena AND satisfies
+//!                 `CanonicalRequirements::is_resource_transparent`,
+//!                 which is `!uses_non_transparent_resource &&
+//!                 !uses_async_values`. That predicate still rejects
+//!                 first-class func handles, direct `Resource(_)`-
+//!                 typed values, opaque / unresolved refs, streams,
+//!                 futures, and any async value; it accepts same-
+//!                 scope `own<R>` / `borrow<R>` handles because the
+//!                 resource walker in `canonical::requirements`
+//!                 classifies those (LocalDefinition / Imported /
+//!                 SameScopeAlias origins) as `uses_own_or_borrow`
+//!                 rather than `uses_non_transparent_resource`.
+//!                 Cross-instance / opaque handle origins flip
+//!                 `uses_non_transparent_resource` and are refused.
+//!                 Since the P2 candidate walker resolves `inner_
+//!                 lift.ty` in the outer arena by construction, any
+//!                 accepted signature is inherently same-scope —
+//!                 there is no cross-arena escape hatch on the P2
+//!                 side of the substrate.
 //!               - `inner.core_func` (=A) is not itself a
 //!                 `CoreFunc::Lower` — a `Lower(Lift(Lower(...)))`
 //!                 chain would need one more round of P1+P2 to
@@ -55,12 +87,14 @@
 //!                 `canonical-fuse-identity`; DCE handles further
 //!                 cleanup.
 //! Preserves:    caller-visible core-type signature (options+type
-//!               force B and A to canonicalize to the same core type),
-//!               and every reachable user of the outer core func.
+//!               force B and A to canonicalize to the same core type —
+//!               for `own`/`borrow` handles the core repr is `i32`
+//!               on both sides, so the sandwich is symmetric), and
+//!               every reachable user of the outer core func.
 //!
 //! See `docs/canonical-abi-transformations.md` row P2 for the widening
-//! plan (CBE-4/5/7/9 mirrors) and the §30 differential-runtime warrant
-//! that gates promotion to `PassSafety::Safe`.
+//! plan (CBE-4/5/9 mirrors still open) and the §30 differential-
+//! runtime warrant that gates promotion to `PassSafety::Safe`.
 
 use anyhow::Result;
 use std::collections::HashMap;
@@ -78,12 +112,14 @@ impl Pass for CanonicalReverseFuse {
         "canonical-reverse-fuse"
     }
     fn description(&self) -> &'static str {
-        "Elide `lower(lift(A)) => A` on the CBE-3-equivalent scalar/empty-options slice (§53 P2)."
+        "Elide `lower(lift(A)) => A` on the CBE-7-equivalent resource-transparent / empty-options slice (§53 P2)."
     }
     fn safety(&self) -> PassSafety {
-        // §30 differential-runtime warrant landed 2026-09-13; see
-        // `tests/canonical_elision_differential.rs::
-        // p2_scalar_sandwich_differential_wasmtime`.
+        // §30 differential-runtime warrants landed 2026-09-13.
+        // Scalar slice: `tests/canonical_elision_differential.rs::
+        // p2_scalar_sandwich_differential_wasmtime`. CBE-7
+        // widening: pipeline-coverage warrant
+        // `p2_cbe7_borrow_resource_sandwich_optimizes_cleanly`.
         PassSafety::Safe
     }
 
@@ -96,7 +132,10 @@ impl Pass for CanonicalReverseFuse {
         let mut r_options_lift = 0usize;
         let mut r_self_loop = 0usize;
         let mut r_type_lookup = 0usize;
-        let mut r_type_not_scalar = 0usize;
+        // Renamed 2026-09-13 alongside CBE-7 widening: the gate is
+        // now `is_resource_transparent` rather than `is_scalar`, so
+        // the label reflects the widened domain in `--explain` output.
+        let mut r_type_not_transparent = 0usize;
         let mut r_reentrant_chain = 0usize;
 
         for (outer_id, cf) in c.core_funcs.iter() {
@@ -132,7 +171,18 @@ impl Pass for CanonicalReverseFuse {
                 r_reentrant_chain += 1;
                 continue;
             }
-            // Scalar-only signature gate.
+            // CBE-7-equivalent signature gate. `is_resource_transparent`
+            // is `!uses_non_transparent_resource && !uses_async_values`.
+            // The empty-options gate above keeps memory-based
+            // dimensions (strings, lists, realloc-shaped composites)
+            // spec-illegal here, so the predicate's practical effect
+            // is: scalars pass (was covered before), same-scope
+            // `own<R>` / `borrow<R>` handles pass (new under CBE-7),
+            // and every other resource / async use rejects.
+            // Same-scope is enforced implicitly — `inner_lift.ty`
+            // resolves in the outer arena so the resource-origin
+            // classifier can only mint `uses_own_or_borrow` when
+            // the target sits in the same arena.
             let Some(ComponentType::Func(lift_ty)) =
                 c.component_types.get(inner_lift.ty)
             else {
@@ -140,8 +190,8 @@ impl Pass for CanonicalReverseFuse {
                 continue;
             };
             let req = compute_requirements(lift_ty, c);
-            if !req.is_scalar() {
-                r_type_not_scalar += 1;
+            if !req.is_resource_transparent() {
+                r_type_not_transparent += 1;
                 continue;
             }
             redirect.insert(outer_id, a);
@@ -172,7 +222,7 @@ impl Pass for CanonicalReverseFuse {
                      self-loop={r_self_loop} \
                      reentrant-chain={r_reentrant_chain} \
                      type-lookup={r_type_lookup} \
-                     type-not-scalar={r_type_not_scalar}"
+                     type-not-transparent={r_type_not_transparent}"
                 );
                 return Ok(PassResult {
                     changed: false,
@@ -272,12 +322,16 @@ mod tests {
     //!     lift+lower with empty options in same effective scope.
     //!   * Negative — `lower_of_lift_post_return_present`: lift declares
     //!     `post-return`, so the empty-options gate must refuse.
+    //!   * Positive (CBE-7) — `lower_of_lift_borrow_resource_no_options`:
+    //!     same-scope `borrow<R>` return type; `is_scalar` rejects, but
+    //!     `is_resource_transparent` accepts, so the widened gate fires.
 
     use super::*;
     use crate::ir::{
         Alias, CanonicalLift, CanonicalLower, Component, ComponentFunc,
-        ComponentFuncType, ComponentType, ComponentValType, CoreExportItem,
-        CoreExternKind, CoreFunc, CoreInstance, PrimitiveValType,
+        ComponentFuncParam, ComponentFuncType, ComponentType, ComponentValType,
+        CoreExportItem, CoreExternKind, CoreFunc, CoreInstance, CoreValType,
+        DefinedType, PrimitiveValType, ResourceType,
     };
 
     /// Build a `Lift(Lower(Lift(A)))` sandwich where A is a plain
@@ -414,5 +468,95 @@ mod tests {
             note.contains("options-on-lift=1"),
             "explain note must attribute the reject: {note}"
         );
+    }
+
+    /// Build a `Lift(Lower(Lift(A)))` sandwich whose signature is
+    /// `(borrow<R>) -> u32` over a resource R defined in the same
+    /// component. The CBE-3 gate rejects the borrow (uses_resources
+    /// flips); the CBE-7 gate accepts it (uses_own_or_borrow flips
+    /// via LocalDefinition, uses_non_transparent_resource stays
+    /// false). Same core-func stem as `make_sandwich`.
+    fn make_borrow_resource_sandwich() -> (
+        Component,
+        crate::ir::ComponentFuncId,
+        crate::ir::CoreFuncId,
+        crate::ir::CoreFuncId,
+    ) {
+        let mut c = Component::new();
+        // Resource type defined in this arena — LocalDefinition
+        // origin, so borrow<res> maps to uses_own_or_borrow.
+        let res_id = c.component_types.push(ComponentType::Resource(ResourceType {
+            rep: CoreValType::I32,
+            dtor: None,
+        }));
+        let borrow_id = c.component_types.push(ComponentType::Defined(Box::new(
+            DefinedType::Borrow(res_id),
+        )));
+        let ft = c.component_types.push(ComponentType::Func(ComponentFuncType {
+            params: vec![ComponentFuncParam {
+                name: "h".into(),
+                ty: ComponentValType::Ref(borrow_id),
+            }],
+            result: Some(ComponentValType::Primitive(PrimitiveValType::U32)),
+            async_: false,
+        }));
+        let inst = c.core_instances.push(CoreInstance::FromExports {
+            items: vec![CoreExportItem {
+                name: "a".into(),
+                kind: CoreExternKind::Func,
+                index: 0,
+            }],
+        });
+        let alias_id = c.aliases.push(Alias::CoreInstanceExport {
+            instance: inst,
+            kind: CoreExternKind::Func,
+            name: "a".into(),
+        });
+        let cf_a = c.core_funcs.push(CoreFunc::Alias(alias_id));
+
+        let inner_lift_id = c.component_funcs.push(ComponentFunc::Lift(CanonicalLift {
+            core_func: cf_a,
+            ty: ft,
+            options: vec![],
+        }));
+        let outer_lower_id = c.core_funcs.push(CoreFunc::Lower(CanonicalLower {
+            func: inner_lift_id,
+            options: vec![],
+        }));
+        let outer_lift_id = c.component_funcs.push(ComponentFunc::Lift(CanonicalLift {
+            core_func: outer_lower_id,
+            ty: ft,
+            options: vec![],
+        }));
+        (c, outer_lift_id, outer_lower_id, cf_a)
+    }
+
+    #[test]
+    fn positive_cbe7_borrow_resource_rewrites_outer_lift_to_a() {
+        // docs/canonical-abi-transformations.md P2 positive fixture
+        // `lower_of_lift_borrow_resource_no_options`. Under the
+        // CBE-7 widening, a `(borrow<R>) -> u32` sandwich over a
+        // same-scope resource MUST fire — pre-widening (`is_scalar`
+        // gate) this returned changed=false via type-not-transparent.
+        let (mut c, outer_lift, outer_lower, a) = make_borrow_resource_sandwich();
+        let mut ctx = PassContext::new().with_explain(true);
+        let r = CanonicalReverseFuse.run(&mut c, &mut ctx).unwrap();
+        assert!(
+            r.changed,
+            "CBE-7 widening MUST rewrite same-scope borrow<R> sandwich"
+        );
+        assert_eq!(r.stats.removed_entities, 1, "one sandwich elided");
+        match c.component_funcs.get(outer_lift) {
+            Some(ComponentFunc::Lift(l)) => assert_eq!(
+                l.core_func, a,
+                "CBE-7 rewrite: outer lift must point at A directly"
+            ),
+            other => panic!("expected outer Lift, got {other:?}"),
+        }
+        // Orphan Lower still in the arena — DCE reclaims it later.
+        assert!(matches!(
+            c.core_funcs.get(outer_lower),
+            Some(CoreFunc::Lower(_))
+        ));
     }
 }

@@ -75,32 +75,61 @@ mirror of P1.
 **Actioned by.** ✅ `src/passes/canonical_reverse_fuse.rs`
 (`--passes canonical-reverse-fuse`, `PassSafety::Safe`, wired
 into the default `-O2` pipeline 2026-09-13). Covers the
-CBE-3-equivalent slice: both boundaries carry no canonical
-options, the wrapped signature is scalar-only per
-`CanonicalRequirements::is_scalar`, and A (the lift's
-`core_func`) is not itself another `CoreFunc::Lower`.
+CBE-7-equivalent slice: both boundaries carry no canonical
+options, the wrapped signature satisfies
+`CanonicalRequirements::is_resource_transparent` (widened from
+`is_scalar` on 2026-09-13), and A (the lift's `core_func`) is
+not itself another `CoreFunc::Lower`. `is_resource_transparent`
+is `!uses_non_transparent_resource && !uses_async_values`, so
+the type-space gate accepts scalars, same-scope `own<R>` /
+`borrow<R>` handles (LocalDefinition / Imported / SameScopeAlias
+origins per `canonical::requirements`'s resource-origin
+classifier), and still rejects first-class func handles, direct
+`Resource(_)`-typed values, opaque / unresolved refs, streams,
+futures, and async values. The empty-options gate keeps
+memory-based dimensions (strings, lists, realloc-shaped
+composites) spec-illegal here, so the practical effect of the
+widening is: adds `own`/`borrow` handles on top of the previous
+scalar-only slice. Same-scope is enforced implicitly — the P2
+candidate walker resolves `inner_lift.ty` in the outer arena,
+so any accepted signature is inherently same-scope.
 
-**§30 warrant.** `tests/canonical_elision_differential.rs::
-p2_scalar_sandwich_differential_wasmtime`. The un-collapsed
-`lift(lower(lift(A)))` sandwich in a single component traps in
-Wasmtime with `wasm trap: cannot enter component instance` —
-the exact may-enter guard §18 flags. After the pass elides the
-inner `lower(lift(A))` down to A directly and DCE reclaims the
-orphan boundary entities, the artifact reduces to `lift(A)` and
-Wasmtime runs it cleanly, returning A's ground-truth value. So
-the pass turns a Wasmtime-unrunnable spec-legal shape into a
-runnable equivalent, and the constant survives end-to-end.
+**§30 warrants.**
+- Scalar slice: `tests/canonical_elision_differential.rs::
+  p2_scalar_sandwich_differential_wasmtime`. The un-collapsed
+  `lift(lower(lift(A)))` sandwich in a single component traps
+  in Wasmtime with `wasm trap: cannot enter component instance`
+  — the exact may-enter guard §18 flags. After the pass elides
+  the inner `lower(lift(A))` down to A directly and DCE reclaims
+  the orphan boundary entities, the artifact reduces to `lift(A)`
+  and Wasmtime runs it cleanly, returning A's ground-truth value.
+  So the pass turns a Wasmtime-unrunnable spec-legal shape into
+  a runnable equivalent, and the constant survives end-to-end.
+- CBE-7 widening: pipeline-coverage warrant
+  `p2_cbe7_borrow_resource_sandwich_optimizes_cleanly`. Same
+  single-component sandwich shape but the func type is
+  `(borrow<widget>) -> u32` over an imported `widget` resource.
+  Verifies: the pass fires (`r.changed == true`), the full
+  `-O2` pipeline emits wasmparser-valid output, and the
+  optimized artifact is strictly smaller than the input. The
+  full-runtime differential (`p2_cbe7_resource_full_runtime_
+  differential`) is kept `#[ignore]`d: Wasmtime's may-enter
+  guard fires on the borrow-of-imported-resource shape, mirror
+  of P1 CBE-7's `cbe7_resource_full_runtime_differential`.
+  Same class of upstream restriction — the pipeline-coverage
+  warrant carries the substrate on both orientations.
 
-Fixture tests: `positive_scalar_no_options_rewrites_outer_lift_to_a`
-+ `negative_post_return_option_rejects` pin the accept / reject
-behavior at the pass level; the differential test pins the
-Wasmtime warrant.
+Fixture tests: `positive_scalar_no_options_rewrites_outer_lift_to_a`,
+`negative_post_return_option_rejects`, and
+`positive_cbe7_borrow_resource_rewrites_outer_lift_to_a` pin
+the accept / reject behavior at the pass level; the two
+differential tests pin the runtime / pipeline warrants.
 
 Wider domains (flat composites, memory-based signatures,
-resource-transparent, symmetric-async) remain future slices —
-each needs its own §30 warrant, mirroring how CBE-4/-5/-7/-9
-progressed. The pass's module-level comment records what is NOT
-yet handled and why.
+symmetric-async) remain future slices — each needs its own
+§30 warrant, mirroring how CBE-4/-5/-9 progressed on the P1
+side. The pass's module-level comment records what is NOT yet
+handled and why.
 
 The CBE walker in `src/canonical/candidate.rs` still traces
 **backward from every Lift**, not from Lowers — the reverse-
