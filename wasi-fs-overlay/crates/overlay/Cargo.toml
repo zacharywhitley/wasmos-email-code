@@ -1,0 +1,32 @@
+[package]
+name = "overlay"
+description = "WASI Preview 2 filesystem decorator: union view over a read-only base + a writable overlay, with whiteout-based deletion."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen-rt.workspace = true
+# Pure-Rust hasher used by `metadata-hash` / `metadata-hash-at`.
+# `pure` forces the software implementation — SIMD intrinsics don't
+# exist on wasm32-wasip1 anyway, but the feature keeps auto-detection
+# out of the build. Matches the digest algorithm used elsewhere in
+# the tegmentum stack for cross-component compatibility.
+blake3 = { version = "1", default-features = false, features = ["pure"] }
+
+[package.metadata.component]
+package = "overlay-fs:overlay"
+
+[package.metadata.component.target]
+path = "wit"
+world = "overlay"
+
+[package.metadata.component.target.dependencies]
+"overlay-fs:backing" = { path = "wit/deps/overlay-fs-backing" }
+"wasi:filesystem" = { path = "wit/deps/wasi-filesystem" }
+"wasi:io" = { path = "wit/deps/wasi-io" }
+"wasi:clocks" = { path = "wit/deps/wasi-clocks" }

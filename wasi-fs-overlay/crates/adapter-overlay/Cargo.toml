@@ -1,0 +1,26 @@
+[package]
+name = "adapter-overlay"
+description = "Adapter component: turns any wasi:filesystem provider into an overlay-fs:backing/overlay-store. Composers plug this into the overlay decorator's writable backing slot."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen-rt.workspace = true
+
+[package.metadata.component]
+package = "overlay-fs:adapter-overlay"
+
+[package.metadata.component.target]
+path = "wit"
+world = "adapter-overlay"
+
+[package.metadata.component.target.dependencies]
+"overlay-fs:backing" = { path = "wit/deps/overlay-fs-backing" }
+"wasi:filesystem" = { path = "wit/deps/wasi-filesystem" }
+"wasi:io" = { path = "wit/deps/wasi-io" }
+"wasi:clocks" = { path = "wit/deps/wasi-clocks" }

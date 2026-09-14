@@ -1,0 +1,20 @@
+/// Adapter that turns a `wasi:filesystem` provider into an
+/// `overlay-fs:backing/overlay-store`.
+///
+/// One instance = one wasi:filesystem preopen used as the writable
+/// overlay slot of an overlay. Composers plug this into the overlay
+/// decorator's `overlay` import via `wac plug`; the adapter's own
+/// `wasi:filesystem` import is then satisfied by whatever fs
+/// provider is on the other end.
+///
+/// Sibling of `adapter-base` — same shape, exports the fuller
+/// writable surface (adds write, truncate, create-dir, unlink,
+/// remove-dir, rename).
+package overlay-fs:adapter-overlay@0.1.0;
+
+world adapter-overlay {
+    import wasi:filesystem/types@0.2.12;
+    import wasi:filesystem/preopens@0.2.12;
+
+    export overlay-fs:backing/overlay-store@0.1.0;
+}

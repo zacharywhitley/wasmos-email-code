@@ -1,0 +1,39 @@
+/// The overlay decorator's world.
+///
+/// Imports two backings named `base` and `overlay`, exports the
+/// standard WASI Preview 2 filesystem surface. Any wasip2 consumer
+/// that imports `wasi:filesystem` can be composed onto the export
+/// side with no code change; composers wire the two backings via
+/// `wac plug`.
+///
+/// The import names (`base`, `overlay`) carry semantic meaning: the
+/// base is where reads fall through to, the overlay is where writes
+/// land and where whiteout markers live. Wiring them backwards
+/// produces a valid but useless configuration (writes go to what
+/// the guest treats as read-only).
+package overlay-fs:overlay@0.1.0;
+
+world overlay {
+    /// Read-only side of the union view. Reads fall through here
+    /// when the overlay lacks the path.
+    import overlay-fs:backing/base-store@0.1.0;
+
+    /// Writable side. All writes land here; deletions leave whiteout
+    /// markers here; readdir merges these entries on top of base.
+    import overlay-fs:backing/overlay-store@0.1.0;
+
+    /// Standard WASI Preview 2 filesystem surface. Anything that
+    /// imports `wasi:filesystem` composes onto us here.
+    export wasi:filesystem/types@0.2.12;
+    export wasi:filesystem/preopens@0.2.12;
+
+    /// The wasi:filesystem `descriptor.{read,write}-via-stream`
+    /// methods return `wasi:io` streams. Component-model requires
+    /// that the stream resources returned from an exported interface
+    /// be owned by the SAME component. So we export wasi:io as well
+    /// (matching zerofs-wasm's pattern) and implement input-stream /
+    /// output-stream backed by the paired backings.
+    export wasi:io/error@0.2.12;
+    export wasi:io/poll@0.2.12;
+    export wasi:io/streams@0.2.12;
+}

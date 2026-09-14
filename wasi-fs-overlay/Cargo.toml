@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/adapter-base",
+    "crates/adapter-overlay",
+    "crates/overlay",
+    "crates/verify",
+    "crates/verify-composed",
+]
+
+# The `verify` crate is a native binary and shouldn't be tangled up
+# with the wasm32-wasip1 target `overlay` builds against. Keep them
+# on separate build targets by default; run each with an explicit
+# `cargo component build -p overlay` / `cargo run -p verify`.
+[workspace.metadata]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/tegmentum/wasi-fs-overlay"
+
+[workspace.dependencies]
+wit-bindgen-rt = { version = "0.44", features = ["bitflags"] }
+anyhow = "1"
