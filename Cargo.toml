@@ -46,6 +46,15 @@ exclude = [
     # Girder path deps are back to 3-level "../../../girder/…" now
     # that girder is also nested inside wasmos.
     "wasm-continuity",
+    # Standalone crate (not a workspace) — wit-js-bindgen/ contains
+    # a bare `[package]` Cargo.toml (no `[workspace]`), so wasmos's
+    # top-level walk doesn't scan into it anyway. Listed here for
+    # documentation and to keep the "these directories are managed
+    # independently of the wasmos workspace" invariant explicit.
+    # Build with: `cargo build --manifest-path wit-js-bindgen/Cargo.toml`.
+    # Consumed by tests/fixtures/e2e-node-to-wasmtime/, girder/web/,
+    # and wasm-continuity/examples/deploy-deno/ via relative path.
+    "wit-js-bindgen",
     # Nested workspace — girder/ has its own [workspace] block
     # (crates/girder-*, plus web/ pieces). Outward path deps into
     # wasmos's runtime/api and runtime/wasmtime/v48 were retargeted

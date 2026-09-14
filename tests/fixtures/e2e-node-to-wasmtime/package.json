@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Fixture: Node.js source side of the cross-runtime freeze/restore demo. Boots the raw wasmcm_runtime_guest.wasm via Node's built-in WebAssembly (same shape as wit-js-bindgen/examples/wasmos-embedder — the wasmcm runtime-guest is the portable CM executor; jco is deliberately NOT used). Registers continuity + KV host providers backed by @tegmentum/wasmos-host-js, drives the counter guest to a known value, freezes, and POSTs the envelope to the Wasmtime destination over the wasm-continuity HTTP transport.",
   "scripts": {
-    "regen:witjs:continuity": "cargo run --release --manifest-path=../../../../wit-js-bindgen/Cargo.toml -- ../../../wit/deps/wasmos-continuity --world counter-workload --out ./generated --role implementer",
+    "regen:witjs:continuity": "cargo run --release --manifest-path=../../../wit-js-bindgen/Cargo.toml -- ../../../wit/deps/wasmos-continuity --world counter-workload --out ./generated --role implementer",
     "regen:witjs": "npm run regen:witjs:continuity"
   },
   "dependencies": {
