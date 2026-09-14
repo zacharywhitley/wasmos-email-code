@@ -142,8 +142,7 @@ fn unsatisfied_outer_imports_lift_to_the_composed_world() {
   (import "outer:iface/thing@0.1.0" (instance $t))
 )
 "#;
-    let consumer_bytes =
-        wat::parse_str(consumer_src).expect("valid consumer wat");
+    let consumer_bytes = wat::parse_str(consumer_src).expect("valid consumer wat");
     let consumer_digest = sha256(&consumer_bytes);
 
     let plan = PlanV1 {

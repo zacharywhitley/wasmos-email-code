@@ -215,9 +215,9 @@ async fn run_component(
 
     // Env vars.
     for spec in &envs {
-        let (k, v) = spec.split_once('=').ok_or_else(|| {
-            anyhow::anyhow!("--env {spec:?}: expected `KEY=VALUE`")
-        })?;
+        let (k, v) = spec
+            .split_once('=')
+            .ok_or_else(|| anyhow::anyhow!("--env {spec:?}: expected `KEY=VALUE`"))?;
         wasi = wasi.with_env(k, v);
     }
 

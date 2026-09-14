@@ -325,23 +325,21 @@ pub fn compose(plan: &PlanV1, blobs: &dyn BlobProvider) -> Result<CompositionRes
         let _ = graph.export(alias, &name);
     }
 
-    let bytes = graph
-        .encode(EncodeOptions::default())
-        .map_err(|e| {
-            // wac-graph's EncodeError::ValidationFailure wraps a
-            // wasmparser::BinaryReaderError as `#[source]`; the
-            // top-level Display just says "encoding produced a
-            // component that failed validation" without pointing
-            // at WHICH import/export/type failed. Walk the source
-            // chain so the operator sees the underlying diagnostic.
-            let mut msg = format!("wac-graph encode: {e}");
-            let mut src: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(&e);
-            while let Some(s) = src {
-                msg.push_str(&format!(" — {s}"));
-                src = s.source();
-            }
-            Error::new(ErrorCode::EmitLinkError, msg)
-        })?;
+    let bytes = graph.encode(EncodeOptions::default()).map_err(|e| {
+        // wac-graph's EncodeError::ValidationFailure wraps a
+        // wasmparser::BinaryReaderError as `#[source]`; the
+        // top-level Display just says "encoding produced a
+        // component that failed validation" without pointing
+        // at WHICH import/export/type failed. Walk the source
+        // chain so the operator sees the underlying diagnostic.
+        let mut msg = format!("wac-graph encode: {e}");
+        let mut src: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(&e);
+        while let Some(s) = src {
+            msg.push_str(&format!(" — {s}"));
+            src = s.source();
+        }
+        Error::new(ErrorCode::EmitLinkError, msg)
+    })?;
 
     let mut hasher = Sha256::new();
     hasher.update(&bytes);
@@ -380,10 +378,7 @@ fn native_can_fallback(err: &Error) -> bool {
     // regardless of composer. Falling back to wac-graph on a
     // slice-3 error re-triggers the exact wasmparser trap slice
     // 3 was catching.
-    const NATIVE_GAP_MARKERS: &[&str] = &[
-        "nested provider bindings",
-        "slice 2b",
-    ];
+    const NATIVE_GAP_MARKERS: &[&str] = &["nested provider bindings", "slice 2b"];
     let msg = &err.message;
     NATIVE_GAP_MARKERS.iter().any(|m| msg.contains(m))
 }

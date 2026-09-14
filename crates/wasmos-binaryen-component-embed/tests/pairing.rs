@@ -285,7 +285,10 @@ fn embedded_component_respects_explicit_passes_via_cfg() -> anyhow::Result<()> {
         ..CoreOptConfig::default()
     };
     let out = opt.optimize(&module, &cfg)?;
-    assert!(!out.is_empty(), "empty output from explicit-passes optimize");
+    assert!(
+        !out.is_empty(),
+        "empty output from explicit-passes optimize"
+    );
     Ok(())
 }
 
@@ -321,8 +324,7 @@ fn embedded_component_fixpoint_knob_routes_and_falls_through() -> anyhow::Result
     };
     let out_fp = opt.optimize(&module, &cfg_fp)?;
     assert!(!out_fp.is_empty(), "fixpoint path returned empty bytes");
-    wasmos_component_opt::validate_binary(&out_fp)
-        .expect("fixpoint output validates");
+    wasmos_component_opt::validate_binary(&out_fp).expect("fixpoint output validates");
 
     // Case 2: fixpoint requested but no explicit passes → fall
     // through to the standard one-shot path (analyzer-gated skip
@@ -338,8 +340,7 @@ fn embedded_component_fixpoint_knob_routes_and_falls_through() -> anyhow::Result
         !out_fallthrough.is_empty(),
         "fall-through path returned empty bytes"
     );
-    wasmos_component_opt::validate_binary(&out_fallthrough)
-        .expect("fall-through output validates");
+    wasmos_component_opt::validate_binary(&out_fallthrough).expect("fall-through output validates");
     // The default -O pipeline shrinks the folded add, matching
     // `embedded_component_optimizes_trivial_core_module`. A regress
     // where an empty pass list accidentally reached the fixpoint

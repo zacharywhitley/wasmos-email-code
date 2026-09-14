@@ -187,12 +187,7 @@ pub fn compose_native(
     let mut needed: HashSet<String> = HashSet::new();
     needed.insert(root_id.to_string());
     for b in &plan.bindings {
-        needed.insert(
-            b.consumer_id
-                .as_deref()
-                .unwrap_or(root_id)
-                .to_string(),
-        );
+        needed.insert(b.consumer_id.as_deref().unwrap_or(root_id).to_string());
         needed.insert(b.provider_id.clone());
     }
     for e in &plan.explicit_exports {
@@ -253,10 +248,7 @@ pub fn compose_native(
     // emit with real types via `ReencodeComponent`) is the next
     // expansion point; today we surface the case to callers so
     // plans can shift their bindings BEFORE hitting wasmparser.
-    let plug_conflicts = detect_use_transitive_plug_conflicts(
-        plan,
-        &package_kinds,
-    );
+    let plug_conflicts = detect_use_transitive_plug_conflicts(plan, &package_kinds);
     if !plug_conflicts.is_empty() {
         let mut msg = String::from(
             "native composer detected `use`-transitive plug conflicts \
@@ -297,11 +289,7 @@ pub fn compose_native(
         // cover. Consumer defaults to plan.root.
         let mut covered: HashSet<(String, String)> = HashSet::new();
         for b in &plan.bindings {
-            let consumer = b
-                .consumer_id
-                .as_deref()
-                .unwrap_or(root_id)
-                .to_string();
+            let consumer = b.consumer_id.as_deref().unwrap_or(root_id).to_string();
             let name = b.rename.as_deref().unwrap_or(&b.import_name).to_string();
             covered.insert((consumer, name));
         }
@@ -336,11 +324,7 @@ pub fn compose_native(
             let _ = write!(&mut msg, "\n  * {c:?} imports {n:?}");
         }
         if unsatisfied.len() > 6 {
-            let _ = write!(
-                &mut msg,
-                "\n  * ... {} more",
-                unsatisfied.len() - 6,
-            );
+            let _ = write!(&mut msg, "\n  * ... {} more", unsatisfied.len() - 6,);
         }
         return Err(Error::new(ErrorCode::EmitCompositionFailed, msg));
     }
@@ -474,29 +458,31 @@ pub fn compose_native(
 
     // 3g. Explicit exports from the plan.
     for exp in &plan.explicit_exports {
-        let inst = *instance_indexes
+        let inst = *instance_indexes.get(&exp.source_instance).ok_or_else(|| {
+            Error::new(
+                ErrorCode::EmitCompositionFailed,
+                format!(
+                    "explicit-export {:?}: source instance not instantiated",
+                    exp.source_instance
+                ),
+            )
+        })?;
+        let source_kinds = package_kinds
             .get(&exp.source_instance)
+            .ok_or_else(|| unreferenced_provider_err(&exp.source_instance))?;
+        let kind = source_kinds
+            .exports
+            .get(&exp.interface_name)
+            .copied()
             .ok_or_else(|| {
                 Error::new(
                     ErrorCode::EmitCompositionFailed,
                     format!(
-                        "explicit-export {:?}: source instance not instantiated",
-                        exp.source_instance
+                        "explicit-export {:?}: source {:?} does not export {:?}",
+                        exp.interface_name, exp.source_instance, exp.interface_name,
                     ),
                 )
             })?;
-        let source_kinds = package_kinds
-            .get(&exp.source_instance)
-            .ok_or_else(|| unreferenced_provider_err(&exp.source_instance))?;
-        let kind = source_kinds.exports.get(&exp.interface_name).copied().ok_or_else(|| {
-            Error::new(
-                ErrorCode::EmitCompositionFailed,
-                format!(
-                    "explicit-export {:?}: source {:?} does not export {:?}",
-                    exp.interface_name, exp.source_instance, exp.interface_name,
-                ),
-            )
-        })?;
         let alias_idx = builder.alias_export(inst, &exp.interface_name, kind);
         builder.export(&exp.interface_name, kind, alias_idx, None);
     }
@@ -697,9 +683,9 @@ pub fn compose_native_v2(
                 ),
             )
         })?;
-        let provider_kinds = package_kinds.get(&binding.provider_id).ok_or_else(|| {
-            unreferenced_provider_err(&binding.provider_id)
-        })?;
+        let provider_kinds = package_kinds
+            .get(&binding.provider_id)
+            .ok_or_else(|| unreferenced_provider_err(&binding.provider_id))?;
         let export_kind = provider_kinds
             .exports
             .get(&binding.export_name)
@@ -797,15 +783,19 @@ pub fn compose_native_v2(
         let source_kinds = package_kinds
             .get(&exp.source_instance)
             .ok_or_else(|| unreferenced_provider_err(&exp.source_instance))?;
-        let kind = source_kinds.exports.get(&exp.interface_name).copied().ok_or_else(|| {
-            Error::new(
-                ErrorCode::EmitCompositionFailed,
-                format!(
-                    "explicit-export {:?}: source {:?} does not export {:?}",
-                    exp.interface_name, exp.source_instance, exp.interface_name,
-                ),
-            )
-        })?;
+        let kind = source_kinds
+            .exports
+            .get(&exp.interface_name)
+            .copied()
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorCode::EmitCompositionFailed,
+                    format!(
+                        "explicit-export {:?}: source {:?} does not export {:?}",
+                        exp.interface_name, exp.source_instance, exp.interface_name,
+                    ),
+                )
+            })?;
         let mut aliases = ComponentAliasSection::new();
         aliases.alias(Alias::InstanceExport {
             instance: inst,
@@ -836,9 +826,7 @@ pub fn compose_native_v2(
 fn unreferenced_provider_err(id: &str) -> Error {
     Error::new(
         ErrorCode::EmitCompositionFailed,
-        format!(
-            "component {id:?} referenced by a binding but not declared in plan.components",
-        ),
+        format!("component {id:?} referenced by a binding but not declared in plan.components",),
     )
 }
 
@@ -941,11 +929,7 @@ fn detect_use_transitive_plug_conflicts(
     // Build (consumer, plugged_import_name) set from bindings.
     let mut plugged: HashMap<String, HashSet<String>> = HashMap::new();
     for b in &plan.bindings {
-        let consumer = b
-            .consumer_id
-            .as_deref()
-            .unwrap_or(root_id)
-            .to_string();
+        let consumer = b.consumer_id.as_deref().unwrap_or(root_id).to_string();
         let name = b.rename.as_deref().unwrap_or(&b.import_name).to_string();
         plugged.entry(consumer).or_default().insert(name);
     }
@@ -1021,10 +1005,7 @@ fn read_package_kinds(bytes: &[u8]) -> Result<PackageKinds, Error> {
     let parser = Parser::new(0);
     for payload in parser.parse_all(bytes) {
         let payload = payload.map_err(|e| {
-            Error::new(
-                ErrorCode::EmitCompositionFailed,
-                format!("wasmparser: {e}"),
-            )
+            Error::new(ErrorCode::EmitCompositionFailed, format!("wasmparser: {e}"))
         })?;
         match payload {
             Payload::ComponentExportSection(reader) => {
@@ -1097,10 +1078,7 @@ impl PackageTypes {
         let parser = Parser::new(0);
         for payload in parser.parse_all(bytes) {
             let payload = payload.map_err(|e| {
-                Error::new(
-                    ErrorCode::EmitCompositionFailed,
-                    format!("wasmparser: {e}"),
-                )
+                Error::new(ErrorCode::EmitCompositionFailed, format!("wasmparser: {e}"))
             })?;
             match payload {
                 Payload::ComponentTypeSection(reader) => {
@@ -1307,13 +1285,11 @@ mod tests {
 
         let conflicts = detect_use_transitive_plug_conflicts(&plan, &package_kinds);
         assert!(!conflicts.is_empty(), "expected at least one conflict");
-        let hit = conflicts
-            .iter()
-            .find(|c| {
-                c.consumer == "consumer"
-                    && c.plugged_interface == "wasi:io/streams@0.2.3"
-                    && c.open_interface_using_it == "wasi:http/types@0.2.3"
-            });
+        let hit = conflicts.iter().find(|c| {
+            c.consumer == "consumer"
+                && c.plugged_interface == "wasi:io/streams@0.2.3"
+                && c.open_interface_using_it == "wasi:http/types@0.2.3"
+        });
         assert!(
             hit.is_some(),
             "expected consumer.wasi:io/streams<-plug conflicting with open wasi:http/types, got {conflicts:?}"
@@ -1485,10 +1461,7 @@ mod tests {
         let parser = wasmparser::Parser::new(0);
         for payload in parser.parse_all(source_bytes) {
             let payload = payload.map_err(|e| {
-                Error::new(
-                    ErrorCode::EmitCompositionFailed,
-                    format!("wasmparser: {e}"),
-                )
+                Error::new(ErrorCode::EmitCompositionFailed, format!("wasmparser: {e}"))
             })?;
             match payload {
                 wasmparser::Payload::ComponentTypeSection(reader) => {
@@ -1619,7 +1592,11 @@ mod tests {
         blobs.insert(root_digest, root_bytes);
         let err = compose_native_v2(&plan, &blobs)
             .expect_err("empty source cannot supply an explicit-export interface");
-        assert!(!err.message.contains("pass 3"), "still on pass-3 banner: {}", err.message);
+        assert!(
+            !err.message.contains("pass 3"),
+            "still on pass-3 banner: {}",
+            err.message
+        );
         assert!(
             err.message.contains("does not export"),
             "expected lookup error, got: {}",
@@ -1659,8 +1636,7 @@ mod tests {
         };
         let mut blobs = HashMap::<Vec<u8>, Vec<u8>>::new();
         blobs.insert(root_digest, root_bytes);
-        let err = compose_native_v2(&plan, &blobs)
-            .expect_err("ghost source_instance must fail");
+        let err = compose_native_v2(&plan, &blobs).expect_err("ghost source_instance must fail");
         assert!(
             err.message.contains("ghost"),
             "expected error to name the missing instance, got: {}",
@@ -1729,8 +1705,16 @@ mod tests {
             version: "1".into(),
             root: "root".into(),
             components: vec![
-                ComponentSpec { id: "root".into(), digest: root_digest.clone(), source: None },
-                ComponentSpec { id: "leaf".into(), digest: leaf_digest.clone(), source: None },
+                ComponentSpec {
+                    id: "root".into(),
+                    digest: root_digest.clone(),
+                    source: None,
+                },
+                ComponentSpec {
+                    id: "leaf".into(),
+                    digest: leaf_digest.clone(),
+                    source: None,
+                },
             ],
             bindings: vec![],
             secrets: vec![],
@@ -1748,9 +1732,8 @@ mod tests {
         blobs.insert(leaf_digest, leaf_bytes);
         let result = compose_native_v2(&plan, &blobs).expect("v2 must compose");
         // Full component-model validation.
-        let mut validator = wasmparser::Validator::new_with_features(
-            wasmparser::WasmFeatures::default(),
-        );
+        let mut validator =
+            wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::default());
         validator
             .validate_all(&result.bytes)
             .expect("v2 output must pass full wasmparser validation");

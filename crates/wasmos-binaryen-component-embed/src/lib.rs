@@ -27,8 +27,7 @@
 /// `wasmos_component_opt::Optimizer::binaryen_component_from_bytes`
 /// or `wasmos_component_opt::core_opt::BinaryenComponentOptimizer::
 /// from_bytes` directly.
-pub const BYTES: &[u8] =
-    include_bytes!("../vendor/binaryen_component.wasm");
+pub const BYTES: &[u8] = include_bytes!("../vendor/binaryen_component.wasm");
 
 /// Sanity check — the vendored artifact is a Wasm binary (magic +
 /// version), and it's a component-model artifact (layer=1 in the
