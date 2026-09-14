@@ -1,0 +1,10 @@
+{
+  "//": "Deno picks up node_modules automatically (the repo has package.json). Sloppy-imports lets Deno resolve the source's `./foo.js` specifiers to the actual `foo.ts` files without changing the source, which is written against the tsup-compiled `.js` naming.",
+  "unstable": ["sloppy-imports"],
+  "lint": {
+    "exclude": ["dist", "node_modules"]
+  },
+  "fmt": {
+    "exclude": ["dist", "node_modules"]
+  }
+}

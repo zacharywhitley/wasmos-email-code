@@ -1,0 +1,83 @@
+{
+  "name": "@tegmentum/wasmos-host-js",
+  "version": "0.1.0",
+  "description": "Shared host:js JS implementation — consumed by @tegmentum/wasmbrowsers and @tegmentum/wasmworkers.",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tegmentum/wasmos-host-js.git"
+  },
+  "homepage": "https://github.com/tegmentum/wasmos-host-js#readme",
+  "bugs": {
+    "url": "https://github.com/tegmentum/wasmos-host-js/issues"
+  },
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "import": "./dist/node.js"
+    },
+    "./browser": {
+      "types": "./dist/browser.d.ts",
+      "import": "./dist/browser.js"
+    },
+    "./browser/continuity-only": {
+      "types": "./dist/browser-continuity-only.d.ts",
+      "import": "./dist/browser-continuity-only.js"
+    },
+    "./jspi": {
+      "types": "./dist/jspi.d.ts",
+      "import": "./dist/jspi.js"
+    },
+    "./workers-ws": {
+      "types": "./dist/workers-ws.d.ts",
+      "import": "./dist/workers-ws.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:deno": "deno test --allow-read --allow-env --allow-net --allow-ffi test/deno/",
+    "test:bun": "bun test test/bun/",
+    "test:all": "npm test && npm run test:deno && npm run test:bun",
+    "prepare": "tsup",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": [
+    "wasmos",
+    "tegmentum",
+    "wasm",
+    "component-model",
+    "host-js"
+  ],
+  "author": "Tegmentum",
+  "license": "MIT",
+  "dependencies": {
+    "@tegmentum/wasi-polyfill": "^0.1.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/ws": "^8.18.1",
+    "tsup": "^8.5.1",
+    "typescript": "^5.7.2",
+    "vitest": "^3.2.6",
+    "ws": "^8.21.1"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

@@ -1,0 +1,8 @@
+node_modules/
+.DS_Store
+*.log
+coverage/
+# NOTE: dist/ is committed so `github:` deps work without running a
+# prepare script. tsup rebuilds it on install anyway (see the
+# `prepare` script in package.json) — the committed copy is a
+# fallback for consumers whose install skips prepare (e.g. `--ignore-scripts`).

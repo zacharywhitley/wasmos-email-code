@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-typecheck-test:
+    name: Build + typecheck + test (node ${{ matrix.node }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['20', '22']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      # Dry build — verifies tsup config + entrypoints still resolve.
+      - run: npx tsup
+
+  test-deno:
+    name: Test (deno)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      # Deno resolves the source's `./foo.js` specifiers via the
+      # `sloppy-imports` unstable flag configured in deno.json, and
+      # npm bare imports via the auto-detected package.json. Both
+      # need `npm ci` first so node_modules is populated.
+      - run: npm ci
+      - uses: denoland/setup-deno@v1
+        with:
+          deno-version: v1.x
+      - run: npm run test:deno
+
+  test-bun:
+    name: Test (bun)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      - run: npm ci
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: npm run test:bun
