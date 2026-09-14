@@ -1,0 +1,17 @@
+package example:triangle@0.1.0;
+
+world triangle {
+    /// The whole surface — imports WebGPU (via browser:webgpu@0.1.0) and
+    /// exports one entry point that the host calls per animation frame.
+    import browser:webgpu/gpu@0.8.0;
+    import browser:webgpu/types@0.8.0;
+
+    /// Called once at startup with the CSS selector of a <canvas>. Sets
+    /// up the adapter, device, shader module, pipeline, and canvas
+    /// configuration. Returns false if any step failed — the host should
+    /// stop calling render() in that case.
+    export init: func(canvas-selector: string) -> bool;
+
+    /// Called once per frame — records + submits the triangle draw.
+    export render: func();
+}

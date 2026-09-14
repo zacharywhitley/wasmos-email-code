@@ -1,0 +1,26 @@
+[package]
+name = "triangle-guest"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44", features = ["bitflags"] }
+
+[package.metadata.component]
+package = "example:triangle"
+
+[package.metadata.component.target]
+world = "triangle"
+path = "wit"
+
+[package.metadata.component.target.dependencies]
+"browser:webgpu" = { path = "wit/deps/browser-webgpu" }
+
+[profile.release]
+opt-level = "s"
+strip = true
+lto = true

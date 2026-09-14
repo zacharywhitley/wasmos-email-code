@@ -1,0 +1,35 @@
+{
+  "name": "@tegmentum/browser-webgpu-js",
+  "version": "0.9.0",
+  "description": "Reference JS implementer for browser:webgpu@0.9.0 — binds the WIT surface to navigator.gpu.",
+  "type": "module",
+  "main": "src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "test": "node --test test/glue.test.mjs"
+  },
+  "files": [
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tegmentum/browser-webgpu-js.git"
+  },
+  "keywords": [
+    "wasm",
+    "wasm-component-model",
+    "webgpu",
+    "wit-js-bindgen",
+    "tegmentum"
+  ],
+  "author": "Tegmentum",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=18"
+  }
+}
