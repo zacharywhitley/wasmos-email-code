@@ -1,0 +1,23 @@
+[package]
+name        = "fc-principal-resolver"
+version     = "0.1.0"
+description = "FortuneCookie principal resolver — turns an FC-0021 open Principal (scheme, value) into a verified PublicKey via a registry of per-scheme resolvers (did:web, did:key, spiffe, opaque)."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# fc-principal-resolver is deliberately transport-free: it takes a
+# `HttpTransport` closure at construction time so callers who want a
+# real network fetch inject `reqwest` (or any other client) themselves,
+# while tests inject a canned bytes-returning closure. That keeps this
+# crate out of the reqwest/rustls dependency graph — real deployments
+# wire the transport in from higher layers.
+[dependencies]
+fc-keyed-registry = { path = "../fc-keyed-registry" }
+fc-manifest       = { path = "../fc-manifest" }
+fc-signature      = { path = "../fc-signature" }
+serde_json        = { workspace = true }
+sha2              = { workspace = true }
+thiserror         = { workspace = true }

@@ -1,0 +1,35 @@
+package fortunecookie:broker@0.1.0;
+
+/// Materialise an HTTP grant into a restricted outbound handler. The
+/// broker enforces authority allowlists, method allowlists, path
+/// prefix, and body-size caps on every call before the request reaches
+/// the network.
+///
+/// Normative reference: FC-0010 § Typed brokers.
+interface http-broker {
+    use broker.{session};
+    use fortunecookie:authorization/grants@0.1.0.{effective-grant};
+    use wasi:http/types@0.2.3.{outgoing-request, future-incoming-response};
+
+    variant http-error {
+        not-authorized,
+        authority-blocked(string),
+        method-blocked(string),
+        path-blocked(string),
+        body-too-large,
+        transport-error(string),
+    }
+
+    resource restricted-outgoing-handler {
+        handle: func(
+            request: outgoing-request,
+        ) -> result<future-incoming-response, http-error>;
+    }
+
+    grant-outgoing-http: func(
+        session: borrow<session>,
+        // `effective-grant` is a WIT record, so it is passed by value.
+        // `borrow<T>` only applies to resource types.
+        grant: effective-grant,
+    ) -> result<restricted-outgoing-handler, http-error>;
+}

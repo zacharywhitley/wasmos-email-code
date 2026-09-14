@@ -1,0 +1,52 @@
+[package]
+name        = "fc-admission-wasm"
+version     = "0.1.0"
+description = "Pre-built fc-admission WebAssembly component redistributed as a Rust crate. Exposes the fc-admission-component bytes as `pub static WASM: &[u8]` so downstream hosts (wasmos, other executors) can consume the FortuneCookie admission controller via `cargo add fc-admission-wasm` without running `cargo component build` themselves. Ships the SHA-256 of the bytes as a constant for byte-identity audits across FC releases."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+# Intentionally unpublished. This crate is the vehicle for shipping
+# fc-admission-component's wasm to downstream consumers on crates.io in
+# the future; for now, path deps + the FortuneCookie workspace are the
+# only consumers, so it stays private to catch mistakes early.
+publish = false
+
+# fc-admission-wasm is a member of the runtime workspace. It compiles for
+# the native host (nothing to build here except a small include_bytes!
+# wrapper and its build.rs); the wasm bytes it ships are produced
+# separately by `regenerate.sh` (which drives `cargo component build`
+# in the sibling fc-admission-component crate and copies the output
+# into dist/). Keeping this crate in the workspace ensures
+# `cargo test --workspace` exercises the wasm-validity integration
+# test on every CI run.
+
+[lib]
+# No proc-macro or cdylib — this is a plain rlib whose public surface
+# is a `&[u8]` static + two `&str` constants. Downstream consumers
+# depend on it like any other Rust library and hand `WASM` to
+# `wasmtime::component::Component::from_binary`.
+
+[dependencies]
+# No runtime dependencies — the crate is deliberately dep-free so
+# downstream binaries pay zero incremental cost for depending on it.
+# All the wasm bytes ship as an in-tree file; SHA-256 is baked in at
+# build time via build.rs.
+
+[dev-dependencies]
+# wasmtime — required only for the wasm-validity integration test in
+# tests/wasm_valid.rs, which parses the shipped bytes as a component
+# and asserts the expected export interface is present. Same exact pin
+# as the rest of the workspace, so cargo dedupes.
+wasmtime.workspace = true
+# sha2 — the integration test re-derives the SHA-256 of the shipped
+# bytes at runtime and asserts it matches the SHA256_HEX constant
+# baked in by build.rs, catching a stale build-script cache or a
+# manual edit that drifted from the actual file.
+sha2.workspace = true
+
+[build-dependencies]
+# sha2 — the build script computes the SHA-256 hex of dist/fc_admission.wasm
+# at compile time and emits it as an env var that src/lib.rs bakes into
+# the SHA256_HEX constant. Same 0.10 pin as the rest of the workspace.
+sha2.workspace = true

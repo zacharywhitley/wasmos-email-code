@@ -1,0 +1,15 @@
+---
+source: crates/fc-cli/tests/help_snapshots.rs
+expression: "capture_help(&[\"audit\", \"tail\"])"
+---
+Stream audit events from a persisted source, one line per event
+
+Usage: fc audit tail [OPTIONS] --source <PATH>
+
+Options:
+      --source <PATH>            Path to the persistent audit-log source
+      --follow                   After reaching end-of-log, keep polling for new events instead of exiting. Mirrors `tail -f`
+      --follow-interval-ms <MS>  Poll interval used in `--follow` mode, in milliseconds. Ignored when `--follow` is unset [default: 500]
+      --from-segment <N>         Only print events whose closed segment id is at least `N`. Events still in the open (unclosed) segment are treated as segment id `u64::MAX` — they always pass the lower bound but only pass an `--to-segment` filter when it is omitted
+      --to-segment <N>           Only print events whose closed segment id is at most `N`
+  -h, --help                     Print help

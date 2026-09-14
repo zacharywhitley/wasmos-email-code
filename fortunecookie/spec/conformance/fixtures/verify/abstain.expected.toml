@@ -1,0 +1,11 @@
+[verification]
+decision = "Abstain"
+trusted_signature_count = 1
+verified_signature_count = 1
+
+[[verification.signatures]]
+algorithm = "EdDSA"
+principal_type = "did:web"
+principal_value = "signer.verify.example.com"
+verified = true
+trusted = true

@@ -1,0 +1,14 @@
+---
+source: crates/fc-cli/tests/help_snapshots.rs
+expression: "capture_help(&[\"revoke\", \"poll\"])"
+---
+Fetch a `.fcrev` revocation set from a URL, verify it against the trust store, and merge it into the on-disk cache
+
+Usage: fc revoke poll [OPTIONS] --url <URL> --trust-store <PATH> --cache <PATH>
+
+Options:
+      --url <URL>            URL to fetch. HTTP GET is issued exactly once per invocation
+      --trust-store <PATH>   Path to an `fc-trust-store` TOML file. Trusted signers here authenticate the fetched `.fcrev` envelope
+      --cache <PATH>         Path to the cache file on disk. Created if it does not exist
+      --timeout-secs <SECS>  Per-request timeout in seconds. Defaults to 10 [default: 10]
+  -h, --help                 Print help

@@ -1,0 +1,47 @@
+---
+source: crates/fc-cli/tests/help_snapshots.rs
+expression: "capture_help(&[\"delegate\"])"
+---
+Assemble a signed delegate `.fc` envelope from a parent envelope plus a JSON delegation spec plus a signing key
+
+Usage: fc delegate [OPTIONS] --parent <PATH> --manifest <PATH_OR_DASH> --signer <KEY_OR_PATH> --output <PATH>
+
+Options:
+      --parent <PATH>
+          Path to the parent `.fc` envelope. Loaded via [`fc_artifact::Envelope::parse`]; a framing or manifest-decode failure surfaces as [`ExitCode::Framing`] before the JSON spec is consulted
+
+      --manifest <PATH_OR_DASH>
+          Path to a JSON delegation-spec description. Schema is documented in FC-0012 §`fc delegate`. A bare `-` reads the JSON from stdin until EOF (8 MiB default cap; override with `--manifest-cap`); useful for pipelines like `jq -c '.delegate' spec.json | fc delegate --manifest -`
+
+      --manifest-cap <BYTES>
+          Override the stdin manifest cap, in bytes. Applies only when `--manifest` is `-`; ignored when `--manifest` is a filesystem path. Valid range: `0 < cap <= 1 GiB` (1_073_741_824 bytes). Out-of-range values surface as `ExitCode::Config` (65). When omitted, the default cap of 8 MiB applies. See FC-0020 §The 8 MiB payload cap for the rationale
+
+      --algorithm <ALG>
+          COSE algorithm to sign with. Case-insensitive. See [`SignerAlgorithm`] for the accepted values and the encoding each one expects for `--signer`
+
+          Possible values:
+          - eddsa: EdDSA (Ed25519). COSE alg id `-8`. The FC-0012 default
+          - es256: ES256 — ECDSA on P-256 with SHA-256. COSE alg id `-7`
+          - es384: ES384 — ECDSA on P-384 with SHA-384. COSE alg id `-35`
+          - ps256: PS256 — RSA-PSS with SHA-256. COSE alg id `-37`. Modulus width MUST be at least 3072 bits per FC-0006
+          
+          [default: eddsa]
+
+      --signer <KEY_OR_PATH>
+          Signing key material. Interpretation is algorithm-specific; identical to `fc issue --signer`
+
+      --output <PATH>
+          Path to write the resulting delegate `.fc` envelope bytes
+
+      --issued-at <UNIX_TS>
+          Optional POSIX timestamp to stamp onto the manifest's `issued` field. Overrides any `issued` value present in the JSON
+
+      --dry-run
+          Validate the parent envelope and JSON delegation spec, preview the intersection of parent + child `delegation_constraints[]` against FC-0009 §Narrowing, and print what the resulting child cookie id / delegation depth would be — **without** producing a signed delegate envelope. Useful for CI validation, previewing changes, and JSON-schema drift detection.
+          
+          When set, `fc delegate` runs every check the shipping path runs (framing, manifest schema, `--issued-at` overlay, `expires` attenuation guard, `--signer` material loadable) and then prints a human-readable summary to stdout: the parent envelope's cookie id, the child's computed cookie id, the delegation depth, the signer principal, the outcome of the constraint-intersection check, and any warnings.
+          
+          No envelope is assembled and no bytes are written. If `--output` is also supplied, a diagnostic naming the ignored path is printed to stderr (not an error). Exit codes match the non-dry-run path: 0 on success, [`ExitCode::Config`] (65) for a signer parse failure, [`ExitCode::Framing`] (64) for a parent-envelope parse failure, a JSON parse failure, or a widening rejection.
+
+  -h, --help
+          Print help (see a summary with '-h')

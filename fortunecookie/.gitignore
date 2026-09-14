@@ -1,0 +1,86 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+!.vscode/settings.json.example
+
+# Build outputs
+/target/
+**/target/
+/build/
+/dist/
+/out/
+
+# Rust
+Cargo.lock
+!/runtime/Cargo.lock
+
+# Node
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Go
+/bin/
+vendor/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# WebAssembly
+*.wasm
+!examples/**/*.wasm
+!components/**/*.wasm
+# fc-admission-wasm redistributes the pre-built fc-admission-component
+# wasm bytes as an in-tree binary artifact so downstream hosts consume
+# it via `cargo add fc-admission-wasm` without pulling cargo-component
+# into their build. The .wasm at dist/fc_admission.wasm is regenerated
+# via runtime/crates/fc-admission-wasm/regenerate.sh and MUST be
+# committed alongside the crate's SHA-256 constant for auditability.
+!runtime/crates/fc-admission-wasm/dist/*.wasm
+
+# wit-deps: fetched dependency trees under wit/*/deps/ are ephemeral;
+# pins live in wit/deps.toml.
+wit/deps/
+wit/**/deps/
+wit/deps.lock
+
+# fc-admission-component vendors a small set of wasmos + tegmentum WITs
+# locally rather than fetching them via wit-deps — those packages are
+# not yet published to a fetchable URL. The vendored copies live under
+# this crate's wit/deps/ and MUST be committed. A drift-check script
+# compares them to the source-of-truth in the sibling wasmos repo.
+!runtime/crates/fc-admission-component/wit/deps/
+!runtime/crates/fc-admission-component/wit/deps/**
+
+# cargo-component regenerates guest bindings from WIT on every build.
+# Kept out so wit-bindgen version bumps don't produce noisy diffs; the
+# source of truth is wit/ + the crate's [package.metadata.component]
+# block. Mirrors the wasmos repo's convention.
+**/src/bindings.rs
+
+# FortuneCookie build artifacts
+*.fc.tmp
+/.fc-cache/
+
+# `cargo insta` writes pending-review snapshots as `*.snap.new` next to
+# the committed baselines. They should be reviewed and promoted (either
+# by editing the accepted `.snap` or via `cargo insta review`) rather
+# than committed.
+*.snap.new
+
+# Local environment
+.env
+.env.local
+
+# Claude Code harness state (worktrees, agent transcripts, etc.)
+.claude/

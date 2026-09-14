@@ -1,0 +1,28 @@
+# Machine-generated fixture outcome — do not edit by hand.
+# See spec/FC-0023-conformance-suite.md.
+
+[verification]
+decision = "Abstain"
+trusted_signature_count = 1
+verified_signature_count = 1
+
+[[verification.signatures]]
+algorithm = "EdDSA"
+principal_type = "did:web"
+principal_value = "signer.example.com"
+trusted = true
+verified = true
+
+[[grants]]
+interface = "wasi:filesystem/types@0.2.3"
+resource = "descriptor"
+operations = ["read"]
+
+[[grants]]
+interface = "wasi:http/types@0.2.3"
+resource = "outgoing-request"
+operations = ["GET"]
+
+[[grants]]
+interface = "example:custom/capability@1.0.0"
+operations = ["execute"]

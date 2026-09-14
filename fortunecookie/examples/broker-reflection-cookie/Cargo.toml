@@ -1,0 +1,39 @@
+[package]
+name    = "broker-reflection-cookie"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "End-to-end demo of FC-0016 (fortunecookie:broker/registry) reflection: a guest queries list-interfaces / has via the broker registry the runtime wired up, then the host looks a broker up dynamically by interface-id and materialises a capability through it."
+
+[dependencies]
+fc-manifest             = { path = "../../runtime/crates/fc-manifest" }
+fc-artifact             = { path = "../../runtime/crates/fc-artifact" }
+fc-issuer               = { path = "../../runtime/crates/fc-issuer" }
+fc-signer-software      = { path = "../../runtime/crates/fc-signer-software" }
+fc-testing              = { path = "../../runtime/crates/fc-testing" }
+fc-verify               = { path = "../../runtime/crates/fc-verify" }
+fc-broker               = { path = "../../runtime/crates/fc-broker" }
+fc-broker-fs            = { path = "../../runtime/crates/fc-broker-fs" }
+# FC-0016 broker-registry reflection — the whole point of this example.
+# The registry is built with three concrete brokers registered, the
+# executor reflects it into the guest through `fortunecookie:broker/registry`,
+# and the host looks brokers up dynamically by interface-id.
+fc-broker-registry      = { path = "../../runtime/crates/fc-broker-registry" }
+# Extra broker crates registered alongside `fc-broker-fs` so the
+# reflection surface shows a heterogeneous set — proving `has()` is
+# not a hard-coded true for filesystem.
+fc-broker-http          = { path = "../../runtime/crates/fc-broker-http" }
+fc-broker-attenuation   = { path = "../../runtime/crates/fc-broker-attenuation" }
+fc-context              = { path = "../../runtime/crates/fc-context" }
+fc-runtime              = { path = "../../runtime/crates/fc-runtime" }
+fc-runtime-wasmtime     = { path = "../../runtime/crates/fc-runtime-wasmtime" }
+tempfile                = "3"
+hex                     = "0.4"
+# Inline WAT -> core-module bytes at runtime. The `wat` and
+# `wit-component` versions are pinned to the same series that
+# `fc-runtime-wasmtime`'s dev-dependencies use, so the component-encoder
+# output stays byte-consistent between this example and the runtime's
+# own reflection guest tests.
+wat                     = "1"
+wit-component           = "0.251"
+wit-parser              = "0.251"

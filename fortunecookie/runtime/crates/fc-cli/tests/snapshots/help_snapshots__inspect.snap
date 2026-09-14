@@ -1,0 +1,14 @@
+---
+source: crates/fc-cli/tests/help_snapshots.rs
+expression: "capture_help(&[\"inspect\"])"
+---
+Parse and dump a `.fc` artifact for human inspection
+
+Usage: fc inspect [OPTIONS] <ARTIFACT>
+
+Arguments:
+  <ARTIFACT>  Path to the `.fc` artifact to dump
+
+Options:
+      --json  Emit the dump as a JSON object on stdout
+  -h, --help  Print help

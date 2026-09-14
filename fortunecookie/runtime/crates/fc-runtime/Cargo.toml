@@ -1,0 +1,32 @@
+[package]
+name        = "fc-runtime"
+version     = "0.1.0"
+description = "FortuneCookie native graph executor — runs FC-0005 Phases 6-7 (execute the authorization graph, aggregate results) against a Rust-closure component behaviour registry, no wasmtime."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-artifact = { path = "../fc-artifact" }
+fc-audit    = { path = "../fc-audit" }
+fc-broker   = { path = "../fc-broker" }
+fc-context  = { path = "../fc-context" }
+fc-graph    = { path = "../fc-graph" }
+fc-manifest = { path = "../fc-manifest" }
+fc-verify   = { path = "../fc-verify" }
+thiserror.workspace = true
+
+[dev-dependencies]
+fc-testing = { path = "../fc-testing" }
+fc-issuer  = { path = "../fc-issuer" }
+ciborium.workspace = true
+# `fc-runtime-wasmtime` is a dev-dep purely for the cross-executor
+# parity smoke test in `tests/parity.rs`. It normal-depends on
+# `fc-runtime`, so this dev-dep closes a dev-only edge back — the
+# library build graph itself stays acyclic (dev-deps never participate
+# in a downstream crate's library build). Only the fc-runtime test
+# target reaches for it; production callers of `fc-runtime` pay no
+# wasmtime cost.
+fc-runtime-wasmtime = { path = "../fc-runtime-wasmtime" }

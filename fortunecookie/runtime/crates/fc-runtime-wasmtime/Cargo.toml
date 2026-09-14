@@ -1,0 +1,79 @@
+[package]
+name        = "fc-runtime-wasmtime"
+version     = "0.1.0"
+description = "FortuneCookie wasmtime-backed executor targeting the FC-0004 verifier ABI (borrow<ctx>) -> decision). Instantiates Verify components with the FortuneCookie `ctx` resource host-linked and dispatches through the `fortunecookie:core/verify` interface."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-artifact         = { path = "../fc-artifact" }
+fc-audit            = { path = "../fc-audit" }
+fc-broker           = { path = "../fc-broker" }
+# FC-0015 broker registry — the executor stores an
+# `Arc<BrokerRegistry>` in each wasmtime `Store` host state so future
+# Host impls can look brokers up by interface-id. The default is an
+# empty registry so today's callers (which hand-inject brokers) keep
+# working; embedders opt in by calling
+# `WasmtimeExecutor::with_broker_registry`.
+fc-broker-registry  = { path = "../fc-broker-registry" }
+fc-context          = { path = "../fc-context" }
+fc-graph            = { path = "../fc-graph" }
+fc-manifest         = { path = "../fc-manifest" }
+# FC-0021 principal-resolver types — the executor stashes an optional
+# `Arc<PrincipalResolverRegistry>` embedders configure at boot so a
+# separately-constructed `fc_verify::VerifierBuilder` can be seeded from
+# the same registry, and reads `ChainMetadata` out of the parsed
+# `Verification` to feed the FC-0006 `cert-chain-*` evidence entries.
+fc-principal-resolver = { path = "../fc-principal-resolver" }
+fc-runtime          = { path = "../fc-runtime" }
+fc-signature        = { path = "../fc-signature" }
+fc-verify           = { path = "../fc-verify" }
+sha2.workspace        = true
+# `get-signed-digest` recognises the SHA-3 family in addition to SHA-2;
+# see the IANA hash-name table in `fortunecookie:evidence/signatures`.
+sha3.workspace        = true
+thiserror.workspace   = true
+# Structured logging. Consumed at start-up to emit a single
+# `fc.registry` info event naming every wired-up broker interface
+# (FC-0015 § Migration path step 4). Operators pick up the event
+# through whichever `tracing::Subscriber` they have already installed;
+# no subscriber is installed here.
+tracing.workspace     = true
+wasmtime.workspace    = true
+wasmtime-wasi.workspace = true
+
+[dev-dependencies]
+fc-testing = { path = "../fc-testing" }
+fc-issuer  = { path = "../fc-issuer" }
+# Concrete broker crates — used only by the FC-0015 registry
+# integration test (`tests/broker_registry.rs`) which constructs one of
+# each and asserts the executor threads the resulting registry through
+# to its wasmtime Store host state. Nothing in the crate's own runtime
+# path depends on these; they live in dev-dependencies so production
+# builds stay lean.
+fc-broker-fs          = { path = "../fc-broker-fs" }
+fc-broker-http        = { path = "../fc-broker-http" }
+fc-broker-attenuation = { path = "../fc-broker-attenuation" }
+fc-signer-software    = { path = "../fc-signer-software" }
+tempfile.workspace    = true
+# `tracing-subscriber` — installed only in tests to capture the
+# `fc.registry:` start-up event the executor emits and assert on its
+# exact rendering. The `fmt` feature is not needed; the assertion path
+# uses a small custom `Layer` that stashes each event's message in a
+# shared `Vec<String>`. Pin at the same 0.3 series wasmtime's own
+# tracing dep depends on so cargo can dedupe.
+tracing-subscriber    = "0.3"
+# Inline WebAssembly Text -> component bytes for the integration test.
+# Kept as a dev-dep so production callers can hand in raw component
+# bytes without pulling wat's parser into their binary.
+wat = "1"
+# Wrap a core WAT module + FC-0004 WIT world into a real component at
+# test time. Uses `wit-component`'s embed / encode pipeline so tests
+# exercise byte-identical components to what a wit-bindgen guest would
+# produce, without a `build.rs` or a pre-built .wasm fixture. Version
+# matches the `wit-parser` already pulled in transitively by wasmtime 46.
+wit-component = "0.251"
+wit-parser    = "0.251"

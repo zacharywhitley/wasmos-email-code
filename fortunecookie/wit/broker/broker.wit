@@ -1,0 +1,39 @@
+package fortunecookie:broker@0.1.0;
+
+/// Root broker interface. The `session` resource represents a single
+/// verification's grant context. Typed brokers (filesystem-broker,
+/// http-broker, ...) take a `borrow<session>` to identify which
+/// verification they are materialising a capability under.
+///
+/// Normative reference: FC-0010 § Root interface.
+interface broker {
+    use fortunecookie:types/types@0.1.0.{explanation, component-id};
+    use fortunecookie:authorization/grants@0.1.0.{
+        interface-id,
+        constraint,
+        effective-grant,
+    };
+    use fortunecookie:authorization/authorizer@0.1.0.{requested-grant};
+
+    resource session {
+        cookie-id: func() -> component-id;
+        grants:    func() -> list<effective-grant>;
+        grant-for: func(iface: interface-id) -> option<effective-grant>;
+    }
+
+    variant request-error {
+        not-authorized(explanation),
+        not-available,
+        invalid-request,
+        expired,
+        rate-limited,
+    }
+
+    /// Dynamic capability acquisition. Returns the effective grant on
+    /// success; callers use the interface's typed broker to actually
+    /// obtain the resource handle.
+    request: func(
+        session: borrow<session>,
+        req: requested-grant,
+    ) -> result<effective-grant, request-error>;
+}

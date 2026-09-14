@@ -1,0 +1,39 @@
+[package]
+name        = "fc-principal-resolver-pkcs11"
+version     = "0.1.0"
+description = "FortuneCookie principal resolver for the pkcs11: scheme (RFC 7512). Fetches a hardware-token cert via an embedder-supplied callback, validates the chain with x509-path, and returns the leaf public key."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# The tegmentum pkcs11-* stack is pinned to a different wasmtime line
+# from FortuneCookie's (see FC-0022): bringing pkcs11-wasm-host in-process
+# would fight over wasmtime versions. Instead we mirror the wave-22
+# `DidWebResolver::HttpTransport` pattern — the resolver takes a
+# `CertFetcher` closure at construction time so embedders inject
+# pkcs11-bridge / pkcs11-wasm-host / cryptoki themselves and this crate
+# stays a pure Rust chain-validator.
+[dependencies]
+fc-manifest           = { path = "../fc-manifest" }
+fc-principal-resolver = { path = "../fc-principal-resolver" }
+fc-signature          = { path = "../fc-signature" }
+# The git repo is called `pkcs11-x509` but the actual crate it publishes
+# is `x509-path` — X.509 path validation with a pluggable signature
+# verifier so it can run natively (default) or route through a PKCS#11
+# `verify()` primitive. We use the native verifier; PKCS#11-backed
+# verification lives behind the injected fetcher.
+x509-path = { git = "https://github.com/tegmentum/pkcs11-x509", tag = "v0.1.0" }
+x509-cert = { version = "0.2", default-features = false, features = ["std"] }
+const-oid = { version = "0.9", default-features = false }
+der       = "0.7"
+sha2      = { workspace = true }
+thiserror = { workspace = true }
+
+# `rcgen` mirrors what `x509-path`'s own test suite uses to build
+# self-signed and CA-issued fixtures at test time. Keeping the pin at the
+# same 0.13 minor cargo resolves for x509-path's dev-deps means the two
+# crates dedupe.
+[dev-dependencies]
+rcgen = "0.13"

@@ -1,0 +1,18 @@
+[package]
+name = "hello-cookie"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "End-to-end walkthrough of the FortuneCookie stack: build a manifest, issue a signed envelope, and verify it."
+
+[dependencies]
+fc-manifest        = { path = "../../runtime/crates/fc-manifest" }
+fc-artifact        = { path = "../../runtime/crates/fc-artifact" }
+fc-signature       = { path = "../../runtime/crates/fc-signature" }
+fc-verify          = { path = "../../runtime/crates/fc-verify" }
+fc-testing         = { path = "../../runtime/crates/fc-testing" }
+fc-issuer          = { path = "../../runtime/crates/fc-issuer" }
+fc-signer-software = { path = "../../runtime/crates/fc-signer-software" }
+fc-runtime         = { path = "../../runtime/crates/fc-runtime" }
+fc-context         = { path = "../../runtime/crates/fc-context" }
+hex                = "0.4"

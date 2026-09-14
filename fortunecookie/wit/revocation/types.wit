@@ -1,0 +1,148 @@
+package fortunecookie:revocation@0.1.0;
+
+/// Schema for FortuneCookie revocation-set payloads (FC-0013).
+///
+/// A `revocation-set` is the canonical CBOR payload carried inside the
+/// `COSE_Sign_Tagged` structure of a `.fcrev` envelope. The envelope
+/// framing (5-byte magic + version + tagged COSE_Sign) lives in the
+/// FC-0013 spec; this WIT package defines only the signed payload.
+///
+/// Normative wire encoding: FC-0014 (WIT → Canonical CBOR Mapping).
+/// Under that mapping:
+///
+/// - `option<T>` in a record field is omitted when None.
+/// - `list<u8>` with `/// @wire: bytes` encodes as a CBOR byte string
+///   (major type 2); without the annotation it encodes as a CBOR array.
+/// - `variant` encodes as `{"type": <case-name>, "value": <payload>}`.
+/// - `record` encodes as a CBOR map with UTF-8 text-string keys equal
+///   to the WIT field name, in canonical CBOR key order.
+///
+/// Normative reference: FC-0013 § Revocation set schema.
+interface types {
+    use fortunecookie:types/types@0.1.0.{posix-time, attribute};
+
+    /// Principal identity, mirroring FC-0003 § Principals.
+    ///
+    /// Wire form under FC-0014: `{"type": "did-web", "value": "..."}`
+    /// (or `did-key`, `spiffe`, `opaque`).
+    variant principal {
+        did-web(string),
+        did-key(string),
+        spiffe(string),
+        opaque(string),
+    }
+
+    /// COSE signer reference — a `(kind, value)` pair naming the
+    /// signing principal (e.g. `kind = "did:web"`,
+    /// `value = "auth.example.com"`).
+    ///
+    /// Distinct from `principal`: signer references are string-typed
+    /// on both fields so unknown signer schemes can be represented
+    /// without a schema change.
+    record signer-ref {
+        kind:  string,
+        value: string,
+    }
+
+    /// Qualified WIT interface identifier, per FC-0009.
+    ///
+    /// Used by `revocation-scope.interfaces` to narrow a revocation
+    /// set's authority to cookies that expose a specific interface.
+    record interface-id {
+        namespace: string,
+        %package:   string,
+        %interface: string,
+        version:   string,
+    }
+
+    /// Optional narrowing of a `revocation-set`'s authority.
+    ///
+    /// A set with `scope.issuers = [P]` cannot revoke a cookie issued
+    /// by any principal other than `P`, even if signed by a trusted
+    /// revocation authority. See FC-0013 § Field semantics.
+    record revocation-scope {
+        issuers:    option<list<principal>>,
+        signers:    option<list<signer-ref>>,
+        interfaces: option<list<interface-id>>,
+    }
+
+    /// Payload of a `revocation-entry::cookie` case: revocation of a
+    /// specific cookie id (SHA-256 of the manifest).
+    record cookie-revocation {
+        /// Cookie id — the 32-byte SHA-256 digest of the manifest.
+        /// @wire: bytes
+        id:     list<u8>,
+        /// Instant from which the revocation takes effect (unix seconds).
+        since:  option<posix-time>,
+        /// Short, human-readable justification. Advisory only; ≤ 128
+        /// chars. Runtimes SHALL NOT parse or condition on this field.
+        reason: option<string>,
+    }
+
+    /// Payload of a `revocation-entry::signer` case: retirement of
+    /// every key belonging to a signer principal.
+    record signer-revocation {
+        /// The signer principal being retired.
+        signer: signer-ref,
+        /// Instant from which the revocation takes effect (unix seconds).
+        since:  option<posix-time>,
+        /// Short, human-readable justification. Advisory only.
+        reason: option<string>,
+    }
+
+    /// Payload of a `revocation-entry::signer-key` case: retirement of
+    /// a specific COSE `kid` for a signer principal.
+    record signer-key-revocation {
+        /// The signer principal owning the retired key.
+        signer: signer-ref,
+        /// COSE key id of the retired key.
+        /// @wire: bytes
+        kid:    list<u8>,
+        /// Instant from which the revocation takes effect (unix seconds).
+        since:  option<posix-time>,
+        /// Short, human-readable justification. Advisory only.
+        reason: option<string>,
+    }
+
+    /// A single revocation entry within a `revocation-set`.
+    ///
+    /// Wire form under FC-0014:
+    /// `{"type": "cookie",     "value": <cookie-revocation>}` /
+    /// `{"type": "signer",     "value": <signer-revocation>}` /
+    /// `{"type": "signer-key", "value": <signer-key-revocation>}`.
+    variant revocation-entry {
+        cookie(cookie-revocation),
+        signer(signer-revocation),
+        signer-key(signer-key-revocation),
+    }
+
+    /// A parsed revocation-set payload.
+    ///
+    /// Semantics are defined by FC-0013 § Revocation set schema; the
+    /// wire encoding is FC-0014.
+    record revocation-set {
+        /// Schema version. MUST be 1 for FC-0013 draft 0.1.
+        version:     u8,
+        /// The revocation authority responsible for this set.
+        issuer:      principal,
+        /// Time the set was issued (unix seconds).
+        issued:      posix-time,
+        /// Time the set expires (unix seconds). MANDATORY per FC-0013.
+        expires:     posix-time,
+        /// Monotonically increasing per-issuer epoch. Newer sets have
+        /// strictly larger values.
+        epoch:       u64,
+        /// Optional narrowing of the set's authority. Absent scope
+        /// means the set covers every cookie the issuer is trusted to
+        /// revoke.
+        scope:       option<revocation-scope>,
+        /// Non-empty list of revocation entries. Verifiers SHALL
+        /// reject a set whose `revocations` list is empty.
+        revocations: list<revocation-entry>,
+        /// Advisory bag of key/value pairs. The value universe is the
+        /// FC-0004 `attribute-value` variant — a deliberate restriction
+        /// of the original CDDL `{* tstr => any}` so the schema stays
+        /// expressible in WIT and portable across languages.
+        metadata:    option<list<attribute>>,
+    }
+}

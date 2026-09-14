@@ -1,0 +1,44 @@
+[package]
+name        = "fc-admission-component-tests"
+version     = "0.1.0"
+description = "Host-native test harness for fc-admission-component. Embeds wasmtime, implements the two host imports (fortunecookie:admission-config, host:artifact-fetch), loads the pre-built fc_admission_component.wasm, and drives it through end-to-end scenarios with real signed FC cookies."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+# This crate is a member of the runtime workspace and builds on the
+# native host. It loads the sibling `fc-admission-component` crate's
+# wasm output from the file system — that crate itself is excluded
+# from the workspace because it targets wasm32-unknown-unknown. Tests
+# read the pre-built .wasm from a well-known path; if missing they
+# panic with instructions to run `cargo component build --release` in
+# the sibling crate first. Adding a build.rs that shells out to
+# cargo-component was considered and rejected: the extra
+# cargo-component dependency is heavier than the manual pre-build
+# step, and CI can chain the two commands.
+
+[dependencies]
+# Wasmtime with component-model, matching the exact pin the rest of
+# the workspace uses.
+wasmtime.workspace = true
+
+# FC crates used by the fixture builder to produce signed cookies.
+fc-artifact        = { path = "../fc-artifact" }
+fc-manifest        = { path = "../fc-manifest" }
+fc-signature       = { path = "../fc-signature" }
+fc-issuer          = { path = "../fc-issuer" }
+fc-signer-software = { path = "../fc-signer-software" }
+
+# Cookie ids are SHA-256; the fixture helper hashes an envelope's
+# canonical payload to derive the id operators would pin in
+# policy_digests.
+sha2.workspace = true
+
+# Async runtime for wasmtime's async instantiation paths, if the tests
+# need it. Kept in dev-dependencies (below) if only tests use it.
+
+[dev-dependencies]
+# Nothing today — the integration tests use the lib API this crate
+# exposes and standard-library facilities.

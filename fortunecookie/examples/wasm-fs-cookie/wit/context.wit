@@ -1,0 +1,17 @@
+package fortunecookie:core@0.1.0;
+
+/// The `ctx` resource the runtime hands each Verify component invocation.
+/// Copy of `wit/core/context.wit` — see `types.wit` for rationale.
+interface context {
+    use types.{name, attribute-key, attribute-value, attributes, posix-time, component-id, severity};
+
+    resource ctx {
+        self-name: func() -> name;
+        cookie-id: func() -> component-id;
+        now: func() -> posix-time;
+        get: func(key: attribute-key) -> option<attribute-value>;
+        all: func() -> attributes;
+        config: func(key: string) -> option<attribute-value>;
+        log: func(severity: severity, message: string);
+    }
+}

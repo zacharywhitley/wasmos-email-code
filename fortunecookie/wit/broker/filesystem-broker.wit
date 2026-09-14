@@ -1,0 +1,27 @@
+package fortunecookie:broker@0.1.0;
+
+/// Materialise a filesystem grant into an attenuated WASI descriptor.
+/// The returned descriptor is rooted at the grant's `root` constraint;
+/// operations outside the root — including via symlinks or relative
+/// paths — are rejected by the broker.
+///
+/// Normative reference: FC-0010 § Typed brokers.
+interface filesystem-broker {
+    use broker.{session};
+    use fortunecookie:authorization/grants@0.1.0.{effective-grant};
+    use wasi:filesystem/types@0.2.3.{descriptor};
+
+    variant filesystem-error {
+        not-authorized,
+        path-not-found,
+        read-only,
+        io-error(string),
+    }
+
+    grant-directory: func(
+        session: borrow<session>,
+        // `effective-grant` is a WIT record, so it is passed by value.
+        // `borrow<T>` only applies to resource types.
+        grant: effective-grant,
+    ) -> result<descriptor, filesystem-error>;
+}

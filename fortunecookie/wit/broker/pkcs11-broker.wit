@@ -1,0 +1,38 @@
+package fortunecookie:broker@0.1.0;
+
+/// Materialise a PKCS#11 grant into a restricted session. Useful for
+/// executable trust-policy components that verify signatures under
+/// hardware-anchored roots (FC-0006 § Stage 2).
+///
+/// Normative reference: FC-0010 § Typed brokers.
+interface pkcs11-broker {
+    use broker.{session};
+    use fortunecookie:authorization/grants@0.1.0.{effective-grant};
+
+    variant pkcs11-error {
+        not-authorized,
+        slot-unavailable,
+        key-not-found,
+        mechanism-not-supported,
+        device-error(string),
+    }
+
+    resource key-handle;
+
+    resource restricted-pkcs11-session {
+        find-key: func(id: list<u8>) -> result<key-handle, pkcs11-error>;
+        verify:   func(
+            key: borrow<key-handle>,
+            mechanism: string,
+            digest: list<u8>,
+            signature: list<u8>,
+        ) -> result<bool, pkcs11-error>;
+    }
+
+    grant-session: func(
+        session: borrow<session>,
+        // `effective-grant` is a WIT record, so it is passed by value.
+        // `borrow<T>` only applies to resource types.
+        grant: effective-grant,
+    ) -> result<restricted-pkcs11-session, pkcs11-error>;
+}

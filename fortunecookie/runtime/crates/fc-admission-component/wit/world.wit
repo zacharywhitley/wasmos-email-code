@@ -1,0 +1,28 @@
+package fc:admission;
+
+/// FortuneCookie admission-controller world.
+///
+/// Exports `wasmos:admission/control@0.1.0`. On admit(request):
+///   1. Load wasmos's trust anchor via `fortunecookie:admission-config/config`.
+///   2. Resolve `request.digest` -> workload token bytes via
+///      `host:artifact-fetch/fetch`.
+///   3. Run fc_verify::Verifier plumbing (FC-0005 Phases 1-5) against
+///      the trust anchor.
+///   4. Read the verified `manifest.static_grants` (FC-0025) as the
+///      authoritative grant set.
+///   5. Project static_grants into wasmos:admission/decision.
+///
+/// The chain terminates at wasmos's own root anchor. Grants ride
+/// through unchanged because wasmos authored the menu (see
+/// docs/adr/0002-fc-admission-integration.md in the wasmos repo,
+/// § "The trust chain shape"). Cookies without static_grants are
+/// rejected per FC-0025 § Verifier semantics — fc-admission cannot
+/// execute authorize components from a guest context.
+world fc-admission {
+    import wasmos:runtime/types@0.2.0;
+    import wasmos:admission/types@0.1.0;
+    import fortunecookie:admission-config/config@0.1.0;
+    import host:artifact-fetch/fetch@0.1.0;
+
+    export wasmos:admission/control@0.1.0;
+}

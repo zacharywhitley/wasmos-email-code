@@ -1,0 +1,74 @@
+[package]
+name        = "fc-broker-http-wasmtime"
+version     = "0.1.0"
+description = "FortuneCookie wasmtime host binding for the HTTP broker — exposes fc_broker_http::RestrictedOutgoingHandler to guests through the fortunecookie:broker-http/http WIT interface (authority / method / path-prefix / body-size gates). FC-0010, FC-0011."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# fc-broker-http-wasmtime is the wasmtime component-model wrapper for
+# the pure-Rust [`fc_broker_http::RestrictedOutgoingHandler`]. It
+# generates the host side of the `fortunecookie:broker-http/http` WIT
+# interface, threads a [`wasmtime::component::ResourceTable`] through
+# the store, and lets guest components import a minimal facade
+# (send-request over a `restricted-outgoing-handler` resource) rather
+# than the full `wasi:http/types` surface.
+#
+# The facade shape is a deliberate design choice, mirroring how
+# `fc-broker-fs-wasmtime` ships its own `fortunecookie:broker-fs/fs`
+# interface instead of exporting the full `wasi:filesystem/types`
+# resource graph. The pattern keeps the guest ABI small enough to
+# hand-shape a return convention, and moves the real
+# wasi:http-versus-guest binding decision to a downstream crate that
+# can pin `wasmtime-wasi-http` on its own schedule.
+[dependencies]
+fc-broker         = { path = "../fc-broker" }
+fc-broker-http    = { path = "../fc-broker-http" }
+thiserror.workspace          = true
+wasmtime.workspace           = true
+# wasmtime-wasi provides the wasi:io / wasi:clocks host implementations
+# the wasi:http/types surface transitively imports (streams, pollables,
+# durations). The wasi:http bindings this crate exposes route through
+# `wasmtime_wasi::p2::bindings` for those transitive types.
+wasmtime-wasi.workspace      = true
+# wasmtime-wasi-http provides the host trait implementations for the
+# `wasi:http/types` and `wasi:http/outgoing-handler` interfaces this
+# crate re-exposes through its FortuneCookie facade. The
+# `default-send-request` feature (on by default) wires the
+# hyper/rustls-backed outbound transport so the example can talk to a
+# real HTTP endpoint; tests install a synthetic
+# `WasiHttpHooks::send_request` override to keep the suite offline.
+wasmtime-wasi-http.workspace = true
+# The `http` crate provides the `HeaderMap` / `HeaderName` /
+# `HeaderValue` types this crate uses to inspect the wasi:http
+# outgoing-request field map for the `content-length` gate. Version
+# pinned to match wasmtime-wasi-http 46.0.1's transitive resolution.
+http           = "1"
+# `bytes` supplies the `Bytes` type wasmtime-wasi-http streams request
+# bodies through, both when the byte-for-byte body-size gate drains a
+# HyperOutgoingBody at handle time and when the test-only body helper
+# writes chunk-fill bytes back into the outgoing-body's output-stream.
+bytes          = "1"
+# `http-body-util` supplies `BodyExt::frame` (used by the sync-drain
+# path in the body-size gate to iterate frames off a HyperOutgoingBody)
+# and `Full` / `BodyExt::boxed_unsync` (used to rebuild the drained body
+# before delegating to wasmtime-wasi-http's outgoing_handler).
+http-body-util = "0.1"
+
+[dev-dependencies]
+tempfile.workspace  = true
+# Inline WebAssembly Text -> component bytes for the integration tests.
+wat = "1"
+# Wrap a core WAT module + WIT world into a real component at test time
+# using the same embed / encode pipeline `fc-runtime-wasmtime` uses.
+wit-component = "0.251"
+wit-parser    = "0.251"
+# Tests build hyper Response values to hand back through a stubbed
+# `WasiHttpHooks::send_request`. Versions pinned to match the
+# transitive resolution wasmtime-wasi-http 46.0.1 pulls in.
+http           = "1"
+http-body-util = "0.1"
+bytes          = "1"
+hyper          = "1"

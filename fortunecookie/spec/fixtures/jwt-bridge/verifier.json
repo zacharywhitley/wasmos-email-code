@@ -1,0 +1,10 @@
+{
+  "expires_at": 1900000000,
+  "issued_at": 1700000000,
+  "now": 1800000000,
+  "trusted_signer": {
+    "algorithm": "EdDSA",
+    "principal": "did:web:conformance.example",
+    "public_key_hex": "c853ad0f0cd2b619aea92ceec4fd56a24d6499d584ce79257e45cfd8139b60a7"
+  }
+}

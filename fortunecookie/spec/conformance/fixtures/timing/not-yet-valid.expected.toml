@@ -1,0 +1,3 @@
+[error]
+kind = "NotYetValid"
+reason = "envelope not-before strictly after fixture-now"

@@ -1,0 +1,130 @@
+[package]
+name        = "fc-cli"
+version     = "0.1.0"
+description = "FortuneCookie `fc` command-line tool: parse, inspect, and report conformance for .fc envelopes (FC-0012 §CLI)."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "fc"
+path = "src/main.rs"
+
+[dependencies]
+fc-artifact         = { path = "../fc-artifact" }
+fc-manifest         = { path = "../fc-manifest" }
+fc-signature        = { path = "../fc-signature" }
+fc-graph            = { path = "../fc-graph" }
+fc-verify           = { path = "../fc-verify" }
+fc-trust-store      = { path = "../fc-trust-store" }
+fc-revocation       = { path = "../fc-revocation" }
+fc-audit            = { path = "../fc-audit" }
+fc-audit-secure-log = { path = "../fc-audit-secure-log" }
+fc-issuer           = { path = "../fc-issuer" }
+fc-signer-software  = { path = "../fc-signer-software" }
+# FC-0021 open principal resolver plus the FC-0022 PKCS#11-backed leaf.
+# `fc verify --trust-config` reads `[[principal_resolver]]` blocks from
+# the TOML file and builds a registry the verifier consults for
+# principals not pinned inline. `x509-path` supplies the trust-store and
+# revocation types the PKCS#11 resolver takes at construction time; it
+# is a transitive dep of `fc-principal-resolver-pkcs11` and pulled in
+# directly here so `fc-cli` can build the anchors on the operator's
+# behalf without cloning fc-principal-resolver-pkcs11's private types.
+fc-principal-resolver       = { path = "../fc-principal-resolver" }
+fc-principal-resolver-pkcs11 = { path = "../fc-principal-resolver-pkcs11" }
+x509-path = { git = "https://github.com/tegmentum/pkcs11-x509", tag = "v0.1.0" }
+# `pem` decodes the PEM-encoded X.509 trust anchors and revocation
+# certificates operators point `[[principal_resolver]]` at into DER
+# bytes. The `pem` crate is already in the workspace lockfile (pulled
+# in transitively by other crates) so adding it here does not perturb
+# resolution.
+pem = "3"
+# `toml` deserialises the `[[principal_resolver]]` blocks of the trust-
+# config file into the shape declared in `trust_config_resolver.rs`.
+# `fc-trust-store` already carries a runtime toml dep for its own TOML
+# parsing; pulling the crate in here mirrors that pattern rather than
+# reaching through fc-trust-store's private surface.
+toml = "0.8"
+# `ureq` powers the `did:web` transport when a `[[principal_resolver]]`
+# block declares `transport = { type = "blocking-https", ... }`. The
+# pin here (`version = "2"`, default features off, `tls` on) mirrors
+# fc-revocation's revocation-set poller so both blocking HTTP paths in
+# the workspace share one lockfile entry and one rustls dep. Picking
+# ureq (rather than reqwest) keeps the CLI free of the tokio + hyper +
+# rustls-native-certs surface reqwest drags in.
+ureq = { version = "2", default-features = false, features = ["tls"] }
+# `fc delegate --dry-run` previews the FC-0009 §Narrowing intersection of
+# the parent envelope's `delegation_constraints[]` with the child JSON's
+# proposed additions. The predicate table (`constraint_narrows`) and the
+# manifest→broker `Constraint` translation live under `fc-constraints`
+# and `fc-broker` respectively — the same helpers `fc-issuer` uses for
+# the shipping-path intersection so a dry-run preview never disagrees
+# with the real check.
+fc-constraints      = { path = "../fc-constraints" }
+fc-broker           = { path = "../fc-broker" }
+# secure-log is currently a sibling repository. When it publishes to
+# crates.io the path dep can flip to a version pin. The assumed layout
+# is /path/to/fortunecookie/ and /path/to/secure-log/ side-by-side; if
+# yours differs, adjust the paths below (or override in a
+# `[patch.crates-io]` block). fc-audit-secure-log already carries the
+# same path pin, so keeping fc-cli aligned lets `fc audit tail` open
+# whatever store an fc-audit-secure-log-backed runtime wrote to.
+secure-log          = { path = "../../../../secure-log/crates/secure-log" }
+secure-log-sqlite   = { path = "../../../../secure-log/crates/secure-log-sqlite" }
+serde.workspace      = true
+serde_json.workspace = true
+thiserror.workspace  = true
+clap = { version = "4", features = ["derive"] }
+hex.workspace = true
+# Elliptic-curve and RSA crates are pulled in here so `fc issue --algorithm`
+# can decode PKCS#8 DER private keys (via `p256::SecretKey::from_pkcs8_der`,
+# `p384::SecretKey::from_pkcs8_der`, and `rsa::RsaPrivateKey::from_pkcs8_der`)
+# before handing the material to fc-signer-software's per-algorithm signer
+# constructors. Feature parity with fc-signature keeps the workspace lock
+# dedup-friendly: same version pins, same disabled defaults.
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
+rsa  = { version = "0.9", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+assert_cmd = "2"
+predicates = "3"
+sha2.workspace = true
+hex.workspace  = true
+coset.workspace = true
+ciborium.workspace = true
+tempfile.workspace = true
+# `insta` powers the `tests/help_snapshots.rs` snapshot suite. Each test
+# runs `fc <sub> --help` as a subprocess and diffs the captured stdout
+# against a committed `.snap` baseline under `tests/snapshots/`, so any
+# accidental drift in the clap help surface (rename, flag reword, new
+# subcommand) trips a test failure. The dev-dep is scoped to `fc-cli`
+# because no other crate ships a CLI help surface today. Refresh
+# snapshots after an intentional CLI edit with
+# `INSTA_UPDATE=1 cargo test -p fc-cli --test help_snapshots`
+# and commit the regenerated `.snap` files.
+insta = "1.41"
+# PS256 tests embed a compiled-in PKCS#8 DER fixture rather than
+# regenerating one from a seeded RNG at test time — a fresh RSA-3072
+# keygen takes ~2 min in debug mode, badly stalling `cargo test`.
+# ES256 / ES384 fixtures are cheap to build in-process from the raw
+# scalar so they stay inline in the test.
+#
+# `tests/manifest_stdin_props.rs` uses `proptest` to round out the
+# wave-16 `--manifest -` example-based tests with generated-input
+# properties: any well-formed <=1 MiB JSON exits 0, any >8 MiB payload
+# exits Framing (64) or Config (65), empty stdin exits Framing, any
+# JSON with an unknown top-level field exits Framing, and binary
+# garbage exits Framing. Default features stay on so the regex-based
+# string strategies (`"[a-z]{…}"`) resolve through proptest's built-in
+# `regex-syntax` support and the property harness keeps its per-test
+# timeout / fork protection.
+proptest = "1"
+# `rcgen` builds ephemeral self-signed X.509 certificates for the
+# `[[principal_resolver]]` trust-config resolver tests (both the
+# module-internal unit tests and the integration harness in
+# `tests/trust_config_resolver.rs`). The pin matches the version
+# `fc-principal-resolver-pkcs11`'s own dev-deps use so cargo dedups.
+rcgen = "0.13"

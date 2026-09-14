@@ -1,0 +1,69 @@
+[package]
+name        = "fc-issuer-server"
+version     = "0.1.0"
+description = "Passkey-authenticated HTTP service around fc-issuer. Wraps the FC-0006 signing path in an axum server whose /sign endpoint is gated by a WebAuthn bearer session provided by passkey-server. Reference implementation of Shape B in spec/notes/passkey-integration.md."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "fc-issuer-server"
+path = "src/bin/fc-issuer-server.rs"
+
+[dependencies]
+fc-artifact        = { path = "../fc-artifact" }
+fc-manifest        = { path = "../fc-manifest" }
+fc-signature       = { path = "../fc-signature" }
+fc-issuer          = { path = "../fc-issuer" }
+fc-signer-software = { path = "../fc-signer-software" }
+
+# passkey-server is currently a sibling repository (extracted from
+# webmachine, no crates.io release yet). Assumed layout:
+# /path/to/fortunecookie/ and /path/to/passkey-server/ side-by-side.
+# If yours differs, adjust the path below or override in a
+# `[patch.crates-io]` block once it publishes.
+passkey-server = { path = "../../../../passkey-server" }
+
+# Axum stack — same pins passkey-server uses so cargo can dedupe.
+axum   = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+tokio  = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
+tower  = "0.5"
+
+# Serde for TOML config + JSON request/response bodies.
+serde       = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+toml        = "0.8"
+
+# The /sign endpoint accepts a canonical CBOR manifest body; we parse
+# it via fc-manifest but need hex to accept hex-encoded seeds in the
+# TOML config.
+hex.workspace       = true
+# Envelope digest for /sign response audit-correlation + base64
+# framing for the JSON response body.
+sha2.workspace      = true
+base64              = "0.22"
+
+thiserror.workspace = true
+tracing = { workspace = true }
+
+# CLI arg parsing.
+clap = { version = "4", features = ["derive"] }
+
+[dev-dependencies]
+axum-test = "17"
+# Software-passkey authenticator for driving the WebAuthn ceremony
+# in-process during integration tests. Same pin passkey-server's own
+# tests use.
+webauthn-authenticator-rs = { version = "0.5", features = ["softpasskey"] }
+webauthn-rs = { version = "0.5", features = ["danger-allow-state-serialisation"] }
+# fc-verify closes the round-trip in the integration test: envelope
+# out of /sign → back through the verifier → verified_signatures == [0].
+fc-verify = { path = "../fc-verify" }
+tempfile.workspace = true
+url = "2"
+# The round-trip test derives the deterministic Ed25519 pubkey from
+# FIXED_SEED so it can build a Verifier trust-list entry independent
+# of anything the crate exposes.
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }

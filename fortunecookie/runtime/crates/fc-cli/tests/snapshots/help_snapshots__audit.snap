@@ -1,0 +1,15 @@
+---
+source: crates/fc-cli/tests/help_snapshots.rs
+expression: "capture_help(&[\"audit\"])"
+---
+Tail or summarise a persisted fc-audit-secure-log audit trail
+
+Usage: fc audit <COMMAND>
+
+Commands:
+  tail       Stream audit events from a persisted source, one line per event
+  summarise  Print a per-segment summary of a persisted audit source
+  help       Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help

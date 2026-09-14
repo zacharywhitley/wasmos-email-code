@@ -1,0 +1,18 @@
+[verification]
+decision = "Allow"
+trusted_signature_count = 1
+verified_signature_count = 2
+
+[[verification.signatures]]
+algorithm = "EdDSA"
+principal_type = "did:web"
+principal_value = "alice.example.com"
+verified = true
+trusted = true
+
+[[verification.signatures]]
+algorithm = "EdDSA"
+principal_type = "did:web"
+principal_value = "mallory.example.com"
+verified = true
+trusted = false

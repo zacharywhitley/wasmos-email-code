@@ -1,0 +1,64 @@
+[package]
+name        = "fc-testing"
+version     = "0.1.0"
+description = "FortuneCookie shared test-fixture helpers — deterministic signers and manifest / envelope builders."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-artifact       = { path = "../fc-artifact" }
+fc-context        = { path = "../fc-context" }
+fc-manifest       = { path = "../fc-manifest" }
+fc-signature      = { path = "../fc-signature" }
+fc-issuer         = { path = "../fc-issuer" }
+# fc-principal-resolver — the trait / registry / metadata types that the
+# `MockPrincipalResolver`, `PrincipalResolverRegistryBuilder`, and the
+# resolver-shaped fixture helpers below export. Regular dep (not
+# dev-dep) because those helpers ship as public fc-testing API — every
+# downstream tests crate that wants a ready-made resolver stack reaches
+# for them at compile time, not just under `#[cfg(test)]`.
+fc-principal-resolver = { path = "../fc-principal-resolver" }
+# `fc-signer-software` supplies the real Ed25519 signing backend behind
+# the delegation-fixture helpers (`DelegatePair`, `DelegateChain`) — both
+# expose `Ed25519Signer` values so downstream tests can plug the same
+# public keys into a verifier trust list.
+fc-signer-software = { path = "../fc-signer-software" }
+sha2.workspace      = true
+ciborium.workspace  = true
+thiserror.workspace = true
+# WASM component fixture helpers (`WasmFixture`, `Phase6GuestBuilder`)
+# build real components at fixture-construction time using the same
+# pipeline downstream tests were hand-authoring: parse a core-module
+# WAT, embed a WIT world, encode into a component. `wit-component` /
+# `wit-parser` are pinned to the same 0.251 line the wasmtime = 46.0.1
+# release series already tracks (see `fc-runtime-wasmtime`). Regular
+# deps (not dev-deps) because both fixture types ship as public API.
+wit-component = "0.251"
+wit-parser    = "0.251"
+wat           = "1"
+
+[dev-dependencies]
+# `wasmparser` is used by the Phase6GuestBuilder unit tests to assert
+# each helper produces bytes that parse as a well-formed wasm component,
+# without needing wasmtime instantiation. Pinned to the same 0.251 line
+# as `wit-component` / `wit-parser` so a single wasmparser is unified
+# in the workspace lockfile.
+wasmparser = "0.251"
+# `fc-runtime-wasmtime` is a dev-dep purely for the
+# `tests/phase6_integration.rs` end-to-end test that drives a
+# fc-testing-built produce guest through the runtime executor. Only the
+# dev-target reaches for it; production callers pay no wasmtime cost.
+# Dev-deps do not participate in library-build cycles, so
+# fc-runtime-wasmtime → fc-testing (dev-dep) and fc-testing →
+# fc-runtime-wasmtime (dev-dep) coexist cleanly.
+fc-runtime-wasmtime = { path = "../fc-runtime-wasmtime" }
+# `fc-verify` is a dev-dep for the
+# `authorize_ok_uses_cookie_id_drives_through_execute_and_lands_on_grants`
+# integration test, which builds a signed envelope through the issuer,
+# verifies it via fc-verify's `Verifier`, and drives the resulting
+# `Verification` through `WasmtimeExecutor::execute`. The library
+# surface never reaches for fc-verify.
+fc-verify = { path = "../fc-verify" }

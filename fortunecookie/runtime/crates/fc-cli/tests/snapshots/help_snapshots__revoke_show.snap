@@ -1,0 +1,11 @@
+---
+source: crates/fc-cli/tests/help_snapshots.rs
+expression: "capture_help(&[\"revoke\", \"show\"])"
+---
+Print the persisted [`fc_revocation::RevocationCache`] as a human-readable table
+
+Usage: fc revoke show --cache <PATH>
+
+Options:
+      --cache <PATH>  Path to the cache file on disk
+  -h, --help          Print help

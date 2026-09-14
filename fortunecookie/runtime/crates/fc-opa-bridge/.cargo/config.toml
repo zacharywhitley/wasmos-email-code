@@ -1,0 +1,7 @@
+# Guest WebAssembly build target. Same rationale as
+# fc-admission-component: wasm32-unknown-unknown avoids the WASI
+# preview1 imports that wasm32-wasip1 would pull in via Rust std,
+# and every capability this guest consumes flows through the
+# component-model imports declared in wit/world.wit.
+[build]
+target = "wasm32-unknown-unknown"

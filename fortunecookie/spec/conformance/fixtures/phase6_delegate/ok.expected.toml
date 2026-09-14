@@ -1,0 +1,7 @@
+[verification]
+decision = "Allow"
+trusted_signature_count = 1
+verified_signature_count = 0
+
+[[delegations]]
+permitted_signers = ["did:web:allowed.example.com"]

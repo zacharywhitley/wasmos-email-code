@@ -1,0 +1,3 @@
+[error]
+kind = "RevokedKey"
+reason = "trust store marks the entry's kid as revoked"

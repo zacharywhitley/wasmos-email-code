@@ -1,0 +1,38 @@
+[package]
+name        = "wasm-fs-cookie"
+version     = "0.1.0"
+edition     = "2021"
+publish     = false
+description = "End-to-end demo fusing the FC-0004 verifier ABI with the fortunecookie:broker-fs/fs capability import — one WebAssembly component both exports `verify` and imports the filesystem broker, then reads a file to shape its Decision."
+
+[dependencies]
+fc-manifest             = { path = "../../runtime/crates/fc-manifest" }
+fc-artifact             = { path = "../../runtime/crates/fc-artifact" }
+fc-signature            = { path = "../../runtime/crates/fc-signature" }
+fc-issuer               = { path = "../../runtime/crates/fc-issuer" }
+fc-signer-software      = { path = "../../runtime/crates/fc-signer-software" }
+fc-testing              = { path = "../../runtime/crates/fc-testing" }
+fc-verify               = { path = "../../runtime/crates/fc-verify" }
+fc-context              = { path = "../../runtime/crates/fc-context" }
+fc-broker               = { path = "../../runtime/crates/fc-broker" }
+fc-broker-fs            = { path = "../../runtime/crates/fc-broker-fs" }
+fc-broker-fs-wasmtime   = { path = "../../runtime/crates/fc-broker-fs-wasmtime" }
+# FC-0015 broker-registry — the example builds an `Arc<BrokerRegistry>`
+# and looks the filesystem broker up by its canonical interface-id
+# ahead of materialising, matching the runtime start-up sequence
+# FC-0015 § Migration path describes.
+fc-broker-registry      = { path = "../../runtime/crates/fc-broker-registry" }
+fc-runtime-wasmtime     = { path = "../../runtime/crates/fc-runtime-wasmtime" }
+# Drive wasmtime directly — fc-runtime-wasmtime does not yet expose a
+# per-Store hook for broker composition, so this example instantiates
+# the fusion component through wasmtime itself. The pin matches the
+# workspace's exact-pinned wasmtime version.
+wasmtime                = "=46.0.1"
+# Inline WAT -> core-module bytes at runtime + wrap them into a real
+# Component-Model component using the same embed / encode pipeline
+# `fc-runtime-wasmtime` and `fc-broker-fs-wasmtime` use in their tests.
+wat                     = "1"
+wit-component           = "0.251"
+wit-parser              = "0.251"
+tempfile                = "3"
+hex                     = "0.4"

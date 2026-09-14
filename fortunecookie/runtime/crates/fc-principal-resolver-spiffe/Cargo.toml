@@ -1,0 +1,41 @@
+[package]
+name        = "fc-principal-resolver-spiffe"
+version     = "0.1.0"
+description = "FortuneCookie principal resolver for the spiffe: scheme (SPIFFE X.509-SVID). Fetches a leaf SVID via an embedder-supplied callback, walks and verifies the chain against a per-trust-domain bundle, and returns the leaf public key."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# The SPIFFE Workload API is transport-heavy (Unix socket, protobuf,
+# streaming JWT/X.509 SVIDs). Bringing a full SDK in-process would drag
+# in a runtime and a protobuf dep tree that FortuneCookie has no other
+# reason to carry. Instead we mirror the fetcher-injection pattern used
+# by `fc-principal-resolver-pkcs11` (see FC-0022): the resolver takes an
+# `SvidFetcher` closure at construction time so embedders provide the
+# Workload-API glue (or a canned bytes closure for tests) and this crate
+# stays a pure Rust chain-validator.
+[dependencies]
+fc-manifest           = { path = "../fc-manifest" }
+fc-principal-resolver = { path = "../fc-principal-resolver" }
+fc-signature          = { path = "../fc-signature" }
+# x509-cert parses X.509 certs into typed structs including SPKI, SAN
+# extensions, and KeyUsage/BasicConstraints. `std` is the only feature
+# we need beyond the default surface.
+x509-cert = { version = "0.2", default-features = false, features = ["std"] }
+# p256 supplies the SEC1 point parser and the ECDSA-P256 verifier we
+# use per-hop. `ecdsa` is the feature that pulls in
+# `p256::ecdsa::{VerifyingKey, Signature, signature::Verifier}`. We do
+# not need `arithmetic`-only or ECDH.
+p256      = { version = "0.13", default-features = false, features = ["ecdsa"] }
+const-oid = { version = "0.9", default-features = false }
+der       = "0.7"
+sha2      = { workspace = true }
+thiserror = { workspace = true }
+
+# `rcgen` builds real ECDSA-P256 X.509 certs at test time so the unit
+# tests can exercise the chain validator end-to-end with SVID-shaped
+# fixtures (URI SAN, non-CA leaf, no keyCertSign).
+[dev-dependencies]
+rcgen = "0.13"

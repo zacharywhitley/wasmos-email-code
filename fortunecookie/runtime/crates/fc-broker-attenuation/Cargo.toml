@@ -1,0 +1,28 @@
+[package]
+name        = "fc-broker-attenuation"
+version     = "0.1.0"
+description = "FortuneCookie broker-mediated attenuation — verifies a parent cookie, enforces FC-0007/FC-0011 monotone narrowing, and signs a child cookie whose delegation record references the parent by cookie id. First-draft implementation of wit/broker/attenuation-broker.wit."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# fc-broker-attenuation is a pure-Rust crate. It sits between fc-verify
+# (parent verification), fc-broker (constraint / grant vocabulary), and
+# fc-issuer (delegate cookie signing). No wasmtime dependency — the WIT
+# facade lives in the sibling `fc-broker-attenuation-wasmtime` crate.
+[dependencies]
+fc-artifact        = { path = "../fc-artifact" }
+fc-manifest        = { path = "../fc-manifest" }
+fc-signature       = { path = "../fc-signature" }
+fc-issuer          = { path = "../fc-issuer" }
+fc-verify          = { path = "../fc-verify" }
+fc-broker          = { path = "../fc-broker" }
+fc-broker-registry = { path = "../fc-broker-registry" }
+fc-constraints     = { path = "../fc-constraints" }
+thiserror.workspace = true
+
+[dev-dependencies]
+fc-signer-software = { path = "../fc-signer-software" }
+fc-testing         = { path = "../fc-testing" }

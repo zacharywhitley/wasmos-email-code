@@ -1,0 +1,10 @@
+---
+source: crates/fc-cli/tests/help_snapshots.rs
+expression: "capture_help(&[\"conform\"])"
+---
+Emit the reference runtime's conformance statement
+
+Usage: fc conform
+
+Options:
+  -h, --help  Print help

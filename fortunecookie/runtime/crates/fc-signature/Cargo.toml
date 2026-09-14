@@ -1,0 +1,36 @@
+[package]
+name        = "fc-signature"
+version     = "0.1.0"
+description = "FortuneCookie COSE_Sign signature-table parser and verifier (FC-0006)."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-artifact = { path = "../fc-artifact" }
+ciborium.workspace  = true
+coset.workspace     = true
+sha2.workspace      = true
+thiserror.workspace = true
+
+# Cryptographic backends for signature verification. Feature sets are
+# minimised: no PEM/DER parsing here — callers pass raw key bytes via
+# the `PublicKey` enum — and no RNG features are enabled because the
+# runtime never signs.
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+p256          = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+p384          = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+# RSA-PSS (PS256) verification. We pass the modulus/exponent as raw
+# big-endian byte strings via `PublicKey::Rsa*_Pss`, so pkcs1/pkcs8/PEM
+# feature flags are deliberately NOT enabled — this crate stays free of
+# X.509/ASN.1 dependencies for public-key parsing.
+rsa           = { version = "0.9", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+# Seeded deterministic RNG used to generate RSA-2048 test key material
+# on the first test call and cache it in a `OnceLock`. Fresh RSA-2048
+# key generation runs ~200 ms on x86_64, so amortising it across the
+# entire test binary keeps `cargo test -p fc-signature` responsive.
+rand_chacha = "0.3"

@@ -1,0 +1,54 @@
+[package]
+name        = "fc-opa-bridge"
+version     = "0.1.0"
+edition     = "2021"
+license     = "Apache-2.0"
+description = "FortuneCookie ↔ OPA composition bridge (FC-0028 v0.1). WebAssembly component exporting fortunecookie:core/verify with an embedded Rego policy that gets evaluated on each admit. Policy is embedded via include_str! at build time so FC-0002 component-integrity checks protect it — 'which policy is running?' reduces to 'what component digest?'. Deployment workflow: replace policy.rego with your policy, rebuild, ship the resulting .wasm."
+publish     = false
+
+# fc-opa-bridge is deliberately excluded from the runtime workspace
+# (see ../../Cargo.toml [workspace] exclude). Builds only for
+# wasm32-unknown-unknown via `cargo component build` from inside
+# this directory. Same pattern as fc-admission-component.
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Guest bindings runtime.
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+# Regorus — native Rust Rego evaluator. default-features=false to
+# skip its optional stdlib pieces that pull heavier deps than the
+# bridge needs; the base engine + evaluation surface stays available.
+regorus = { version = "0.11", default-features = false }
+
+# getrandom is pulled in transitively (via regorus's number-generation
+# paths) and refuses to compile for wasm32-unknown-unknown without a
+# backend. Regorus is deterministic when evaluating a fixed policy
+# against fixed input, so a fail-closed backend is safe — if
+# getrandom is ever invoked, that's a policy bug, not a runtime
+# concern.
+getrandom = { version = "0.2", features = ["custom"] }
+
+# JSON is the natural serialization for Rego input/output; regorus
+# accepts and returns its own Value type but round-trips through
+# serde_json cleanly for the small conversions this bridge needs.
+serde_json = "1"
+
+[package.metadata.component]
+package = "fc:opa-bridge"
+
+[package.metadata.component.target]
+path = "wit"
+
+[package.metadata.component.target.dependencies]
+"fortunecookie:core"          = { path = "wit/deps/fortunecookie-core" }
+"fortunecookie:types"         = { path = "wit/deps/fortunecookie-types" }
+# FC-0028 §Input projection widening: signer identity, effective
+# grants, and broker-registry reflection. `broker/registry` is pulled
+# in because `authorization/grants` publishes the `interface-id` shape
+# `broker/registry` re-uses — the WIT resolver needs both packages
+# even though the bridge itself only reads from grants + signatures.
+"fortunecookie:evidence"      = { path = "wit/deps/fortunecookie-evidence" }
+"fortunecookie:authorization" = { path = "wit/deps/fortunecookie-authorization" }
+"fortunecookie:broker"        = { path = "wit/deps/fortunecookie-broker" }

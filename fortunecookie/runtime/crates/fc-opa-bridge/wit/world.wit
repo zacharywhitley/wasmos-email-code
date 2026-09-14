@@ -1,0 +1,61 @@
+package fc:opa-bridge;
+
+/// FortuneCookie OPA composition bridge world (FC-0028 v0.1).
+///
+/// A guest component targeting this world implements the FC-0004
+/// `verify` role by evaluating an embedded Rego policy. The
+/// component:
+///
+/// 1. Reads FC verifier context via the imported `context` interface
+///    (ctx.now, ctx.get, ctx.all, ctx.config, ctx.self-name,
+///    ctx.cookie-id).
+/// 2. Reads the artifact's evidence table (signer identity per
+///    signature entry) via `fortunecookie:evidence/signatures` and the
+///    caller's effective grant set via
+///    `fortunecookie:authorization/grants`. Both feed FC-0028
+///    §Input projection.
+/// 3. Reflects the runtime's broker registry via
+///    `fortunecookie:broker/registry` (used today only to co-import
+///    the `interface-id` shape referenced by grants; a future
+///    projection pass MAY surface `list-interfaces()` under
+///    `input.brokers[]` if a policy pattern needs it).
+/// 4. Projects that context into a JSON `input` document per FC-0028
+///    §Input projection.
+/// 5. Evaluates the embedded Rego policy against the input.
+/// 6. Lifts the policy's decision back into
+///    `fortunecookie:core/verify::decision` (allow / deny / abstain
+///    per FC-0028 §Output mapping).
+///
+/// This world matches FC-0028 §Component shape verbatim on the
+/// export surface (`fortunecookie:core/verify@0.1.0`) and widens the
+/// imports beyond the ctx-only MVP to cover the signatures + grants +
+/// registry surface the input schema draws from. `chain[]` remains
+/// projected as an empty array — the `ctx` resource does not currently
+/// expose the delegation chain, and FC-0028 §Scope discipline permits
+/// the last-mile projection to land in a follow-up rather than driving
+/// this widening pass to invent a new WIT interface.
+world fc-opa-bridge {
+    // FC-0004 baseline: types + context. Two flavours per the
+    // package split — the `fortunecookie:core` package re-exports the
+    // shared vocabulary from `fortunecookie:types`, and both flavours
+    // resolve to the same underlying types via WIT `use`-alias
+    // identity.
+    import fortunecookie:core/types@0.1.0;
+    import fortunecookie:core/context@0.1.0;
+    import fortunecookie:types/types@0.1.0;
+    import fortunecookie:types/context@0.1.0;
+
+    // FC-0028 §Input projection widening. `signatures` provides
+    // signer/algorithm per COSE signature entry; `grants` provides the
+    // caller's effective grant set (interface, operations,
+    // constraints, expires-at). `broker/registry` is included both
+    // because FC-0004's `verifier` world imports it and because
+    // `grants` transitively references its `interface-id` shape — the
+    // WIT resolver needs to see the interface even though the bridge
+    // does not (yet) call its methods.
+    import fortunecookie:evidence/signatures@0.1.0;
+    import fortunecookie:authorization/grants@0.1.0;
+    import fortunecookie:broker/registry@0.1.0;
+
+    export fortunecookie:core/verify@0.1.0;
+}

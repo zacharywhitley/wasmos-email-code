@@ -1,0 +1,15 @@
+[package]
+name    = "delegated-cookie"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+fc-manifest         = { path = "../../runtime/crates/fc-manifest" }
+fc-artifact         = { path = "../../runtime/crates/fc-artifact" }
+fc-signature        = { path = "../../runtime/crates/fc-signature" }
+fc-issuer           = { path = "../../runtime/crates/fc-issuer" }
+fc-signer-software  = { path = "../../runtime/crates/fc-signer-software" }
+fc-testing          = { path = "../../runtime/crates/fc-testing" }
+fc-verify           = { path = "../../runtime/crates/fc-verify" }
+hex                 = "0.4"

@@ -1,0 +1,22 @@
+[package]
+name        = "fc-audit"
+version     = "0.1.0"
+description = "FortuneCookie structured audit events and pluggable sink trait (FC-0010 §Audit)."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+# serde is a hard dependency: fc-audit is a runtime-side crate (never
+# linked into a guest wasm module — guests use wit-bindgen types) and
+# every sink format the crate ships depends on serde. If a no-std host
+# ever needs it, feature-gating can be revisited then.
+[dependencies]
+ciborium.workspace   = true
+serde.workspace      = true
+serde_json.workspace = true
+thiserror.workspace  = true
+
+[dev-dependencies]
+tempfile.workspace = true

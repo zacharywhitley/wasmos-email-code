@@ -1,0 +1,38 @@
+[package]
+name        = "fc-broker-registry"
+version     = "0.1.0"
+description = "FortuneCookie broker registry — indexes brokers by interface-id per FC-0010 Root interface, so the runtime can discover the broker for an EffectiveGrant dynamically."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# fc-broker-registry is a runtime-agnostic crate: it defines a small
+# `Broker` marker trait (one accessor, `interface_id`) plus a
+# thread-safe `BrokerRegistry` that maps a `fc_broker::InterfaceId` to a
+# broker implementation. Wiring this registry into `fc-runtime-wasmtime`
+# so downstream broker crates (`fc-broker-fs`, `fc-broker-http`, ...)
+# implement the trait is a follow-on task; this crate ships standalone
+# with unit tests only.
+[dependencies]
+fc-broker         = { path = "../fc-broker" }
+fc-keyed-registry = { path = "../fc-keyed-registry" }
+thiserror.workspace = true
+
+# Dev-dependencies exist purely so the integration test in tests/
+# (`concrete_brokers.rs`) can register real broker implementations
+# instead of the crate's stub `Broker` fixture. The crate itself has no
+# runtime dependency on any of these — everything below is
+# test-scaffolding for the integration boundary.
+[dev-dependencies]
+fc-artifact           = { path = "../fc-artifact" }
+fc-broker-fs          = { path = "../fc-broker-fs" }
+fc-broker-http        = { path = "../fc-broker-http" }
+fc-broker-attenuation = { path = "../fc-broker-attenuation" }
+fc-issuer             = { path = "../fc-issuer" }
+fc-manifest           = { path = "../fc-manifest" }
+fc-signer-software    = { path = "../fc-signer-software" }
+fc-testing            = { path = "../fc-testing" }
+fc-verify             = { path = "../fc-verify" }
+tempfile.workspace = true

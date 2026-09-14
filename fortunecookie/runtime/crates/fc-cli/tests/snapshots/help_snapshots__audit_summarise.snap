@@ -1,0 +1,11 @@
+---
+source: crates/fc-cli/tests/help_snapshots.rs
+expression: "capture_help(&[\"audit\", \"summarise\"])"
+---
+Print a per-segment summary of a persisted audit source
+
+Usage: fc audit summarise --source <PATH>
+
+Options:
+      --source <PATH>  Path to the persistent audit-log source
+  -h, --help           Print help

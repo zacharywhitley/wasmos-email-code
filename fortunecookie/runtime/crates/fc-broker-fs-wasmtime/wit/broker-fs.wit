@@ -1,0 +1,181 @@
+package fortunecookie:broker-fs@0.1.0;
+
+/// Minimal, guest-facing WIT facade for the FortuneCookie filesystem
+/// broker. Deliberately narrower than `wasi:filesystem/types` — this
+/// crate ships the read + mutation operations FC-0011 enumerates
+/// (`read`, `stat`, `list`, `write`, `create`, `remove`) with a
+/// hand-shaped result variant carrying the constraint-attenuation
+/// failures a guest actually needs to see.
+///
+/// Two paths for obtaining a `restricted-directory` handle:
+///
+/// - `open-primary` — host-provisioned. The embedder calls
+///   [`FilesystemBrokerHost::insert`] to seed a template, and each
+///   `open-primary` call clones the template into a fresh guest-owned
+///   handle.
+/// - `grant-directory` — guest-supplied. The guest constructs an
+///   `effective-grant` record (interface, resource, ops, root, ...)
+///   and the host materialises a directory from it. Useful when the
+///   guest already carries a value equivalent to
+///   `fc_broker::EffectiveGrant` — e.g. from an earlier
+///   authorization round — and needs a directory handle without the
+///   host pre-seeding.
+interface fs {
+    /// A subset of `std::fs::Metadata` — just the three fields a guest
+    /// actually branches on. Follow-ons will grow this record; keeping
+    /// it minimal here means the guest ABI is stable while the runtime
+    /// grows.
+    record fs-metadata {
+        file-size:    u64,
+        is-directory: bool,
+        is-symlink:   bool,
+    }
+
+    /// Guest-facing filesystem error. Each variant mirrors one class of
+    /// `fc_broker_fs::FsBrokerError` at the host boundary; materialise-
+    /// time errors (`wrong-interface`, `expired`, ...) never reach a
+    /// guest at I/O time and are folded into `io(string)` when they
+    /// somehow surface. `grant-directory` returns the same variant so
+    /// materialise-time failures the guest CAN observe (its own
+    /// effective-grant is malformed) show up as typed errors.
+    variant fs-error {
+        /// The operation was not in the grant's authorised set. Payload
+        /// is the operation's FC-0011 wire name (`read` / `stat` / `list`
+        /// / `write` / `create` / `remove`).
+        not-authorised(string),
+        /// The path was rejected by the broker's escape check — an
+        /// absolute path, `..` past the root, or resolved to a target
+        /// outside the anchor directory. Payload is the offending path.
+        path-escape(string),
+        /// The path traversed a symlink and the grant did not set
+        /// `follow-symlinks = true`. Payload is the offending path.
+        symlink-blocked(string),
+        /// The `max-open-descriptors` cap would have been exceeded.
+        /// Payload is the configured cap.
+        descriptor-limit-reached(u32),
+        /// Any other I/O failure. Payload is the underlying error's
+        /// display form.
+        io(string),
+        /// The write payload exceeded the grant's `max-body-bytes` cap.
+        /// Payload is a rendered "N > CAP" summary; guests should treat
+        /// this as a hard policy reject, not a partial write.
+        body-too-large(string),
+        /// A `remove` targeted a non-empty directory. FC-0011 remove is
+        /// non-recursive, so callers must enumerate and remove children
+        /// first. Payload is the offending path.
+        directory-not-empty(string),
+    }
+
+    /// A guest-authored view of `fc_broker::EffectiveGrant`, minus the
+    /// unforgeable [`GrantProvenance`] field.
+    ///
+    /// Because the guest constructs this record, it CAN request an
+    /// arbitrary interface/resource/operations/constraints tuple — but
+    /// `grant-directory` validates the record against the same rules
+    /// `fc_broker_fs::RestrictedDirectory::materialise` enforces, so
+    /// the guest cannot exceed what `fc-broker-fs` would already
+    /// accept. The host stamps a placeholder provenance
+    /// (`cookie_id = [0u8; 32]`, empty signers, `issued_at = 0`) — this
+    /// is NOT a real FortuneCookie-authorized grant.
+    ///
+    /// The FC-0010 story where the guest receives an opaque grant
+    /// handle produced from a real host-side verifier lands with
+    /// FC-0012 (session-and-grant).
+    record effective-grant {
+        interface-namespace: string,
+        interface-package:   string,
+        interface-name:      string,
+        interface-version:   string,
+        resource-name:       option<string>,
+        operations:          list<string>,
+        root:                string,
+        follow-symlinks:     bool,
+        max-open-descriptors: option<u32>,
+        max-body-bytes:      option<u64>,
+        expires-at:          option<s64>,
+    }
+
+    /// A capability-attenuated directory handle. Guests receive one
+    /// from `open-primary` (host-provisioned) or `grant-directory`
+    /// (guest-supplied grant) and call the read / stat / list /
+    /// write / create / remove methods on it. Every method re-checks
+    /// the grant's authorised operation set and resolves the path
+    /// against the grant's `root` anchor before touching the
+    /// filesystem.
+    resource restricted-directory {
+        /// Read the entire contents of `rel-path` (relative to the
+        /// grant's root) as a byte buffer. Requires the `read`
+        /// operation.
+        read-file: func(rel-path: string) -> result<list<u8>, fs-error>;
+
+        /// Return metadata for `rel-path`. Requires the `stat`
+        /// operation.
+        stat: func(rel-path: string) -> result<fs-metadata, fs-error>;
+
+        /// Enumerate the entries in `rel-path` (which must be a
+        /// directory), returned as paths relative to the grant's root.
+        /// Requires the `list` operation.
+        ///
+        /// Named with `%` escape because `list` is a WIT keyword.
+        %list: func(rel-path: string) -> result<list<string>, fs-error>;
+
+        /// Overwrite `rel-path` with `bytes` (creating the file if it
+        /// does not yet exist). Returns the number of bytes written,
+        /// which is always equal to `bytes` length on success. Requires
+        /// the `write` operation. Fails with `body-too-large` when the
+        /// grant's `max-body-bytes` cap is exceeded — a hard reject,
+        /// nothing is written.
+        write-file: func(rel-path: string, bytes: list<u8>) -> result<u64, fs-error>;
+
+        /// Create a new empty file at `rel-path`. Fails if the file
+        /// already exists (surfaced as `io(_)`). Requires the `create`
+        /// operation.
+        create-file: func(rel-path: string) -> result<_, fs-error>;
+
+        /// Remove the file (or empty directory) at `rel-path`. Requires
+        /// the `remove` operation. Removal is non-recursive: attempting
+        /// to remove a non-empty directory returns
+        /// `directory-not-empty(_)`.
+        remove: func(rel-path: string) -> result<_, fs-error>;
+    }
+
+    /// Return the primary directory handle the host provisioned for
+    /// this store. Panics on the guest side (traps) if no directory
+    /// has been inserted — the host is expected to seed at least one
+    /// via [`FilesystemBrokerHost::insert`] before instantiating a
+    /// component that imports this interface.
+    open-primary: func() -> restricted-directory;
+
+    /// Materialise a fresh `restricted-directory` from a guest-supplied
+    /// `effective-grant`. `now` is the POSIX-time reference the host
+    /// uses for the grant's `expires-at` check.
+    ///
+    /// The host stamps a placeholder `GrantProvenance` on the
+    /// materialised grant — see the `effective-grant` doc comment.
+    /// Every field of the record is validated against
+    /// `RestrictedDirectory::materialise`, so the guest cannot escape
+    /// what `fc-broker-fs` would already accept, but this is NOT a
+    /// substitute for the FC-0012 verifier-produced grant.
+    grant-directory: func(grant: effective-grant, now: s64)
+        -> result<restricted-directory, fs-error>;
+}
+
+/// A minimal world importing the `fs` interface. Production guests
+/// combine this with the FC-0004 `verifier` world to gain filesystem
+/// access alongside the verifier ABI; the world here exists so this
+/// crate has a self-contained bindgen target.
+///
+/// The `run` export is a test-friendliness knob: it lets the crate's
+/// own tests drive a guest through a single function call. Production
+/// guests that instead export the FC-0004 verifier's `verify` function
+/// remain compatible — the `broker-fs-guest` world is what a guest
+/// wrapper importing only the fs interface would use.
+world broker-fs-guest {
+    import fs;
+
+    /// A caller-friendly entry point. Encoded return value is the
+    /// domain-specific test discriminant (`0` = success, non-zero =
+    /// failure class). Production consumers of the fs interface should
+    /// ignore this export and export their own contract.
+    export run: func() -> s32;
+}

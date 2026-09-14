@@ -1,0 +1,17 @@
+[package]
+name        = "fc-artifact"
+version     = "0.1.0"
+description = "FortuneCookie .fc envelope parser, canonical writer, and header helpers (FC-0002)."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+ciborium.workspace  = true
+sha2.workspace      = true
+thiserror.workspace = true
+
+[dev-dependencies]
+hex.workspace = true

@@ -1,0 +1,29 @@
+[package]
+name        = "fc-broker-http"
+version     = "0.1.0"
+description = "FortuneCookie native HTTP broker — materialises wasi:http/types@0.2.3 EffectiveGrants into an attenuated outgoing-handler that enforces authority / method / path-prefix / body-size caps (FC-0010, FC-0011)."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# fc-broker-http is the runtime-agnostic (no wasmtime) materialisation
+# crate for the `wasi:http/types@0.2.3` capability defined in FC-0011.
+# It takes a constraint-carrying `EffectiveGrant` from `fc-broker` and
+# produces a `RestrictedOutgoingHandler` that re-checks authorisation on
+# every request.
+#
+# Following the fc-broker-fs pattern, the actual outbound HTTP transport
+# is delegated to a caller-supplied `Fn` callback so this crate has zero
+# opinions about the HTTP client library. That keeps the attenuation
+# logic testable without a network stack and lets the wasmtime crate
+# (`fc-broker-http-wasmtime`) wire it into the component-model surface
+# separately.
+[dependencies]
+fc-broker          = { path = "../fc-broker" }
+fc-broker-registry = { path = "../fc-broker-registry" }
+thiserror.workspace = true
+
+[dev-dependencies]
+fc-context = { path = "../fc-context" }

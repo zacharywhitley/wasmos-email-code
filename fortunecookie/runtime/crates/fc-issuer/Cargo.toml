@@ -1,0 +1,20 @@
+[package]
+name        = "fc-issuer"
+version     = "0.1.0"
+description = "FortuneCookie issuer — assemble a signed .fc envelope from a manifest and a signer (FC-0002 §Envelope construction)."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-artifact    = { path = "../fc-artifact" }
+fc-broker      = { path = "../fc-broker" }
+fc-constraints = { path = "../fc-constraints" }
+fc-manifest    = { path = "../fc-manifest" }
+fc-signature   = { path = "../fc-signature" }
+ciborium.workspace  = true
+coset.workspace     = true
+sha2.workspace      = true
+thiserror.workspace = true

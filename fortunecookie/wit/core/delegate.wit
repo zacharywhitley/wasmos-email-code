@@ -1,0 +1,146 @@
+package fortunecookie:core@0.1.0;
+
+/// Delegate components describe how to attenuate authorization when
+/// issuing a child cookie. The runtime — not the component — actually
+/// issues the resulting cookie.
+///
+/// Delegation semantics are specified in FC-0007. This file tracks
+/// FC-0007 **v0.2** (`spec/FC-0007-delegation-semantics.md`
+/// § Delegation-result record): the plural `permitted-signers` and
+/// `permitted-scope-hints` lists ship from day one so that a parent MAY
+/// authorise multiple downstream signers and multiple attenuation
+/// strategies simultaneously without a later wire-schema break. The
+/// amendment originates from the WebMachine integration note
+/// (`spec/notes/webmachine-integration.md` § 4.2).
+interface delegate {
+    use types.{explanation, component-id, attribute-value, posix-time};
+    use context.{ctx};
+
+    /// The `delegate` role produces one `delegation-result` per
+    /// invocation. FC-0007 v0.2 flattens what was previously a
+    /// `variant delegation-result { ok(delegation-descriptor),
+    /// err(explanation) }` into a plain record; the error branch is
+    /// carried by the WIT `result<..., explanation>` return type of
+    /// the `delegate` function below.
+    ///
+    /// The `permitted-*` fields express what the parent authorises;
+    /// the remaining fields carry the concrete descriptor the runtime
+    /// uses to assemble the child manifest. See FC-0007 v0.2
+    /// § Delegation-result record for the field-by-field rationale.
+    record delegation-result {
+        /// Downstream signer identities the parent authorises. Ships
+        /// as a list from day one so that a parent MAY simultaneously
+        /// permit multiple signers (a root key AND a scoped ephemeral
+        /// key AND a peer co-signer, for example) without the runtime
+        /// having to probe. An empty list is a hard denial — the
+        /// runtime SHALL treat it as `parent-not-permitted`.
+        permitted-signers: list<principal>,
+
+        /// Extra narrowing constraints the parent authorises the
+        /// runtime to add to the child. Each entry is subject to the
+        /// monotone attenuation rules in FC-0007 § Grant intersection
+        /// and the constraint-narrowing predicate rules of FC-0011.
+        permitted-constraint-additions: list<constraint>,
+
+        /// Maximum additional delegation depth the parent permits
+        /// below itself. The runtime rejects a child whose depth
+        /// would exceed either the configured maximum (FC-0007
+        /// § Cycles and depth) or this value.
+        permitted-depth: u32,
+
+        /// Attenuation strategies the parent authorises for the
+        /// child. Case names — `in-graph`, `same-host`, `cross-host`,
+        /// `offline` — mirror the enum declared in
+        /// `wit/broker/attenuation-broker.wit`. That file is the
+        /// normative source for the semantics of each variant; this
+        /// enum is redeclared locally (below) purely so that
+        /// `wit/core/delegate.wit` parses in isolation, matching the
+        /// same choice the broker WIT made for `constraint` and
+        /// `cookie-id`. A future revision MAY switch to `use
+        /// fortunecookie:broker/attenuation-broker.{scope-hint}`
+        /// once the broker package is reachable from every core-WIT
+        /// consumer.
+        permitted-scope-hints: list<scope-hint>,
+
+        /// Additional components to include in the child cookie, by
+        /// content-addressed id. Bytes are expected to already be
+        /// available in a component registry known to the runtime.
+        additional-components: list<component-id>,
+
+        /// Additional constraint config for the child cookie's
+        /// components.
+        config-overrides: list<config-override>,
+
+        /// Optional stricter `expires` for the child cookie. The
+        /// runtime clamps the resulting `expires` to
+        /// `min(parent.expires, expires-at)` per FC-0007
+        /// § Delegation timing.
+        expires-at: option<posix-time>,
+    }
+
+    record config-override {
+        component: string,
+        key:       string,
+        value:     attribute-value,
+    }
+
+    /// Logical issuer identity that the parent authorises to sign
+    /// the child cookie. Matches
+    /// `fortunecookie:manifest@1.0.0/types#principal` in shape and
+    /// wire encoding (per FC-0014 §variant) but is redeclared here to
+    /// keep this WIT parseable in isolation. FC-0006 § Principals is
+    /// the normative reference; this enum SHALL enumerate the same
+    /// case names.
+    variant principal {
+        /// `did:web` identifier (e.g. `auth.example.com`).
+        did-web(string),
+        /// `did:key` identifier per the draft did:key method.
+        did-key(string),
+        /// SPIFFE ID (e.g. `spiffe://example.com/svc`).
+        spiffe(string),
+        /// Runtime-specific fallback identifier.
+        opaque(string),
+    }
+
+    /// Typed constraint payload — mirrors the FC-0009 constraint
+    /// variant and the enum in `wit/broker/attenuation-broker.wit`.
+    /// Case name identifies which attribute-value dimension the
+    /// constraint narrows; the tuple holds the constraint key
+    /// followed by the value.
+    variant constraint {
+        string-value(tuple<string, string>),
+        bytes-value(tuple<string, list<u8>>),
+        integer-value(tuple<string, s64>),
+        boolean-value(tuple<string, bool>),
+        list-string-value(tuple<string, list<string>>),
+    }
+
+    /// Hint at what the child cookie is for. Mirrors
+    /// `wit/broker/attenuation-broker.wit` § `scope-hint`; the case
+    /// names — `in-graph`, `same-host`, `cross-host`, `offline` —
+    /// are the normative identifiers regardless of which file
+    /// declares them.
+    enum scope-hint {
+        /// Sub-tool executes within the same execution graph as the
+        /// caller. Composition suffices; no independent signature is
+        /// needed.
+        in-graph,
+        /// Sibling cell on the same host. Composition MAY suffice if
+        /// the receiver shares the same Registry; otherwise the
+        /// broker will select a signing impl.
+        same-host,
+        /// Sibling cell on a different host. Requires an independent
+        /// signature.
+        cross-host,
+        /// Cookie will be stored, transported, or used out-of-band.
+        /// Requires an independent signature.
+        offline,
+    }
+
+    /// Return type: a full delegation-result on success, an
+    /// `explanation` on failure. FC-0007 v0.2 replaces the previous
+    /// `variant delegation-result { ok(...), err(...) }` wrapper with
+    /// the WIT `result<..., E>` idiom so the success branch is a
+    /// plain record.
+    delegate: func(c: borrow<ctx>) -> result<delegation-result, explanation>;
+}

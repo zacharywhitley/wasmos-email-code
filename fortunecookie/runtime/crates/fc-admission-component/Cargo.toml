@@ -1,0 +1,62 @@
+[package]
+name        = "fc-admission-component"
+version     = "0.1.0"
+edition     = "2021"
+license     = "Apache-2.0"
+description = "FortuneCookie verify pipeline compiled as a wasmos:admission-exporting WebAssembly component. On admit(request): resolves the workload token by digest, runs fc_verify::Verifier against wasmos's own trust anchor, projects the verified grants into wasmos:admission/decision. See docs/adr/0002-fc-admission-integration.md in the wasmos repo."
+publish     = false
+
+# fc-admission-component is deliberately excluded from the runtime workspace
+# (see ../../Cargo.toml [workspace] exclude). It builds only for
+# wasm32-unknown-unknown via `cargo component build` from inside this
+# directory. Its dependencies are the minimal set needed to bind against
+# the WIT world in ./wit and, once wired, to call into fc-verify.
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Guest-side runtime for wit-bindgen'd bindings. Version tracked to the
+# same 0.44.x line the sibling wasmos guest-demo-admission uses so the
+# generated bindings stay ABI-compatible with what wasmos hosts today.
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+# FortuneCookie verify pipeline — pulled in as a path dep even though
+# this crate is excluded from the runtime workspace. fc-verify is
+# clock-agnostic (the caller supplies `now: u64`) and registry-agnostic
+# (Registry is a trait), which is what makes it safe to compile as a
+# wasm guest. The concrete on-disk registry impl in fc-registry uses
+# std::fs; those code paths are unreachable from this guest because we
+# will supply an in-memory registry at runtime — the linker's DCE
+# strips the fs-touching functions from the produced component.
+fc-verify    = { path = "../fc-verify" }
+# Direct deps for Principal (fc-manifest) and PublicKey (fc-signature)
+# which fc-verify uses but does not re-export. These are transitive
+# through fc-verify already; declaring them directly satisfies Rust's
+# name-resolution rule for `use fc_manifest::...` / `use
+# fc_signature::...` in this crate.
+fc-manifest  = { path = "../fc-manifest" }
+fc-signature = { path = "../fc-signature" }
+
+# getrandom is pulled in transitively by the crypto backends (p256, p384,
+# rsa via rand_core) that fc-signature uses. Its default build refuses
+# to compile for wasm32-unknown-unknown because there's no OS RNG
+# available in that target. We enable the "custom" feature and register
+# a fail-closed backend in src/lib.rs — verification never actually
+# invokes the RNG (signing does; we don't sign here), so a UNSUPPORTED
+# error from getrandom is unreachable in normal operation. If it ever
+# fires it means someone is trying to sign from an admission
+# controller, which is a bug.
+getrandom = { version = "0.2", features = ["custom"] }
+
+[package.metadata.component]
+package = "fc:admission"
+
+[package.metadata.component.target]
+path = "wit"
+
+[package.metadata.component.target.dependencies]
+"wasmos:runtime"                 = { path = "wit/deps/wasmos-runtime" }
+"wasmos:admission"               = { path = "wit/deps/wasmos-admission" }
+"tegmentum:common"               = { path = "wit/deps/tegmentum-common" }
+"host:artifact-fetch"            = { path = "wit/deps/host-artifact-fetch" }
+"fortunecookie:admission-config" = { path = "wit/deps/fortunecookie-admission-config" }

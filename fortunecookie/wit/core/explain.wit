@@ -1,0 +1,24 @@
+package fortunecookie:core@0.1.0;
+
+/// FC-0005 Phase 6 role export. A guest that opts into `explain`
+/// returns a human-readable rationale for its own decision (or, in a
+/// mediator-role component, for a subordinate guest's decision).
+///
+/// The runtime treats `explain` as advisory: the returned
+/// `explanation` reaches the audit pipeline unchanged but MUST NOT
+/// influence the authorization decision (that is the exclusive
+/// province of `verify`). Failures surface through the `result`
+/// error branch as another `explanation`, so operators see the same
+/// shape regardless of whether the guest succeeded or reported an
+/// internal error.
+///
+/// Guests opt in by exporting this interface. A guest that only
+/// exports `verify` (or any other subset) is silently absent when the
+/// runtime asks for `explain`; the executor returns `Ok(None)`
+/// rather than trapping.
+interface explain {
+    use types.{explanation};
+    use context.{ctx};
+
+    explain: func(c: borrow<ctx>) -> result<explanation, explanation>;
+}

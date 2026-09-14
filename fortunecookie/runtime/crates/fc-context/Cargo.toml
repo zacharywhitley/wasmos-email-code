@@ -1,0 +1,19 @@
+[package]
+name        = "fc-context"
+version     = "0.1.0"
+description = "FortuneCookie core value types (attributes, decisions, explanations) and the in-memory attribute bag (FC-0004, FC-0005)."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# serde is a hard dependency: fc-context is a runtime-side crate. Guest
+# components link against wit-bindgen-generated types, not against this
+# crate. Feature-gating can be revisited if a no-std host ever needs it.
+[dependencies]
+serde.workspace     = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

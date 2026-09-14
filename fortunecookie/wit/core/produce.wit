@@ -1,0 +1,30 @@
+package fortunecookie:core@0.1.0;
+
+/// FC-0005 Phase 6 role export. A guest that opts into `produce`
+/// enriches the runtime's attribute bag with additional computed
+/// attributes — for example, an ambient risk score derived from
+/// `ctx` framing, or a derived subject identity resolved from
+/// `ctx.get(...)` inputs.
+///
+/// The success branch returns the list of `attribute` records the
+/// runtime merges into the attribute bag under FC-0005
+/// § Attribute-bag semantics (immutable-once-written; a second write
+/// to the same key is a `producer-conflict-error`). The failure
+/// branch returns an `explanation` so operators see a structured
+/// diagnostic instead of an anonymous trap.
+///
+/// A producer that fails to obtain data SHOULD return an empty
+/// `list<attribute>` (success branch) rather than an
+/// `explanation` — the `err` branch is reserved for structural
+/// failures (bad config, missing capability handle, and so on).
+///
+/// Guests opt in by exporting this interface. A guest that only
+/// exports `verify` (or any other subset) is silently absent when
+/// the runtime asks for `produce`; the executor returns `Ok(None)`
+/// rather than trapping.
+interface produce {
+    use types.{attribute, explanation};
+    use context.{ctx};
+
+    produce: func(c: borrow<ctx>) -> result<list<attribute>, explanation>;
+}

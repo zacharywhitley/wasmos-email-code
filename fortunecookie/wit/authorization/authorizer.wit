@@ -1,0 +1,60 @@
+package fortunecookie:authorization@0.1.0;
+
+/// Components that emit requested grants alongside a `verify` decision
+/// export `authorizer`. The runtime aggregates authorizer output into
+/// the grant set passed to the capability broker (FC-0010).
+///
+/// Distinct from `fortunecookie:core/produce` (FC-0004), which emits
+/// attributes. Components are named by their role (FC-0003
+/// `component-role`) as "produce" or "authorize" — never both, and
+/// never conflated.
+///
+/// An `authorize-result` of `deny` is treated identically to a
+/// `verify.deny` at aggregation (FC-0005 § Decision aggregation and
+/// grant integration).
+///
+/// Wire encoding follows FC-0014 (WIT → canonical CBOR). A
+/// `requested-grant` carries no provenance — the runtime attaches
+/// provenance only when the requested grant is admitted and
+/// materialised as `grants.effective-grant`.
+interface authorizer {
+    // The shared FC-0004 vocabulary (`explanation`, `explanation-detail`,
+    // `severity`, and the `posix-time` used by `requested-grant`) lives
+    // in `fortunecookie:types@0.1.0`. Importing it from that sibling
+    // package rather than from `fortunecookie:core/types` keeps this
+    // file cycle-free: the FC-0004 verifier world declared in
+    // `fortunecookie:core` imports the sibling `grants` interface in
+    // this package, so `fortunecookie:core` cannot itself be a
+    // dependency here.
+    use fortunecookie:types/types@0.1.0.{component-id, explanation, posix-time};
+    use fortunecookie:types/context@0.1.0.{ctx};
+    use grants.{interface-id, constraint};
+
+    /// A grant description emitted by a component's `authorize` output.
+    /// Names the desired interface, resource, operations, and
+    /// constraints; provenance is populated by the runtime downstream.
+    ///
+    /// `component-id` identifies WHICH component instance in the
+    /// executing manifest the grant applies to — an authorize guest
+    /// emitting a grant MUST name the component the grant authorises.
+    /// The runtime enforces the FC-0002 32-byte length invariant when
+    /// lifting this field.
+    ///
+    /// FC-0014 encoding: `resource` and `expires-at` are omitted from
+    /// the CBOR map when none.
+    record requested-grant {
+        component-id: component-id,
+        %interface:   interface-id,
+        %resource:    option<string>,
+        operations:  list<string>,
+        constraints: list<constraint>,
+        expires-at:  option<posix-time>,
+    }
+
+    variant authorize-result {
+        ok(list<requested-grant>),
+        deny(explanation),
+    }
+
+    authorize: func(c: borrow<ctx>) -> authorize-result;
+}

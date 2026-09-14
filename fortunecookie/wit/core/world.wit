@@ -1,0 +1,153 @@
+package fortunecookie:core@0.1.0;
+
+/// The `verifier` world is the target for FortuneCookie components.
+///
+/// # FC-0004 § World baseline
+///
+/// This world matches the FC-0004 § World baseline, including the
+/// FC-0005 Phase 6 role exports (`produce`, `explain`, `delegate`)
+/// alongside the original `verify`. It parses standalone with
+/// `wasm-tools component wit wit/core/` once the WASI dependency
+/// symlinks are materialised via `make wit-deps` (see
+/// `wit/deps.toml`) and the FortuneCookie sibling packages
+/// (`fortunecookie:types`, `fortunecookie:evidence`,
+/// `fortunecookie:authorization`) are resolvable under
+/// `wit/core/deps/` (see the `wit-deps-link` Makefile target).
+///
+/// The shared FC-0004 vocabulary (`component-id`, `posix-time`,
+/// `severity`, `explanation-detail`, `explanation`) lives in the
+/// dedicated `fortunecookie:types@0.1.0` sibling package. Every
+/// FortuneCookie sibling package — including this one, plus
+/// `fortunecookie:authorization`, `fortunecookie:broker`,
+/// `fortunecookie:revocation` — imports it from there. That factoring
+/// breaks what would otherwise be a `fortunecookie:core` self-cycle:
+/// this world imports the sibling `fortunecookie:authorization/grants`
+/// interface, which itself needs `component-id` / `posix-time`, so the
+/// shared vocabulary cannot live in `fortunecookie:core`.
+///
+/// Normative reference: FC-0004 § World.
+world verifier {
+    // FortuneCookie context and shared types.
+    import types;
+    import context;
+
+    // FortuneCookie sibling-package imports. Both interfaces sit in
+    // packages that pull the shared FC-0004 vocabulary from
+    // `fortunecookie:types@0.1.0` rather than from
+    // `fortunecookie:core/types`, keeping the dependency graph acyclic.
+    import fortunecookie:evidence/signatures@0.1.0;
+    import fortunecookie:authorization/grants@0.1.0;
+
+    // FC-0015 § Migration path step 4 — guest-visible reflection over
+    // the runtime's broker registry. Read-only: `list-interfaces` and
+    // `has` let a guest discover which brokers the runtime has wired
+    // up without being able to mutate the index or reach the broker
+    // values themselves.
+    import fortunecookie:broker/registry@0.1.0;
+
+    // FC-0004 § World WASI baseline. The runtime wires these via
+    // `wasmtime-wasi`'s `p2::add_to_linker_sync`; guests may import
+    // them at instantiation time and observe the standard WASI shapes.
+    // `monotonic-clock` returns `pollable` handles from
+    // `wasi:io/poll@0.2.3`, whose resource type is bindgen-aliased to
+    // `wasmtime_wasi_io::poll::DynPollable` in the runtime so the
+    // pollable identity is shared with wasmtime-wasi's own registration.
+    import wasi:clocks/wall-clock@0.2.3;
+    import wasi:clocks/monotonic-clock@0.2.3;
+    import wasi:random/random@0.2.3;
+
+    // A guest component exports whichever roles it opts into.
+    //
+    // * `verify` is the FC-0004 baseline — `func(borrow<ctx>) ->
+    //   decision`. Guests that only participate in the constraint
+    //   graph export this alone.
+    // * `produce`, `explain`, and `delegate` are the FC-0005 Phase 6
+    //   role exports. Each has a distinct return shape (see the
+    //   sibling `produce.wit`, `explain.wit`, `delegate.wit` files);
+    //   the runtime consumes each role through a dedicated call.
+    // * `authorize` is the FC-0009 authorize role export from the
+    //   `fortunecookie:authorization/authorizer` interface. Guests
+    //   that role return `list<requested-grant>` (or `deny(explanation)`);
+    //   the runtime appends the emitted grants to
+    //   `RuntimeResult.grants`.
+    //
+    // Every export is declared at the world level so a guest MAY opt
+    // into any subset. At runtime the executor checks for each export
+    // individually; a guest that omits, say, `produce` simply does
+    // not appear when the runtime asks the `produce` role for values
+    // — the executor returns `Ok(None)` rather than trapping.
+    export verify;
+    export produce;
+    export explain;
+    export delegate;
+    export fortunecookie:authorization/authorizer@0.1.0;
+}
+
+/// The `verifier-verify-only` world is a narrower alias of `verifier`
+/// for guests that only ever return a `decision` — no attribute
+/// production (`produce`), no human-readable rationale (`explain`),
+/// and no delegation redirection (`delegate`).
+///
+/// # When to target this world
+///
+/// The default `verifier` world declares all four FC-0005 Phase 6
+/// role exports (`verify`, `produce`, `explain`, `delegate`) at the
+/// world level so a guest MAY opt into any subset. That is the right
+/// choice for hand-authored guests that participate in the wider
+/// FC-0005 constraint graph, but it also means every compiled
+/// component carries the widened world's metadata for the three
+/// unused exports — descriptors the runtime never invokes on a
+/// verify-only guest.
+///
+/// A hand-authored guest that only implements `verify` can target
+/// this narrower world instead. The resulting component:
+///
+/// * Exposes the same `verify` export the runtime already invokes —
+///   the executor calls `verify` by name and treats the other roles
+///   as absent, exactly as it would for a `verifier`-world guest
+///   that happens to omit `produce` / `explain` / `delegate`.
+/// * Omits the world-level metadata for the three unused role
+///   exports, keeping the component's WIT descriptors strictly
+///   smaller.
+/// * Still imports the full FC-0004 baseline (`types`, `context`,
+///   the FortuneCookie sibling packages, and the WASI subset) so a
+///   verify-only guest can still call the same helpers a wider guest
+///   would — the narrowing is purely on the export surface.
+///
+/// The runtime bindgen (see `fc-runtime-wasmtime`) continues to
+/// select the wide `verifier` world by name; this narrow alias is a
+/// guest-facing convenience only.
+///
+/// Normative reference: FC-0004 § World.
+world verifier-verify-only {
+    // FortuneCookie context and shared types.
+    import types;
+    import context;
+
+    // FortuneCookie sibling-package imports. Both interfaces sit in
+    // packages that pull the shared FC-0004 vocabulary from
+    // `fortunecookie:types@0.1.0` rather than from
+    // `fortunecookie:core/types`, keeping the dependency graph acyclic.
+    import fortunecookie:evidence/signatures@0.1.0;
+    import fortunecookie:authorization/grants@0.1.0;
+
+    // FC-0015 § Migration path step 4 — guest-visible reflection over
+    // the runtime's broker registry. Read-only: `list-interfaces` and
+    // `has` let a guest discover which brokers the runtime has wired
+    // up without being able to mutate the index or reach the broker
+    // values themselves.
+    import fortunecookie:broker/registry@0.1.0;
+
+    // FC-0004 § World WASI baseline. Same subset the wide `verifier`
+    // world imports — the narrowing here is on the export surface,
+    // not on the imports a guest can reach.
+    import wasi:clocks/wall-clock@0.2.3;
+    import wasi:clocks/monotonic-clock@0.2.3;
+    import wasi:random/random@0.2.3;
+
+    // Only the FC-0004 baseline export. A guest targeting this world
+    // MUST implement `verify` and MUST NOT implement `produce`,
+    // `explain`, or `delegate` — those exports are simply not part
+    // of the world's surface.
+    export verify;
+}

@@ -1,0 +1,36 @@
+[package]
+name        = "fc-trust-store"
+version     = "0.1.0"
+description = "FortuneCookie trust store: load (Principal, PublicKey) pairs from a TOML config for use with fc-verify."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-manifest  = { path = "../fc-manifest" }
+fc-signature = { path = "../fc-signature" }
+serde.workspace     = true
+thiserror.workspace = true
+toml                = "0.8"
+hex.workspace       = true
+# RSA-PSS (PS256) trust entries carry a modulus + exponent hex pair.
+# We use the `rsa` crate to compute the modulus bit-width (for the
+# 3072-bit floor) and to reject modulus / exponent bytes the RSA crate
+# would refuse on verify. Matches the version pin fc-signature uses.
+rsa           = { version = "0.9", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+# Seeded deterministic RNG used to generate an RSA-3072 test key on
+# the first PS256 test and cache it in a `OnceLock`. Fresh RSA-3072
+# generation runs ~1-2 s on x86_64, so amortising it across the whole
+# test binary keeps `cargo test -p fc-trust-store` responsive.
+rand_chacha = "0.3"
+# Round-trip test: build a signed PS256 envelope, then verify it via
+# the trust store's PublicKey. These crates are dev-only — the runtime
+# path stays clear of `fc-issuer` and `fc-verify` so trust-store admins
+# can load their config without pulling in a verifier.
+fc-issuer         = { path = "../fc-issuer" }
+fc-verify         = { path = "../fc-verify" }
+fc-signer-software = { path = "../fc-signer-software" }

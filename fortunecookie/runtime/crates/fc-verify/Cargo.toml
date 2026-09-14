@@ -1,0 +1,39 @@
+[package]
+name        = "fc-verify"
+version     = "0.1.0"
+description = "FortuneCookie verifier — parses a .fc envelope against a trust policy and produces the plumbing (parsed manifest, signature table, execution graph, resolved components) that FC-0005 Phases 1..5 need."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-artifact           = { path = "../fc-artifact" }
+fc-manifest           = { path = "../fc-manifest" }
+fc-signature          = { path = "../fc-signature" }
+fc-graph              = { path = "../fc-graph" }
+fc-registry           = { path = "../fc-registry" }
+fc-principal-resolver = { path = "../fc-principal-resolver" }
+sha2.workspace      = true
+thiserror.workspace = true
+
+[dev-dependencies]
+fc-issuer = { path = "../fc-issuer" }
+# fc-testing gives us `ManifestBuilder`, `StubSigner`, and
+# `build_signed_envelope` — the delegation-chain tests use them to
+# build multi-level parent/child fixtures without hand-rolling every
+# CBOR wire detail.
+fc-testing = { path = "../fc-testing" }
+# fc-signer-software is available as a dev-dep when a test needs a
+# real Ed25519 signer alongside `trusted_signer_key`; today the chain
+# tests stay on structural trust with `StubSigner`, but this crate is
+# kept on the list so future tests can opt in without another
+# manifest-edit churn.
+fc-signer-software = { path = "../fc-signer-software" }
+ciborium.workspace = true
+coset.workspace    = true
+# Real signing keys for the crypto-verification tests. Feature sets
+# mirror `fc-signature`: no PEM/DER, no RNG (test keys are literals).
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+p256          = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }

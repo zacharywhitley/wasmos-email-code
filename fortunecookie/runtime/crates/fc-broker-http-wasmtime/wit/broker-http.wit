@@ -1,0 +1,154 @@
+package fortunecookie:broker-http@0.1.0;
+
+/// Minimal, guest-facing WIT facade for the FortuneCookie HTTP broker.
+/// Deliberately narrower than `wasi:http/types` — this crate ships a
+/// single `send-request` operation on a `restricted-outgoing-handler`
+/// resource, with a hand-shaped result variant carrying the four
+/// FC-0011 attenuation failures (authority / method / path-prefix /
+/// body-size) a guest actually needs to see.
+///
+/// Two paths for obtaining a `restricted-outgoing-handler` handle:
+///
+/// - `open-primary` — host-provisioned. The embedder calls
+///   [`HttpBrokerHost::insert`] to seed a template, and each
+///   `open-primary` call clones the template into a fresh guest-owned
+///   handle.
+/// - `grant-outgoing` — guest-supplied. The guest constructs an
+///   `effective-grant` record (interface, resource, ops, authorities,
+///   methods, path-prefix, max-body-bytes) and the host materialises a
+///   handler from it. Useful when the guest already carries a value
+///   equivalent to `fc_broker::EffectiveGrant` — e.g. from an earlier
+///   authorization round — and needs a handler without the host
+///   pre-seeding.
+interface http {
+    /// A subset of the FC-0011 outgoing-request payload — the four
+    /// fields the broker splits the URL into for authority / method /
+    /// path-prefix enforcement, plus headers and body. Deliberately
+    /// simpler than `wasi:http/types.outgoing-request` so this crate
+    /// can ship a testable facade without dragging `wasmtime-wasi-http`
+    /// into the runtime workspace.
+    record outgoing-request {
+        method:    string,
+        authority: string,
+        path:      string,
+        headers:   list<tuple<string, string>>,
+        body:      list<u8>,
+    }
+
+    /// The materialised response the broker returns after the outbound
+    /// transport succeeds and the response body has passed the
+    /// max-body-bytes cap. Mirrors the shape of
+    /// `wasi:http/types.incoming-response` but without the resource
+    /// indirection.
+    record incoming-response {
+        status:  u16,
+        headers: list<tuple<string, string>>,
+        body:    list<u8>,
+    }
+
+    /// Guest-facing HTTP error. Each variant mirrors one class of
+    /// `fc_broker_http::HttpBrokerError` at the host boundary;
+    /// materialise-time errors (`wrong-interface`, `expired`, ...) that
+    /// somehow surface at request time are folded into
+    /// `transport-error(string)`. `grant-outgoing` returns the same
+    /// variant so materialise-time failures the guest CAN observe (its
+    /// own effective-grant is malformed) show up as typed errors.
+    variant http-error {
+        /// The request was denied without a more specific gate label —
+        /// present for symmetry with the WIT root broker error surface.
+        not-authorized,
+        /// The request authority was not in the grant's allowlist.
+        /// Payload is the offending authority.
+        authority-blocked(string),
+        /// The request method was not in the grant's allowlist. Payload
+        /// is the offending method.
+        method-blocked(string),
+        /// The request path did not begin with the grant's path-prefix.
+        /// Payload is the offending path.
+        path-blocked(string),
+        /// The request or response body exceeded max-body-bytes.
+        body-too-large,
+        /// The outbound transport returned an error, or a
+        /// materialise-time failure surfaced at request time. Payload
+        /// is the underlying error's rendered form.
+        transport-error(string),
+    }
+
+    /// A guest-authored view of `fc_broker::EffectiveGrant`, minus the
+    /// unforgeable [`GrantProvenance`] field.
+    ///
+    /// Because the guest constructs this record, it CAN request an
+    /// arbitrary interface/resource/operations/constraints tuple — but
+    /// `grant-outgoing` validates the record against the same rules
+    /// `fc_broker_http::RestrictedOutgoingHandler::materialise`
+    /// enforces, so the guest cannot exceed what `fc-broker-http`
+    /// would already accept. The host stamps a placeholder provenance
+    /// (`cookie_id = [0u8; 32]`, empty signers, `issued_at = 0`) —
+    /// this is NOT a real FortuneCookie-authorized grant.
+    record effective-grant {
+        interface-namespace: string,
+        interface-package:   string,
+        interface-name:      string,
+        interface-version:   string,
+        resource-name:       option<string>,
+        operations:          list<string>,
+        authorities:         list<string>,
+        methods:             list<string>,
+        path-prefix:         option<string>,
+        max-body-bytes:      option<u64>,
+        expires-at:          option<s64>,
+    }
+
+    /// A capability-attenuated outgoing HTTP handler. Guests receive one
+    /// from `open-primary` (host-provisioned) or `grant-outgoing`
+    /// (guest-supplied grant) and call `send-request` on it. Every call
+    /// re-checks the four FC-0011 gates (authority, method, path-prefix,
+    /// body-size) before invoking the outbound transport.
+    resource restricted-outgoing-handler {
+        /// Send `request` through the broker's outbound transport,
+        /// enforcing the four gates. Returns the materialised response
+        /// after the outbound transport succeeds and the response body
+        /// has passed the max-body-bytes cap.
+        send-request: func(request: outgoing-request)
+            -> result<incoming-response, http-error>;
+    }
+
+    /// Return the primary outgoing-handler the host provisioned for
+    /// this store. Traps if no handler has been inserted — the host is
+    /// expected to seed at least one via [`HttpBrokerHost::insert`]
+    /// before instantiating a component that imports this interface.
+    open-primary: func() -> restricted-outgoing-handler;
+
+    /// Materialise a fresh `restricted-outgoing-handler` from a
+    /// guest-supplied `effective-grant`. `now` is the POSIX-time
+    /// reference the host uses for the grant's `expires-at` check.
+    ///
+    /// The host stamps a placeholder `GrantProvenance` on the
+    /// materialised grant — see the `effective-grant` doc comment.
+    /// Every field of the record is validated against
+    /// `RestrictedOutgoingHandler::materialise`, so the guest cannot
+    /// escape what `fc-broker-http` would already accept, but this is
+    /// NOT a substitute for the FC-0012 verifier-produced grant.
+    grant-outgoing: func(grant: effective-grant, now: s64)
+        -> result<restricted-outgoing-handler, http-error>;
+}
+
+/// A minimal world importing the `http` interface. Production guests
+/// combine this with the FC-0004 `verifier` world to gain HTTP access
+/// alongside the verifier ABI; the world here exists so this crate has
+/// a self-contained bindgen target.
+///
+/// The `run` export is a test-friendliness knob: it lets the crate's
+/// own tests drive a guest through a single function call. Production
+/// guests that instead export the FC-0004 verifier's `verify` function
+/// remain compatible — the `broker-http-guest` world is what a guest
+/// wrapper importing only the http interface would use.
+world broker-http-guest {
+    import http;
+
+    /// A caller-friendly entry point. Encoded return value is the
+    /// domain-specific test discriminant (`0` = success, non-zero =
+    /// failure class). Production consumers of the http interface
+    /// should ignore this export and export their own contract.
+    export run: func() -> s32;
+}

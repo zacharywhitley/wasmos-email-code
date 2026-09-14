@@ -1,0 +1,17 @@
+[package]
+name = "multi-signer-cookie"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Multi-signer trust demo: one verifier trusts a SET of (principal, public-key) pairs, and a rotation subvariant lets a single principal carry two keys simultaneously."
+
+[dependencies]
+fc-manifest        = { path = "../../runtime/crates/fc-manifest" }
+fc-artifact        = { path = "../../runtime/crates/fc-artifact" }
+fc-signature       = { path = "../../runtime/crates/fc-signature" }
+fc-verify          = { path = "../../runtime/crates/fc-verify" }
+fc-testing         = { path = "../../runtime/crates/fc-testing" }
+fc-issuer          = { path = "../../runtime/crates/fc-issuer" }
+fc-signer-software = { path = "../../runtime/crates/fc-signer-software" }
+fc-context         = { path = "../../runtime/crates/fc-context" }
+hex                = "0.4"

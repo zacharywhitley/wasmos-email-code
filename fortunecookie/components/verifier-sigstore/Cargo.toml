@@ -1,0 +1,91 @@
+[package]
+name        = "verifier-sigstore"
+version     = "0.1.0"
+edition     = "2021"
+license     = "Apache-2.0"
+description = "Reference Stage-2 verifier component for sigstore-signed FortuneCookie artifacts. Consumes x5chain + rekor-inclusion evidence attached by fc-sign-sigstore, enforces an OIDC-identity allowlist plus a Rekor log-ID allowlist compiled in via build.rs, and returns a fortunecookie:core/verify decision. FC-0006 § Stage 2 — deny-only refinement of the runtime's native admission check."
+publish     = false
+
+# verifier-sigstore is deliberately outside the runtime workspace: it
+# lives under components/ rather than runtime/crates/ (see
+# components/README.md and the runtime workspace exclude list in
+# runtime/Cargo.toml). It builds only for wasm32-unknown-unknown via
+# `cargo component build` from inside this directory.
+[lib]
+crate-type = ["cdylib", "rlib"]
+# rlib is retained so the native-target unit tests under tests/ can
+# link against the pure-Rust helper modules (cbor parsing, SAN
+# extraction). Those tests exercise the same evidence bytes
+# fc-sign-sigstore's roundtrip suite produces without needing to
+# compile a full component.
+
+[dependencies]
+# Guest-side runtime for wit-bindgen'd bindings. Same 0.44.x pin the
+# sibling fc-admission-component / fc-opa-bridge crates use so the
+# generated bindings stay ABI-compatible with the wasmtime 46 host.
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+# CBOR decoder. Only used to walk the two evidence blobs (`x5chain` =
+# CBOR array of DER cert bstrs; `rekor-inclusion` = CBOR map). ciborium
+# is pure-safe Rust and builds cleanly for wasm32-unknown-unknown.
+ciborium = "0.2"
+
+# X.509 parsing for the end-entity cert's SubjectAlternativeName +
+# issuer/subject fields. `default-features=false` avoids the tokio
+# feature; `std` is retained because SPKI helpers (used only for the
+# Fulcio-root fingerprint check) reach for `Vec`.
+x509-cert = { version = "0.2", default-features = false, features = ["std"] }
+# OID constants for SAN OtherName routing (Sigstore's OIDC issuer
+# claim rides an OtherName with a Sigstore-registered OID).
+const-oid = { version = "0.9", default-features = false }
+# DER reader for iterating the SubjectAltName SEQUENCE by hand — the
+# high-level x509-cert `SubjectAltName` extension does not expose the
+# Sigstore `OtherName` shape directly.
+der = { version = "0.7", default-features = false, features = ["alloc"] }
+
+# SHA-256 for the Fulcio-root fingerprint check and RFC 6962 Merkle
+# path hashing. Same digest crate the rest of the runtime uses.
+sha2 = { version = "0.10", default-features = false }
+
+# ECDSA-P256 signature verification for X.509 path validation. Fulcio
+# issues ECDSA-P256 leaf and intermediate certs almost universally;
+# other algorithms (ECDSA-P384, RSA-PSS) are rejected as unsupported.
+# `default-features = false` avoids pulling in the getrandom-backed
+# scalar-randomisation code — verification is a pure function over
+# the pubkey and signature bytes, no RNG needed. Same pin as
+# fc-signer-software / fc-verify.
+p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
+
+# getrandom is pulled in transitively by the crypto crates x509-cert
+# transitively depends on. Its default build refuses to compile for
+# wasm32-unknown-unknown because there's no OS RNG in that target. We
+# enable the `custom` feature and register a fail-closed backend in
+# src/lib.rs — verification never actually invokes the RNG (only
+# signing does; we don't sign here), so a UNSUPPORTED error from
+# getrandom is unreachable in normal operation. Same pattern the
+# fc-admission-component and fc-opa-bridge crates use.
+getrandom = { version = "0.2", features = ["custom"] }
+
+[dev-dependencies]
+# Native-target tests only. `pem` mirrors what fc-sign-sigstore's
+# roundtrip test uses to synthesise fake Fulcio-issued PEM certs.
+pem = "3"
+# `rcgen` builds real ECDSA-P256 cert chains for the path-validation
+# tests. Same version fc-cli already uses for its trust-config
+# resolver tests so the workspace lockfile stays dedup'd.
+rcgen = "0.13"
+# `time` is used to set explicit NotBefore/NotAfter in test-cert
+# construction — rcgen accepts `OffsetDateTime` there, and the default
+# 1975→4096 validity is too wide to observe expiry in tests.
+time = { version = "0.3", default-features = false }
+
+[package.metadata.component]
+package = "fc:verifier-sigstore"
+
+[package.metadata.component.target]
+path = "wit"
+
+[package.metadata.component.target.dependencies]
+"fortunecookie:core"     = { path = "wit/deps/fortunecookie-core" }
+"fortunecookie:types"    = { path = "wit/deps/fortunecookie-types" }
+"fortunecookie:evidence" = { path = "wit/deps/fortunecookie-evidence" }

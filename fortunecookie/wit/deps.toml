@@ -1,0 +1,22 @@
+# wit-deps manifest.
+#
+# Run `make wit-deps` (or `wit-deps update` directly) to fetch the pinned
+# WASI packages into `wit/deps/`. That directory is gitignored — the
+# authoritative pins live here, and the fetched trees are ephemeral.
+#
+# Version pins are normative per FC-0009 § WASI version pins. A pin bump
+# lands as an RFC amendment, not a routine update. Do not edit these
+# strings without a corresponding spec change.
+#
+# WASI package tags mostly follow the pattern `v<semver>` on the
+# canonical WebAssembly/wasi-<name> repositories. Adjust the URL if a
+# specific repository uses a different tagging convention when
+# `wit-deps update` fails to fetch.
+
+clocks     = "https://github.com/WebAssembly/wasi-clocks/archive/refs/tags/v0.2.3.tar.gz"
+random     = "https://github.com/WebAssembly/wasi-random/archive/refs/tags/v0.2.3.tar.gz"
+filesystem = "https://github.com/WebAssembly/wasi-filesystem/archive/refs/tags/v0.2.3.tar.gz"
+http       = "https://github.com/WebAssembly/wasi-http/archive/refs/tags/v0.2.3.tar.gz"
+sockets    = "https://github.com/WebAssembly/wasi-sockets/archive/refs/tags/v0.2.3.tar.gz"
+io         = "https://github.com/WebAssembly/wasi-io/archive/refs/tags/v0.2.3.tar.gz"
+cli        = "https://github.com/WebAssembly/wasi-cli/archive/refs/tags/v0.2.3.tar.gz"

@@ -1,0 +1,32 @@
+package fortunecookie:broker@0.1.0;
+
+/// Audit event sink. Imported by the runtime, not by guest components.
+/// Guests that need to reason about their own capability usage read
+/// `fortunecookie:authorization/grants.list()` (FC-0009); they do not
+/// see the audit sink.
+///
+/// Normative reference: FC-0010 § Audit.
+interface audit {
+    use fortunecookie:types/types@0.1.0.{posix-time, component-id};
+    use fortunecookie:authorization/grants@0.1.0.{effective-grant, interface-id};
+
+    variant event-kind {
+        materialised,
+        denied,
+        rejected,
+        revoked,
+        expired,
+    }
+
+    record event {
+        kind:       event-kind,
+        at:         posix-time,
+        cookie-id:  component-id,
+        instance:   string,
+        %interface:  interface-id,
+        grant:      option<effective-grant>,
+        details:    string,
+    }
+
+    emit: func(evt: event);
+}

@@ -1,0 +1,43 @@
+[package]
+name        = "fc-jwt-bridge"
+version     = "0.1.0"
+description = "FortuneCookie ↔ JWT bridge (FC-0027 v0.1). Wrapping and projection variants: wrap an FC envelope as a JWT `fc-envelope` claim for JWT-native resource servers, or project a verified FC envelope's static grants into a JWT signed by the fc-issuer with `scope` + `fc.*` custom claims. Verify-wrapped path extracts + runs fc-verify in one call to close the wrap-vs-verify gap FC-0027 §Security calls out."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-artifact  = { path = "../fc-artifact" }
+fc-manifest  = { path = "../fc-manifest" }
+fc-signature = { path = "../fc-signature" }
+fc-verify    = { path = "../fc-verify" }
+fc-issuer    = { path = "../fc-issuer" }
+
+serde.workspace      = true
+serde_json.workspace = true
+thiserror.workspace  = true
+sha2.workspace       = true
+
+# base64url encoding for JWT segments. Not previously in the workspace
+# because no other FC crate needed it; kept as a local dep here rather
+# than promoted to workspace scope until a second consumer surfaces.
+base64 = "0.22"
+
+[dev-dependencies]
+fc-signer-software = { path = "../fc-signer-software" }
+
+# ─── Fixture generator ────────────────────────────────────────────────────
+
+# `gen_fixtures` emits the FC-0027 conformance fixture set under
+# `spec/fixtures/jwt-bridge/`. Delivered as an `[[example]]` (not a
+# `[[bin]]`) so it can consume the dev-dep `fc-signer-software` without
+# leaking that dependency into the library's public dependency graph —
+# examples inherit dev-dependencies, binaries do not.
+#
+# Invoke via `cargo run -p fc-jwt-bridge --example gen_fixtures` or
+# through the shell wrapper at `spec/fixtures/jwt-bridge/generate.sh`.
+[[example]]
+name = "gen_fixtures"
+path = "examples/gen_fixtures.rs"

@@ -1,0 +1,40 @@
+---
+source: crates/fc-cli/tests/help_snapshots.rs
+expression: "capture_help(&[\"issue\", \"policy\"])"
+---
+Assemble a wasmos-shaped policy cookie from a compact menu spec, an anchor signing key, and an FC-issuer principal. See [`crate::issue_policy`] for the JSON menu schema and the output cookie layout
+
+Usage: fc issue policy [OPTIONS] --menu <PATH> --anchor-key <KEY_OR_PATH> --issuer-principal <PRINCIPAL> --expires <UNIX_TS> --out <PATH>
+
+Options:
+      --menu <PATH>
+          Path to a JSON menu spec describing the interfaces + operations + optional constraints the policy grants. See [`crate::issue_policy`] for the schema
+
+      --anchor-key <KEY_OR_PATH>
+          Anchor signing key material. Same three-shape interpretation `fc issue --signer` accepts: 64-char inline hex, hex-encoded file, or raw-bytes file. Interpreted per `--algorithm`
+
+      --issuer-principal <PRINCIPAL>
+          FC-issuer principal that the emitted policy cookie authorises as the downstream signer, in colon-form (e.g. `did:key:z6Mk…`, `did:web:issuer.example`, `spiffe://…`, `opaque:legacy`). Recorded on the manifest until a real static delegate component lands (see [`crate::issue_policy`])
+
+      --expires <UNIX_TS>
+          POSIX timestamp at which the cookie expires. Required — a wasmos policy cookie is expected to have a bounded lifetime
+
+      --out <PATH>
+          Path to write the resulting `.fc` policy-cookie envelope bytes
+
+      --algorithm <ALG>
+          COSE algorithm to sign with. Case-insensitive; same value set `fc issue --algorithm` accepts
+
+          Possible values:
+          - eddsa: EdDSA (Ed25519). COSE alg id `-8`. The FC-0012 default
+          - es256: ES256 — ECDSA on P-256 with SHA-256. COSE alg id `-7`
+          - es384: ES384 — ECDSA on P-384 with SHA-384. COSE alg id `-35`
+          - ps256: PS256 — RSA-PSS with SHA-256. COSE alg id `-37`. Modulus width MUST be at least 3072 bits per FC-0006
+          
+          [default: eddsa]
+
+      --issued-at <UNIX_TS>
+          Optional POSIX timestamp for the manifest's `issued` field. Defaults to wall-clock time
+
+  -h, --help
+          Print help (see a summary with '-h')

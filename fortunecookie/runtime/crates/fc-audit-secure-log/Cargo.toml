@@ -1,0 +1,23 @@
+[package]
+name        = "fc-audit-secure-log"
+version     = "0.1.0"
+description = "secure-log adapter for fc-audit — turns any SecureLog into an AuditSink for tamper-evident FortuneCookie audit trails (FC-0010)."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+# secure-log is currently a sibling repository. When it publishes to
+# crates.io the path dep can flip to a version pin. The assumed layout
+# is /path/to/fortunecookie/ and /path/to/secure-log/ side-by-side; if
+# yours differs, adjust the paths below (or override in a
+# `[patch.crates-io]` block).
+[dependencies]
+fc-audit    = { path = "../fc-audit" }
+secure-log  = { path = "../../../../secure-log/crates/secure-log" }
+thiserror.workspace = true
+
+[dev-dependencies]
+secure-log-sqlite = { path = "../../../../secure-log/crates/secure-log-sqlite" }
+tempfile.workspace = true

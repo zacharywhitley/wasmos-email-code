@@ -1,0 +1,3 @@
+[error]
+kind = "RevokedParent"
+reason = "parent envelope kid appears in trust store revocation set"

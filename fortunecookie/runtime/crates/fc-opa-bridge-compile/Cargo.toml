@@ -1,0 +1,42 @@
+[package]
+name        = "fc-opa-bridge-compile"
+version     = "0.1.0"
+description = "FortuneCookie OPA bridge compiler CLI (FC-0028 §Toolchain). Given a Rego source file and an output path, drives `cargo component build --release` on the sibling `fc-opa-bridge` cdylib crate with the caller's policy swapped in, then copies the resulting .wasm to the requested output path. Uses `regorus::Engine::add_policy` to validate the policy before the (slow) cargo-component build starts. Snapshot-and-restore of the sibling crate's `policy.rego` is Drop-guarded so an interrupted invocation cannot leave the bridge crate carrying an operator's policy."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "fc-opa-bridge-compile"
+path = "src/main.rs"
+
+[lib]
+name = "fc_opa_bridge_compile"
+path = "src/lib.rs"
+
+[dependencies]
+# regorus is the same Rego evaluator the bridge component uses at
+# runtime; here we only need its parser (via `Engine::add_policy`) to
+# catch malformed Rego before the cargo-component build starts, so
+# default-features stay off to mirror fc-opa-bridge's dep line and
+# keep the dependency graph lean.
+regorus = { version = "0.11", default-features = false }
+# anyhow is the pragmatic error-carrier for a host-native CLI whose
+# error surface is "print the string, exit non-zero". No other
+# workspace crate uses anyhow today (host crates lean on thiserror
+# for structured error enums), but a one-off CLI wrapper is exactly
+# the shape anyhow was written for and adding it here does not
+# obligate the rest of the workspace.
+anyhow = "1"
+# clap keeps the CLI shape consistent with fc-cli, which is the
+# other `[[bin]]` target in the workspace. `derive` cuts the arg
+# definition down to a struct declaration; the alternative of hand-
+# rolling `std::env::args()` parsing would save a few hundred KB of
+# compile-time deps but cost help/error UX that operators expect
+# from every other `fc*` binary.
+clap = { version = "4", features = ["derive"] }
+
+[dev-dependencies]
+tempfile.workspace = true

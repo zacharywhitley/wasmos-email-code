@@ -1,0 +1,331 @@
+package fortunecookie:manifest@1.0.0;
+
+/// FortuneCookie manifest schema (FC-0003).
+///
+/// Every field FortuneCookie signs at the manifest layer is defined by
+/// exactly one record, variant, or enum in this interface; canonical
+/// wire encoding follows FC-0014 (WIT → Canonical CBOR).
+///
+/// Doc-comment `/// @wire: bytes` annotations select CBOR byte-string
+/// (major type 2) encoding for opaque byte identifiers instead of
+/// FC-0014's default definite-length array (major type 4). See
+/// `package.wit` §Encoding conventions for the complete list of
+/// conventions in force.
+///
+/// Fields declared `option<T>` are omitted from the on-wire map when
+/// their value is `none`, per FC-0014 §option. This is the WIT
+/// projection of the CDDL `?` optional-field marker used in earlier
+/// drafts of FC-0003.
+interface types {
+    /// Manifest schema version. Version `1` is the only value defined
+    /// by FC-0003; a verifier that receives any other value SHALL
+    /// reject the artifact before signature verification is treated as
+    /// a policy input (FC-0003 §version).
+    type schema-version = u8;
+
+    /// Wall-clock time, unix seconds. Sourced only through the runtime
+    /// clock (FC-0009); leap seconds are not represented.
+    type posix-time = s64;
+
+    /// SHA-256 digest identifying a component's bytes (per FC-0002) or
+    /// the canonical CBOR encoding of a manifest (per FC-0003
+    /// §cookie-identity). Always exactly 32 bytes.
+    ///
+    /// /// @wire: bytes
+    ///
+    /// The wire encoding is a CBOR byte string (major type 2) per
+    /// FC-0014 §list<u8>. Fields typed `cookie-id` do not need to
+    /// re-declare the `@wire: bytes` annotation; the convention
+    /// propagates from this alias.
+    type cookie-id = list<u8>;
+
+    /// Logical issuer identity. Distinct from the COSE signer identity:
+    /// one issuer may sign with several keys, and one key may sign for
+    /// several issuers (FC-0003 §issuer, FC-0006).
+    ///
+    /// Wire encoding (FC-0014 §variant): a CBOR map
+    /// `{"type": <case-name>, "value": <payload>}` where the case names
+    /// are literally `"did-web"`, `"did-key"`, `"spiffe"`, `"opaque"`.
+    /// FC-0003 renders `did-web` on the wire as `"did:web"` — under
+    /// FC-0014's variant rule the case name is used verbatim, and the
+    /// kebab-case-with-hyphen form is the normative WIT identity.
+    variant principal {
+        /// `did:web` identifier (e.g. `auth.example.com`).
+        did-web(string),
+        /// `did:key` identifier per the draft did:key method.
+        did-key(string),
+        /// SPIFFE ID (e.g. `spiffe://example.com/svc`).
+        spiffe(string),
+        /// Runtime-specific fallback identifier.
+        opaque(string),
+    }
+
+    /// Which of the five FortuneCookie component roles a component
+    /// exports (FC-0003 §components, FC-0004 §Roles). Wire encoding:
+    /// text string of the case name (FC-0014 §enum).
+    enum component-role {
+        /// `fortunecookie:core/verify` — allow / deny / abstain / challenge.
+        verify,
+        /// `fortunecookie:core/produce` — attribute emission.
+        produce,
+        /// `fortunecookie:authorization/authorizer` — capability grant emission.
+        authorize,
+        /// `fortunecookie:core/explain` — human-readable diagnostics.
+        explain,
+        /// `fortunecookie:core/delegate` — delegation descriptor emission.
+        delegate,
+    }
+
+    /// Where the bytes of a component are resolved from
+    /// (FC-0003 §component-source).
+    ///
+    /// Wire encoding is the variant form of FC-0014; `embedded` is a
+    /// unit case and therefore encodes as `{"type": "embedded"}`. The
+    /// three reference forms carry an opaque scheme-specific string.
+    variant component-source {
+        /// Bytes ride in the envelope's component bag (FC-0002).
+        embedded,
+        /// OCI registry reference, e.g. `oci://registry/x/fc/time-window:1.2.0`.
+        oci(string),
+        /// HTTPS URL.
+        https(string),
+        /// Opaque content-addressable-storage identifier resolved by the runtime.
+        cas(string),
+    }
+
+    /// A single component declaration inside a manifest
+    /// (FC-0003 §components).
+    ///
+    /// Field-level constraints:
+    ///
+    /// - `name` — 1..64 bytes and unique within the manifest.
+    /// - `imports`, `provides`, `consumes`, `config` — optional; when
+    ///   `none`, omitted from the on-wire map per FC-0014 §option.
+    record component-decl {
+        /// SHA-256 digest of the component binary (FC-0002).
+        /// @wire: bytes
+        id: list<u8>,
+        /// Label for logs and graphs. Length in `[1, 64]` UTF-8 bytes.
+        name: string,
+        /// The role this component plays in the graph.
+        role: component-role,
+        /// Where the bytes come from.
+        source: component-source,
+        /// Declared capability imports (well-known names, see FC-0009).
+        imports: option<list<string>>,
+        /// Attribute names this component's `produce` yields.
+        provides: option<list<string>>,
+        /// Attribute names this component reads.
+        consumes: option<list<string>>,
+        /// Per-instantiation configuration. Wire form: CBOR map keyed
+        /// by `config-entry.key` (see §Open-keyed maps in package.wit).
+        config: option<list<config-entry>>,
+    }
+
+    /// A single dependency edge in the execution graph. Both endpoints
+    /// are component names that must appear in `manifest.components`.
+    ///
+    /// The `%` prefix on `%from` is the WIT lexer's escape for the
+    /// reserved word `from` (used in `include … from …` statements);
+    /// the on-wire map key is the literal string `"from"` per FC-0014
+    /// §record.
+    record graph-edge {
+        /// Source component name (producer).
+        %from: string,
+        /// Destination component name (consumer).
+        to: string,
+    }
+
+    /// A cross-cookie attribute import (FC-0003 §attribute-import;
+    /// FC-0007 §Cross-cookie attribute imports).
+    ///
+    /// Valid only when the enclosing manifest carries a `delegation`
+    /// record.
+    record attribute-import {
+        /// Ancestor cookie id. Must appear in `delegation.via` or be
+        /// resolvable at verification time by walking ancestors.
+        /// @wire: bytes
+        %from: list<u8>,
+        /// Attribute name in the ancestor's bag.
+        key: string,
+        /// Optional local rename. On the wire, this field's key is the
+        /// literal string `"as"` per FC-0014 §record — the `%`-prefix
+        /// here is the WIT lexer's escape for the reserved word `as`
+        /// (used in `use … as …` imports), not part of the identifier.
+        %as: option<string>,
+    }
+
+    /// Optional explicit execution graph (FC-0003 §graph).
+    ///
+    /// When the enclosing manifest omits `graph`, the runtime builds an
+    /// implicit graph from each component's `provides` / `consumes`
+    /// fields (FC-0005).
+    record execution-graph {
+        /// Explicit dependency edges.
+        edges: option<list<graph-edge>>,
+        /// Ordered set of verify-component names to poll.
+        verify: option<list<string>>,
+        /// Cross-cookie attribute imports (valid iff `delegation` is
+        /// set on the enclosing manifest).
+        imports: option<list<attribute-import>>,
+    }
+
+    /// Present iff this cookie is a delegate of another cookie
+    /// (FC-0003 §delegation, FC-0007).
+    record delegation-record {
+        /// Cookie id of the immediate parent.
+        /// @wire: bytes
+        parent: list<u8>,
+        /// Optional ancestry chain, root-first. Each element is a
+        /// 32-byte cookie id encoded as a CBOR byte string on the
+        /// wire per FC-0014; the outer `list<…>` is a CBOR array of
+        /// those byte strings.
+        ///
+        /// The inner element type is spelled `list<u8>` rather than the
+        /// `cookie-id` alias so the element-wise `@wire: bytes`
+        /// annotation is anchored directly to the field, mirroring
+        /// FC-0014 Appendix B's worked example.
+        ///
+        /// /// @wire: bytes (element)
+        via: option<list<list<u8>>>,
+        /// Optional depth of the ancestry chain including this cookie.
+        depth: option<u64>,
+    }
+
+    /// A metadata or configuration value. Coverage mirrors FC-0003's
+    /// requirement of booleans, integers, strings, opaque bytes,
+    /// string lists, and nested maps.
+    ///
+    /// FC-0002 prohibits floating-point values in any signed payload;
+    /// this variant deliberately has no `float` case.
+    ///
+    /// Wire encoding (FC-0014 §variant): a CBOR map
+    /// `{"type": <case-name>, "value": <payload>}`.
+    variant metadata-value {
+        /// Boolean.
+        boolean(bool),
+        /// Signed 64-bit integer. Values outside `[-2^63, 2^63 - 1]`
+        /// SHALL be rejected on parse (FC-0003 §metadata).
+        integer(s64),
+        /// UTF-8 text string. `%` escapes the WIT reserved word
+        /// `string`; the on-wire case-name (per FC-0014 §variant) is
+        /// still `"string"`.
+        %string(string),
+        /// Opaque byte string.
+        /// @wire: bytes
+        bytes(list<u8>),
+        /// Homogeneous list of strings.
+        list-string(list<string>),
+        /// Nested map. WIT's value-type universe forbids recursive
+        /// records / variants, so the payload is projected as
+        /// canonical CBOR bytes: an implementation SHALL encode the
+        /// nested `list<metadata-entry>` as a CBOR map (major type 5)
+        /// keyed by `metadata-entry.key` per FC-0014, then wrap the
+        /// resulting canonical byte sequence in this case's payload.
+        /// Consumers unwrap the payload and re-decode. `%` escapes
+        /// the WIT reserved word `map`; the on-wire case-name is
+        /// still `"map"`.
+        /// @wire: bytes
+        %map(list<u8>),
+    }
+
+    /// A single entry in a metadata map. Producers SHALL encode the
+    /// enclosing `list<metadata-entry>` as a CBOR map (major type 5)
+    /// keyed by `key`; keys SHALL be unique per canonical form.
+    ///
+    /// Reverse-DNS naming (e.g. `com.example.audience`) is the
+    /// convention for tool-defined keys; keys under `fc.*` are reserved
+    /// by FC-0003 for the FortuneCookie project.
+    record metadata-entry {
+        /// UTF-8 map key.
+        key: string,
+        /// Corresponding value.
+        value: metadata-value,
+    }
+
+    /// Per-instantiation configuration values share the metadata
+    /// universe (FC-0003 §component-decl.config). Structurally
+    /// identical to `metadata-value`; declared as a distinct nominal
+    /// type so the two can evolve independently (a future FC-0003
+    /// revision may narrow the config universe without touching
+    /// metadata, or vice versa).
+    ///
+    /// FC-0014's canonical wire encoding is identical to
+    /// `metadata-value`.
+    variant config-value {
+        /// Boolean.
+        boolean(bool),
+        /// Signed 64-bit integer.
+        integer(s64),
+        /// UTF-8 text string. `%` escapes the WIT reserved word.
+        %string(string),
+        /// Opaque byte string.
+        /// @wire: bytes
+        bytes(list<u8>),
+        /// Homogeneous list of strings.
+        list-string(list<string>),
+        /// Nested map. Payload projection identical to
+        /// `metadata-value::%map` — canonical CBOR bytes of a
+        /// `list<config-entry>` (see `metadata-value` for the
+        /// rationale). `%` escapes the WIT reserved word `map`.
+        /// @wire: bytes
+        %map(list<u8>),
+    }
+
+    /// A single entry in a `component-decl.config` map. The enclosing
+    /// `list<config-entry>` is wire-encoded as a CBOR map keyed by
+    /// `key` (see §Open-keyed maps in package.wit).
+    record config-entry {
+        /// UTF-8 config key.
+        key: string,
+        /// Corresponding value.
+        value: config-value,
+    }
+
+    /// Top-level manifest (FC-0003 §manifest).
+    ///
+    /// The manifest is signed as-is via COSE_Sign (FC-0006). The
+    /// *cookie id* is the SHA-256 digest of the canonical CBOR encoding
+    /// of this record (FC-0003 §cookie-identity); it is NOT stored
+    /// inside the record — doing so would introduce a self-reference
+    /// and make canonical encoding impossible.
+    ///
+    /// Wire encoding of every field follows FC-0014, with the two
+    /// conventions declared in `package.wit`:
+    ///
+    /// 1. `/// @wire: bytes` selects CBOR byte-string encoding for the
+    ///    `nonce` field (and for the byte-typed fields on nested
+    ///    records).
+    /// 2. `metadata` — declared here as `option<list<metadata-entry>>`
+    ///    — is wire-encoded as a CBOR map (major type 5) keyed by
+    ///    `metadata-entry.key` when present.
+    record manifest {
+        /// Schema version. FC-0003 defines `1`.
+        version: schema-version,
+        /// Logical issuer identity.
+        issuer: principal,
+        /// Wall-clock issuance time.
+        issued: posix-time,
+        /// Lower bound on the verification window (FC-0003
+        /// §not-before).
+        not-before: option<posix-time>,
+        /// Upper bound on the verification window.
+        expires: option<posix-time>,
+        /// Replay-mitigation nonce, 8..64 bytes when present.
+        /// @wire: bytes
+        nonce: option<list<u8>>,
+        /// Declared components in issuer-declared order. Names SHALL be
+        /// unique within the manifest.
+        components: list<component-decl>,
+        /// Optional explicit execution graph. When absent, an implicit
+        /// graph is inferred from each component's `provides` /
+        /// `consumes` fields (FC-0005).
+        graph: option<execution-graph>,
+        /// Present iff this cookie is a delegate (FC-0007).
+        delegation: option<delegation-record>,
+        /// Opaque key-value bag. Wire form: CBOR map keyed by
+        /// `metadata-entry.key`. Metadata SHALL NOT influence
+        /// authorization decisions.
+        metadata: option<list<metadata-entry>>,
+    }
+}
