@@ -1,11 +1,33 @@
 # FC-0029 — Deferred Authorization and Human Response
 
-**Status:** Proposed
-**Target:** FortuneCookie / WasmOS
-**Primary implementation language:** Rust
-**Component interface:** WIT / WebAssembly Component Model
-**Async baseline:** WASI 0.3
-**Audience:** FortuneCookie and WasmOS implementers
+- **Status:** Proposed
+- **Version:** 0.1
+- **Depends on:** FC-0004, FC-0005, FC-0007, FC-0009, FC-0010,
+  FC-0011, FC-0017, FC-0025, FC-0026
+- **Enables:** Agentic and distributed authorization flows where a
+  decision must wait on a human, a credential, an external
+  condition, or a time constraint; safe autonomous tooling that can
+  prepare an action without possessing authority to execute it.
+
+## Change Log
+
+- **0.1** (2026-09-14) — Initial. Adds a first-class `waiting`
+  outcome alongside `allow` / `deny`, backed by durable
+  authorization requests that survive future/stream loss, host
+  restart, and UI disconnect. Human review is modelled as one form
+  of parameter resolver (with typed challenge fields), not a
+  special-cased approval flag. WASI 0.3 futures/streams provide the
+  live view; polling by request ID is always available. Capability
+  issuance binds to operation hash + policy version, supporting
+  one-shot and bounded delegated capabilities.
+
+## Metadata
+
+- **Target:** FortuneCookie / WasmOS
+- **Primary implementation language:** Rust
+- **Component interface:** WIT / WebAssembly Component Model
+- **Async baseline:** WASI 0.3
+- **Audience:** FortuneCookie and WasmOS implementers
 
 ---
 

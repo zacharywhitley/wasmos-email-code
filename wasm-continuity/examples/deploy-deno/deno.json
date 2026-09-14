@@ -1,9 +1,10 @@
 {
   "imports": {
     // Shape A: consume the browser scaffold directly. Deno resolves
-    // this to the local wit-js-bindgen tree because the npm package
+    // this to the in-tree wit-js-bindgen subtree because the npm package
     // isn't published yet; when it is, swap this to `npm:@tegmentum/wasmos-browser`.
-    // Assumes wit-js-bindgen lives as a sibling repo of wasm-continuity.
+    // From wasmos/wasm-continuity/examples/deploy-deno/, three `..` reach the
+    // wasmos root where wit-js-bindgen/ lives (consolidated 2026-09-14).
     "@tegmentum/wasmos-browser": "../../../wit-js-bindgen/examples/wasmos-browser/src/index.mjs",
 
     // Structured logging + test helpers pulled from JSR (no npm shim).

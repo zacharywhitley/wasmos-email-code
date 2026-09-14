@@ -16,18 +16,11 @@ tokio                = { version = "1", features = ["sync", "rt", "rt-multi-thre
 tracing              = "0.1"
 uuid                 = { version = "1", features = ["v4"] }
 wasmos-rich-text-doc = { path = "../wasmos-rich-text-doc" }
-# Sibling wasmos-crdt path deps. Mirrors the sibling-checkout
-# convention prior landings established:
-#   * `wasmos-vela-substrate` → `../../../wasm-continuity/crates/wasm-continuity`
-#   * `identity-passkeys`     → `../../../passkey-server`
-# From `crates/wasmos-rich-text-doc-crdt/`, three `..` traversals
-# resolve to `$HOME/git/` (main tree) or to `.claude/worktrees/`
-# (fleet worktree). Worktrees need a symlink at
-# `.claude/worktrees/wasmos-crdt` so the same relative path resolves
-# both ways:
-#   ln -s $HOME/git/wasmos-crdt .claude/worktrees/wasmos-crdt
-# See `README.md` §"Sibling checkout requirement" for the layout
-# and PLAN.md §14.12 for the design context.
+# wasmos-crdt path deps. From wasmos/elena-wasm/crates/wasmos-rich-
+# text-doc-crdt/, three `..` traversals resolve to the wasmos root,
+# where the wasmos-crdt/ subtree lives (consolidated 2026-09-14).
+# The old sibling-checkout convention that required a symlink at
+# `.claude/worktrees/wasmos-crdt` is no longer needed.
 wasmos-crdt-types         = { path = "../../../wasmos-crdt/crates/wasmos-crdt-types" }
 wasmos-crdt-provider      = { path = "../../../wasmos-crdt/crates/wasmos-crdt-provider" }
 wasmos-crdt-registry      = { path = "../../../wasmos-crdt/crates/wasmos-crdt-registry" }

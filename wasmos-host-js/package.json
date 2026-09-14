@@ -1,7 +1,7 @@
 {
   "name": "@tegmentum/wasmos-host-js",
   "version": "0.1.0",
-  "description": "Shared host:js JS implementation — consumed by @tegmentum/wasmbrowsers and @tegmentum/wasmworkers.",
+  "description": "Shared host:js JS implementation — the JavaScript side of the WasmOS runtime-guest driver. Consumed by @tegmentum/wasmos-browser (in-tree at wit-js-bindgen/examples/wasmos-browser/) and by wasmos test fixtures. Predecessors @tegmentum/wasmbrowsers and @tegmentum/wasmworkers are retired.",
   "type": "module",
   "repository": {
     "type": "git",

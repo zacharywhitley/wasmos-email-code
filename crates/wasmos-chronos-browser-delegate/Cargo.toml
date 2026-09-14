@@ -13,7 +13,7 @@
 #
 # Real transport: `WasiHttpBackend` (gated behind the `wasi-http`
 # feature) posts JSON envelopes over `wasi:http/outgoing-handler`.
-# Under `~/git/browser-wasi/` Phase 2, that surface is backed by
+# Under the in-tree `browser-wasi/` Phase 2, that surface is backed by
 # `browser:fetch/fetch@0.2.0` — so a wasm-component built for
 # `wasm32-wasip2` and linked against this crate runs verbatim in a
 # browser. Native (non-wasm) embedders keep the `InProcessBackend`
@@ -42,8 +42,8 @@ a remote WasmOS node satisfying durability requirements (ADR-0015
 §Rollout S7 browser side). Ships the `RemoteChronosBackend` trait
 seam, an `InProcessBackend` mock, and (behind the `wasi-http`
 feature) a `WasiHttpBackend` posting JSON envelopes over
-`wasi:http/outgoing-handler` — the surface `~/git/browser-wasi/`
-Phase 2 satisfies via `browser:fetch`.
+`wasi:http/outgoing-handler` — the surface `browser-wasi/`
+Phase 2 (in-tree at wasmos/browser-wasi/) satisfies via `browser:fetch`.
 """
 
 [lib]

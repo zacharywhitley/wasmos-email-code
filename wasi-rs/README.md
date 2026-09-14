@@ -79,6 +79,23 @@ loaded by WasmCM, whose canonical-ABI-lowered core-Wasm imports of
 of this repository, which in turn import `wasip2:host/primitives`
 resolved by this repository's Endive shim.
 
+## Relationship to `packages/wasi-plugins/`
+
+Post-consolidation wasmos ships two WASI Preview 2 implementations
+that sit on **different sides** of the boundary — they are peers, not
+duplicates:
+
+| Layer          | Where                        | Language | Consumer                                                                              |
+| -------------- | ---------------------------- | -------- | ------------------------------------------------------------------------------------- |
+| Guest-side     | `wasi-rs/crates/wasi-p2-*`   | Rust     | wasm application components importing `wasi:*` — compiled to wasm32 and linked in.    |
+| JS host-side   | `packages/wasi-plugins/`     | JS/TS    | The `packages/runtime-guest-bridge/` scaffolding when a wasm-cm runtime-guest runs in a browser / Node host and needs a JS-native `wasi:*` implementation to satisfy its imports. |
+
+Same WASI 0.2 surface, two directions of the sandwich. The Rust guest
+implementations are portable Wasm that can run anywhere; the JS
+implementations exist for hosts that cannot supply their own
+`wasi:*@0.2` (browsers, workers, Deno) and instead answer the
+runtime-guest driver's byte-frame protocol from JS.
+
 ## Repository layout
 
 ```
