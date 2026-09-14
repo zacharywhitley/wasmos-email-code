@@ -24,18 +24,18 @@ members = [
     "runtime/wasmtime/v48",
 ]
 exclude = [
-    # Imported wasm-cm subtree — its own [workspace] block defines
-    # ~30 members (crates/wasmcm-*, adapters/*, hosts/*,
+    # Nested workspace — wasm-cm/ has its own [workspace] block
+    # defining ~30 members (crates/wasmcm-*, adapters/*, hosts/*,
     # tests/differential). Excluded from wasmos's top-level walk so
     # the two workspaces stay independent; build wasm-cm crates by
     # running cargo from within wasm-cm/ or by targeting -p
     # <crate> --manifest-path wasm-cm/Cargo.toml.
     "wasm-cm",
-    # Imported wasi-rs subtree — its own [workspace] block defines
-    # ~27 members (crates/wasi-p2-*, crates/wasi-p3-*, examples/*).
-    # Same isolation rationale as wasm-cm above: build wasi-rs crates
-    # by running cargo from within wasi-rs/ or by targeting -p
-    # <crate> --manifest-path wasi-rs/Cargo.toml.
+    # Nested workspace — wasi-rs/ has its own [workspace] block
+    # defining ~27 members (crates/wasi-p2-*, crates/wasi-p3-*,
+    # examples/*). Same isolation rationale as wasm-cm above: build
+    # wasi-rs crates by running cargo from within wasi-rs/ or by
+    # targeting -p <crate> --manifest-path wasi-rs/Cargo.toml.
     "wasi-rs",
     # Isolated workspace root — the wasmos-audit-provider crate is a
     # wasm32-wasip2 cdylib built with `cargo build --target wasm32-wasip2`
