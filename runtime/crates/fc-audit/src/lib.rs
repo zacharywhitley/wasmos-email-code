@@ -500,10 +500,7 @@ impl FileSink {
     /// Returns [`AuditError::Io`] if the file cannot be opened.
     pub fn append(path: impl AsRef<Path>, format: SinkFormat) -> Result<Self, AuditError> {
         let path = path.as_ref().to_path_buf();
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)?;
+        let file = OpenOptions::new().create(true).append(true).open(&path)?;
         Ok(Self {
             inner: Mutex::new(BufWriter::new(file)),
             format,
@@ -670,14 +667,10 @@ mod byte_array_32 {
             }
 
             fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
-                v.try_into()
-                    .map_err(|_| E::invalid_length(v.len(), &"32"))
+                v.try_into().map_err(|_| E::invalid_length(v.len(), &"32"))
             }
 
-            fn visit_byte_buf<E: serde::de::Error>(
-                self,
-                v: Vec<u8>,
-            ) -> Result<Self::Value, E> {
+            fn visit_byte_buf<E: serde::de::Error>(self, v: Vec<u8>) -> Result<Self::Value, E> {
                 self.visit_bytes(&v)
             }
 
@@ -691,15 +684,12 @@ mod byte_array_32 {
             ) -> Result<Self::Value, A::Error> {
                 let mut out = [0u8; COOKIE_ID_LEN];
                 for (i, slot) in out.iter_mut().enumerate() {
-                    *slot = seq.next_element()?.ok_or_else(|| {
-                        serde::de::Error::invalid_length(i, &"32")
-                    })?;
+                    *slot = seq
+                        .next_element()?
+                        .ok_or_else(|| serde::de::Error::invalid_length(i, &"32"))?;
                 }
                 if seq.next_element::<u8>()?.is_some() {
-                    return Err(serde::de::Error::invalid_length(
-                        COOKIE_ID_LEN + 1,
-                        &"32",
-                    ));
+                    return Err(serde::de::Error::invalid_length(COOKIE_ID_LEN + 1, &"32"));
                 }
                 Ok(out)
             }
@@ -895,8 +885,7 @@ mod tests {
         let bytes = encode_event(&e, SinkFormat::JsonLines).expect("encode");
         assert_eq!(*bytes.last().expect("non-empty"), b'\n');
         // Trim the newline; the inner document must still parse.
-        let decoded: AuditEvent =
-            serde_json::from_slice(&bytes[..bytes.len() - 1]).expect("parse");
+        let decoded: AuditEvent = serde_json::from_slice(&bytes[..bytes.len() - 1]).expect("parse");
         assert_eq!(decoded, e);
     }
 
@@ -1111,8 +1100,7 @@ mod tests {
         }
 
         let file = File::open(&path).unwrap();
-        let lines: Vec<String> =
-            BufReader::new(file).lines().map(|l| l.unwrap()).collect();
+        let lines: Vec<String> = BufReader::new(file).lines().map(|l| l.unwrap()).collect();
         assert_eq!(lines.len(), 2, "sink should append, not truncate");
     }
 

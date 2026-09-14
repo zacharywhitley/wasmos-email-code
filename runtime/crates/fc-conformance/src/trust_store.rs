@@ -167,10 +167,11 @@ pub(crate) fn load_side_car(path: &Path) -> Result<TrustStoreSnapshot, Conforman
         path: PathBuf::from(path),
         source: e,
     })?;
-    let parsed: TrustStoreFile = toml::from_str(&text).map_err(|e| ConformanceError::TrustStoreParse {
-        path: PathBuf::from(path),
-        source: e,
-    })?;
+    let parsed: TrustStoreFile =
+        toml::from_str(&text).map_err(|e| ConformanceError::TrustStoreParse {
+            path: PathBuf::from(path),
+            source: e,
+        })?;
     let mut entries = Vec::with_capacity(parsed.signer.len());
     for row in parsed.signer {
         entries.push(row_to_entry(&row, path)?);

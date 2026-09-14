@@ -53,11 +53,7 @@ fn run(args: Args) -> Result<()> {
     // wasm is typically ~5 MiB but a slimmed policy may be less
     // and a heavier one more, so a raw byte count avoids
     // formatter drift.
-    println!(
-        "wrote {} ({} bytes)",
-        output_abs.display(),
-        size_bytes
-    );
+    println!("wrote {} ({} bytes)", output_abs.display(), size_bytes);
     Ok(())
 }
 

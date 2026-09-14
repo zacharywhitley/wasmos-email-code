@@ -75,9 +75,8 @@ mod principal_resolver;
 mod wat_templates;
 
 pub use principal_resolver::{
-    fixture_did_key_principal, fixture_did_web_principal,
-    fixture_ed25519_resolved_principal, fixture_pkcs11_principal, MockPrincipalResolver,
-    PrincipalResolverRegistryBuilder,
+    fixture_did_key_principal, fixture_did_web_principal, fixture_ed25519_resolved_principal,
+    fixture_pkcs11_principal, MockPrincipalResolver, PrincipalResolverRegistryBuilder,
 };
 pub use wat_templates::{
     DelegationResult, GuestConfigOverride, GuestConstraint, GuestPrincipal, GuestScopeHint,
@@ -375,10 +374,7 @@ impl ManifestBuilder {
     /// (see [`fc_manifest::Manifest::write`]); tests that care about
     /// wire equality only need to agree on the `(interface,
     /// constraints)` pairs, not their input order.
-    pub fn delegation_constraints(
-        mut self,
-        entries: Vec<(InterfaceId, Vec<Constraint>)>,
-    ) -> Self {
+    pub fn delegation_constraints(mut self, entries: Vec<(InterfaceId, Vec<Constraint>)>) -> Self {
         for (interface, constraints) in entries {
             self.delegation_constraints.insert(interface, constraints);
         }
@@ -598,13 +594,11 @@ impl DelegatePair {
         delegate_principal: Principal,
     ) -> Result<Self, TestingError> {
         // ── Parent ───────────────────────────────────────────────
-        let parent_signer =
-            Ed25519Signer::from_seed(parent_signer_seed, parent_principal.clone());
+        let parent_signer = Ed25519Signer::from_seed(parent_signer_seed, parent_principal.clone());
         let parent_manifest = ManifestBuilder::new(parent_principal)
             .issued(DELEGATE_PAIR_PARENT_ISSUED)
             .build();
-        let parent_envelope =
-            fc_issuer::issue(&parent_manifest, &BTreeMap::new(), &parent_signer)?;
+        let parent_envelope = fc_issuer::issue(&parent_manifest, &BTreeMap::new(), &parent_signer)?;
         let parent_cookie_id = parent_manifest.cookie_id();
 
         // ── Delegate ─────────────────────────────────────────────
@@ -725,8 +719,7 @@ impl DelegateChain {
         let root_manifest = ManifestBuilder::new(root_principal)
             .issued(1_700_000_000)
             .build();
-        let root_envelope =
-            fc_issuer::issue(&root_manifest, &BTreeMap::new(), &root_signer)?;
+        let root_envelope = fc_issuer::issue(&root_manifest, &BTreeMap::new(), &root_signer)?;
         let root_cookie_id = root_manifest.cookie_id();
         envelopes.push(root_envelope);
         cookie_ids.push(root_cookie_id);
@@ -753,12 +746,8 @@ impl DelegateChain {
                 .issued(1_700_000_000 + (i as i64) * 100)
                 .build();
             manifest.delegation = Some(delegation);
-            let envelope = fc_issuer::issue_delegate(
-                &parent_envelope,
-                &manifest,
-                &BTreeMap::new(),
-                &signer,
-            )?;
+            let envelope =
+                fc_issuer::issue_delegate(&parent_envelope, &manifest, &BTreeMap::new(), &signer)?;
             let cookie_id = manifest.cookie_id();
             envelopes.push(envelope);
             cookie_ids.push(cookie_id);
@@ -1393,12 +1382,8 @@ impl Phase6GuestBuilder {
     /// calls return byte-identical bytes.
     pub fn verify_wide_allow() -> Result<Vec<u8>, TestingError> {
         let wat = wat_templates::verify_wide_allow_wat();
-        WasmFixture::from_wat_and_wit_dir(
-            &wat,
-            std::path::Path::new(WIT_CORE_DIR),
-            "verifier",
-        )
-        .map(|f| f.bytes)
+        WasmFixture::from_wat_and_wit_dir(&wat, std::path::Path::new(WIT_CORE_DIR), "verifier")
+            .map(|f| f.bytes)
     }
 
     /// Emit a component that exports NONE of the four role exports —
@@ -1501,9 +1486,7 @@ impl Phase6GuestBuilder {
     /// # Ok(()) }
     /// # ok().unwrap();
     /// ```
-    pub fn authorize_ok_raw(
-        grants: &[RequestedGrantSpecRaw],
-    ) -> Result<Vec<u8>, TestingError> {
+    pub fn authorize_ok_raw(grants: &[RequestedGrantSpecRaw]) -> Result<Vec<u8>, TestingError> {
         let layout = wat_templates::authorize_ok_layout_raw(grants);
         let wat = wat_templates::authorize_module_wat(&layout);
         WasmFixture::from_wat_and_wit(&wat, wat_templates::PHASE6_WIT, "authorize-guest")
@@ -1595,8 +1578,7 @@ mod tests {
     }
 
     fn test_signer() -> StubSigner {
-        StubSigner::ed25519(Principal::did_web("signer.example.com"))
-            .with_kid(b"stub-kid".to_vec())
+        StubSigner::ed25519(Principal::did_web("signer.example.com")).with_kid(b"stub-kid".to_vec())
     }
 
     #[test]
@@ -1611,10 +1593,7 @@ mod tests {
             .embed("hours", ComponentRole::Verify, b"hours.wasm".to_vec())
             .embed("gh-team", ComponentRole::Verify, b"gh.wasm".to_vec())
             .verify_order(vec!["hours".into(), "gh-team".into()])
-            .metadata(
-                "fc.audience",
-                MetadataValue::Text("internal-docs".into()),
-            )
+            .metadata("fc.audience", MetadataValue::Text("internal-docs".into()))
             .build();
 
         let bytes = m.write().expect("canonical encode");
@@ -1627,9 +1606,7 @@ mod tests {
         // The whole point of the fixture: something downstream tests
         // can hand to fc_artifact::Envelope::parse without further
         // ceremony.
-        let m = ManifestBuilder::new(test_issuer())
-            .issued(42)
-            .build();
+        let m = ManifestBuilder::new(test_issuer()).issued(42).build();
         let signer = test_signer();
         let (bytes, _cookie_id) =
             build_signed_envelope(&m, BTreeMap::new(), &signer).expect("issue");
@@ -1638,8 +1615,7 @@ mod tests {
         assert_eq!(env.version, fc_artifact::ENVELOPE_VERSION_1);
         assert!(env.component_bag.is_empty());
         // And the COSE payload IS the canonical manifest.
-        let table =
-            fc_signature::SignatureTable::parse(&env.cose_sign_bytes).expect("cose parses");
+        let table = fc_signature::SignatureTable::parse(&env.cose_sign_bytes).expect("cose parses");
         assert_eq!(table.payload, m.write().unwrap());
     }
 
@@ -1659,10 +1635,7 @@ mod tests {
         let (bytes, _cookie_id) = build_signed_envelope(&m, bag, &signer).expect("issue");
         let env = Envelope::parse(&bytes).expect("parses");
         assert_eq!(env.component_bag.len(), 1);
-        assert_eq!(
-            env.component_bag.get(id.as_slice()),
-            Some(&component_bytes)
-        );
+        assert_eq!(env.component_bag.get(id.as_slice()), Some(&component_bytes));
     }
 
     #[test]
@@ -1836,8 +1809,7 @@ mod tests {
         for envelope in [&pair.parent_envelope, &pair.delegate_envelope] {
             let env = Envelope::parse(envelope).expect("envelope parses");
             assert_eq!(env.version, fc_artifact::ENVELOPE_VERSION_1);
-            let table = SignatureTable::parse(&env.cose_sign_bytes)
-                .expect("cose parses");
+            let table = SignatureTable::parse(&env.cose_sign_bytes).expect("cose parses");
             assert_eq!(table.entries.len(), 1);
         }
     }
@@ -1848,11 +1820,16 @@ mod tests {
         // non-empty bytes — the shape a trust list is expected to hold.
         let pair = DelegatePair::deterministic().expect("deterministic");
         match pair.parent_signer.public_key() {
-            PublicKey::Ed25519(k) => assert!(k.iter().any(|&b| b != 0), "parent public key is non-empty"),
+            PublicKey::Ed25519(k) => {
+                assert!(k.iter().any(|&b| b != 0), "parent public key is non-empty")
+            }
             other => panic!("expected Ed25519 public key, got {other:?}"),
         }
         match pair.delegate_signer.public_key() {
-            PublicKey::Ed25519(k) => assert!(k.iter().any(|&b| b != 0), "delegate public key is non-empty"),
+            PublicKey::Ed25519(k) => assert!(
+                k.iter().any(|&b| b != 0),
+                "delegate public key is non-empty"
+            ),
             other => panic!("expected Ed25519 public key, got {other:?}"),
         }
         // And the two public keys are distinct (different seeds → different keys).
@@ -1894,16 +1871,14 @@ mod tests {
 
         // Root has no delegation record.
         let root_env = Envelope::parse(&chain.envelopes[0]).expect("root envelope parses");
-        let root_table =
-            SignatureTable::parse(&root_env.cose_sign_bytes).expect("cose parses");
+        let root_table = SignatureTable::parse(&root_env.cose_sign_bytes).expect("cose parses");
         let root_manifest =
             Manifest::parse_canonical(&root_table.payload).expect("root manifest parses");
         assert!(root_manifest.delegation.is_none());
 
         // Leaf carries depth = Some(5).
         let leaf_env = Envelope::parse(&chain.leaf).expect("leaf envelope parses");
-        let leaf_table =
-            SignatureTable::parse(&leaf_env.cose_sign_bytes).expect("cose parses");
+        let leaf_table = SignatureTable::parse(&leaf_env.cose_sign_bytes).expect("cose parses");
         let leaf_manifest =
             Manifest::parse_canonical(&leaf_table.payload).expect("leaf manifest parses");
         let record = leaf_manifest
@@ -2021,7 +1996,10 @@ world minimal {
     i32.const 42))
 "#;
         let f = WasmFixture::from_wat_and_wit(wat, wit, "minimal").expect("build");
-        assert!(!f.bytes.is_empty(), "arbitrary-world fixture must produce bytes");
+        assert!(
+            !f.bytes.is_empty(),
+            "arbitrary-world fixture must produce bytes"
+        );
         // Determinism holds for arbitrary WITs too.
         let g = WasmFixture::from_wat_and_wit(wat, wit, "minimal").expect("build b");
         assert_eq!(f.bytes, g.bytes);
@@ -2064,7 +2042,10 @@ world minimal { export run: func() -> u32; }
             (&abstain, &trap),
         ] {
             assert_ne!(a.id, b.id, "distinct fixtures must have distinct ids");
-            assert_ne!(a.bytes, b.bytes, "distinct fixtures must have distinct bytes");
+            assert_ne!(
+                a.bytes, b.bytes,
+                "distinct fixtures must have distinct bytes"
+            );
         }
     }
 
@@ -2081,8 +2062,7 @@ world minimal { export run: func() -> u32; }
 
         let env = Envelope::parse(&chain.leaf).expect("root envelope parses");
         let table = SignatureTable::parse(&env.cose_sign_bytes).expect("cose parses");
-        let manifest =
-            Manifest::parse_canonical(&table.payload).expect("root manifest parses");
+        let manifest = Manifest::parse_canonical(&table.payload).expect("root manifest parses");
         assert!(
             manifest.delegation.is_none(),
             "the depth-zero chain root is a root cookie, not a delegate"
@@ -2137,8 +2117,7 @@ world minimal { export run: func() -> u32; }
                 }
             }
         }
-        let expected_name =
-            format!("fortunecookie:core/{expected_role}@0.1.0");
+        let expected_name = format!("fortunecookie:core/{expected_role}@0.1.0");
         let phase6_roles = ["verify", "produce", "explain", "delegate"];
         assert!(
             found.iter().any(|n| n == &expected_name),
@@ -2224,16 +2203,10 @@ world minimal { export run: func() -> u32; }
 
     #[test]
     fn phase6_produce_ok_is_byte_deterministic() {
-        let a = Phase6GuestBuilder::produce(&[(
-            "phase-6.produce",
-            AttributeValue::Boolean(true),
-        )])
-        .expect("build a");
-        let b = Phase6GuestBuilder::produce(&[(
-            "phase-6.produce",
-            AttributeValue::Boolean(true),
-        )])
-        .expect("build b");
+        let a = Phase6GuestBuilder::produce(&[("phase-6.produce", AttributeValue::Boolean(true))])
+            .expect("build a");
+        let b = Phase6GuestBuilder::produce(&[("phase-6.produce", AttributeValue::Boolean(true))])
+            .expect("build b");
         assert_eq!(
             a, b,
             "byte-identical inputs must produce byte-identical component bytes"
@@ -2513,8 +2486,7 @@ world minimal { export run: func() -> u32; }
         // The empty grant list is the canonical baseline — locks in
         // that the layout writer handles the `list.ptr = 0, len = 0`
         // encoding without any array-slot allocations.
-        let bytes = Phase6GuestBuilder::authorize_ok(&[])
-            .expect("authorize_ok(empty) builds");
+        let bytes = Phase6GuestBuilder::authorize_ok(&[]).expect("authorize_ok(empty) builds");
         assert_parses_as_component(&bytes);
         assert_component_exports_authorize(&bytes);
     }
@@ -2543,18 +2515,15 @@ world minimal { export run: func() -> u32; }
         let mut b = sample_grant_spec();
         b.operations = vec!["read".into()];
         b.component_id = [0x5Au8; 32];
-        let bytes = Phase6GuestBuilder::authorize_ok(&[a, b])
-            .expect("authorize_ok(two) builds");
+        let bytes = Phase6GuestBuilder::authorize_ok(&[a, b]).expect("authorize_ok(two) builds");
         assert_parses_as_component(&bytes);
         assert_component_exports_authorize(&bytes);
     }
 
     #[test]
     fn phase6_authorize_ok_is_byte_deterministic() {
-        let a = Phase6GuestBuilder::authorize_ok(&[sample_grant_spec()])
-            .expect("build a");
-        let b = Phase6GuestBuilder::authorize_ok(&[sample_grant_spec()])
-            .expect("build b");
+        let a = Phase6GuestBuilder::authorize_ok(&[sample_grant_spec()]).expect("build a");
+        let b = Phase6GuestBuilder::authorize_ok(&[sample_grant_spec()]).expect("build b");
         assert_eq!(
             a, b,
             "byte-identical inputs must produce byte-identical component bytes",
@@ -2574,10 +2543,8 @@ world minimal { export run: func() -> u32; }
 
     #[test]
     fn phase6_authorize_deny_is_byte_deterministic() {
-        let a = Phase6GuestBuilder::authorize_deny(Explanation::default())
-            .expect("build a");
-        let b = Phase6GuestBuilder::authorize_deny(Explanation::default())
-            .expect("build b");
+        let a = Phase6GuestBuilder::authorize_deny(Explanation::default()).expect("build a");
+        let b = Phase6GuestBuilder::authorize_deny(Explanation::default()).expect("build b");
         assert_eq!(a, b, "authorize_deny must be byte-deterministic");
     }
 
@@ -2608,8 +2575,8 @@ world minimal { export run: func() -> u32; }
         // observe the guard firing rather than a parse failure.
         let mut spec = sample_grant_spec_raw();
         spec.component = vec![0xA5u8; 16];
-        let bytes = Phase6GuestBuilder::authorize_ok_raw(&[spec])
-            .expect("authorize_ok_raw(short) builds");
+        let bytes =
+            Phase6GuestBuilder::authorize_ok_raw(&[spec]).expect("authorize_ok_raw(short) builds");
         assert_parses_as_component(&bytes);
         assert_component_exports_authorize(&bytes);
     }
@@ -2635,8 +2602,8 @@ world minimal { export run: func() -> u32; }
         // component MUST still parse and declare the authorizer export.
         let mut spec = sample_grant_spec_raw();
         spec.component = vec![0xA5u8; 40];
-        let bytes = Phase6GuestBuilder::authorize_ok_raw(&[spec])
-            .expect("authorize_ok_raw(long) builds");
+        let bytes =
+            Phase6GuestBuilder::authorize_ok_raw(&[spec]).expect("authorize_ok_raw(long) builds");
         assert_parses_as_component(&bytes);
         assert_component_exports_authorize(&bytes);
     }
@@ -2645,10 +2612,8 @@ world minimal { export run: func() -> u32; }
     fn phase6_authorize_ok_raw_is_byte_deterministic() {
         // Same contract as authorize_ok: byte-identical raw inputs must
         // produce byte-identical component bytes.
-        let a = Phase6GuestBuilder::authorize_ok_raw(&[sample_grant_spec_raw()])
-            .expect("build a");
-        let b = Phase6GuestBuilder::authorize_ok_raw(&[sample_grant_spec_raw()])
-            .expect("build b");
+        let a = Phase6GuestBuilder::authorize_ok_raw(&[sample_grant_spec_raw()]).expect("build a");
+        let b = Phase6GuestBuilder::authorize_ok_raw(&[sample_grant_spec_raw()]).expect("build b");
         assert_eq!(
             a, b,
             "byte-identical raw inputs must produce byte-identical component bytes",
@@ -2660,8 +2625,8 @@ world minimal { export run: func() -> u32; }
         // The empty grant list is the canonical baseline — the raw
         // helper must handle the `list.ptr = 0, len = 0` encoding the
         // same way authorize_ok does.
-        let bytes = Phase6GuestBuilder::authorize_ok_raw(&[])
-            .expect("authorize_ok_raw(empty) builds");
+        let bytes =
+            Phase6GuestBuilder::authorize_ok_raw(&[]).expect("authorize_ok_raw(empty) builds");
         assert_parses_as_component(&bytes);
         assert_component_exports_authorize(&bytes);
     }
@@ -2681,10 +2646,10 @@ world minimal { export run: func() -> u32; }
 
     #[test]
     fn phase6_authorize_ok_uses_cookie_id_is_byte_deterministic() {
-        let a = Phase6GuestBuilder::authorize_ok_uses_cookie_id(&sample_grant_spec())
-            .expect("build a");
-        let b = Phase6GuestBuilder::authorize_ok_uses_cookie_id(&sample_grant_spec())
-            .expect("build b");
+        let a =
+            Phase6GuestBuilder::authorize_ok_uses_cookie_id(&sample_grant_spec()).expect("build a");
+        let b =
+            Phase6GuestBuilder::authorize_ok_uses_cookie_id(&sample_grant_spec()).expect("build b");
         assert_eq!(
             a, b,
             "authorize_ok_uses_cookie_id must be byte-deterministic",
@@ -2794,13 +2759,19 @@ world minimal { export run: func() -> u32; }
             Some(1),
         );
         assert_eq!(
-            manifest.delegation_constraints.get(&http_iface).map(Vec::len),
+            manifest
+                .delegation_constraints
+                .get(&http_iface)
+                .map(Vec::len),
             Some(1),
         );
 
         let bytes = manifest.write().expect("canonical encode");
         let round = Manifest::parse_canonical(&bytes).expect("canonical decode");
-        assert_eq!(manifest.delegation_constraints, round.delegation_constraints);
+        assert_eq!(
+            manifest.delegation_constraints,
+            round.delegation_constraints
+        );
     }
 
     #[test]

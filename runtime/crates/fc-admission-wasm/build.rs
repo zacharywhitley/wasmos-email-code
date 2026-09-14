@@ -17,8 +17,8 @@ use std::path::PathBuf;
 use sha2::{Digest, Sha256};
 
 fn main() {
-    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR")
-        .expect("cargo always sets CARGO_MANIFEST_DIR");
+    let manifest_dir =
+        std::env::var("CARGO_MANIFEST_DIR").expect("cargo always sets CARGO_MANIFEST_DIR");
     let wasm_path = PathBuf::from(&manifest_dir).join("dist/fc_admission.wasm");
 
     println!("cargo:rerun-if-changed=dist/fc_admission.wasm");

@@ -40,15 +40,15 @@ use std::collections::BTreeMap;
 
 use fc_broker::{Constraint, InterfaceId, RequestedGrant};
 use fc_context::{
-    Attribute, AttributeValue, Attributes, Decision, DenyReason, Explanation,
-    ExplanationDetail, Severity,
+    Attribute, AttributeValue, Attributes, Decision, DenyReason, Explanation, ExplanationDetail,
+    Severity,
 };
 use fc_manifest::{
     ComponentDecl, ComponentRole, ComponentSource, Manifest, Principal, MANIFEST_VERSION,
 };
 use fc_runtime::{
-    AuthorizeOutput, ComponentBehaviour, ComponentRegistry, ConfigOverride,
-    DelegationResult, Executor, ExecutorError, ScopeHint,
+    AuthorizeOutput, ComponentBehaviour, ComponentRegistry, ConfigOverride, DelegationResult,
+    Executor, ExecutorError, ScopeHint,
 };
 use fc_testing::{build_signed_envelope, StubSigner};
 
@@ -103,10 +103,7 @@ fn manifest(components: Vec<ComponentDecl>) -> Manifest {
     }
 }
 
-fn setup_verification(
-    m: Manifest,
-    bag: BTreeMap<[u8; 32], Vec<u8>>,
-) -> fc_verify::Verification {
+fn setup_verification(m: Manifest, bag: BTreeMap<[u8; 32], Vec<u8>>) -> fc_verify::Verification {
     let signer = StubSigner::ed25519(test_signer_principal());
     let (envelope_bytes, _) = build_signed_envelope(&m, bag, &signer).expect("issue");
     let verifier = fc_verify::Verifier::builder()
@@ -228,20 +225,8 @@ fn single_produce_closure_round_trips_into_produced_attributes() {
 
 #[test]
 fn single_explain_closure_round_trips_into_explanations() {
-    let (v_decl, v_bytes) = comp_decl(
-        "verify-any",
-        "verify",
-        ComponentRole::Verify,
-        &[],
-        &[],
-    );
-    let (e_decl, e_bytes) = comp_decl(
-        "explain",
-        "explainer",
-        ComponentRole::Explain,
-        &[],
-        &[],
-    );
+    let (v_decl, v_bytes) = comp_decl("verify-any", "verify", ComponentRole::Verify, &[], &[]);
+    let (e_decl, e_bytes) = comp_decl("explain", "explainer", ComponentRole::Explain, &[], &[]);
     let mut bytes_bag = BTreeMap::new();
     bytes_bag.insert(v_decl.id, v_bytes);
     bytes_bag.insert(e_decl.id, e_bytes);
@@ -291,20 +276,8 @@ fn single_explain_closure_round_trips_into_explanations() {
 
 #[test]
 fn single_delegate_closure_round_trips_into_delegations() {
-    let (v_decl, v_bytes) = comp_decl(
-        "verify-any",
-        "verify",
-        ComponentRole::Verify,
-        &[],
-        &[],
-    );
-    let (d_decl, d_bytes) = comp_decl(
-        "delegate",
-        "delegator",
-        ComponentRole::Delegate,
-        &[],
-        &[],
-    );
+    let (v_decl, v_bytes) = comp_decl("verify-any", "verify", ComponentRole::Verify, &[], &[]);
+    let (d_decl, d_bytes) = comp_decl("delegate", "delegator", ComponentRole::Delegate, &[], &[]);
     let mut bytes_bag = BTreeMap::new();
     bytes_bag.insert(v_decl.id, v_bytes);
     bytes_bag.insert(d_decl.id, d_bytes);
@@ -344,13 +317,7 @@ fn single_delegate_closure_round_trips_into_delegations() {
 
 #[test]
 fn single_authorize_closure_round_trips_into_grants() {
-    let (a_decl, a_bytes) = comp_decl(
-        "authz",
-        "authorize",
-        ComponentRole::Authorize,
-        &[],
-        &[],
-    );
+    let (a_decl, a_bytes) = comp_decl("authz", "authorize", ComponentRole::Authorize, &[], &[]);
     let mut bytes_bag = BTreeMap::new();
     bytes_bag.insert(a_decl.id, a_bytes);
     let m = manifest(vec![a_decl.clone()]);
@@ -370,7 +337,10 @@ fn single_authorize_closure_round_trips_into_grants() {
         .expect("execute_authorize")
         .expect("closure fired");
     assert_eq!(per_role.len(), 1);
-    assert_eq!(per_role[0].interface.canonical(), "wasi:filesystem/types@0.2.3");
+    assert_eq!(
+        per_role[0].interface.canonical(),
+        "wasi:filesystem/types@0.2.3"
+    );
 
     // Full pipeline.
     let out = Executor::new().execute(&ver, &reg).expect("execute");
@@ -394,20 +364,8 @@ fn multi_produce_first_writer_wins() {
     // rule: the earlier producer's value survives on
     // produced_attributes and the later producer's write is silently
     // dropped.
-    let (p1_decl, p1_bytes) = comp_decl(
-        "prod-a",
-        "p1",
-        ComponentRole::Produce,
-        &["alpha"],
-        &[],
-    );
-    let (p2_decl, p2_bytes) = comp_decl(
-        "prod-b",
-        "p2",
-        ComponentRole::Produce,
-        &["beta"],
-        &[],
-    );
+    let (p1_decl, p1_bytes) = comp_decl("prod-a", "p1", ComponentRole::Produce, &["alpha"], &[]);
+    let (p2_decl, p2_bytes) = comp_decl("prod-b", "p2", ComponentRole::Produce, &["beta"], &[]);
     let (v_decl, v_bytes) = comp_decl(
         "verify-any",
         "verify",
@@ -496,20 +454,8 @@ fn advisory_delegate_error_does_not_change_decision() {
     // to RuntimeResult.explanations without disturbing the aggregated
     // Decision — mirrors the wasmtime executor's advisory-failure
     // contract (FC-0018 § Advisory failures).
-    let (v_decl, v_bytes) = comp_decl(
-        "verify-any",
-        "verify",
-        ComponentRole::Verify,
-        &[],
-        &[],
-    );
-    let (d_decl, d_bytes) = comp_decl(
-        "delegate",
-        "delegator",
-        ComponentRole::Delegate,
-        &[],
-        &[],
-    );
+    let (v_decl, v_bytes) = comp_decl("verify-any", "verify", ComponentRole::Verify, &[], &[]);
+    let (d_decl, d_bytes) = comp_decl("delegate", "delegator", ComponentRole::Delegate, &[], &[]);
     let mut bytes_bag = BTreeMap::new();
     bytes_bag.insert(v_decl.id, v_bytes);
     bytes_bag.insert(d_decl.id, d_bytes);
@@ -546,8 +492,15 @@ fn advisory_delegate_error_does_not_change_decision() {
 
     // Full pipeline — Decision unaffected, explanation appended.
     let out = Executor::new().execute(&ver, &reg).expect("execute");
-    assert_eq!(out.decision, Decision::Allow, "advisory failure leaves Decision alone");
-    assert!(out.delegations.is_empty(), "Err(delegate) does not append to delegations");
+    assert_eq!(
+        out.decision,
+        Decision::Allow,
+        "advisory failure leaves Decision alone"
+    );
+    assert!(
+        out.delegations.is_empty(),
+        "Err(delegate) does not append to delegations"
+    );
     assert_eq!(
         out.explanations.len(),
         1,
@@ -567,20 +520,8 @@ fn advisory_failure_still_populates_on_deny() {
     // — explanations still receives the delegate's rationale, and the
     // aggregated Decision stays Deny (not upgraded, not downgraded by
     // the advisory failure).
-    let (v_decl, v_bytes) = comp_decl(
-        "verify-deny",
-        "verify",
-        ComponentRole::Verify,
-        &[],
-        &[],
-    );
-    let (d_decl, d_bytes) = comp_decl(
-        "delegate",
-        "delegator",
-        ComponentRole::Delegate,
-        &[],
-        &[],
-    );
+    let (v_decl, v_bytes) = comp_decl("verify-deny", "verify", ComponentRole::Verify, &[], &[]);
+    let (d_decl, d_bytes) = comp_decl("delegate", "delegator", ComponentRole::Delegate, &[], &[]);
     let mut bytes_bag = BTreeMap::new();
     bytes_bag.insert(v_decl.id, v_bytes);
     bytes_bag.insert(d_decl.id, d_bytes);

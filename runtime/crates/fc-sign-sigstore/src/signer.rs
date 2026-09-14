@@ -110,12 +110,8 @@ impl SigstoreSigner {
         // recomputes SHA-512(subject) internally per the Ed25519
         // signing algorithm.
         let pop = signing_key.sign(oidc_subject.as_bytes()).to_bytes();
-        let cert_chain = fulcio.issue_cert(
-            oidc_token,
-            &verifying_key.to_bytes(),
-            &pop,
-            oidc_subject,
-        )?;
+        let cert_chain =
+            fulcio.issue_cert(oidc_token, &verifying_key.to_bytes(), &pop, oidc_subject)?;
 
         let rekor_proof = if let Some(client) = rekor {
             // Rekor's HashedRekord takes the SHA-256 digest of the
@@ -125,11 +121,7 @@ impl SigstoreSigner {
             let digest: [u8; 32] = Sha256::digest(manifest_bytes).into();
             let sig_over_digest = signing_key.sign(&digest).to_bytes();
             let pem_public_key = ed25519_public_key_to_pem(&verifying_key);
-            Some(client.submit_hashedrekord(
-                &digest,
-                &sig_over_digest,
-                &pem_public_key,
-            )?)
+            Some(client.submit_hashedrekord(&digest, &sig_over_digest, &pem_public_key)?)
         } else {
             None
         };
@@ -282,8 +274,7 @@ fn default_did_key_principal(key: &VerifyingKey) -> Principal {
 // the alphabet is stable. Vendored to keep the crate dep footprint
 // minimal.
 mod bs58 {
-    const ALPHABET: &[u8] =
-        b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    const ALPHABET: &[u8] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 
     pub fn encode(input: &[u8]) -> Encoder<'_> {
         Encoder { input }

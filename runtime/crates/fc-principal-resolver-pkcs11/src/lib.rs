@@ -57,10 +57,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use der::{Decode, Encode, Reader};
 use fc_manifest::Principal;
-use fc_principal_resolver::{
-    PrincipalResolver, ResolveError, ResolveMetadata,
-    ResolvedPrincipal,
-};
+use fc_principal_resolver::{PrincipalResolver, ResolveError, ResolveMetadata, ResolvedPrincipal};
 use fc_signature::PublicKey;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -111,8 +108,7 @@ pub const SCHEME: &str = "pkcs11";
 /// produce the same [`fc_principal_resolver::ResolvedPrincipal`]
 /// shape — the bundle form only affects what
 /// [`x509_path::validate_chain`] has to work with locally.
-pub type CertFetcher =
-    Arc<dyn Fn(&str) -> Result<Vec<u8>, CertFetchError> + Send + Sync>;
+pub type CertFetcher = Arc<dyn Fn(&str) -> Result<Vec<u8>, CertFetchError> + Send + Sync>;
 
 /// Failures a [`CertFetcher`] can surface. The [`PrincipalResolver`]
 /// impl below maps each variant to the appropriate
@@ -220,21 +216,17 @@ impl PrincipalResolver for Pkcs11Resolver {
         //    is offered as intermediates to `x509_path::validate_chain`.
         //    A single-cert response degrades gracefully — parse yields
         //    a one-element vector and no intermediates.
-        let bundle_ders = parse_cert_bundle(&bundle_bytes).map_err(|e| {
-            ResolveError::MalformedKey(format!("pkcs11 {value}: {e}"))
-        })?;
+        let bundle_ders = parse_cert_bundle(&bundle_bytes)
+            .map_err(|e| ResolveError::MalformedKey(format!("pkcs11 {value}: {e}")))?;
 
-        let leaf = x509_path::Cert::from_der(&bundle_ders[0]).map_err(|e| {
-            ResolveError::MalformedKey(format!("pkcs11 {value}: cert parse: {e}"))
-        })?;
+        let leaf = x509_path::Cert::from_der(&bundle_ders[0])
+            .map_err(|e| ResolveError::MalformedKey(format!("pkcs11 {value}: cert parse: {e}")))?;
 
         let mut intermediates: Vec<x509_path::Cert> =
             Vec::with_capacity(bundle_ders.len().saturating_sub(1));
         for (i, der) in bundle_ders.iter().enumerate().skip(1) {
             let cert = x509_path::Cert::from_der(der).map_err(|e| {
-                ResolveError::MalformedKey(format!(
-                    "pkcs11 {value}: bundle cert[{i}] parse: {e}"
-                ))
+                ResolveError::MalformedKey(format!("pkcs11 {value}: bundle cert[{i}] parse: {e}"))
             })?;
             intermediates.push(cert);
         }
@@ -266,9 +258,7 @@ impl PrincipalResolver for Pkcs11Resolver {
             &x509_path::NativeVerifier,
         )
         .map_err(|e| {
-            ResolveError::MalformedKey(format!(
-                "pkcs11 {value}: chain validation: {e}"
-            ))
+            ResolveError::MalformedKey(format!("pkcs11 {value}: chain validation: {e}"))
         })?;
 
         // 3. Extract the leaf's public key + a SHA-256 fingerprint over
@@ -312,8 +302,8 @@ impl PrincipalResolver for Pkcs11Resolver {
 /// certificate surfaces as a parse error on the next iteration — the
 /// bundle must be an exact fit for a stream of `Certificate` SEQUENCEs.
 fn parse_cert_bundle(bytes: &[u8]) -> Result<Vec<Vec<u8>>, String> {
-    let mut reader = der::SliceReader::new(bytes)
-        .map_err(|e| format!("bundle reader init: {e}"))?;
+    let mut reader =
+        der::SliceReader::new(bytes).map_err(|e| format!("bundle reader init: {e}"))?;
 
     let mut ders: Vec<Vec<u8>> = Vec::new();
     while !reader.is_finished() {
@@ -325,8 +315,8 @@ fn parse_cert_bundle(bytes: &[u8]) -> Result<Vec<Vec<u8>>, String> {
         // SEQUENCE; capturing the byte range between `start` and
         // `end` gives us the original DER slice for hashing without
         // needing to re-encode.
-        let _cert = x509_cert::Certificate::decode(&mut reader)
-            .map_err(|e| format!("cert parse: {e}"))?;
+        let _cert =
+            x509_cert::Certificate::decode(&mut reader).map_err(|e| format!("cert parse: {e}"))?;
         let end: usize = reader
             .position()
             .try_into()
@@ -374,9 +364,9 @@ fn extract_public_key(
 
     // Fingerprint over the SPKI DER — deterministic across producers
     // because SPKI reserialisation via `der` is canonical.
-    let spki_der = spki.to_der().map_err(|e| {
-        ResolveError::MalformedKey(format!("SPKI encode: {e}"))
-    })?;
+    let spki_der = spki
+        .to_der()
+        .map_err(|e| ResolveError::MalformedKey(format!("SPKI encode: {e}")))?;
     let mut h = Sha256::new();
     h.update(&spki_der);
     let fingerprint: [u8; 32] = h.finalize().into();
@@ -404,16 +394,11 @@ fn extract_public_key(
     // `PublicKey::P256` / `PublicKey::P384` expects.
     if alg_oid == OID_EC_PUBLIC_KEY {
         let params = spki.algorithm.parameters.as_ref().ok_or_else(|| {
-            ResolveError::MalformedKey(
-                "ecPublicKey SPKI is missing curve parameters".to_string(),
-            )
+            ResolveError::MalformedKey("ecPublicKey SPKI is missing curve parameters".to_string())
         })?;
-        let curve_oid: const_oid::ObjectIdentifier =
-            params.decode_as().map_err(|e| {
-                ResolveError::MalformedKey(format!(
-                    "ecPublicKey parameters are not an OID: {e}"
-                ))
-            })?;
+        let curve_oid: const_oid::ObjectIdentifier = params.decode_as().map_err(|e| {
+            ResolveError::MalformedKey(format!("ecPublicKey parameters are not an OID: {e}"))
+        })?;
         if curve_oid == OID_P256 {
             if key_bytes.len() != 65 || key_bytes[0] != 0x04 {
                 return Err(ResolveError::MalformedKey(format!(
@@ -459,9 +444,8 @@ fn extract_rsa_public_key(
     fingerprint: [u8; 32],
 ) -> Result<(PublicKey, [u8; 32]), ResolveError> {
     use der::{asn1::UintRef, Reader, SliceReader};
-    let mut reader = SliceReader::new(key_bytes).map_err(|e| {
-        ResolveError::MalformedKey(format!("RSA SPKI reader: {e}"))
-    })?;
+    let mut reader = SliceReader::new(key_bytes)
+        .map_err(|e| ResolveError::MalformedKey(format!("RSA SPKI reader: {e}")))?;
     // Wrap the parse in `sequence(...)` so the SEQUENCE tag / length is
     // consumed for us and the closure sees just the SEQUENCE body.
     let (n, e) = reader
@@ -470,9 +454,7 @@ fn extract_rsa_public_key(
             let e: UintRef<'_> = r.decode()?;
             Ok((n.as_bytes().to_vec(), e.as_bytes().to_vec()))
         })
-        .map_err(|err| {
-            ResolveError::MalformedKey(format!("RSAPublicKey decode: {err}"))
-        })?;
+        .map_err(|err| ResolveError::MalformedKey(format!("RSAPublicKey decode: {err}")))?;
 
     // `UintRef::as_bytes` strips leading zeros used only to disambiguate
     // sign — the "byte length" a caller conventionally names for an RSA
@@ -499,8 +481,8 @@ fn extract_rsa_public_key(
 mod tests {
     use super::*;
     use rcgen::{
-        date_time_ymd, BasicConstraints as RcBasicConstraints, CertificateParams,
-        DnType, IsCa, KeyPair, PKCS_ED25519,
+        date_time_ymd, BasicConstraints as RcBasicConstraints, CertificateParams, DnType, IsCa,
+        KeyPair, PKCS_ED25519,
     };
 
     // ── Test cert generation (mirrors x509-path's own suite) ─────────
@@ -564,28 +546,18 @@ mod tests {
 
     fn config_for(ca: &Issued) -> Pkcs11Config {
         Pkcs11Config {
-            trust_anchors: x509_path::TrustStore::from_ders([
-                der_of(&ca.cert).as_slice(),
-            ])
-            .expect("build TrustStore"),
+            trust_anchors: x509_path::TrustStore::from_ders([der_of(&ca.cert).as_slice()])
+                .expect("build TrustStore"),
             dbx: None,
         }
     }
 
-    fn stub_fetcher(
-        response: Result<Vec<u8>, CertFetchError>,
-    ) -> CertFetcher {
+    fn stub_fetcher(response: Result<Vec<u8>, CertFetchError>) -> CertFetcher {
         Arc::new(move |_uri: &str| match &response {
             Ok(bytes) => Ok(bytes.clone()),
-            Err(CertFetchError::NotFound(m)) => {
-                Err(CertFetchError::NotFound(m.clone()))
-            }
-            Err(CertFetchError::TokenError(m)) => {
-                Err(CertFetchError::TokenError(m.clone()))
-            }
-            Err(CertFetchError::Timeout(m)) => {
-                Err(CertFetchError::Timeout(m.clone()))
-            }
+            Err(CertFetchError::NotFound(m)) => Err(CertFetchError::NotFound(m.clone())),
+            Err(CertFetchError::TokenError(m)) => Err(CertFetchError::TokenError(m.clone())),
+            Err(CertFetchError::Timeout(m)) => Err(CertFetchError::Timeout(m.clone())),
         })
     }
 
@@ -618,10 +590,7 @@ mod tests {
         let signer = leaf("signer", &root);
         let leaf_plus_root = bundle(&[&signer, &root]);
 
-        let resolver = Pkcs11Resolver::new(
-            stub_fetcher(Ok(leaf_plus_root)),
-            config_for(&root),
-        );
+        let resolver = Pkcs11Resolver::new(stub_fetcher(Ok(leaf_plus_root)), config_for(&root));
         let resolved = resolver
             .resolve("token=Prod%20HSM;object=signer;type=cert")
             .expect("chain must validate");
@@ -650,10 +619,7 @@ mod tests {
         let signer = leaf("signer", &intermediate);
         let full_bundle = bundle(&[&signer, &intermediate, &root]);
 
-        let resolver = Pkcs11Resolver::new(
-            stub_fetcher(Ok(full_bundle)),
-            config_for(&root),
-        );
+        let resolver = Pkcs11Resolver::new(stub_fetcher(Ok(full_bundle)), config_for(&root));
         let _resolved = resolver
             .resolve("token=Prod;object=signer;type=cert")
             .expect("intermediate-bearing chain must validate");
@@ -670,10 +636,7 @@ mod tests {
         let signer = leaf("signer", &root);
         let leaf_der = der_of(&signer.cert);
 
-        let resolver = Pkcs11Resolver::new(
-            stub_fetcher(Ok(leaf_der.clone())),
-            config_for(&root),
-        );
+        let resolver = Pkcs11Resolver::new(stub_fetcher(Ok(leaf_der.clone())), config_for(&root));
         let resolved = resolver.resolve("object=signer").expect("resolve");
 
         // Recompute the expected fingerprint the same way the resolver
@@ -758,10 +721,7 @@ mod tests {
         let signer = leaf("signer", &rogue_ca);
         let leaf_der = der_of(&signer.cert);
 
-        let resolver = Pkcs11Resolver::new(
-            stub_fetcher(Ok(leaf_der)),
-            config_for(&real_ca),
-        );
+        let resolver = Pkcs11Resolver::new(stub_fetcher(Ok(leaf_der)), config_for(&real_ca));
         let err = resolver
             .resolve("token=Prod;object=signer")
             .expect_err("rogue-signed leaf must be rejected");

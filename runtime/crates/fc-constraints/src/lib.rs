@@ -305,11 +305,7 @@ pub fn constraint_narrows(parent: &Constraint, child: &Constraint) -> Result<(),
             if list_string_value_subset(pv, cv) {
                 Ok(())
             } else {
-                let added: Vec<String> = cv
-                    .iter()
-                    .filter(|it| !pv.contains(it))
-                    .cloned()
-                    .collect();
+                let added: Vec<String> = cv.iter().filter(|it| !pv.contains(it)).cloned().collect();
                 Err(NarrowingError::ListStringWidens {
                     key: ck.clone(),
                     added,
@@ -506,7 +502,10 @@ mod tests {
 
         let bad_child = Constraint::StringValue(ROOT_KEY.into(), "/other".into());
         match constraint_narrows(&parent, &bad_child) {
-            Err(NarrowingError::RootEscape { parent: p, child: c }) => {
+            Err(NarrowingError::RootEscape {
+                parent: p,
+                child: c,
+            }) => {
                 assert_eq!(p, "/allowed");
                 assert_eq!(c, "/other");
             }
@@ -522,7 +521,11 @@ mod tests {
 
         let bad_child = Constraint::StringValue("fc.http.method".into(), "POST".into());
         match constraint_narrows(&parent, &bad_child) {
-            Err(NarrowingError::StringWidens { key, parent: p, child: c }) => {
+            Err(NarrowingError::StringWidens {
+                key,
+                parent: p,
+                child: c,
+            }) => {
                 assert_eq!(key, "fc.http.method");
                 assert_eq!(p, "GET");
                 assert_eq!(c, "POST");
@@ -589,8 +592,7 @@ mod tests {
             "hosts".into(),
             vec!["a.example.com".into(), "b.example.com".into()],
         );
-        let ok_child =
-            Constraint::ListStringValue("hosts".into(), vec!["a.example.com".into()]);
+        let ok_child = Constraint::ListStringValue("hosts".into(), vec!["a.example.com".into()]);
         assert!(constraint_narrows(&parent, &ok_child).is_ok());
 
         let bad_child = Constraint::ListStringValue(
@@ -612,11 +614,7 @@ mod tests {
         let parent = Constraint::StringValue(ROOT_KEY.into(), "/allowed".into());
         let child = Constraint::BooleanValue(ROOT_KEY.into(), true);
         match constraint_narrows(&parent, &child) {
-            Err(NarrowingError::TagMismatch {
-                key,
-                expected,
-                got,
-            }) => {
+            Err(NarrowingError::TagMismatch { key, expected, got }) => {
                 assert_eq!(key, ROOT_KEY);
                 assert_eq!(expected, "string-value");
                 assert_eq!(got, "boolean-value");

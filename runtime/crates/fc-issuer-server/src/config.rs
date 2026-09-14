@@ -134,8 +134,7 @@ impl SignerConfig {
 }
 
 fn decode_seed_hex(s: &str) -> Result<[u8; 32], IssuerServiceError> {
-    let bytes = hex::decode(s)
-        .map_err(|e| IssuerServiceError::Seed(format!("hex decode: {e}")))?;
+    let bytes = hex::decode(s).map_err(|e| IssuerServiceError::Seed(format!("hex decode: {e}")))?;
     if bytes.len() != 32 {
         return Err(IssuerServiceError::Seed(format!(
             "seed is {} bytes, expected 32",
@@ -150,8 +149,7 @@ fn decode_seed_hex(s: &str) -> Result<[u8; 32], IssuerServiceError> {
 impl IssuerConfig {
     /// Parse a TOML config file from disk.
     pub fn from_toml_path(path: &std::path::Path) -> Result<Self, String> {
-        let text = fs::read_to_string(path)
-            .map_err(|e| format!("read {}: {e}", path.display()))?;
+        let text = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
         toml::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))
     }
 }

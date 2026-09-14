@@ -103,8 +103,7 @@ impl IssuerService {
         let manifest = Manifest::parse_canonical(manifest_bytes)
             .map_err(|e| IssuerServiceError::ManifestParse(e.to_string()))?;
         let bag: BTreeMap<[u8; 32], Vec<u8>> = BTreeMap::new();
-        fc_issuer::issue(&manifest, &bag, &self.signer)
-            .map_err(IssuerServiceError::Issue)
+        fc_issuer::issue(&manifest, &bag, &self.signer).map_err(IssuerServiceError::Issue)
     }
 }
 
@@ -202,9 +201,7 @@ async fn sign_handler(
         }
         Err(IssuerServiceError::ManifestParse(msg)) => (
             StatusCode::BAD_REQUEST,
-            axum::Json(
-                serde_json::json!({ "error": format!("manifest parse: {msg}") }),
-            ),
+            axum::Json(serde_json::json!({ "error": format!("manifest parse: {msg}") })),
         )
             .into_response(),
         Err(IssuerServiceError::Issue(e)) => (
@@ -233,7 +230,9 @@ fn hex_lower(bytes: &[u8]) -> String {
 /// Convenience — build a `PasskeyState` from the deployer's config.
 /// Uses `InMemorySessionBackend`; deployers wanting persistence swap
 /// in their own backend and call [`PasskeyState::build`] directly.
-pub fn passkey_state_from_config(cfg: &config::PasskeyServerConfig) -> Result<PasskeyState, String> {
+pub fn passkey_state_from_config(
+    cfg: &config::PasskeyServerConfig,
+) -> Result<PasskeyState, String> {
     let pcfg = PasskeyConfig::new(
         &cfg.rp_id,
         &cfg.rp_origin,

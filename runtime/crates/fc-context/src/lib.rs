@@ -212,11 +212,7 @@ impl AttributeBag {
     ///     Err(BagError::DuplicateKey(_))
     /// ));
     /// ```
-    pub fn put(
-        &mut self,
-        key: impl Into<String>,
-        value: AttributeValue,
-    ) -> Result<(), BagError> {
+    pub fn put(&mut self, key: impl Into<String>, value: AttributeValue) -> Result<(), BagError> {
         let key = key.into();
         if self.entries.contains_key(&key) {
             return Err(BagError::DuplicateKey(key));
@@ -412,12 +408,7 @@ mod tests {
     fn bag_snapshot_is_sorted_by_key() {
         let mut bag = AttributeBag::new();
         // Insert in a non-sorted order to make sure snapshot re-sorts.
-        for (k, v) in [
-            ("gamma", 3),
-            ("alpha", 1),
-            ("delta", 4),
-            ("beta", 2),
-        ] {
+        for (k, v) in [("gamma", 3), ("alpha", 1), ("delta", 4), ("beta", 2)] {
             bag.put(k, AttributeValue::Integer(v)).unwrap();
         }
 
@@ -640,10 +631,7 @@ mod tests {
         json_roundtrip(&AttributeValue::Bytes(vec![]));
         json_roundtrip(&AttributeValue::Bytes(vec![0, 1, 2, 255]));
         json_roundtrip(&AttributeValue::ListString(vec![]));
-        json_roundtrip(&AttributeValue::ListString(vec![
-            "a".into(),
-            "bb".into(),
-        ]));
+        json_roundtrip(&AttributeValue::ListString(vec!["a".into(), "bb".into()]));
     }
 
     #[test]

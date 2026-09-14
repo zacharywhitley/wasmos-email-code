@@ -5,9 +5,7 @@
 
 use std::path::PathBuf;
 
-use fc_audit::{
-    AuditEvent, AuditSink, EffectiveGrantSummary, EventKind, InterfaceId,
-};
+use fc_audit::{AuditEvent, AuditSink, EffectiveGrantSummary, EventKind, InterfaceId};
 use fc_audit_secure_log::SecureLogSink;
 use fc_cli::{AuditSummariseArgs, AuditTailArgs};
 use secure_log::{CborEncoder, NativeSecureLog, SecureLog};
@@ -44,10 +42,8 @@ fn sample_event(kind: EventKind, seq: u32) -> AuditEvent {
 }
 
 fn main() {
-    let dir: PathBuf = std::env::temp_dir().join(format!(
-        "fc-audit-tail-demo-{}",
-        std::process::id()
-    ));
+    let dir: PathBuf =
+        std::env::temp_dir().join(format!("fc-audit-tail-demo-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let db = dir.join("audit.db");
 
@@ -99,9 +95,7 @@ fn main() {
     let mut out: Vec<u8> = Vec::new();
     let mut err: Vec<u8> = Vec::new();
     let code = fc_cli::audit::run_summarise(
-        &AuditSummariseArgs {
-            source: db.clone(),
-        },
+        &AuditSummariseArgs { source: db.clone() },
         &mut out,
         &mut err,
     );

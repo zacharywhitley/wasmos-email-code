@@ -114,9 +114,7 @@ fn run() -> Result<(), CliError> {
         .oidc_token
         .or_else(|| std::env::var("OIDC_TOKEN").ok())
         .ok_or_else(|| {
-            CliError::Config(
-                "no OIDC token: pass --oidc-token or set OIDC_TOKEN".to_string(),
-            )
+            CliError::Config("no OIDC token: pass --oidc-token or set OIDC_TOKEN".to_string())
         })?;
 
     let oidc_subject = match args.oidc_subject {
@@ -168,7 +166,11 @@ fn run() -> Result<(), CliError> {
         "fc-sign-sigstore: signed {} bytes, evidence={}{}",
         envelope.len(),
         "x5chain",
-        if args.no_rekor { "" } else { "+rekor-inclusion" },
+        if args.no_rekor {
+            ""
+        } else {
+            "+rekor-inclusion"
+        },
     );
     Ok(())
 }
@@ -191,8 +193,7 @@ fn write_output(path: &PathBuf, bytes: &[u8]) -> Result<(), CliError> {
             .write_all(bytes)
             .map_err(|e| CliError::Io(format!("write stdout: {e}")))
     } else {
-        fs::write(path, bytes)
-            .map_err(|e| CliError::Io(format!("write {}: {e}", path.display())))
+        fs::write(path, bytes).map_err(|e| CliError::Io(format!("write {}: {e}", path.display())))
     }
 }
 
@@ -216,9 +217,7 @@ fn extract_jwt_subject(token: &str) -> Result<String, CliError> {
         .and_then(|v| v.as_str())
         .map(str::to_string)
         .ok_or_else(|| {
-            CliError::Config(
-                "JWT payload does not contain a string `sub` claim".to_string(),
-            )
+            CliError::Config("JWT payload does not contain a string `sub` claim".to_string())
         })
 }
 
@@ -236,10 +235,7 @@ mod tests {
     #[test]
     fn extract_jwt_subject_reads_sub_claim() {
         let jwt = make_jwt(r#"{"sub":"user@example.com","aud":"sigstore"}"#);
-        assert_eq!(
-            extract_jwt_subject(&jwt).expect("sub"),
-            "user@example.com"
-        );
+        assert_eq!(extract_jwt_subject(&jwt).expect("sub"), "user@example.com");
     }
 
     #[test]

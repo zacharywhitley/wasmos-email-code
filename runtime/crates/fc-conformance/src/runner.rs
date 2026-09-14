@@ -97,9 +97,7 @@ pub fn run_suite<R: ConformanceRuntime>(runtime: &R, fixtures_dir: &Path) -> Sui
     let fixtures = match load_fixtures(fixtures_dir) {
         Ok(f) => f,
         Err(e) => {
-            report
-                .failed
-                .push(("<loader>".to_string(), e.to_string()));
+            report.failed.push(("<loader>".to_string(), e.to_string()));
             return report;
         }
     };

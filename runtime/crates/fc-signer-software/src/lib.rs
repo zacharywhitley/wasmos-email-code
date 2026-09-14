@@ -711,9 +711,7 @@ mod tests {
     };
     use fc_artifact::{external_aad, Envelope, ENVELOPE_VERSION_1};
     use fc_manifest::{Manifest, MANIFEST_VERSION};
-    use fc_signature::{
-        Principal as SigPrincipal, SignatureError, SignatureTable, SIGNER_LABEL,
-    };
+    use fc_signature::{Principal as SigPrincipal, SignatureError, SignatureTable, SIGNER_LABEL};
 
     // Every roundtrip test drives a real `fc_issuer::issue` call, so
     // every signer's `sign` implementation is exercised through the
@@ -747,10 +745,7 @@ mod tests {
     /// return the parsed [`SignatureTable`] plus the AAD the issuer
     /// used. Every signer test funnels through this helper so that the
     /// AAD, envelope framing, and COSE parsing are consistent.
-    fn issue_and_parse<S: Signer>(
-        manifest: &Manifest,
-        signer: &S,
-    ) -> (SignatureTable, Vec<u8>) {
+    fn issue_and_parse<S: Signer>(manifest: &Manifest, signer: &S) -> (SignatureTable, Vec<u8>) {
         let bytes = fc_issuer::issue(manifest, &BTreeMap::new(), signer).expect("issue");
         let env = Envelope::parse(&bytes).expect("envelope parses");
         let table = SignatureTable::parse(&env.cose_sign_bytes).expect("cose parses");
@@ -792,8 +787,7 @@ mod tests {
         // signature verifies under the same signer's public key. If
         // this ever fails, either the sign() encoding is wrong (e.g.
         // wrapped in DER) or the sig-structure derivation drifted.
-        let signer =
-            Ed25519Signer::from_seed([1; 32], test_principal("signer.example.com"));
+        let signer = Ed25519Signer::from_seed([1; 32], test_principal("signer.example.com"));
         let (table, aad) = issue_and_parse(&minimal_manifest(), &signer);
         assert_eq!(table.entries.len(), 1);
 
@@ -809,8 +803,7 @@ mod tests {
         // with `VerificationFailed`, not `AlgorithmKeyMismatch` (the
         // family matches).
         let signer = Ed25519Signer::from_seed([1; 32], test_principal("s.example.com"));
-        let attacker =
-            Ed25519Signer::from_seed([2; 32], test_principal("attacker.example.com"));
+        let attacker = Ed25519Signer::from_seed([2; 32], test_principal("attacker.example.com"));
         let (table, aad) = issue_and_parse(&minimal_manifest(), &signer);
 
         let err = table
@@ -852,8 +845,8 @@ mod tests {
             s[31] = 0x03;
             s
         };
-        let c = Es256Signer::from_scalar(other, test_principal("a.example.com"))
-            .expect("valid scalar");
+        let c =
+            Es256Signer::from_scalar(other, test_principal("a.example.com")).expect("valid scalar");
         assert_ne!(a.public_key_sec1(), c.public_key_sec1());
     }
 
@@ -900,11 +893,10 @@ mod tests {
             s[31] = 0x03;
             s
         };
-        let signer = Es256Signer::from_scalar(scalar_a, test_principal("s.example.com"))
+        let signer =
+            Es256Signer::from_scalar(scalar_a, test_principal("s.example.com")).expect("valid");
+        let attacker = Es256Signer::from_scalar(scalar_b, test_principal("attacker.example.com"))
             .expect("valid");
-        let attacker =
-            Es256Signer::from_scalar(scalar_b, test_principal("attacker.example.com"))
-                .expect("valid");
         let (table, aad) = issue_and_parse(&minimal_manifest(), &signer);
 
         let err = table
@@ -943,8 +935,8 @@ mod tests {
             s[47] = 0x07;
             s
         };
-        let c = Es384Signer::from_scalar(other, test_principal("a.example.com"))
-            .expect("valid scalar");
+        let c =
+            Es384Signer::from_scalar(other, test_principal("a.example.com")).expect("valid scalar");
         assert_ne!(a.public_key_sec1(), c.public_key_sec1());
     }
 
@@ -988,11 +980,10 @@ mod tests {
             s[47] = 0x07;
             s
         };
-        let signer = Es384Signer::from_scalar(scalar_a, test_principal("s.example.com"))
+        let signer =
+            Es384Signer::from_scalar(scalar_a, test_principal("s.example.com")).expect("valid");
+        let attacker = Es384Signer::from_scalar(scalar_b, test_principal("attacker.example.com"))
             .expect("valid");
-        let attacker =
-            Es384Signer::from_scalar(scalar_b, test_principal("attacker.example.com"))
-                .expect("valid");
         let (table, aad) = issue_and_parse(&minimal_manifest(), &signer);
 
         let err = table
@@ -1039,17 +1030,15 @@ mod tests {
             s[31] = 0x02;
             s
         };
-        let es256 =
-            Es256Signer::from_scalar(es256_scalar, test_principal("es256.example.com"))
-                .expect("valid");
+        let es256 = Es256Signer::from_scalar(es256_scalar, test_principal("es256.example.com"))
+            .expect("valid");
         let es384_scalar: [u8; 48] = {
             let mut s = [0u8; 48];
             s[47] = 0x05;
             s
         };
-        let es384 =
-            Es384Signer::from_scalar(es384_scalar, test_principal("es384.example.com"))
-                .expect("valid");
+        let es384 = Es384Signer::from_scalar(es384_scalar, test_principal("es384.example.com"))
+            .expect("valid");
 
         let aad = external_aad(ENVELOPE_VERSION_1);
         let payload = b"co-signed manifest".to_vec();
@@ -1157,8 +1146,7 @@ mod tests {
         // an empty vector as "omit the header entirely" per FC-0006
         // (kid is optional). The parsed entry must therefore report
         // `None`.
-        let signer =
-            Ed25519Signer::from_seed([10; 32], test_principal("s.example.com"));
+        let signer = Ed25519Signer::from_seed([10; 32], test_principal("s.example.com"));
         let (table, _aad) = issue_and_parse(&minimal_manifest(), &signer);
         assert!(table.entries[0].kid.is_none());
 
@@ -1249,7 +1237,10 @@ mod tests {
             .with_kid(b"kid".to_vec());
         let dbg = format!("{s:?}");
         assert!(dbg.contains("redacted"), "debug must be redacted: {dbg}");
-        assert!(dbg.contains("s.example.com"), "principal still shown: {dbg}");
+        assert!(
+            dbg.contains("s.example.com"),
+            "principal still shown: {dbg}"
+        );
     }
 
     // ── PS256 (RSA-PSS) ─────────────────────────────────────────────
@@ -1299,10 +1290,7 @@ mod tests {
     /// This is deliberately more expensive than a hypothetical
     /// `from_rsa_private_key(...)` shortcut — the cost is negligible
     /// once keygen is amortised.
-    fn rsa_signer_from_cached(
-        key: &rsa::RsaPrivateKey,
-        principal: Principal,
-    ) -> RsaPssSigner {
+    fn rsa_signer_from_cached(key: &rsa::RsaPrivateKey, principal: Principal) -> RsaPssSigner {
         use rsa::pkcs1::EncodeRsaPrivateKey;
         let der = key.to_pkcs1_der().expect("to_pkcs1_der");
         RsaPssSigner::from_pkcs1_der(der.as_bytes(), principal, Vec::new())
@@ -1311,10 +1299,8 @@ mod tests {
 
     #[test]
     fn rsa2048_signer_produces_verifiable_signatures() {
-        let signer = rsa_signer_from_cached(
-            cached_rsa2048_key_a(),
-            test_principal("rsa.example.com"),
-        );
+        let signer =
+            rsa_signer_from_cached(cached_rsa2048_key_a(), test_principal("rsa.example.com"));
         assert_eq!(signer.width(), RsaPssWidth::Rsa2048);
 
         let (table, aad) = issue_and_parse(&minimal_manifest(), &signer);
@@ -1336,10 +1322,8 @@ mod tests {
         // Sign with key A, verify with key B — same algorithm/width
         // family, so this must land in VerificationFailed rather than
         // AlgorithmKeyMismatch.
-        let signer = rsa_signer_from_cached(
-            cached_rsa2048_key_a(),
-            test_principal("s.example.com"),
-        );
+        let signer =
+            rsa_signer_from_cached(cached_rsa2048_key_a(), test_principal("s.example.com"));
         let attacker = rsa_signer_from_cached(
             cached_rsa2048_key_b(),
             test_principal("attacker.example.com"),
@@ -1361,15 +1345,11 @@ mod tests {
         // of the same message under the same key MUST produce different
         // bytes. If this ever fails, either the signer stopped calling
         // an RNG (bug) or the RNG is broken.
-        let signer = rsa_signer_from_cached(
-            cached_rsa2048_key_a(),
-            test_principal("s.example.com"),
-        );
+        let signer =
+            rsa_signer_from_cached(cached_rsa2048_key_a(), test_principal("s.example.com"));
         let message = b"same message signed twice under the same key";
-        let sig_a = <RsaPssSigner as Signer>::sign(&signer, message)
-            .expect("first PSS sign");
-        let sig_b = <RsaPssSigner as Signer>::sign(&signer, message)
-            .expect("second PSS sign");
+        let sig_a = <RsaPssSigner as Signer>::sign(&signer, message).expect("first PSS sign");
+        let sig_b = <RsaPssSigner as Signer>::sign(&signer, message).expect("second PSS sign");
         assert_ne!(
             sig_a, sig_b,
             "PSS signatures must be randomised — two signs of the same message must differ"
@@ -1387,10 +1367,8 @@ mod tests {
         // amortises the cost. The point of this test is exercising the
         // width-inference path for `>2048` and confirming the emitted
         // `PublicKey::Rsa3072Pss` variant is what fc-signature expects.
-        let signer = rsa_signer_from_cached(
-            cached_rsa3072_key(),
-            test_principal("rsa3072.example.com"),
-        );
+        let signer =
+            rsa_signer_from_cached(cached_rsa3072_key(), test_principal("rsa3072.example.com"));
         assert_eq!(signer.width(), RsaPssWidth::Rsa3072);
         assert_eq!(signer.public_key_components().0.len(), 384);
 
@@ -1521,11 +1499,9 @@ mod tests {
         // The `kid` header a caller stamps in-Rust must land verbatim
         // on the wire — a mismatch would break key-selection at verify
         // time.
-        let signer = rsa_signer_from_cached(
-            cached_rsa2048_key_a(),
-            test_principal("kid.example.com"),
-        )
-        .with_kid(b"rsa-kid-2026".to_vec());
+        let signer =
+            rsa_signer_from_cached(cached_rsa2048_key_a(), test_principal("kid.example.com"))
+                .with_kid(b"rsa-kid-2026".to_vec());
         let (table, _aad) = issue_and_parse(&minimal_manifest(), &signer);
         assert_eq!(
             table.entries[0].kid.as_deref(),
@@ -1542,8 +1518,8 @@ mod tests {
         use rsa::traits::{PrivateKeyParts, PublicKeyParts};
 
         let key = cached_rsa2048_key_a();
-        let signer = rsa_signer_from_cached(key, test_principal("s.example.com"))
-            .with_kid(b"kid".to_vec());
+        let signer =
+            rsa_signer_from_cached(key, test_principal("s.example.com")).with_kid(b"kid".to_vec());
         let dbg = format!("{signer:?}");
 
         // The redaction marker replaces the field value entirely.
@@ -1552,7 +1528,10 @@ mod tests {
             "debug output must mark the signing key as redacted: {dbg}"
         );
         // The principal and width are still legitimate to render.
-        assert!(dbg.contains("s.example.com"), "principal must still show: {dbg}");
+        assert!(
+            dbg.contains("s.example.com"),
+            "principal must still show: {dbg}"
+        );
         assert!(dbg.contains("Rsa2048"), "width must still show: {dbg}");
 
         // The private exponent `d` is the single most sensitive
@@ -1562,10 +1541,7 @@ mod tests {
         // ambient hex but long enough to be unmistakable if leaked).
         let d_bytes = key.d().to_bytes_be();
         assert!(d_bytes.len() >= 64, "RSA-2048 d has at least 64 bytes");
-        let hex_slice: String = d_bytes[16..48]
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let hex_slice: String = d_bytes[16..48].iter().map(|b| format!("{b:02x}")).collect();
         assert!(
             !dbg.contains(&hex_slice),
             "debug output leaked private exponent hex: {dbg}"
@@ -1621,21 +1597,17 @@ mod tests {
         // Same contract as the Ed25519 case: an empty kid vector must
         // translate to "no kid header" on the wire, not a zero-byte
         // kid header.
-        let signer = rsa_signer_from_cached(
-            cached_rsa2048_key_a(),
-            test_principal("s.example.com"),
-        );
+        let signer =
+            rsa_signer_from_cached(cached_rsa2048_key_a(), test_principal("s.example.com"));
         let (table, _aad) = issue_and_parse(&minimal_manifest(), &signer);
         assert!(
             table.entries[0].kid.is_none(),
             "default (empty) kid must omit the kid header entirely"
         );
 
-        let signer = rsa_signer_from_cached(
-            cached_rsa2048_key_a(),
-            test_principal("s.example.com"),
-        )
-        .with_kid(Vec::new());
+        let signer =
+            rsa_signer_from_cached(cached_rsa2048_key_a(), test_principal("s.example.com"))
+                .with_kid(Vec::new());
         let (table, _aad) = issue_and_parse(&minimal_manifest(), &signer);
         assert!(
             table.entries[0].kid.is_none(),

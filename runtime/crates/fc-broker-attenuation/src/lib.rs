@@ -125,8 +125,7 @@ pub const SCOPE_HINT_METADATA_KEY: &str = "fc.attenuation.scope-hint";
 /// `interface attenuation-broker` pair declared in
 /// `wit/broker/attenuation-broker.wit`. Kept as a string constant so the
 /// [`Broker`] impl and the WIT surface stay pinned to the same identity.
-pub const ATTENUATION_BROKER_INTERFACE: &str =
-    "fortunecookie:broker/attenuation-broker@0.1.0";
+pub const ATTENUATION_BROKER_INTERFACE: &str = "fortunecookie:broker/attenuation-broker@0.1.0";
 
 /// Structured [`InterfaceId`] view of [`ATTENUATION_BROKER_INTERFACE`].
 ///
@@ -334,9 +333,7 @@ fn constraint_from_metadata(value: &MetadataValue) -> Option<Constraint> {
     };
     let value = m.get("value")?;
     match (kind, value) {
-        ("string-value", MetadataValue::Text(s)) => {
-            Some(Constraint::StringValue(key, s.clone()))
-        }
+        ("string-value", MetadataValue::Text(s)) => Some(Constraint::StringValue(key, s.clone())),
         ("bytes-value", MetadataValue::Bytes(b)) => Some(Constraint::BytesValue(key, b.clone())),
         ("integer-value", MetadataValue::Int(i)) => {
             Some(Constraint::IntegerValue(key, i64::try_from(*i).ok()?))
@@ -614,8 +611,8 @@ impl AttenuationBroker {
         let parent_manifest = &verification.manifest;
 
         // 2. Extract parent grant spec.
-        let parent_grant = GrantSpec::from_manifest(parent_manifest)
-            .ok_or(AttenuationError::ParentHasNoGrant(
+        let parent_grant =
+            GrantSpec::from_manifest(parent_manifest).ok_or(AttenuationError::ParentHasNoGrant(
                 "parent manifest has no fc.attenuation.grant metadata",
             ))?;
 
@@ -644,7 +641,14 @@ impl AttenuationBroker {
             // parent). Mirrors `fc_issuer::delegation_record_from_parent`
             // — but that helper re-parses the envelope; we already have
             // the parsed manifest.
-            depth: Some(parent_manifest.delegation.as_ref().and_then(|d| d.depth).unwrap_or(0) + 1),
+            depth: Some(
+                parent_manifest
+                    .delegation
+                    .as_ref()
+                    .and_then(|d| d.depth)
+                    .unwrap_or(0)
+                    + 1,
+            ),
         };
 
         let mut metadata: BTreeMap<String, MetadataValue> = BTreeMap::new();
@@ -851,7 +855,11 @@ mod tests {
         let manifest = ManifestBuilder::new(issuer)
             .issued(0)
             .expires(YEAR_2100)
-            .embed("scope", ComponentRole::Verify, b"parent-scope-marker".to_vec())
+            .embed(
+                "scope",
+                ComponentRole::Verify,
+                b"parent-scope-marker".to_vec(),
+            )
             .verify_order(vec!["scope".into()])
             .metadata(GRANT_METADATA_KEY, parent_grant.to_metadata())
             .build();
@@ -892,7 +900,8 @@ mod tests {
         parent_envelope: &[u8],
         additional_constraints: &[Constraint],
     ) -> Result<(Vec<u8>, GrantSpec, [u8; COOKIE_ID_LEN]), AttenuationError> {
-        let bytes = broker.attenuate(parent_envelope, additional_constraints, ScopeHint::SameHost)?;
+        let bytes =
+            broker.attenuate(parent_envelope, additional_constraints, ScopeHint::SameHost)?;
         let env = Envelope::parse(&bytes).expect("child envelope parses");
         let table = SignatureTable::parse(&env.cose_sign_bytes).expect("child COSE parses");
         let manifest = Manifest::parse_canonical(&table.payload).expect("child manifest");
@@ -917,7 +926,10 @@ mod tests {
     fn ops_subset_check() {
         let parent: Vec<String> = vec!["read".into(), "stat".into(), "list".into()];
         assert!(operations_subset_of(&["read".into()], &parent));
-        assert!(operations_subset_of(&["stat".into(), "read".into()], &parent));
+        assert!(operations_subset_of(
+            &["stat".into(), "read".into()],
+            &parent
+        ));
         assert!(!operations_subset_of(&["write".into()], &parent));
         assert!(!operations_subset_of(
             &["read".into(), "write".into()],
@@ -1007,10 +1019,8 @@ mod tests {
 
     #[test]
     fn attenuate_narrows_operations_and_root() {
-        let parent_signer_principal =
-            Principal::did_web("parent.signer.example.com");
-        let child_signer_principal =
-            Principal::did_web("child.signer.example.com");
+        let parent_signer_principal = Principal::did_web("parent.signer.example.com");
+        let child_signer_principal = Principal::did_web("child.signer.example.com");
         let parent_signer =
             Ed25519Signer::from_seed(PARENT_SIGNER_SEED, parent_signer_principal.clone());
         let parent_env = make_parent(
@@ -1035,7 +1045,11 @@ mod tests {
         assert!(!bytes.is_empty());
         assert_eq!(child.operations, vec!["read".to_string()]);
         // Root was narrowed.
-        let root = child.constraints.iter().find(|c| c.key() == ROOT_KEY).unwrap();
+        let root = child
+            .constraints
+            .iter()
+            .find(|c| c.key() == ROOT_KEY)
+            .unwrap();
         match root {
             Constraint::StringValue(_, v) => assert_eq!(v, "/allowed/sub"),
             other => panic!("expected string root, got {other:?}"),
@@ -1049,10 +1063,8 @@ mod tests {
 
     #[test]
     fn attenuate_rejects_widening_operations() {
-        let parent_signer_principal =
-            Principal::did_web("parent.signer.example.com");
-        let child_signer_principal =
-            Principal::did_web("child.signer.example.com");
+        let parent_signer_principal = Principal::did_web("parent.signer.example.com");
+        let child_signer_principal = Principal::did_web("child.signer.example.com");
         let parent_signer =
             Ed25519Signer::from_seed(PARENT_SIGNER_SEED, parent_signer_principal.clone());
         let parent_env = make_parent(
@@ -1082,10 +1094,8 @@ mod tests {
 
     #[test]
     fn attenuate_rejects_widening_root() {
-        let parent_signer_principal =
-            Principal::did_web("parent.signer.example.com");
-        let child_signer_principal =
-            Principal::did_web("child.signer.example.com");
+        let parent_signer_principal = Principal::did_web("parent.signer.example.com");
+        let child_signer_principal = Principal::did_web("child.signer.example.com");
         let parent_signer =
             Ed25519Signer::from_seed(PARENT_SIGNER_SEED, parent_signer_principal.clone());
         let parent_env = make_parent(
@@ -1100,10 +1110,7 @@ mod tests {
             parent_env.clone(),
         );
 
-        let requested = vec![Constraint::StringValue(
-            ROOT_KEY.into(),
-            "/other".into(),
-        )];
+        let requested = vec![Constraint::StringValue(ROOT_KEY.into(), "/other".into())];
         let err = broker
             .attenuate(&parent_env, &requested, ScopeHint::SameHost)
             .expect_err("widening root must be rejected");
@@ -1158,10 +1165,8 @@ mod tests {
         // Corrupt the parent envelope: flipping a bit in the signature
         // bytes yields NoVerifiedSignature under the keyed-trust
         // pipeline.
-        let parent_signer_principal =
-            Principal::did_web("parent.signer.example.com");
-        let child_signer_principal =
-            Principal::did_web("child.signer.example.com");
+        let parent_signer_principal = Principal::did_web("parent.signer.example.com");
+        let child_signer_principal = Principal::did_web("child.signer.example.com");
         let parent_signer =
             Ed25519Signer::from_seed(PARENT_SIGNER_SEED, parent_signer_principal.clone());
         let parent_env = make_parent(
@@ -1184,7 +1189,10 @@ mod tests {
             .attenuate(&corrupted, &[], ScopeHint::SameHost)
             .expect_err("bad parent must fail verify");
         assert!(
-            matches!(err, AttenuationError::ParentVerifyFailed(_) | AttenuationError::BrokerInternal(_)),
+            matches!(
+                err,
+                AttenuationError::ParentVerifyFailed(_) | AttenuationError::BrokerInternal(_)
+            ),
             "expected ParentVerifyFailed/BrokerInternal, got {err:?}",
         );
     }
@@ -1194,27 +1202,19 @@ mod tests {
         // Same setup as the happy path, but the parent manifest has no
         // fc.attenuation.grant metadata — attenuation cannot narrow
         // what it cannot see.
-        let parent_signer_principal =
-            Principal::did_web("parent.signer.example.com");
-        let child_signer_principal =
-            Principal::did_web("child.signer.example.com");
+        let parent_signer_principal = Principal::did_web("parent.signer.example.com");
+        let child_signer_principal = Principal::did_web("child.signer.example.com");
         let parent_signer =
             Ed25519Signer::from_seed(PARENT_SIGNER_SEED, parent_signer_principal.clone());
-        let parent_manifest = ManifestBuilder::new(Principal::did_web(
-            "parent.issuer.example.com",
-        ))
-        .issued(0)
-        .expires(YEAR_2100)
-        .embed("scope", ComponentRole::Verify, b"no-grant".to_vec())
-        .verify_order(vec!["scope".into()])
-        .build();
+        let parent_manifest = ManifestBuilder::new(Principal::did_web("parent.issuer.example.com"))
+            .issued(0)
+            .expires(YEAR_2100)
+            .embed("scope", ComponentRole::Verify, b"no-grant".to_vec())
+            .verify_order(vec!["scope".into()])
+            .build();
         let mut bag: BTreeMap<[u8; 32], Vec<u8>> = BTreeMap::new();
-        bag.insert(
-            fc_artifact::component_id(b"no-grant"),
-            b"no-grant".to_vec(),
-        );
-        let parent_env =
-            fc_issuer::issue(&parent_manifest, &bag, &parent_signer).expect("issue");
+        bag.insert(fc_artifact::component_id(b"no-grant"), b"no-grant".to_vec());
+        let parent_env = fc_issuer::issue(&parent_manifest, &bag, &parent_signer).expect("issue");
         let broker = make_broker(
             &parent_signer,
             parent_signer_principal,
@@ -1236,10 +1236,8 @@ mod tests {
         // parent is registered in a MemoryParentSource and both signer
         // keys are configured on the verifier. This confirms the child
         // envelope is well-formed end-to-end.
-        let parent_signer_principal =
-            Principal::did_web("parent.signer.example.com");
-        let child_signer_principal =
-            Principal::did_web("child.signer.example.com");
+        let parent_signer_principal = Principal::did_web("parent.signer.example.com");
+        let child_signer_principal = Principal::did_web("child.signer.example.com");
         let parent_signer =
             Ed25519Signer::from_seed(PARENT_SIGNER_SEED, parent_signer_principal.clone());
         let child_signer =
@@ -1313,10 +1311,8 @@ mod tests {
         // through `canonical()` back to ATTENUATION_BROKER_INTERFACE —
         // the canonical string keying used by
         // `fc_broker_registry::BrokerRegistry`.
-        let parent_signer_principal =
-            Principal::did_web("parent.signer.example.com");
-        let child_signer_principal =
-            Principal::did_web("child.signer.example.com");
+        let parent_signer_principal = Principal::did_web("parent.signer.example.com");
+        let child_signer_principal = Principal::did_web("child.signer.example.com");
         let parent_signer =
             Ed25519Signer::from_seed(PARENT_SIGNER_SEED, parent_signer_principal.clone());
         let parent_env = make_parent(

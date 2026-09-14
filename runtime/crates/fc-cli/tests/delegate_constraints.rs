@@ -16,9 +16,7 @@ use std::path::PathBuf;
 
 use assert_cmd::Command;
 use fc_artifact::Envelope;
-use fc_manifest::{
-    Constraint, InterfaceId, Manifest, Principal, MANIFEST_VERSION,
-};
+use fc_manifest::{Constraint, InterfaceId, Manifest, Principal, MANIFEST_VERSION};
 use fc_signature::SignatureTable;
 use fc_signer_software::Ed25519Signer;
 
@@ -139,8 +137,8 @@ fn delegate_intersects_parent_and_child_delegation_constraints() {
     let bytes = std::fs::read(&output).expect("delegate envelope readable");
     let env = Envelope::parse(&bytes).expect("envelope parses");
     let table = SignatureTable::parse(&env.cose_sign_bytes).expect("cose parses");
-    let child_manifest = Manifest::parse_canonical(&table.payload)
-        .expect("delegate manifest canonical");
+    let child_manifest =
+        Manifest::parse_canonical(&table.payload).expect("delegate manifest canonical");
 
     let iface = wasi_fs_iface();
     let list = child_manifest

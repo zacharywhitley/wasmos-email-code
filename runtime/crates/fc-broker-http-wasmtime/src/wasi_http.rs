@@ -368,9 +368,7 @@ pub fn add_to_linker<T: WasiHttpBrokerContext + WasiHttpView + wasmtime_wasi::Wa
     // 2. Add this crate's wasi-http facade on top of the wasi:http
     //    surface. `T::wasi_http_broker` projects a `&mut
     //    WasiHttpBrokerHost` out of the store's data.
-    wit_wasi_http::add_to_linker::<T, WasiHttpBrokerData>(linker, |t| {
-        t.wasi_http_broker()
-    })?;
+    wit_wasi_http::add_to_linker::<T, WasiHttpBrokerData>(linker, |t| t.wasi_http_broker())?;
     Ok(())
 }
 
@@ -388,9 +386,7 @@ where
     T: WasiHttpBrokerContext + WasiHttpView + 'static,
 {
     wasmtime_wasi_http::p2::add_only_http_to_linker_sync(linker)?;
-    wit_wasi_http::add_to_linker::<T, WasiHttpBrokerData>(linker, |t| {
-        t.wasi_http_broker()
-    })?;
+    wit_wasi_http::add_to_linker::<T, WasiHttpBrokerData>(linker, |t| t.wasi_http_broker())?;
     Ok(())
 }
 
@@ -402,11 +398,8 @@ impl wit_wasi_http::Host for &mut WasiHttpBrokerHost {
     fn open_primary(
         &mut self,
     ) -> wasmtime::Result<Resource<WasiRestrictedOutgoingHandlerResource>> {
-        let (handler, grant, _transport) = self
-            .broker
-            .primary_template()
-            .cloned()
-            .ok_or_else(|| {
+        let (handler, grant, _transport) =
+            self.broker.primary_template().cloned().ok_or_else(|| {
                 wasmtime::Error::msg(
                     "fortunecookie:broker-http-wasi/wasi-http: open-primary called before any \
                      handler was provisioned; host must call HttpBrokerHost::insert first",
@@ -487,12 +480,8 @@ impl wit_wasi_http::Host for &mut WasiHttpBrokerHost {
             // per the wasmtime-wasi-http contract).
             let buffer_chunks = chunk_count as usize;
             let chunk_size = 1024 * 1024;
-            let (mut host_body, hyper_body) = HostOutgoingBody::new(
-                StreamContext::Request,
-                None,
-                buffer_chunks,
-                chunk_size,
-            );
+            let (mut host_body, hyper_body) =
+                HostOutgoingBody::new(StreamContext::Request, None, buffer_chunks, chunk_size);
             let mut stream: Box<dyn OutputStream> = host_body
                 .take_output_stream()
                 .expect("fresh HostOutgoingBody must expose its output-stream");
@@ -502,9 +491,9 @@ impl wit_wasi_http::Host for &mut WasiHttpBrokerHost {
                 let this = base + if i == 0 { extra } else { 0 };
                 if this > 0 {
                     let payload = Bytes::from(vec![0u8; this as usize]);
-                    stream.write(payload).map_err(|e| {
-                        wasmtime::Error::msg(format!("outgoing-body write: {e:?}"))
-                    })?;
+                    stream
+                        .write(payload)
+                        .map_err(|e| wasmtime::Error::msg(format!("outgoing-body write: {e:?}")))?;
                 }
             }
             // Drop the OutputStream first so the mpsc sender is
@@ -540,9 +529,8 @@ impl wit_wasi_http::HostRestrictedOutgoingHandler for &mut WasiHttpBrokerHost {
         &mut self,
         this: Resource<WasiRestrictedOutgoingHandlerResource>,
         request_id: Resource<HostOutgoingRequest>,
-    ) -> wasmtime::Result<
-        Result<Resource<HostFutureIncomingResponse>, wit_wasi_http::HttpError>,
-    > {
+    ) -> wasmtime::Result<Result<Resource<HostFutureIncomingResponse>, wit_wasi_http::HttpError>>
+    {
         // Look up the handler wrapper first. If the guest handed us a
         // stale handle we surface a trap through the ? propagation
         // rather than a typed http-error, matching the send-request
@@ -555,7 +543,10 @@ impl wit_wasi_http::HostRestrictedOutgoingHandler for &mut WasiHttpBrokerHost {
         let request = self.table.get(&request_id)?;
         let method_str = wasi_method_to_string(&request.method);
         let authority = request.authority.clone().unwrap_or_default();
-        let path = request.path_with_query.clone().unwrap_or_else(|| "/".into());
+        let path = request
+            .path_with_query
+            .clone()
+            .unwrap_or_else(|| "/".into());
         let content_length = read_content_length(&request.headers);
 
         // Gate 1: authority. Empty authority string matches nothing.

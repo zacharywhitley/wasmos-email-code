@@ -172,9 +172,13 @@ impl AuditSink for SecureLogSink {
             Err(poisoned) => poisoned.into_inner(),
         };
 
-        if let Err(err) =
-            guard.append(&self.stream_id, event_type, severity, &self.producer, &payload)
-        {
+        if let Err(err) = guard.append(
+            &self.stream_id,
+            event_type,
+            severity,
+            &self.producer,
+            &payload,
+        ) {
             self.record_error(err);
         }
     }
@@ -268,6 +272,9 @@ mod tests {
             severity_for_kind(&EventKind::AuthorizerConflict),
             Severity::Error
         );
-        assert_eq!(severity_for_kind(&EventKind::RevocationStale), Severity::Error);
+        assert_eq!(
+            severity_for_kind(&EventKind::RevocationStale),
+            Severity::Error
+        );
     }
 }

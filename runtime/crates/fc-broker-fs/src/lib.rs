@@ -707,9 +707,7 @@ impl RestrictedDirectory {
                 }
                 Component::RootDir | Component::Prefix(_) => {
                     // reject_lexical_escape has already rejected these.
-                    unreachable!(
-                        "reject_lexical_escape should have caught this component"
-                    );
+                    unreachable!("reject_lexical_escape should have caught this component");
                 }
             }
         }
@@ -947,9 +945,9 @@ mod tests {
         let dir = make_dir();
         let mut grant = grant_for(dir.path(), &["read"], None, None, None);
         // Strip the root constraint.
-        grant.constraints.retain(
-            |c| !matches!(c, Constraint::StringValue(k, _) if k == CONSTRAINT_ROOT),
-        );
+        grant
+            .constraints
+            .retain(|c| !matches!(c, Constraint::StringValue(k, _) if k == CONSTRAINT_ROOT));
         let err = RestrictedDirectory::materialise(&grant, 0).unwrap_err();
         match err {
             FsBrokerError::MissingConstraint(key) => {
@@ -1129,9 +1127,7 @@ mod tests {
         let rd = RestrictedDirectory::materialise(&grant, 0).unwrap();
         assert_eq!(rd.max_body_bytes(), Some(4));
 
-        let err = rd
-            .write_file(Path::new("big.bin"), &[0u8; 5])
-            .unwrap_err();
+        let err = rd.write_file(Path::new("big.bin"), &[0u8; 5]).unwrap_err();
         match err {
             FsBrokerError::BodyTooLarge { limit, actual } => {
                 assert_eq!(limit, 4);
@@ -1246,7 +1242,10 @@ mod tests {
 
         let mut entries = rd.list(Path::new(".")).unwrap();
         entries.sort();
-        assert_eq!(entries, vec![PathBuf::from("a.txt"), PathBuf::from("b.txt")]);
+        assert_eq!(
+            entries,
+            vec![PathBuf::from("a.txt"), PathBuf::from("b.txt")]
+        );
     }
 
     #[test]

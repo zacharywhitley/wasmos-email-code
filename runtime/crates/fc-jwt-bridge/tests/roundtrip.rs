@@ -12,9 +12,7 @@ use fc_jwt_bridge::{
     project, unwrap, verify_wrapped, wrap, JwtClaims, ProjectError, UnwrapError,
     VerifyWrappedError, WrapError,
 };
-use fc_manifest::{
-    InterfaceId, Manifest, Principal, StaticGrant, MANIFEST_VERSION,
-};
+use fc_manifest::{InterfaceId, Manifest, Principal, StaticGrant, MANIFEST_VERSION};
 use fc_signer_software::Ed25519Signer;
 use fc_verify::{Verifier, VerifierError};
 
@@ -121,11 +119,10 @@ fn unwrap_rejects_missing_envelope_claim() {
     // Use encode via wrap for a random envelope, then extract the
     // header + signature and swap in a payload without fc-envelope.
     // Simpler: sign a JWT via a small ad hoc path.
-    use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine as _;
     let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"EdDSA","typ":"JWT"}"#);
-    let payload =
-        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap());
+    let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap());
     let signing_input = format!("{}.{}", header, payload);
     use fc_issuer::Signer;
     let sig = URL_SAFE_NO_PAD.encode(signer().sign(signing_input.as_bytes()).unwrap());
@@ -138,8 +135,14 @@ fn unwrap_rejects_missing_envelope_claim() {
 #[test]
 fn unwrap_rejects_malformed_jwt() {
     // Missing dots — not a JWS compact triple.
-    assert!(matches!(unwrap("just-one-part"), Err(UnwrapError::MalformedJwt)));
-    assert!(matches!(unwrap("only.two-parts"), Err(UnwrapError::MalformedJwt)));
+    assert!(matches!(
+        unwrap("just-one-part"),
+        Err(UnwrapError::MalformedJwt)
+    ));
+    assert!(matches!(
+        unwrap("only.two-parts"),
+        Err(UnwrapError::MalformedJwt)
+    ));
     assert!(matches!(
         unwrap("too.many.parts.here"),
         Err(UnwrapError::MalformedJwt)
@@ -150,8 +153,8 @@ fn unwrap_rejects_malformed_jwt() {
 fn unwrap_rejects_non_canonical_base64_envelope() {
     // Encode the payload with a base64url string that contains a
     // padding character; the JSON is otherwise well-formed.
-    use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine as _;
     let bogus_payload = URL_SAFE_NO_PAD.encode(
         br#"{"fc-envelope":"AAAA="}"#, // trailing = is non-canonical
     );
@@ -180,10 +183,7 @@ fn verify_wrapped_surfaces_fc_verify_errors() {
 
     // Verifier with NO trusted signers — verification should fail
     // with NoTrustedSignature or NoVerifiedSignature.
-    let empty_verifier = Verifier::builder()
-        .now(ADMISSION_TIME)
-        .build()
-        .unwrap();
+    let empty_verifier = Verifier::builder().now(ADMISSION_TIME).build().unwrap();
     let err = verify_wrapped(&jwt, &empty_verifier).unwrap_err();
     let VerifyWrappedError::Verify(inner) = err else {
         panic!("expected Verify inner error");
@@ -209,8 +209,8 @@ fn project_populates_standard_and_fc_claims() {
     let jwt = project(&verification, Some("api.example"), &signer()).expect("project");
 
     // Decode the payload and inspect.
-    use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine as _;
     let payload_b64 = jwt.split('.').nth(1).unwrap();
     let payload: serde_json::Value =
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload_b64).unwrap()).unwrap();
@@ -262,8 +262,8 @@ fn project_omits_aud_when_none_supplied() {
 
     let jwt = project(&verification, None, &signer()).unwrap();
 
-    use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine as _;
     let payload_b64 = jwt.split('.').nth(1).unwrap();
     let payload: serde_json::Value =
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload_b64).unwrap()).unwrap();
@@ -281,7 +281,10 @@ fn wrap_twice_produces_identical_jwts_when_seeded() {
     let envelope = build_cookie_with_static_grants();
     let jwt_a = wrap(&envelope, JwtClaims::default(), &signer()).unwrap();
     let jwt_b = wrap(&envelope, JwtClaims::default(), &signer()).unwrap();
-    assert_eq!(jwt_a, jwt_b, "Ed25519 signing is deterministic → JWTs match");
+    assert_eq!(
+        jwt_a, jwt_b,
+        "Ed25519 signing is deterministic → JWTs match"
+    );
 }
 
 #[test]
@@ -322,14 +325,13 @@ fn scope_is_sorted_across_multiple_interfaces() {
         delegation_constraints: Default::default(),
         static_grants: Some(grants),
     };
-    let envelope =
-        fc_issuer::issue(&manifest, &Default::default(), &signer()).unwrap();
+    let envelope = fc_issuer::issue(&manifest, &Default::default(), &signer()).unwrap();
     let verification = build_verifier().verify(&envelope).unwrap();
 
     let jwt = project(&verification, None, &signer()).unwrap();
 
-    use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine as _;
     let payload_b64 = jwt.split('.').nth(1).unwrap();
     let payload: serde_json::Value =
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload_b64).unwrap()).unwrap();

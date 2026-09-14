@@ -26,8 +26,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 
 use fc_jwt_bridge::{project, unwrap, wrap, JwtClaims};
 use fc_manifest::Principal;
@@ -81,8 +81,7 @@ fn read_str(p: &Path) -> String {
 
 /// Regeneration-hint suffix appended to every assertion diagnostic so a
 /// developer who sees a red test knows exactly which command to run.
-const REGEN_HINT: &str =
-    "\nRegenerate with: bash spec/fixtures/jwt-bridge/generate.sh";
+const REGEN_HINT: &str = "\nRegenerate with: bash spec/fixtures/jwt-bridge/generate.sh";
 
 // ─── Preconditions ────────────────────────────────────────────────────────
 
@@ -133,9 +132,7 @@ fn wrap_happy_path_matches_fixture() {
 
 #[test]
 fn wrap_roundtrip_identity_matches_fixture() {
-    let dir = fixtures_root()
-        .join("wrap")
-        .join("roundtrip-identity");
+    let dir = fixtures_root().join("wrap").join("roundtrip-identity");
     let input = read(&dir.join("input.fc"));
     let expected = read(&dir.join("expected.fc"));
 
@@ -187,8 +184,7 @@ fn project_multi_interface_matches_fixture() {
     // let a drifting scope-sort silently regenerate under a rebuild.
     let payload_b64 = expected.split('.').nth(1).expect("payload segment");
     let payload_bytes = URL_SAFE_NO_PAD.decode(payload_b64).expect("payload b64");
-    let payload: serde_json::Value =
-        serde_json::from_slice(&payload_bytes).expect("payload json");
+    let payload: serde_json::Value = serde_json::from_slice(&payload_bytes).expect("payload json");
     assert_eq!(
         payload["scope"].as_str().expect("scope claim"),
         "wasi:filesystem/types@0.2.3 wasi:http/outgoing-handler@0.2.0",

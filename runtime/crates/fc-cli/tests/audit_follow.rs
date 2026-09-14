@@ -34,9 +34,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use fc_audit::{
-    AuditEvent, AuditSink, EffectiveGrantSummary, EventKind, InterfaceId,
-};
+use fc_audit::{AuditEvent, AuditSink, EffectiveGrantSummary, EventKind, InterfaceId};
 use fc_audit_secure_log::SecureLogSink;
 use secure_log::{CborEncoder, NativeSecureLog, SecureLog};
 use secure_log_sqlite::SqliteSecureLogStore;
@@ -157,8 +155,7 @@ fn tail_follow_streams_new_events_written_after_spawn() {
     let follow_elapsed = after_follow.duration_since(after_initial);
     let poll = Duration::from_millis(FOLLOW_POLL_MS);
     let cold_start_slack = Duration::from_secs(5);
-    let bound =
-        cold_start_slack + poll * (N_INITIAL + M_FOLLOW + 2);
+    let bound = cold_start_slack + poll * (N_INITIAL + M_FOLLOW + 2);
     assert!(
         elapsed < bound,
         "follow observation took {elapsed:?} (follow phase {follow_elapsed:?}), \
@@ -224,11 +221,7 @@ fn spawn_line_reader(stdout: ChildStdout) -> Receiver<String> {
 
 /// Pull `n` lines off the channel, panicking with a clear message if
 /// any single line takes longer than `per_line_timeout` to arrive.
-fn recv_n_lines(
-    rx: &Receiver<String>,
-    n: usize,
-    per_line_timeout: Duration,
-) -> Vec<String> {
+fn recv_n_lines(rx: &Receiver<String>, n: usize, per_line_timeout: Duration) -> Vec<String> {
     let mut lines = Vec::with_capacity(n);
     for i in 0..n {
         match rx.recv_timeout(per_line_timeout) {

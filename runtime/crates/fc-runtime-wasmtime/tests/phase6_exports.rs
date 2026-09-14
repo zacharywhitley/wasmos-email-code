@@ -59,11 +59,8 @@ use fc_verify::Verification;
 // ---------------------------------------------------------------------------
 
 fn produce_guest_one_attr() -> Vec<u8> {
-    Phase6GuestBuilder::produce(&[(
-        "phase-6.produce",
-        AttributeValue::Boolean(true),
-    )])
-    .expect("produce guest builds")
+    Phase6GuestBuilder::produce(&[("phase-6.produce", AttributeValue::Boolean(true))])
+        .expect("produce guest builds")
 }
 
 // ---------------------------------------------------------------------------
@@ -75,8 +72,7 @@ fn produce_guest_one_attr() -> Vec<u8> {
 const EXPLAIN_OK_SUMMARY: &str = "phase-6-explain-ok";
 
 fn explain_guest_ok() -> Vec<u8> {
-    Phase6GuestBuilder::explain_ok(EXPLAIN_OK_SUMMARY, None)
-        .expect("explain guest builds")
+    Phase6GuestBuilder::explain_ok(EXPLAIN_OK_SUMMARY, None).expect("explain guest builds")
 }
 
 // ---------------------------------------------------------------------------
@@ -390,10 +386,7 @@ fn execute_full_verification_threads_all_four_roles() {
     bag.insert(p_decl.id, p_bytes);
     bag.insert(e_decl.id, e_bytes);
     bag.insert(d_decl.id, d_bytes);
-    let ver = setup_verification(
-        manifest(vec![v_decl, p_decl, e_decl, d_decl]),
-        bag,
-    );
+    let ver = setup_verification(manifest(vec![v_decl, p_decl, e_decl, d_decl]), bag);
 
     let executor = WasmtimeExecutor::new().expect("engine");
     let out = executor.execute(&ver).expect("execute");
@@ -413,7 +406,11 @@ fn execute_full_verification_threads_all_four_roles() {
         2,
         "one Explain::Ok explanation plus one Delegate::Err explanation",
     );
-    let summaries: Vec<&str> = out.explanations.iter().map(|e| e.summary.as_str()).collect();
+    let summaries: Vec<&str> = out
+        .explanations
+        .iter()
+        .map(|e| e.summary.as_str())
+        .collect();
     assert!(
         summaries.contains(&EXPLAIN_OK_SUMMARY),
         "explain guest's ok summary must appear; got: {summaries:?}",
@@ -488,8 +485,8 @@ fn execute_full_verification_phase_6_error_does_not_break_verify() {
 
 #[test]
 fn execute_authorize_returns_guest_requested_grant() {
-    let bytes = Phase6GuestBuilder::authorize_ok(&[sample_grant_spec()])
-        .expect("authorize guest builds");
+    let bytes =
+        Phase6GuestBuilder::authorize_ok(&[sample_grant_spec()]).expect("authorize guest builds");
     let executor = WasmtimeExecutor::new().expect("engine");
     let out = executor
         .execute_authorize(&bytes)
@@ -502,8 +499,7 @@ fn execute_authorize_returns_guest_requested_grant() {
         "the guest's interface-id must round-trip verbatim",
     );
     assert_eq!(
-        grants[0].component,
-        [AUTHORIZE_GUEST_COMPONENT_BYTE; 32],
+        grants[0].component, [AUTHORIZE_GUEST_COMPONENT_BYTE; 32],
         "the guest's canonical 32-byte component-id must round-trip verbatim",
     );
     assert!(grants[0].resource.is_none());
@@ -574,8 +570,8 @@ fn execute_authorize_returns_none_when_guest_does_not_export_it() {
 #[test]
 fn execute_full_verification_threads_authorize() {
     let v_bytes = verify_guest_allow();
-    let a_bytes = Phase6GuestBuilder::authorize_ok(&[sample_grant_spec()])
-        .expect("authorize guest builds");
+    let a_bytes =
+        Phase6GuestBuilder::authorize_ok(&[sample_grant_spec()]).expect("authorize guest builds");
     let v_decl = comp_decl(&v_bytes, "verify", ComponentRole::Verify);
     let a_decl = comp_decl(&a_bytes, "authorizer", ComponentRole::Authorize);
     let mut bag = BTreeMap::new();
@@ -613,8 +609,8 @@ fn execute_multi_authorize_appends_in_verify_order() {
     // one-grant fixture; the second emits `ok([])` so the aggregated
     // RuntimeResult.grants must contain exactly one entry (from the
     // "ok(one grant)" guest).
-    let a1_bytes = Phase6GuestBuilder::authorize_ok(&[sample_grant_spec()])
-        .expect("authorize guest builds");
+    let a1_bytes =
+        Phase6GuestBuilder::authorize_ok(&[sample_grant_spec()]).expect("authorize guest builds");
     let a2_bytes = Phase6GuestBuilder::authorize_ok(&[]).expect("authorize guest builds");
     let v_decl = comp_decl(&v_bytes, "verify", ComponentRole::Verify);
     let a1_decl = comp_decl(&a1_bytes, "authorizer-one", ComponentRole::Authorize);
@@ -855,7 +851,11 @@ fn delegate_guest_bad_component_id(bytes_len: usize) -> Vec<u8> {
     // regression that silently truncates or zero-pads would show up
     // as a specific non-zero pattern in the resulting `ComponentId`
     // rather than as coincidental zeros.
-    let fill = if bytes_len < COMPONENT_ID_LEN { 0xab } else { 0xcd };
+    let fill = if bytes_len < COMPONENT_ID_LEN {
+        0xab
+    } else {
+        0xcd
+    };
     Phase6GuestBuilder::delegate_ok(DelegationResult {
         additional_components: vec![vec![fill; bytes_len]],
         ..DelegationResult::default()

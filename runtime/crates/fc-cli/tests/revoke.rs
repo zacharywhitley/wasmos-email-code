@@ -12,14 +12,12 @@ use std::thread::{self, JoinHandle};
 
 use assert_cmd::Command;
 use ciborium::Value as CborValue;
-use coset::{
-    iana, CoseSignBuilder, CoseSignatureBuilder, HeaderBuilder, TaggedCborSerializable,
-};
+use coset::{iana, CoseSignBuilder, CoseSignatureBuilder, HeaderBuilder, TaggedCborSerializable};
 use fc_issuer::Signer as _;
 use fc_manifest::Principal as ManifestPrincipal;
 use fc_revocation::{
-    external_aad, Principal, RevocationCache, RevocationEntry, RevocationEnvelope,
-    RevocationSet, ENVELOPE_VERSION_1, REVOCATION_SET_VERSION,
+    external_aad, Principal, RevocationCache, RevocationEntry, RevocationEnvelope, RevocationSet,
+    ENVELOPE_VERSION_1, REVOCATION_SET_VERSION,
 };
 use fc_signature::SIGNER_LABEL;
 use fc_signer_software::Ed25519Signer;
@@ -45,7 +43,10 @@ impl HttpServer {
                 let _ = stream.shutdown(std::net::Shutdown::Write);
             }
         });
-        Self { url, _handle: handle }
+        Self {
+            url,
+            _handle: handle,
+        }
     }
 }
 

@@ -18,9 +18,7 @@ use fc_issuer_server::{build_router, AppState, IssuerService, SignerConfig};
 use fc_manifest::{Manifest, Principal, MANIFEST_VERSION};
 use fc_signature::{PublicKey, SignatureTable};
 use fc_verify::Verifier;
-use passkey_server::{
-    now_ms, InMemorySessionBackend, PasskeyConfig, PasskeyState, SessionBackend,
-};
+use passkey_server::{now_ms, InMemorySessionBackend, PasskeyConfig, PasskeyState, SessionBackend};
 
 const FIXED_SEED: [u8; 32] = [7u8; 32];
 const NOW_POSIX: i64 = 1_800_000_000;
@@ -101,9 +99,7 @@ async fn sign_with_valid_session_returns_verifiable_envelope() {
 
     let body: serde_json::Value = resp.json();
     assert_eq!(body["signed_by"], "alice");
-    let envelope_b64 = body["envelope_b64"]
-        .as_str()
-        .expect("envelope_b64 present");
+    let envelope_b64 = body["envelope_b64"].as_str().expect("envelope_b64 present");
     let envelope = STANDARD.decode(envelope_b64).expect("base64 decode");
     assert_eq!(
         body["envelope_bytes"].as_u64().unwrap() as usize,

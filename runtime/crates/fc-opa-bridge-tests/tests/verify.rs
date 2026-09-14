@@ -10,8 +10,8 @@
 //! asserts the mapped decision per FC-0028 §Output mapping.
 
 use fc_opa_bridge_tests::{
-    AttributeValue, CtxState, Decision, EffectiveGrantFixture, Harness, HostState,
-    InterfaceId, SignatureFixture,
+    AttributeValue, CtxState, Decision, EffectiveGrantFixture, Harness, HostState, InterfaceId,
+    SignatureFixture,
 };
 
 #[test]
@@ -73,8 +73,7 @@ fn deny_when_ctx_test_allow_value_is_not_string_true() {
     // that the bridge's projection distinguishes the AttributeValue
     // variants correctly — a boolean does NOT satisfy the policy's
     // `input.attributes["fc.opa.test-allow"] == "true"` predicate.
-    let ctx = CtxState::new()
-        .with_attribute("fc.opa.test-allow", AttributeValue::Boolean(true));
+    let ctx = CtxState::new().with_attribute("fc.opa.test-allow", AttributeValue::Boolean(true));
 
     match harness.verify(ctx) {
         Decision::Deny(reason) => {

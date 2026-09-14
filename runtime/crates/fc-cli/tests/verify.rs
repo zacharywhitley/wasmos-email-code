@@ -296,8 +296,13 @@ fn build_delegation_delegate_envelope(
         delegation_constraints: BTreeMap::new(),
         static_grants: None,
     };
-    fc_issuer::issue_delegate(parent_envelope, &manifest, &BTreeMap::new(), delegate_signer)
-        .expect("issue_delegate on a matching parent+child")
+    fc_issuer::issue_delegate(
+        parent_envelope,
+        &manifest,
+        &BTreeMap::new(),
+        delegate_signer,
+    )
+    .expect("issue_delegate on a matching parent+child")
 }
 
 /// Two-row `fc-trust-store` TOML that trusts both the parent and
@@ -329,14 +334,11 @@ fn verify_delegate_with_parent_envelope_flag_exits_allow() {
 
     // Fixed seeds so pubkeys are stable across runs — makes debug
     // output usable when the TOML and on-wire keys drift.
-    let parent_signer =
-        Ed25519Signer::from_seed([1; 32], delegation_parent_principal());
-    let delegate_signer =
-        Ed25519Signer::from_seed([2; 32], delegation_delegate_principal());
+    let parent_signer = Ed25519Signer::from_seed([1; 32], delegation_parent_principal());
+    let delegate_signer = Ed25519Signer::from_seed([2; 32], delegation_delegate_principal());
 
     let parent_bytes = build_delegation_parent_envelope(&parent_signer);
-    let delegate_bytes =
-        build_delegation_delegate_envelope(&parent_bytes, &delegate_signer);
+    let delegate_bytes = build_delegation_delegate_envelope(&parent_bytes, &delegate_signer);
     std::fs::write(&parent_path, &parent_bytes).unwrap();
     std::fs::write(&delegate_path, &delegate_bytes).unwrap();
 
@@ -381,14 +383,11 @@ fn verify_delegate_without_parent_envelope_flag_exits_framing() {
     let delegate_path = dir.join("delegate.fc");
     let config = dir.join("trust-store.toml");
 
-    let parent_signer =
-        Ed25519Signer::from_seed([1; 32], delegation_parent_principal());
-    let delegate_signer =
-        Ed25519Signer::from_seed([2; 32], delegation_delegate_principal());
+    let parent_signer = Ed25519Signer::from_seed([1; 32], delegation_parent_principal());
+    let delegate_signer = Ed25519Signer::from_seed([2; 32], delegation_delegate_principal());
 
     let parent_bytes = build_delegation_parent_envelope(&parent_signer);
-    let delegate_bytes =
-        build_delegation_delegate_envelope(&parent_bytes, &delegate_signer);
+    let delegate_bytes = build_delegation_delegate_envelope(&parent_bytes, &delegate_signer);
     // Deliberately do NOT hand the parent envelope to the CLI — the
     // scenario under test is "operator forgot --parent-envelope".
     std::fs::write(&parent_path, &parent_bytes).unwrap();
@@ -434,12 +433,9 @@ fn verify_delegate_with_wrong_parent_envelope_exits_deny() {
     let delegate_path = dir.join("delegate.fc");
     let config = dir.join("trust-store.toml");
 
-    let real_parent_signer =
-        Ed25519Signer::from_seed([1; 32], delegation_parent_principal());
-    let unrelated_parent_signer =
-        Ed25519Signer::from_seed([9; 32], delegation_parent_principal());
-    let delegate_signer =
-        Ed25519Signer::from_seed([2; 32], delegation_delegate_principal());
+    let real_parent_signer = Ed25519Signer::from_seed([1; 32], delegation_parent_principal());
+    let unrelated_parent_signer = Ed25519Signer::from_seed([9; 32], delegation_parent_principal());
+    let delegate_signer = Ed25519Signer::from_seed([2; 32], delegation_delegate_principal());
 
     let real_parent_bytes = build_delegation_parent_envelope(&real_parent_signer);
     // Build a second, structurally identical parent envelope but with
@@ -469,8 +465,7 @@ fn verify_delegate_with_wrong_parent_envelope_exits_deny() {
     )
     .unwrap();
 
-    let delegate_bytes =
-        build_delegation_delegate_envelope(&real_parent_bytes, &delegate_signer);
+    let delegate_bytes = build_delegation_delegate_envelope(&real_parent_bytes, &delegate_signer);
     std::fs::write(&real_parent_path, &real_parent_bytes).unwrap();
     std::fs::write(&unrelated_parent_path, &unrelated_parent_bytes).unwrap();
     std::fs::write(&delegate_path, &delegate_bytes).unwrap();
@@ -528,14 +523,11 @@ fn verify_delegate_with_max_depth_zero_rejects_a_delegate() {
     let delegate_path = dir.join("delegate.fc");
     let config = dir.join("trust-store.toml");
 
-    let parent_signer =
-        Ed25519Signer::from_seed([1; 32], delegation_parent_principal());
-    let delegate_signer =
-        Ed25519Signer::from_seed([2; 32], delegation_delegate_principal());
+    let parent_signer = Ed25519Signer::from_seed([1; 32], delegation_parent_principal());
+    let delegate_signer = Ed25519Signer::from_seed([2; 32], delegation_delegate_principal());
 
     let parent_bytes = build_delegation_parent_envelope(&parent_signer);
-    let delegate_bytes =
-        build_delegation_delegate_envelope(&parent_bytes, &delegate_signer);
+    let delegate_bytes = build_delegation_delegate_envelope(&parent_bytes, &delegate_signer);
     std::fs::write(&parent_path, &parent_bytes).unwrap();
     std::fs::write(&delegate_path, &delegate_bytes).unwrap();
 
@@ -576,4 +568,3 @@ fn verify_delegate_with_max_depth_zero_rejects_a_delegate() {
     let _ = std::fs::remove_file(&config);
     let _ = std::fs::remove_dir(&dir);
 }
-

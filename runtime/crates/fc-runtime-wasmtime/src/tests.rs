@@ -32,8 +32,8 @@ use std::collections::BTreeMap;
 
 use fc_context::{Decision, DenyReason};
 use fc_manifest::{
-    ComponentDecl, ComponentRole, ComponentSource, ConfigValue, Manifest, MetadataValue,
-    Principal, MANIFEST_VERSION,
+    ComponentDecl, ComponentRole, ComponentSource, ConfigValue, Manifest, MetadataValue, Principal,
+    MANIFEST_VERSION,
 };
 use fc_testing::{build_signed_envelope, StubSigner};
 use fc_verify::Verification;
@@ -446,7 +446,13 @@ fn fc0004_verify_deny_with_empty_reason() {
         Decision::Deny(reason) => {
             // The guest deliberately supplies empty strings — this test
             // exercises the payload-lifting path, not payload contents.
-            assert_eq!(reason, DenyReason { code: String::new(), message: String::new() });
+            assert_eq!(
+                reason,
+                DenyReason {
+                    code: String::new(),
+                    message: String::new()
+                }
+            );
         }
         other => panic!("expected Deny, got {other:?}"),
     }
@@ -461,7 +467,8 @@ fn fc0004_multi_component_all_allow() {
     // Two distinct components — different memory sizes (1 vs 2 pages)
     // to guarantee different SHA-256 ids without changing the verify
     // behaviour.
-    let a_bytes = wrap_verify_module(r#"
+    let a_bytes = wrap_verify_module(
+        r#"
 (module
   (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
     (func $drop-ctx (param i32)))
@@ -475,8 +482,10 @@ fn fc0004_multi_component_all_allow() {
     i32.const 64)
   (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32))
 )
-"#);
-    let b_bytes = wrap_verify_module(r#"
+"#,
+    );
+    let b_bytes = wrap_verify_module(
+        r#"
 (module
   (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
     (func $drop-ctx (param i32)))
@@ -490,8 +499,12 @@ fn fc0004_multi_component_all_allow() {
     i32.const 64)
   (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32))
 )
-"#);
-    assert_ne!(a_bytes, b_bytes, "distinct bytes required for distinct component ids");
+"#,
+    );
+    assert_ne!(
+        a_bytes, b_bytes,
+        "distinct bytes required for distinct component ids"
+    );
 
     let a_decl = comp_decl(&a_bytes, "a", ComponentRole::Verify);
     let b_decl = comp_decl(&b_bytes, "b", ComponentRole::Verify);
@@ -604,8 +617,7 @@ fn config_construction_smoke() {
     let bytes = constant_verify_component(0);
     let mut cfg: BTreeMap<String, ConfigValue> = BTreeMap::new();
     cfg.insert("mode".into(), MetadataValue::Text("strict".into()));
-    let decl =
-        comp_decl_with_config(&bytes, "with-config", ComponentRole::Verify, cfg);
+    let decl = comp_decl_with_config(&bytes, "with-config", ComponentRole::Verify, cfg);
     let mut bag = BTreeMap::new();
     bag.insert(decl.id, bytes);
     let ver = setup_verification(manifest(vec![decl]), bag);
@@ -698,7 +710,10 @@ fn fc0004_verify_reads_cookie_id() {
     // same host-provided cookie-id and branched consistently.
     let (allow_decision, cookie_a) = run_single(&allow_bytes, "reads-allow");
     let (abstain_decision, cookie_b) = run_single(&abstain_bytes, "reads-abstain");
-    assert_ne!(cookie_a, cookie_b, "distinct manifests should have distinct cookie ids");
+    assert_ne!(
+        cookie_a, cookie_b,
+        "distinct manifests should have distinct cookie ids"
+    );
 
     // Whichever guest happened to guess the right first byte should
     // Allow; the other should Abstain. Exactly one path succeeds
@@ -779,8 +794,7 @@ fn fc0004_verify_reads_config() {
     let bytes = config_query_component();
     let mut cfg: BTreeMap<String, ConfigValue> = BTreeMap::new();
     cfg.insert("mode".into(), MetadataValue::Text("strict".into()));
-    let decl =
-        comp_decl_with_config(&bytes, "reads-config-set", ComponentRole::Verify, cfg);
+    let decl = comp_decl_with_config(&bytes, "reads-config-set", ComponentRole::Verify, cfg);
     let mut bag = BTreeMap::new();
     bag.insert(decl.id, bytes);
     let ver = setup_verification(manifest(vec![decl]), bag);
@@ -1844,9 +1858,9 @@ fn assert_signed_digest_roundtrip(algo_name: &str) {
                 "get-signed-digest({algo_name}) hex must match an independent Rust-side computation",
             );
         }
-        other => panic!(
-            "expected Decision::Deny (data-return channel), got {other:?} for `{algo_name}`",
-        ),
+        other => {
+            panic!("expected Decision::Deny (data-return channel), got {other:?} for `{algo_name}`",)
+        }
     }
 }
 
@@ -2201,4 +2215,3 @@ fn broker_registry_reflection_guest_sees_empty_registry_as_absent() {
         "empty registry must report every interface as absent",
     );
 }
-

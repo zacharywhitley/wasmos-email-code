@@ -39,9 +39,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use ciborium::Value as CborValue;
-use coset::{
-    iana, CoseSignBuilder, CoseSignatureBuilder, HeaderBuilder, TaggedCborSerializable,
-};
+use coset::{iana, CoseSignBuilder, CoseSignatureBuilder, HeaderBuilder, TaggedCborSerializable};
 use rand_chacha::rand_core::SeedableRng;
 use sha2::{Digest, Sha256};
 
@@ -91,7 +89,10 @@ fn main() {
     gen_multi_signer(&base.join("multi_signer"));
     gen_parity(&base.join("parity"));
 
-    println!("fc-conformance fixtures regenerated under {}", base.display());
+    println!(
+        "fc-conformance fixtures regenerated under {}",
+        base.display()
+    );
 }
 
 // ─── verify/ ─────────────────────────────────────────────────────────
@@ -107,7 +108,11 @@ fn gen_verify(dir: &Path) {
     let signer = Ed25519Signer::from_seed(seed, signer_principal.clone());
 
     for (name, component_bytes, expected) in [
-        ("allow.fc", WasmFixture::allow().expect("allow fixture").bytes, verify_case("Allow")),
+        (
+            "allow.fc",
+            WasmFixture::allow().expect("allow fixture").bytes,
+            verify_case("Allow"),
+        ),
         (
             "deny.fc",
             WasmFixture::deny_empty().expect("deny fixture").bytes,
@@ -170,8 +175,7 @@ fn gen_signatures(dir: &Path) {
         let principal = Principal::did_web("signer.ed25519.example.com");
         let signer = Ed25519Signer::from_seed(ed_seed, principal.clone());
         let manifest = minimal_manifest(&principal);
-        let bytes = fc_issuer::issue(&manifest, &BTreeMap::new(), &signer)
-            .expect("issue ed25519");
+        let bytes = fc_issuer::issue(&manifest, &BTreeMap::new(), &signer).expect("issue ed25519");
         write_pair(
             dir,
             "ed25519-single-signer.fc",
@@ -188,11 +192,10 @@ fn gen_signatures(dir: &Path) {
     {
         let principal = Principal::did_web("signer.es256.example.com");
         let scalar = derive_scalar_32(&ed_seed, b"es256");
-        let signer = Es256Signer::from_scalar(scalar, principal.clone())
-            .expect("valid es256 scalar");
+        let signer =
+            Es256Signer::from_scalar(scalar, principal.clone()).expect("valid es256 scalar");
         let manifest = minimal_manifest(&principal);
-        let bytes = fc_issuer::issue(&manifest, &BTreeMap::new(), &signer)
-            .expect("issue es256");
+        let bytes = fc_issuer::issue(&manifest, &BTreeMap::new(), &signer).expect("issue es256");
         write_pair(
             dir,
             "es256-single-signer.fc",
@@ -205,11 +208,10 @@ fn gen_signatures(dir: &Path) {
     {
         let principal = Principal::did_web("signer.es384.example.com");
         let scalar = derive_scalar_48(&ed_seed, b"es384");
-        let signer = Es384Signer::from_scalar(scalar, principal.clone())
-            .expect("valid es384 scalar");
+        let signer =
+            Es384Signer::from_scalar(scalar, principal.clone()).expect("valid es384 scalar");
         let manifest = minimal_manifest(&principal);
-        let bytes = fc_issuer::issue(&manifest, &BTreeMap::new(), &signer)
-            .expect("issue es384");
+        let bytes = fc_issuer::issue(&manifest, &BTreeMap::new(), &signer).expect("issue es384");
         write_pair(
             dir,
             "es384-single-signer.fc",
@@ -228,8 +230,7 @@ fn gen_signatures(dir: &Path) {
         let principal = Principal::did_web("signer.ps256.example.com");
         let signer = deterministic_ps256_signer(&ed_seed, principal.clone());
         let manifest = minimal_manifest(&principal);
-        let bytes = fc_issuer::issue(&manifest, &BTreeMap::new(), &signer)
-            .expect("issue ps256");
+        let bytes = fc_issuer::issue(&manifest, &BTreeMap::new(), &signer).expect("issue ps256");
         write_pair(
             dir,
             "ps256-single-signer.fc",
@@ -259,16 +260,12 @@ fn gen_signature_failures(dir: &Path) {
         let principal = Principal::did_web("untrusted.example.com");
         let signer = Ed25519Signer::from_seed(seed, principal.clone());
         let manifest = minimal_manifest(&principal);
-        let bytes =
-            fc_issuer::issue(&manifest, &BTreeMap::new(), &signer).expect("issue");
+        let bytes = fc_issuer::issue(&manifest, &BTreeMap::new(), &signer).expect("issue");
         write_pair(
             dir,
             "untrusted-signer.fc",
             &bytes,
-            &error_case(
-                "NoTrustedSignature",
-                "signer principal not in trust store",
-            ),
+            &error_case("NoTrustedSignature", "signer principal not in trust store"),
         );
     }
 
@@ -280,8 +277,7 @@ fn gen_signature_failures(dir: &Path) {
         let principal = Principal::did_web("signer.tampered.example.com");
         let signer = Ed25519Signer::from_seed(seed, principal.clone());
         let manifest = minimal_manifest(&principal);
-        let mut bytes =
-            fc_issuer::issue(&manifest, &BTreeMap::new(), &signer).expect("issue");
+        let mut bytes = fc_issuer::issue(&manifest, &BTreeMap::new(), &signer).expect("issue");
         flip_manifest_byte(&mut bytes);
         write_pair(
             dir,
@@ -345,16 +341,12 @@ fn gen_signature_failures(dir: &Path) {
         let signer = Ed25519Signer::from_seed(seed, principal.clone())
             .with_kid(b"revoked-2025-01-01".to_vec());
         let manifest = minimal_manifest(&principal);
-        let bytes =
-            fc_issuer::issue(&manifest, &BTreeMap::new(), &signer).expect("issue");
+        let bytes = fc_issuer::issue(&manifest, &BTreeMap::new(), &signer).expect("issue");
         write_pair(
             dir,
             "expired-kid.fc",
             &bytes,
-            &error_case(
-                "RevokedKey",
-                "trust store marks the entry's kid as revoked",
-            ),
+            &error_case("RevokedKey", "trust store marks the entry's kid as revoked"),
         );
     }
 }
@@ -386,9 +378,7 @@ fn flip_manifest_byte(envelope_bytes: &mut Vec<u8>) {
         cose_sign_bytes: cose,
         component_bag: envelope.component_bag,
     };
-    *envelope_bytes = tampered
-        .write()
-        .expect("re-serialise tampered envelope");
+    *envelope_bytes = tampered.write().expect("re-serialise tampered envelope");
 }
 
 /// Build a COSE_Sign whose single `COSE_Signature` entry advertises
@@ -403,7 +393,10 @@ fn build_wrong_algorithm_envelope(manifest: &Manifest, signer: &Ed25519Signer) -
     let aad = external_aad(ENVELOPE_VERSION_1);
     let hb = HeaderBuilder::new()
         .algorithm(iana::Algorithm::ES256) // lie
-        .text_value(SIGNER_LABEL.to_string(), principal_to_cbor(&signer.signer_principal()));
+        .text_value(
+            SIGNER_LABEL.to_string(),
+            principal_to_cbor(&signer.signer_principal()),
+        );
     let entry = CoseSignatureBuilder::new().protected(hb.build()).build();
 
     let signed = CoseSignBuilder::new()
@@ -411,9 +404,7 @@ fn build_wrong_algorithm_envelope(manifest: &Manifest, signer: &Ed25519Signer) -
         // Ed25519 signs the tbs — the resulting bytes are a real
         // Ed25519 signature; the header says ES256, which is what
         // makes this a mismatch fixture.
-        .add_created_signature(entry, &aad, |tbs| {
-            signer.sign(tbs).expect("ed25519 sign")
-        })
+        .add_created_signature(entry, &aad, |tbs| signer.sign(tbs).expect("ed25519 sign"))
         .build();
     let cose_bytes = signed.to_tagged_vec().expect("cose to bytes");
     Envelope {
@@ -433,10 +424,10 @@ fn build_empty_signature_envelope(manifest: &Manifest) -> Vec<u8> {
     // Build the COSE_Sign structure by hand via ciborium: `[protected,
     // unprotected, payload, signatures[]]` wrapped in tag 98.
     let cose_arr = CborValue::Array(vec![
-        CborValue::Bytes(vec![]),        // body protected = empty bstr
-        CborValue::Map(vec![]),          // unprotected = empty map
+        CborValue::Bytes(vec![]), // body protected = empty bstr
+        CborValue::Map(vec![]),   // unprotected = empty map
         CborValue::Bytes(manifest_bytes),
-        CborValue::Array(vec![]),        // signatures = []
+        CborValue::Array(vec![]), // signatures = []
     ]);
     let tagged = CborValue::Tag(98, Box::new(cose_arr));
     let mut cose_bytes = Vec::new();
@@ -513,10 +504,8 @@ fn gen_multi_signer(dir: &Path) {
         let bob = Principal::did_web("bob.example.com");
         let carol = Principal::did_web("carol.example.com");
         let alice_signer = Ed25519Signer::from_seed(seed, alice.clone());
-        let bob_signer =
-            Ed25519Signer::from_seed(derive_seed(&seed, b"bob"), bob.clone());
-        let carol_signer =
-            Ed25519Signer::from_seed(derive_seed(&seed, b"carol"), carol.clone());
+        let bob_signer = Ed25519Signer::from_seed(derive_seed(&seed, b"bob"), bob.clone());
+        let carol_signer = Ed25519Signer::from_seed(derive_seed(&seed, b"carol"), carol.clone());
         let manifest = minimal_manifest(&Principal::did_web("issuer.multi.example.com"));
         let bytes = build_multi_signer_envelope(
             &manifest,
@@ -592,7 +581,12 @@ fn gen_parity(dir: &Path) {
         let expected = format!(
             "[verification]\ndecision = \"Allow\"\ntrusted_signature_count = 1\nverified_signature_count = 1\n[parity]\nassert_decision = true\nassert_produced_attributes = true\nassert_grants = true\n"
         );
-        write_pair(dir, "native-and-wasmtime-same-decision.fc", &bytes, &expected);
+        write_pair(
+            dir,
+            "native-and-wasmtime-same-decision.fc",
+            &bytes,
+            &expected,
+        );
     }
 
     // native-and-wasmtime-same-grants — an envelope that (once the
@@ -700,8 +694,14 @@ fn derive_seed(seed: &[u8; 32], tag: &[u8]) -> [u8; 32] {
 /// consumer of `fc-issuer`'s public API.
 fn principal_to_cbor(p: &Principal) -> CborValue {
     CborValue::Map(vec![
-        (CborValue::Text("type".into()), CborValue::Text(p.scheme.clone())),
-        (CborValue::Text("value".into()), CborValue::Text(p.value.clone())),
+        (
+            CborValue::Text("type".into()),
+            CborValue::Text(p.scheme.clone()),
+        ),
+        (
+            CborValue::Text("value".into()),
+            CborValue::Text(p.value.clone()),
+        ),
     ])
 }
 
@@ -721,10 +721,7 @@ fn alg_to_iana(alg: Algorithm) -> iana::Algorithm {
 /// draws PSS salt bytes from a ChaCha20 stream re-seeded from
 /// `seed || "ps256-signing"`. Signatures are therefore byte-identical
 /// across runs — the fixture regenerator's "idempotent" contract.
-fn deterministic_ps256_signer(
-    seed: &[u8; 32],
-    principal: Principal,
-) -> DeterministicPs256Signer {
+fn deterministic_ps256_signer(seed: &[u8; 32], principal: Principal) -> DeterministicPs256Signer {
     let mut key_seed = [0u8; 32];
     key_seed.copy_from_slice(&derive_scalar_32(seed, b"ps256-key"));
     let mut rng = rand_chacha::ChaCha20Rng::from_seed(key_seed);

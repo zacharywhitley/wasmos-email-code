@@ -408,7 +408,9 @@ fn http_error_to_wit_maps_every_variant() {
         other => panic!("expected AuthorityBlocked, got {other:?}"),
     }
 
-    let mb = http_error_to_wit(fc_broker_http::HttpBrokerError::MethodBlocked("POST".into()));
+    let mb = http_error_to_wit(fc_broker_http::HttpBrokerError::MethodBlocked(
+        "POST".into(),
+    ));
     match mb {
         WitHttpError::MethodBlocked(s) => assert_eq!(s, "POST"),
         other => panic!("expected MethodBlocked, got {other:?}"),
@@ -423,7 +425,9 @@ fn http_error_to_wit_maps_every_variant() {
     let btl = http_error_to_wit(fc_broker_http::HttpBrokerError::BodyTooLarge);
     assert!(matches!(btl, WitHttpError::BodyTooLarge));
 
-    let te = http_error_to_wit(fc_broker_http::HttpBrokerError::TransportError("boom".into()));
+    let te = http_error_to_wit(fc_broker_http::HttpBrokerError::TransportError(
+        "boom".into(),
+    ));
     match te {
         WitHttpError::TransportError(m) => assert!(m.contains("boom"), "got {m}"),
         other => panic!("expected TransportError, got {other:?}"),
@@ -470,15 +474,11 @@ fn guest_sends_authorised_request() {
     // FC-0011: a grant that allows GET api.example.com/v1/*. A guest
     // sends a matching request; the outbound transport returns a
     // synthetic 200 and the guest observes result::ok.
-    let grant = make_grant(
-        &["api.example.com:443"],
-        &["GET"],
-        Some("/v1"),
-        Some(1024),
-    );
+    let grant = make_grant(&["api.example.com:443"], &["GET"], Some("/v1"), Some(1024));
     let handler = RestrictedOutgoingHandler::materialise(&grant, 0).unwrap();
     let mut host = HttpBrokerHost::new();
-    host.insert(handler, grant, canned_transport(b"cookie")).unwrap();
+    host.insert(handler, grant, canned_transport(b"cookie"))
+        .unwrap();
 
     let req = GuestRequest {
         method: "GET",
@@ -608,8 +608,8 @@ fn open_primary_before_insert_traps() {
     let mut linker: Linker<HttpBrokerHost> = Linker::new(&engine);
     add_to_linker(&mut linker).expect("attach http");
     let mut store = Store::new(&engine, host);
-    let broker = BrokerHttpGuest::instantiate(&mut store, &component, &linker)
-        .expect("instantiate");
+    let broker =
+        BrokerHttpGuest::instantiate(&mut store, &component, &linker).expect("instantiate");
     let err = broker.call_run(&mut store).expect_err("call must trap");
     let debug = format!("{err:?}");
     assert!(

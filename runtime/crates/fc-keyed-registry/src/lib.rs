@@ -115,9 +115,7 @@ mod tests {
     fn duplicate_returns_err_and_preserves_original() {
         let mut r: KeyedRegistry<dyn Value> = KeyedRegistry::new();
         r.register("a".into(), Arc::new(Fixed("first"))).unwrap();
-        assert!(r
-            .register("a".into(), Arc::new(Fixed("second")))
-            .is_err());
+        assert!(r.register("a".into(), Arc::new(Fixed("second"))).is_err());
         // First registration wins.
         assert_eq!(r.get("a").unwrap().tag(), "first");
     }

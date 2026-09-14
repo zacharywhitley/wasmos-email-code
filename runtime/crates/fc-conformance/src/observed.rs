@@ -8,10 +8,10 @@
 //! see [`ConformanceOutcome::from_runtime_result`] for the natural
 //! conversion.
 
+use fc_broker::{Constraint as BrokerConstraint, RequestedGrant};
 use fc_context::Decision;
 use fc_context::{AttributeValue, Explanation, Severity};
 use fc_runtime::{DelegationResult, RuntimeResult};
-use fc_broker::{Constraint as BrokerConstraint, RequestedGrant};
 
 // The observation types are used to compare against the expected TOML.
 // They mirror `crate::expected::*` on purpose — see the module docs.

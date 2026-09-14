@@ -42,9 +42,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use fc_broker::Constraint;
-use fc_broker_attenuation::{
-    AttenuationBroker, AttenuationError, ScopeHint,
-};
+use fc_broker_attenuation::{AttenuationBroker, AttenuationError, ScopeHint};
 use thiserror::Error;
 use wasmtime::component::{HasData, Linker};
 
@@ -70,11 +68,10 @@ mod generated {
 
 use generated::fortunecookie::broker::attenuation_broker as wit_ab;
 
-pub use generated::AttenuationBrokerGuest;
 pub use generated::fortunecookie::broker::attenuation_broker::{
-    AttenuationError as WitAttenuationError, Constraint as WitConstraint,
-    ScopeHint as WitScopeHint,
+    AttenuationError as WitAttenuationError, Constraint as WitConstraint, ScopeHint as WitScopeHint,
 };
+pub use generated::AttenuationBrokerGuest;
 
 // ---------------------------------------------------------------------------
 // AttenuationBrokerHost.
@@ -139,7 +136,10 @@ impl AttenuationBrokerHost {
     /// signature table cannot be parsed. This is a host-side sanity
     /// check — the broker will re-verify the envelope on every call
     /// under its configured trust policy.
-    pub fn register_parent(&mut self, envelope: Vec<u8>) -> Result<[u8; 32], AttenuationBrokerError> {
+    pub fn register_parent(
+        &mut self,
+        envelope: Vec<u8>,
+    ) -> Result<[u8; 32], AttenuationBrokerError> {
         let env = fc_artifact::Envelope::parse(&envelope)
             .map_err(|e| AttenuationBrokerError::BadParentEnvelope(e.to_string()))?;
         let table = fc_signature::SignatureTable::parse(&env.cose_sign_bytes)

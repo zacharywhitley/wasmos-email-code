@@ -73,9 +73,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use der::{Decode, Encode, Reader};
 use fc_manifest::Principal;
-use fc_principal_resolver::{
-    PrincipalResolver, ResolveError, ResolveMetadata, ResolvedPrincipal,
-};
+use fc_principal_resolver::{PrincipalResolver, ResolveError, ResolveMetadata, ResolvedPrincipal};
 use fc_signature::PublicKey;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -142,8 +140,7 @@ const OID_ECDSA_WITH_SHA256: const_oid::ObjectIdentifier =
 /// bundle — it lives in the [`TrustBundle`] out-of-band. Extra copies
 /// of an anchor are tolerated (parsed and skipped at anchor-match
 /// time).
-pub type SvidFetcher =
-    Arc<dyn Fn(&str) -> Result<Vec<u8>, SvidFetchError> + Send + Sync>;
+pub type SvidFetcher = Arc<dyn Fn(&str) -> Result<Vec<u8>, SvidFetchError> + Send + Sync>;
 
 /// Failures a [`SvidFetcher`] can surface. The [`PrincipalResolver`]
 /// impl below maps each variant to the appropriate [`ResolveError`]
@@ -217,11 +214,9 @@ impl TrustBundle {
         let td = trust_domain.into();
         let entry = self.anchors.entry(td.clone()).or_default();
         for der in anchor_ders {
-            let cert = Certificate::from_der(der).map_err(|e| {
-                TrustBundleError::InvalidAnchor {
-                    trust_domain: td.clone(),
-                    detail: format!("DER decode: {e}"),
-                }
+            let cert = Certificate::from_der(der).map_err(|e| TrustBundleError::InvalidAnchor {
+                trust_domain: td.clone(),
+                detail: format!("DER decode: {e}"),
             })?;
             entry.push(cert);
         }
@@ -330,9 +325,7 @@ impl PrincipalResolver for SpiffeResolver {
 
         // 2. Fetch the raw bundle bytes via the injected callback.
         let bundle_bytes = (self.fetcher)(&uri).map_err(|e| match e {
-            SvidFetchError::NotFound(msg) => {
-                ResolveError::NotFound(format!("spiffe {uri}: {msg}"))
-            }
+            SvidFetchError::NotFound(msg) => ResolveError::NotFound(format!("spiffe {uri}: {msg}")),
             SvidFetchError::TransportError(msg) => {
                 ResolveError::NetworkError(format!("spiffe {uri}: {msg}"))
             }
@@ -342,23 +335,18 @@ impl PrincipalResolver for SpiffeResolver {
         })?;
 
         // 3. Split into leaf + intermediates.
-        let bundle_ders = parse_cert_bundle(&bundle_bytes).map_err(|e| {
-            ResolveError::MalformedKey(format!("spiffe {uri}: {e}"))
-        })?;
+        let bundle_ders = parse_cert_bundle(&bundle_bytes)
+            .map_err(|e| ResolveError::MalformedKey(format!("spiffe {uri}: {e}")))?;
 
         let leaf = Certificate::from_der(&bundle_ders[0]).map_err(|e| {
-            ResolveError::MalformedKey(format!(
-                "spiffe {uri}: leaf cert parse: {e}"
-            ))
+            ResolveError::MalformedKey(format!("spiffe {uri}: leaf cert parse: {e}"))
         })?;
 
         let mut intermediates: Vec<Certificate> =
             Vec::with_capacity(bundle_ders.len().saturating_sub(1));
         for (i, der) in bundle_ders.iter().enumerate().skip(1) {
             let cert = Certificate::from_der(der).map_err(|e| {
-                ResolveError::MalformedKey(format!(
-                    "spiffe {uri}: bundle cert[{i}] parse: {e}"
-                ))
+                ResolveError::MalformedKey(format!("spiffe {uri}: bundle cert[{i}] parse: {e}"))
             })?;
             intermediates.push(cert);
         }
@@ -452,9 +440,7 @@ fn parse_spiffe_uri(uri: &str) -> Result<&str, ResolveError> {
     // <path>. `find` (rather than `splitn`) keeps the borrow lifetime
     // straight for the return.
     let slash = rest.find('/').ok_or_else(|| {
-        ResolveError::MalformedKey(format!(
-            "SPIFFE URI is missing a workload path: {uri:?}",
-        ))
+        ResolveError::MalformedKey(format!("SPIFFE URI is missing a workload path: {uri:?}",))
     })?;
     let trust_domain = &rest[..slash];
     let path = &rest[slash + 1..];
@@ -483,8 +469,8 @@ fn parse_spiffe_uri(uri: &str) -> Result<&str, ResolveError> {
 /// `fc-principal-resolver-pkcs11` so operators who ship both resolvers
 /// see the same fetcher contract.
 fn parse_cert_bundle(bytes: &[u8]) -> Result<Vec<Vec<u8>>, String> {
-    let mut reader = der::SliceReader::new(bytes)
-        .map_err(|e| format!("bundle reader init: {e}"))?;
+    let mut reader =
+        der::SliceReader::new(bytes).map_err(|e| format!("bundle reader init: {e}"))?;
 
     let mut ders: Vec<Vec<u8>> = Vec::new();
     while !reader.is_finished() {
@@ -495,8 +481,7 @@ fn parse_cert_bundle(bytes: &[u8]) -> Result<Vec<Vec<u8>>, String> {
         // Decoding advances the reader past the cert's SEQUENCE;
         // capturing the byte range between `start` and `end` gives us
         // the original DER slice without re-encoding.
-        let _cert = Certificate::decode(&mut reader)
-            .map_err(|e| format!("cert parse: {e}"))?;
+        let _cert = Certificate::decode(&mut reader).map_err(|e| format!("cert parse: {e}"))?;
         let end: usize = reader
             .position()
             .try_into()
@@ -526,10 +511,7 @@ fn parse_cert_bundle(bytes: &[u8]) -> Result<Vec<Vec<u8>>, String> {
 /// A leaf that violates any of these fails
 /// [`ResolveError::MalformedKey`] — the SVID is structurally wrong for
 /// its role, distinct from "chain doesn't validate".
-fn enforce_leaf_svid_shape(
-    leaf: &Certificate,
-    uri: &str,
-) -> Result<(), ResolveError> {
+fn enforce_leaf_svid_shape(leaf: &Certificate, uri: &str) -> Result<(), ResolveError> {
     // ── URI SAN ─────────────────────────────────────────────────────
     // `TbsCertificateInner::get::<SubjectAltName>()` parses the single
     // SAN extension (id-ce-subjectAltName = 2.5.29.17). RFC 5280 §4.2
@@ -538,15 +520,10 @@ fn enforce_leaf_svid_shape(
     let san = leaf
         .tbs_certificate
         .get::<SubjectAltName>()
-        .map_err(|e| {
-            ResolveError::MalformedKey(format!(
-                "leaf subjectAltName decode: {e}"
-            ))
-        })?
+        .map_err(|e| ResolveError::MalformedKey(format!("leaf subjectAltName decode: {e}")))?
         .ok_or_else(|| {
             ResolveError::MalformedKey(
-                "leaf SVID is missing the required subjectAltName URI extension"
-                    .to_string(),
+                "leaf SVID is missing the required subjectAltName URI extension".to_string(),
             )
         })?
         .1;
@@ -574,16 +551,11 @@ fn enforce_leaf_svid_shape(
     if let Some((_critical, bc)) = leaf
         .tbs_certificate
         .get::<BasicConstraints>()
-        .map_err(|e| {
-            ResolveError::MalformedKey(format!(
-                "leaf basicConstraints decode: {e}"
-            ))
-        })?
+        .map_err(|e| ResolveError::MalformedKey(format!("leaf basicConstraints decode: {e}")))?
     {
         if bc.ca {
             return Err(ResolveError::MalformedKey(
-                "leaf SVID has basicConstraints.cA=true; SPIFFE §4 forbids"
-                    .to_string(),
+                "leaf SVID has basicConstraints.cA=true; SPIFFE §4 forbids".to_string(),
             ));
         }
     }
@@ -594,16 +566,11 @@ fn enforce_leaf_svid_shape(
     if let Some((_critical, ku)) = leaf
         .tbs_certificate
         .get::<KeyUsage>()
-        .map_err(|e| {
-            ResolveError::MalformedKey(format!(
-                "leaf keyUsage decode: {e}"
-            ))
-        })?
+        .map_err(|e| ResolveError::MalformedKey(format!("leaf keyUsage decode: {e}")))?
     {
         if ku.0.contains(KeyUsages::KeyCertSign) {
             return Err(ResolveError::MalformedKey(
-                "leaf SVID has keyUsage.keyCertSign set; SPIFFE §4 forbids"
-                    .to_string(),
+                "leaf SVID has keyUsage.keyCertSign set; SPIFFE §4 forbids".to_string(),
             ));
         }
     }
@@ -658,9 +625,9 @@ fn validate_chain(
 
         // Otherwise, look for an intermediate whose subject matches
         // the current cert's issuer.
-        let issuer = intermediates.iter().find(|c| {
-            dn_equals(&c.tbs_certificate.subject, &current.tbs_certificate.issuer)
-        });
+        let issuer = intermediates
+            .iter()
+            .find(|c| dn_equals(&c.tbs_certificate.subject, &current.tbs_certificate.issuer));
         let Some(issuer) = issuer else {
             return Err(ResolveError::MalformedKey(format!(
                 "spiffe {uri}: chain validation: no issuer found for subject {:?}",
@@ -701,11 +668,7 @@ fn dn_display(n: &x509_cert::name::Name) -> String {
 /// Enforce that `cert.tbs_certificate.validity` includes `now_unix`.
 /// A `now_unix` of 0 disables the check (matches pkcs11-resolver
 /// behaviour when the system clock is unavailable).
-fn check_validity(
-    cert: &Certificate,
-    now_unix: u64,
-    uri: &str,
-) -> Result<(), ResolveError> {
+fn check_validity(cert: &Certificate, now_unix: u64, uri: &str) -> Result<(), ResolveError> {
     if now_unix == 0 {
         return Ok(());
     }
@@ -781,20 +744,16 @@ fn verify_signature(
         )));
     }
     let sec1 = issuer_spki.subject_public_key.raw_bytes();
-    let verifying_key =
-        p256::ecdsa::VerifyingKey::from_sec1_bytes(sec1).map_err(|e| {
-            ResolveError::MalformedKey(format!(
-                "spiffe {uri}: issuer SEC1 point rejected: {e}",
-            ))
-        })?;
+    let verifying_key = p256::ecdsa::VerifyingKey::from_sec1_bytes(sec1).map_err(|e| {
+        ResolveError::MalformedKey(format!("spiffe {uri}: issuer SEC1 point rejected: {e}",))
+    })?;
 
     // Re-encode the child's TBS SEQUENCE — DER is canonical so this
     // reproduces the original signed bytes for any well-formed input.
-    let tbs_der = child.tbs_certificate.to_der().map_err(|e| {
-        ResolveError::MalformedKey(format!(
-            "spiffe {uri}: TBS re-encode: {e}",
-        ))
-    })?;
+    let tbs_der = child
+        .tbs_certificate
+        .to_der()
+        .map_err(|e| ResolveError::MalformedKey(format!("spiffe {uri}: TBS re-encode: {e}",)))?;
 
     // The BIT STRING body of `Certificate.signature` is an ECDSA
     // Sig-Value DER SEQUENCE { r INTEGER, s INTEGER }. p256 has a
@@ -804,12 +763,9 @@ fn verify_signature(
             "spiffe {uri}: signature BIT STRING has non-byte-aligned length",
         ))
     })?;
-    let signature =
-        p256::ecdsa::Signature::from_der(sig_bytes).map_err(|e| {
-            ResolveError::MalformedKey(format!(
-                "spiffe {uri}: ECDSA signature DER decode: {e}",
-            ))
-        })?;
+    let signature = p256::ecdsa::Signature::from_der(sig_bytes).map_err(|e| {
+        ResolveError::MalformedKey(format!("spiffe {uri}: ECDSA signature DER decode: {e}",))
+    })?;
 
     use p256::ecdsa::signature::Verifier;
     verifying_key.verify(&tbs_der, &signature).map_err(|_| {
@@ -843,9 +799,9 @@ fn extract_public_key(
 ) -> Result<(PublicKey, [u8; 32]), ResolveError> {
     let spki = &cert.tbs_certificate.subject_public_key_info;
 
-    let spki_der = spki.to_der().map_err(|e| {
-        ResolveError::MalformedKey(format!("spiffe {uri}: SPKI encode: {e}"))
-    })?;
+    let spki_der = spki
+        .to_der()
+        .map_err(|e| ResolveError::MalformedKey(format!("spiffe {uri}: SPKI encode: {e}")))?;
     let fingerprint: [u8; 32] = Sha256::digest(&spki_der).into();
 
     if spki.algorithm.oid != OID_EC_PUBLIC_KEY {
@@ -859,9 +815,7 @@ fn extract_public_key(
         .parameters
         .as_ref()
         .ok_or_else(|| {
-            ResolveError::MalformedKey(format!(
-                "spiffe {uri}: leaf SPKI missing curve parameters",
-            ))
+            ResolveError::MalformedKey(format!("spiffe {uri}: leaf SPKI missing curve parameters",))
         })?
         .decode_as()
         .map_err(|e| {
@@ -903,9 +857,8 @@ fn current_unix_seconds() -> u64 {
 mod tests {
     use super::*;
     use rcgen::{
-        date_time_ymd, BasicConstraints as RcBasicConstraints, CertificateParams,
-        DnType, Ia5String, IsCa, KeyPair, KeyUsagePurpose, SanType,
-        PKCS_ECDSA_P256_SHA256,
+        date_time_ymd, BasicConstraints as RcBasicConstraints, CertificateParams, DnType,
+        Ia5String, IsCa, KeyPair, KeyUsagePurpose, SanType, PKCS_ECDSA_P256_SHA256,
     };
 
     // ── Test cert generation ──────────────────────────────────────────
@@ -1038,20 +991,14 @@ mod tests {
         tb
     }
 
-    fn stub_fetcher(
-        response: Result<Vec<u8>, SvidFetchError>,
-    ) -> SvidFetcher {
+    fn stub_fetcher(response: Result<Vec<u8>, SvidFetchError>) -> SvidFetcher {
         Arc::new(move |_uri: &str| match &response {
             Ok(bytes) => Ok(bytes.clone()),
-            Err(SvidFetchError::NotFound(m)) => {
-                Err(SvidFetchError::NotFound(m.clone()))
-            }
+            Err(SvidFetchError::NotFound(m)) => Err(SvidFetchError::NotFound(m.clone())),
             Err(SvidFetchError::TransportError(m)) => {
                 Err(SvidFetchError::TransportError(m.clone()))
             }
-            Err(SvidFetchError::Timeout(m)) => {
-                Err(SvidFetchError::Timeout(m.clone()))
-            }
+            Err(SvidFetchError::Timeout(m)) => Err(SvidFetchError::Timeout(m.clone())),
         })
     }
 

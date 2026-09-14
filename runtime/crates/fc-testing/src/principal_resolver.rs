@@ -62,8 +62,7 @@ use std::sync::Arc;
 
 use fc_manifest::Principal;
 use fc_principal_resolver::{
-    PrincipalResolver, PrincipalResolverRegistry, ResolveError,
-    ResolveMetadata, ResolvedPrincipal,
+    PrincipalResolver, PrincipalResolverRegistry, ResolveError, ResolveMetadata, ResolvedPrincipal,
 };
 use fc_signature::PublicKey;
 
@@ -164,11 +163,7 @@ impl MockPrincipalResolver {
     /// value clones the stored `resolved` and returns it verbatim.
     /// Overwrites any previously-registered response for the same
     /// value.
-    pub fn respond_ok(
-        mut self,
-        value: impl Into<String>,
-        resolved: ResolvedPrincipal,
-    ) -> Self {
+    pub fn respond_ok(mut self, value: impl Into<String>, resolved: ResolvedPrincipal) -> Self {
         self.responses.insert(value.into(), Ok(resolved));
         self
     }
@@ -179,11 +174,7 @@ impl MockPrincipalResolver {
     /// value clones the stored `err` and returns it verbatim.
     /// Overwrites any previously-registered response for the same
     /// value.
-    pub fn respond_error(
-        mut self,
-        value: impl Into<String>,
-        err: ResolveError,
-    ) -> Self {
+    pub fn respond_error(mut self, value: impl Into<String>, err: ResolveError) -> Self {
         self.responses.insert(value.into(), Err(err));
         self
     }
@@ -232,9 +223,7 @@ fn clone_resolve_error(err: &ResolveError) -> ResolveError {
         ResolveError::NotFound(msg) => ResolveError::NotFound(msg.clone()),
         ResolveError::NetworkError(msg) => ResolveError::NetworkError(msg.clone()),
         ResolveError::MalformedKey(msg) => ResolveError::MalformedKey(msg.clone()),
-        ResolveError::UnsupportedScheme(msg) => {
-            ResolveError::UnsupportedScheme(msg.clone())
-        }
+        ResolveError::UnsupportedScheme(msg) => ResolveError::UnsupportedScheme(msg.clone()),
     }
 }
 
@@ -463,8 +452,8 @@ mod tests {
         // The mock's happy path: register a canned success, resolve the
         // same value, get the identical ResolvedPrincipal back.
         let resolved = fixture_ed25519_resolved_principal();
-        let mock = MockPrincipalResolver::new("did:web")
-            .respond_ok("auth.example.com", resolved.clone());
+        let mock =
+            MockPrincipalResolver::new("did:web").respond_ok("auth.example.com", resolved.clone());
         let got = mock
             .resolve("auth.example.com")
             .expect("registered value must resolve to Ok");
@@ -503,9 +492,7 @@ mod tests {
         let resolved = fixture_ed25519_resolved_principal();
         let mock = MockPrincipalResolver::new("did:web")
             .respond_ok("auth.example.com", resolved.clone())
-            .respond_default_error(ResolveError::UnsupportedScheme(
-                "test-default-error".into(),
-            ));
+            .respond_default_error(ResolveError::UnsupportedScheme("test-default-error".into()));
 
         // Per-value entry wins.
         let ok = mock
@@ -558,9 +545,7 @@ mod tests {
             )
             .mock(
                 MockPrincipalResolver::new("pkcs11")
-                    .respond_default_error(ResolveError::UnsupportedScheme(
-                        "pkcs11 stub".into(),
-                    )),
+                    .respond_default_error(ResolveError::UnsupportedScheme("pkcs11 stub".into())),
             )
             .real(DidKeyResolver::new())
             .build();

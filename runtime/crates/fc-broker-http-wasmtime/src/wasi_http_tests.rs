@@ -168,7 +168,6 @@ impl WasiHttpHooks for StubHooks {
     }
 }
 
-
 // -------------------------------------------------------------------------
 // wit-component wrapper.
 // -------------------------------------------------------------------------
@@ -189,8 +188,7 @@ fn wrap_guest_module(core_wat: &str) -> Vec<u8> {
 
     let mut resolve = wit_parser::Resolve::default();
 
-    let wit_wasi_dir =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("wit/wasi");
+    let wit_wasi_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("wit/wasi");
     let (pkg, _) = resolve
         .push_dir(&wit_wasi_dir)
         .unwrap_or_else(|e| panic!("push wasi wit dir {wit_wasi_dir:?}: {e:?}"));
@@ -590,14 +588,13 @@ fn run_guest(bytes: &[u8], host: WasiHttpBrokerHost) -> i32 {
     let mut linker: Linker<WasiHttpBrokerHost> = Linker::new(&engine);
     add_to_linker(&mut linker).expect("attach wasi-http");
     let mut store = Store::new(&engine, host);
-    let broker = BrokerHttpWasiGuest::instantiate(&mut store, &component, &linker)
-        .expect("instantiate");
+    let broker =
+        BrokerHttpWasiGuest::instantiate(&mut store, &component, &linker).expect("instantiate");
     broker.call_run(&mut store).expect("call run")
 }
 
 fn insert_handler(host: &mut WasiHttpBrokerHost, grant: EffectiveGrant) {
-    let handler =
-        RestrictedOutgoingHandler::materialise(&grant, 0).expect("materialise");
+    let handler = RestrictedOutgoingHandler::materialise(&grant, 0).expect("materialise");
     let transport = crate::refuse_all_transport();
     host.broker()
         .insert(handler, grant, transport)
@@ -734,8 +731,8 @@ fn open_primary_before_insert_traps() {
     let mut linker: Linker<WasiHttpBrokerHost> = Linker::new(&engine);
     add_to_linker(&mut linker).expect("attach wasi-http");
     let mut store = Store::new(&engine, host);
-    let broker = BrokerHttpWasiGuest::instantiate(&mut store, &component, &linker)
-        .expect("instantiate");
+    let broker =
+        BrokerHttpWasiGuest::instantiate(&mut store, &component, &linker).expect("instantiate");
     let err = broker.call_run(&mut store).expect_err("call must trap");
     let debug = format!("{err:?}");
     assert!(

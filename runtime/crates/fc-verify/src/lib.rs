@@ -315,7 +315,10 @@ impl std::fmt::Debug for Verifier {
         f.debug_struct("Verifier")
             .field("trusted_signers", &self.trusted_signers)
             .field("trusted_signer_keys", &self.trusted_signer_keys)
-            .field("registry", &self.registry.as_ref().map(|_| "<dyn Registry>"))
+            .field(
+                "registry",
+                &self.registry.as_ref().map(|_| "<dyn Registry>"),
+            )
             .field(
                 "parent_source",
                 &self.parent_source.as_ref().map(|_| "<dyn ParentSource>"),
@@ -359,7 +362,10 @@ impl std::fmt::Debug for VerifierBuilder {
         f.debug_struct("VerifierBuilder")
             .field("trusted_signers", &self.trusted_signers)
             .field("trusted_signer_keys", &self.trusted_signer_keys)
-            .field("registry", &self.registry.as_ref().map(|_| "<dyn Registry>"))
+            .field(
+                "registry",
+                &self.registry.as_ref().map(|_| "<dyn Registry>"),
+            )
             .field(
                 "parent_source",
                 &self.parent_source.as_ref().map(|_| "<dyn ParentSource>"),
@@ -840,9 +846,7 @@ pub enum VerifierError {
     /// [`ParentSource`]. Either the delegate lied about its parent
     /// or the parent source returned the wrong envelope. Both are
     /// treated as chain-integrity failures.
-    #[error(
-        "delegation.parent {declared} does not match actual parent cookie id {actual}"
-    )]
+    #[error("delegation.parent {declared} does not match actual parent cookie id {actual}")]
     ChainHashMismatch {
         /// Hex form of the id the delegate declared in
         /// `delegation.parent`.
@@ -882,9 +886,7 @@ pub enum VerifierError {
     /// `expires`. If either side leaves the field open, the check
     /// is skipped — the aggregate is bounded by whichever cookie
     /// happens to name a bound.
-    #[error(
-        "delegate expires {expires} is later than parent expires {parent_expires}"
-    )]
+    #[error("delegate expires {expires} is later than parent expires {parent_expires}")]
     ChainExpiresWidens {
         /// The delegate's `expires` value.
         expires: i64,
@@ -1056,8 +1058,7 @@ impl Verifier {
         //     any) is surfaced as [`VerifierError::UnknownSigner`];
         //     otherwise the classic
         //     [`VerifierError::NoVerifiedSignature`] fires.
-        let crypto_required =
-            !self.trusted_signer_keys.is_empty() || registry_configured;
+        let crypto_required = !self.trusted_signer_keys.is_empty() || registry_configured;
         let mut verified_signatures: Vec<usize> = Vec::new();
         let mut last_resolver_error: Option<(Principal, String)> = None;
 
@@ -1135,8 +1136,7 @@ impl Verifier {
                         }
                     }
                     Err(e) => {
-                        last_resolver_error =
-                            Some((entry_principal, e.to_string()));
+                        last_resolver_error = Some((entry_principal, e.to_string()));
                     }
                 }
             }
@@ -1200,12 +1200,9 @@ impl Verifier {
         //    monotonicity).
         let (delegation_chain, delegation_depth) = match &manifest.delegation {
             None => (Vec::new(), 0u32),
-            Some(delegation) => self.walk_delegation(
-                &cookie_id,
-                delegation.parent,
-                manifest.expires,
-                seen,
-            )?,
+            Some(delegation) => {
+                self.walk_delegation(&cookie_id, delegation.parent, manifest.expires, seen)?
+            }
         };
 
         Ok(Verification {
@@ -1288,8 +1285,7 @@ impl Verifier {
         //     side leaves `expires` open, the aggregate is bounded by
         //     whichever cookie set a value, so no widening is
         //     possible.
-        if let (Some(child_exp), Some(parent_exp)) =
-            (expires, parent_verification.manifest.expires)
+        if let (Some(child_exp), Some(parent_exp)) = (expires, parent_verification.manifest.expires)
         {
             if child_exp > parent_exp {
                 return Err(VerifierError::ChainExpiresWidens {
@@ -1359,22 +1355,20 @@ impl Verifier {
                             out.insert(comp.id, bytes.clone());
                         }
                         None => {
-                            return Err(VerifierError::Registry(
-                                RegistryError::NotFound(hex(&comp.id)),
-                            ));
+                            return Err(VerifierError::Registry(RegistryError::NotFound(hex(
+                                &comp.id,
+                            ))));
                         }
                     }
                 }
                 // Non-embedded sources are FC-0008's job: hand them
                 // to the registry if we have one, else surface the
                 // missing dependency.
-                ComponentSource::Oci(_)
-                | ComponentSource::Https(_)
-                | ComponentSource::Cas(_) => {
+                ComponentSource::Oci(_) | ComponentSource::Https(_) | ComponentSource::Cas(_) => {
                     let Some(reg) = &self.registry else {
-                        return Err(VerifierError::Registry(RegistryError::NotFound(
-                            hex(&comp.id),
-                        )));
+                        return Err(VerifierError::Registry(RegistryError::NotFound(hex(
+                            &comp.id
+                        ))));
                     };
                     let bytes = reg.fetch(&comp.id)?;
                     out.insert(comp.id, bytes);
@@ -1430,9 +1424,7 @@ mod tests {
 
     use fc_artifact::{component_id, ENVELOPE_VERSION_1, MAGIC};
     use fc_issuer::{issue, Signer, SignerError};
-    use fc_manifest::{
-        ComponentDecl, ComponentRole, ComponentSource, MANIFEST_VERSION,
-    };
+    use fc_manifest::{ComponentDecl, ComponentRole, ComponentSource, MANIFEST_VERSION};
     use fc_signature::Algorithm;
 
     // ── Stub signer ──────────────────────────────────────────────
@@ -1569,7 +1561,11 @@ mod tests {
     fn untrusted_signer_rejected() {
         let now = 1_800_000_000;
         let manifest = minimal_manifest(now - 10, Some(now + 3600), None, vec![]);
-        let bytes = build_envelope(&manifest, &BTreeMap::new(), Principal::did_web("evil.example.com"));
+        let bytes = build_envelope(
+            &manifest,
+            &BTreeMap::new(),
+            Principal::did_web("evil.example.com"),
+        );
 
         let verifier = Verifier::builder()
             .trusted_signer(trusted_signer_principal())
@@ -1591,7 +1587,11 @@ mod tests {
         let now = 1_800_000_000;
         let signer_value = "auth.example.com".to_string();
         let manifest = minimal_manifest(now - 10, Some(now + 3600), None, vec![]);
-        let bytes = build_envelope(&manifest, &BTreeMap::new(), Principal::did_key(signer_value.clone()));
+        let bytes = build_envelope(
+            &manifest,
+            &BTreeMap::new(),
+            Principal::did_key(signer_value.clone()),
+        );
 
         let verifier = Verifier::builder()
             .trusted_signer(Principal::did_web(signer_value))
@@ -1641,7 +1641,11 @@ mod tests {
             .build()
             .unwrap();
         match verifier.verify(&bytes).unwrap_err() {
-            VerifierError::IssuedInFuture { issued, now: n, skew } => {
+            VerifierError::IssuedInFuture {
+                issued,
+                now: n,
+                skew,
+            } => {
                 assert_eq!(issued, now + 1000);
                 assert_eq!(n, now);
                 assert_eq!(skew, 300);
@@ -1708,8 +1712,7 @@ mod tests {
 
         // The canonical payload — reverse its top-level map keys.
         let canonical_payload = manifest.write().unwrap();
-        let value: ciborium::Value =
-            ciborium::de::from_reader(&canonical_payload[..]).unwrap();
+        let value: ciborium::Value = ciborium::de::from_reader(&canonical_payload[..]).unwrap();
         let noncanonical_value = match value {
             ciborium::Value::Map(mut entries) => {
                 entries.reverse();
@@ -1756,8 +1759,7 @@ mod tests {
         bag: BTreeMap<Vec<u8>, Vec<u8>>,
     ) -> Vec<u8> {
         use coset::{
-            iana, CoseSignBuilder, CoseSignatureBuilder, HeaderBuilder,
-            TaggedCborSerializable,
+            iana, CoseSignBuilder, CoseSignatureBuilder, HeaderBuilder, TaggedCborSerializable,
         };
         // FC-0021: Principal is an open (scheme, value) struct; render
         // the two fields straight into the FC-0006 `fc.signer` shape.
@@ -2297,8 +2299,7 @@ mod tests {
 
         // Delegate cookie — parent = root_id, expires narrower than
         // root so ChainExpiresWidens does not fire.
-        let delegate_manifest =
-            delegate_manifest(root_id, now - 100, Some(now + 1800), vec![]);
+        let delegate_manifest = delegate_manifest(root_id, now - 100, Some(now + 1800), vec![]);
         let delegate_bytes = build_envelope(
             &delegate_manifest,
             &BTreeMap::new(),
@@ -2325,8 +2326,7 @@ mod tests {
             build_envelope(&root_manifest, &BTreeMap::new(), trusted_signer_principal());
         let root_id = cookie_id_of(&root_bytes);
 
-        let delegate_manifest =
-            delegate_manifest(root_id, now - 100, Some(now + 1800), vec![]);
+        let delegate_manifest = delegate_manifest(root_id, now - 100, Some(now + 1800), vec![]);
         let delegate_bytes = build_envelope(
             &delegate_manifest,
             &BTreeMap::new(),
@@ -2355,8 +2355,7 @@ mod tests {
             build_envelope(&root_manifest, &BTreeMap::new(), trusted_signer_principal());
         let root_id = cookie_id_of(&root_bytes);
 
-        let delegate_manifest =
-            delegate_manifest(root_id, now - 100, Some(now + 1800), vec![]);
+        let delegate_manifest = delegate_manifest(root_id, now - 100, Some(now + 1800), vec![]);
         let delegate_bytes = build_envelope(
             &delegate_manifest,
             &BTreeMap::new(),
@@ -2385,8 +2384,7 @@ mod tests {
         // request and always returns root_a. The verifier catches
         // the mismatch after recursing into root_a.
         let now = 1_800_000_000;
-        let root_a_manifest =
-            minimal_manifest(now - 200, Some(now + 3600), None, vec![]);
+        let root_a_manifest = minimal_manifest(now - 200, Some(now + 3600), None, vec![]);
         let root_a_bytes = build_envelope(
             &root_a_manifest,
             &BTreeMap::new(),
@@ -2395,8 +2393,7 @@ mod tests {
         let root_a_id = cookie_id_of(&root_a_bytes);
 
         // A distinct root cookie — different manifest, different id.
-        let root_b_manifest =
-            minimal_manifest(now - 150, Some(now + 3600), None, vec![]);
+        let root_b_manifest = minimal_manifest(now - 150, Some(now + 3600), None, vec![]);
         let root_b_bytes = build_envelope(
             &root_b_manifest,
             &BTreeMap::new(),
@@ -2406,8 +2403,7 @@ mod tests {
         assert_ne!(root_a_id, root_b_id);
 
         // The delegate claims root_b_id as its parent.
-        let delegate_manifest =
-            delegate_manifest(root_b_id, now - 100, Some(now + 1800), vec![]);
+        let delegate_manifest = delegate_manifest(root_b_id, now - 100, Some(now + 1800), vec![]);
         let delegate_bytes = build_envelope(
             &delegate_manifest,
             &BTreeMap::new(),
@@ -2423,8 +2419,7 @@ mod tests {
             }
         }
 
-        let source: Arc<dyn ParentSource> =
-            Arc::new(AlwaysReturns(root_a_bytes.clone()));
+        let source: Arc<dyn ParentSource> = Arc::new(AlwaysReturns(root_a_bytes.clone()));
         let verifier = verifier_with_source(now, source);
         match verifier.verify(&delegate_bytes).unwrap_err() {
             VerifierError::ChainHashMismatch { declared, actual } => {
@@ -2443,8 +2438,7 @@ mod tests {
         // is at least 3 entries, which exceeds 2.
         let now = 1_800_000_000;
         let root = minimal_manifest(now - 400, Some(now + 3600), None, vec![]);
-        let root_bytes =
-            build_envelope(&root, &BTreeMap::new(), trusted_signer_principal());
+        let root_bytes = build_envelope(&root, &BTreeMap::new(), trusted_signer_principal());
         let root_id = cookie_id_of(&root_bytes);
 
         let d1 = delegate_manifest(root_id, now - 300, Some(now + 3600), vec![]);
@@ -2489,18 +2483,15 @@ mod tests {
         // [root_id, A_id] (root-first) and delegation_depth = 2.
         let now = 1_800_000_000;
         let root = minimal_manifest(now - 300, Some(now + 3600), None, vec![]);
-        let root_bytes =
-            build_envelope(&root, &BTreeMap::new(), trusted_signer_principal());
+        let root_bytes = build_envelope(&root, &BTreeMap::new(), trusted_signer_principal());
         let root_id = cookie_id_of(&root_bytes);
 
         let a_manifest = delegate_manifest(root_id, now - 200, Some(now + 3600), vec![]);
-        let a_bytes =
-            build_envelope(&a_manifest, &BTreeMap::new(), trusted_signer_principal());
+        let a_bytes = build_envelope(&a_manifest, &BTreeMap::new(), trusted_signer_principal());
         let a_id = cookie_id_of(&a_bytes);
 
         let b_manifest = delegate_manifest(a_id, now - 100, Some(now + 1800), vec![]);
-        let b_bytes =
-            build_envelope(&b_manifest, &BTreeMap::new(), trusted_signer_principal());
+        let b_bytes = build_envelope(&b_manifest, &BTreeMap::new(), trusted_signer_principal());
 
         let mut source = MemoryParentSource::new();
         source.insert(root_bytes.clone());
@@ -2524,12 +2515,10 @@ mod tests {
         let child_expires = now + 2_000_000;
 
         let root = minimal_manifest(now - 100, Some(parent_expires), None, vec![]);
-        let root_bytes =
-            build_envelope(&root, &BTreeMap::new(), trusted_signer_principal());
+        let root_bytes = build_envelope(&root, &BTreeMap::new(), trusted_signer_principal());
         let root_id = cookie_id_of(&root_bytes);
 
-        let child_manifest =
-            delegate_manifest(root_id, now - 50, Some(child_expires), vec![]);
+        let child_manifest = delegate_manifest(root_id, now - 50, Some(child_expires), vec![]);
         let child_bytes = build_envelope(
             &child_manifest,
             &BTreeMap::new(),
@@ -2561,13 +2550,9 @@ mod tests {
         // already in `seen`.
         let now = 1_800_000_000;
         let dummy_parent_id = fc_testing::synthetic_id(b"nowhere");
-        let leaf_manifest =
-            delegate_manifest(dummy_parent_id, now - 100, Some(now + 1800), vec![]);
-        let leaf_bytes = build_envelope(
-            &leaf_manifest,
-            &BTreeMap::new(),
-            trusted_signer_principal(),
-        );
+        let leaf_manifest = delegate_manifest(dummy_parent_id, now - 100, Some(now + 1800), vec![]);
+        let leaf_bytes =
+            build_envelope(&leaf_manifest, &BTreeMap::new(), trusted_signer_principal());
         let leaf_id = cookie_id_of(&leaf_bytes);
 
         struct CycleSource(Vec<u8>);
@@ -2605,8 +2590,7 @@ mod tests {
         // ancestors.
         let now = 1_800_000_000;
         let root = minimal_manifest(now - 100, Some(now + 3600), None, vec![]);
-        let root_bytes =
-            build_envelope(&root, &BTreeMap::new(), trusted_signer_principal());
+        let root_bytes = build_envelope(&root, &BTreeMap::new(), trusted_signer_principal());
 
         // Even a verifier configured with a parent_source must return
         // the non-delegate answer when no delegation record is present.
@@ -2635,8 +2619,7 @@ mod tests {
 
         // The delegate is signed by the trusted principal but names a
         // parent whose signer we do not trust.
-        let delegate_manifest =
-            delegate_manifest(root_id, now - 100, Some(now + 1800), vec![]);
+        let delegate_manifest = delegate_manifest(root_id, now - 100, Some(now + 1800), vec![]);
         let delegate_bytes = build_envelope(
             &delegate_manifest,
             &BTreeMap::new(),
@@ -2668,18 +2651,14 @@ mod tests {
         let signer = Ed25519Signer::from_seed([0x22; 32], principal.clone());
 
         // Root cookie.
-        let root =
-            minimal_manifest(now - 200, Some(now + 3600), None, vec![]);
-        let root_bytes = fc_issuer::issue(&root, &BTreeMap::new(), &signer)
-            .expect("root issue");
+        let root = minimal_manifest(now - 200, Some(now + 3600), None, vec![]);
+        let root_bytes = fc_issuer::issue(&root, &BTreeMap::new(), &signer).expect("root issue");
         let root_id = cookie_id_of(&root_bytes);
 
         // Delegate cookie.
-        let delegate =
-            delegate_manifest(root_id, now - 100, Some(now + 1800), vec![]);
+        let delegate = delegate_manifest(root_id, now - 100, Some(now + 1800), vec![]);
         let delegate_bytes =
-            fc_issuer::issue(&delegate, &BTreeMap::new(), &signer)
-                .expect("delegate issue");
+            fc_issuer::issue(&delegate, &BTreeMap::new(), &signer).expect("delegate issue");
 
         let mut source = MemoryParentSource::new();
         source.insert(root_bytes.clone());
@@ -2710,13 +2689,11 @@ mod tests {
         // the check must not fire.
         let now = 1_800_000_000;
         let root = minimal_manifest(now - 200, None, None, vec![]);
-        let root_bytes =
-            build_envelope(&root, &BTreeMap::new(), trusted_signer_principal());
+        let root_bytes = build_envelope(&root, &BTreeMap::new(), trusted_signer_principal());
         let root_id = cookie_id_of(&root_bytes);
 
         // Child sets an expires — parent leaves it open. No widening.
-        let delegate_manifest =
-            delegate_manifest(root_id, now - 100, Some(now + 3600), vec![]);
+        let delegate_manifest = delegate_manifest(root_id, now - 100, Some(now + 3600), vec![]);
         let delegate_bytes = build_envelope(
             &delegate_manifest,
             &BTreeMap::new(),
@@ -2742,8 +2719,8 @@ mod tests {
     // a resolver-specific error.
 
     use fc_principal_resolver::{
-        DidKeyResolver, PrincipalResolver, PrincipalResolverRegistry,
-        ResolveError, ResolveMetadata, ResolvedPrincipal,
+        DidKeyResolver, PrincipalResolver, PrincipalResolverRegistry, ResolveError,
+        ResolveMetadata, ResolvedPrincipal,
     };
 
     /// Base58btc-encode `input` using the Bitcoin alphabet. Small
@@ -2751,8 +2728,7 @@ mod tests {
     /// as a dev-dep. Matches the decoder shipped by
     /// `fc-principal-resolver`.
     fn base58btc_encode(input: &[u8]) -> String {
-        const ALPHABET: &[u8; 58] =
-            b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+        const ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
         let leading_zeros = input.iter().take_while(|&&b| b == 0).count();
         let mut digits: Vec<u8> = Vec::new();
         for &byte in input {
@@ -2880,8 +2856,7 @@ mod tests {
         // accidentally lets the resolver override the pinned path.
         let now = 1_800_000_000;
         let signer_principal = crypto_signer();
-        let signer =
-            Ed25519TestSigner::new(signer_principal.clone(), ED25519_SEED_TEST_A);
+        let signer = Ed25519TestSigner::new(signer_principal.clone(), ED25519_SEED_TEST_A);
         let manifest = minimal_manifest(now - 100, Some(now + 3600), None, vec![]);
         let bytes = issue(&manifest, &BTreeMap::new(), &signer).expect("issue");
 
@@ -2946,10 +2921,8 @@ mod tests {
 
         let now = 1_800_000_000;
         let manifest = minimal_manifest(now - 100, Some(now + 3600), None, vec![]);
-        let signer = Ed25519TestSigner::new(
-            Principal::did_web("test.example.com"),
-            ED25519_SEED_TEST_A,
-        );
+        let signer =
+            Ed25519TestSigner::new(Principal::did_web("test.example.com"), ED25519_SEED_TEST_A);
         let bytes = issue(&manifest, &BTreeMap::new(), &signer).expect("issue");
 
         let mut registry = PrincipalResolverRegistry::new();

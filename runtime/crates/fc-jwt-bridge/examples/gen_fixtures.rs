@@ -36,14 +36,12 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 
 use fc_issuer::Signer;
 use fc_jwt_bridge::{project, unwrap, wrap, JwtClaims};
-use fc_manifest::{
-    InterfaceId, Manifest, Principal, StaticGrant, MANIFEST_VERSION,
-};
+use fc_manifest::{InterfaceId, Manifest, Principal, StaticGrant, MANIFEST_VERSION};
 use fc_signature::PublicKey;
 use fc_signer_software::Ed25519Signer;
 use fc_verify::Verifier;
@@ -240,10 +238,7 @@ fn emit_wrap_happy_path(root: &Path) {
     let jwt = wrap(&envelope, JwtClaims::default(), &signer()).expect("wrap");
 
     write_bytes(&dir.join("input.fc"), &envelope);
-    write_str(
-        &dir.join("input.claims.json"),
-        "{\n  \"custom\": {}\n}\n",
-    );
+    write_str(&dir.join("input.claims.json"), "{\n  \"custom\": {}\n}\n");
     // expected.jwt is the JWT string with no trailing newline — a
     // trailing newline would change the byte-length of the file and
     // break the byte-equality assertion the conformance test performs.
@@ -296,12 +291,10 @@ fn emit_project_multi_interface(root: &Path) {
     // sort disappeared.
     let payload_b64 = jwt.split('.').nth(1).expect("payload segment");
     let payload_bytes = URL_SAFE_NO_PAD.decode(payload_b64).expect("payload b64");
-    let payload: serde_json::Value =
-        serde_json::from_slice(&payload_bytes).expect("payload json");
+    let payload: serde_json::Value = serde_json::from_slice(&payload_bytes).expect("payload json");
     let scope = payload["scope"].as_str().expect("scope");
     assert_eq!(
-        scope,
-        "wasi:filesystem/types@0.2.3 wasi:http/outgoing-handler@0.2.0",
+        scope, "wasi:filesystem/types@0.2.3 wasi:http/outgoing-handler@0.2.0",
         "scope must be lexicographically sorted per FC-0027 §Variant 2",
     );
 
@@ -311,9 +304,7 @@ fn emit_project_multi_interface(root: &Path) {
 }
 
 fn emit_unwrap_reject_non_canonical_base64(root: &Path) {
-    let dir = root
-        .join("unwrap")
-        .join("reject-non-canonical-base64");
+    let dir = root.join("unwrap").join("reject-non-canonical-base64");
     ensure_dir(&dir);
 
     // Construct a JWT whose payload is well-formed JSON with an
@@ -643,9 +634,7 @@ fn emit_generate_script(root: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mut perms = fs::metadata(&path)
-            .expect("stat generate.sh")
-            .permissions();
+        let mut perms = fs::metadata(&path).expect("stat generate.sh").permissions();
         perms.set_mode(0o755);
         fs::set_permissions(&path, perms).expect("chmod generate.sh");
     }

@@ -112,8 +112,7 @@ pub fn cached_rsa3072_key() -> &'static rsa::RsaPrivateKey {
     use rsa::pkcs8::DecodePrivateKey;
     static KEY: OnceLock<rsa::RsaPrivateKey> = OnceLock::new();
     KEY.get_or_init(|| {
-        rsa::RsaPrivateKey::from_pkcs8_der(test_ps256_pkcs8_der())
-            .expect("PKCS#8 fixture parses")
+        rsa::RsaPrivateKey::from_pkcs8_der(test_ps256_pkcs8_der()).expect("PKCS#8 fixture parses")
     })
 }
 

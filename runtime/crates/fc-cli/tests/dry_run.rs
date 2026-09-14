@@ -201,7 +201,10 @@ fn issue_dry_run_ignores_output_flag() {
         stderr.contains("--dry-run") && stderr.contains("ignoring"),
         "expected dry-run + ignore wording on stderr, got:\n{stderr}",
     );
-    assert!(!output.exists(), "envelope must not be written on --dry-run");
+    assert!(
+        !output.exists(),
+        "envelope must not be written on --dry-run"
+    );
 
     let _ = std::fs::remove_file(&manifest_json);
     let _ = std::fs::remove_dir(&dir);
@@ -395,7 +398,10 @@ fn delegate_dry_run_ignores_output_flag() {
         stderr.contains("--dry-run") && stderr.contains("ignoring"),
         "expected dry-run + ignore wording on stderr, got:\n{stderr}",
     );
-    assert!(!output.exists(), "delegate must not be written on --dry-run");
+    assert!(
+        !output.exists(),
+        "delegate must not be written on --dry-run"
+    );
 
     let _ = std::fs::remove_file(&manifest_json);
     let _ = std::fs::remove_file(&parent_path);

@@ -12,13 +12,13 @@
 //! grep the report for the field that broke.
 
 use crate::expected::{
-    ExpectedAttribute, ExpectedConstraint, ExpectedDelegation,
-    ExpectedExplanation, ExpectedGrant, ExpectedOutcome, ExpectedSignature,
+    ExpectedAttribute, ExpectedConstraint, ExpectedDelegation, ExpectedExplanation, ExpectedGrant,
+    ExpectedOutcome, ExpectedSignature,
 };
 use crate::observed::{
-    AttributeObservation, AttributeValueObservation, ConformanceOutcome,
-    ConstraintObservation, ConstraintValueObservation, DelegationObservation,
-    ExplanationObservation, GrantObservation, OutcomeKind, SignatureObservation,
+    AttributeObservation, AttributeValueObservation, ConformanceOutcome, ConstraintObservation,
+    ConstraintValueObservation, DelegationObservation, ExplanationObservation, GrantObservation,
+    OutcomeKind, SignatureObservation,
 };
 
 /// Compare `observed` against `expected` and return one diff line per
@@ -48,7 +48,15 @@ fn diff_outcome(
     diffs: &mut Vec<String>,
 ) {
     match (&expected.verification, &expected.error, &observed.outcome) {
-        (Some(exp), None, OutcomeKind::Verification { decision, trusted_signature_count, verified_signature_count }) => {
+        (
+            Some(exp),
+            None,
+            OutcomeKind::Verification {
+                decision,
+                trusted_signature_count,
+                verified_signature_count,
+            },
+        ) => {
             diff_str("verification.decision", &exp.decision, decision, diffs);
             diff_usize(
                 "verification.trusted_signature_count",
@@ -89,10 +97,16 @@ fn diff_outcome(
         // reach `compare`, so these arms are structurally unreachable
         // on well-loaded fixtures.
         (Some(_), Some(_), _) => {
-            diffs.push("outcome: expected TOML declared both [verification] and [error] (loader bug)".into());
+            diffs.push(
+                "outcome: expected TOML declared both [verification] and [error] (loader bug)"
+                    .into(),
+            );
         }
         (None, None, _) => {
-            diffs.push("outcome: expected TOML declared neither [verification] nor [error] (loader bug)".into());
+            diffs.push(
+                "outcome: expected TOML declared neither [verification] nor [error] (loader bug)"
+                    .into(),
+            );
         }
     }
 }
@@ -172,11 +186,7 @@ fn diff_signature(
 // Grants
 // ---------------------------------------------------------------------------
 
-fn diff_grants(
-    expected: &[ExpectedGrant],
-    observed: &[GrantObservation],
-    diffs: &mut Vec<String>,
-) {
+fn diff_grants(expected: &[ExpectedGrant], observed: &[GrantObservation], diffs: &mut Vec<String>) {
     if expected.len() != observed.len() {
         diffs.push(format!(
             "grants.len: expected {}, observed {}",
@@ -186,7 +196,12 @@ fn diff_grants(
     }
     for (i, (exp, obs)) in expected.iter().zip(observed.iter()).enumerate() {
         let base = format!("grants[{i}]");
-        diff_str(&format!("{base}.interface"), &exp.interface, &obs.interface, diffs);
+        diff_str(
+            &format!("{base}.interface"),
+            &exp.interface,
+            &obs.interface,
+            diffs,
+        );
         diff_vec_str(
             &format!("{base}.operations"),
             &exp.operations,
@@ -199,7 +214,12 @@ fn diff_grants(
             obs.resource.as_deref(),
             diffs,
         );
-        diff_constraints(&format!("{base}.constraints"), &exp.constraints, &obs.constraints, diffs);
+        diff_constraints(
+            &format!("{base}.constraints"),
+            &exp.constraints,
+            &obs.constraints,
+            diffs,
+        );
     }
 }
 
@@ -219,8 +239,19 @@ fn diff_constraints(
     for (i, (exp, obs)) in expected.iter().zip(observed.iter()).enumerate() {
         let key_base = format!("{base}[{i}]");
         diff_str(&format!("{key_base}.key"), &exp.key, &obs.key, diffs);
-        diff_str(&format!("{key_base}.kind"), &exp.kind, obs.kind_str(), diffs);
-        diff_constraint_value(&format!("{key_base}.value"), &exp.kind, &exp.value, &obs.value, diffs);
+        diff_str(
+            &format!("{key_base}.kind"),
+            &exp.kind,
+            obs.kind_str(),
+            diffs,
+        );
+        diff_constraint_value(
+            &format!("{key_base}.value"),
+            &exp.kind,
+            &exp.value,
+            &obs.value,
+            diffs,
+        );
     }
 }
 
@@ -232,19 +263,29 @@ fn diff_constraint_value(
     diffs: &mut Vec<String>,
 ) {
     let matched = match (kind, observed, expected) {
-        ("string-value", ConstraintValueObservation::StringValue(v), toml::Value::String(e)) => v == e,
+        ("string-value", ConstraintValueObservation::StringValue(v), toml::Value::String(e)) => {
+            v == e
+        }
         ("bytes-value", ConstraintValueObservation::BytesValue(v), toml::Value::String(e)) => {
             hex::encode(v) == e.to_ascii_lowercase()
         }
-        ("integer-value", ConstraintValueObservation::IntegerValue(v), toml::Value::Integer(e)) => v == e,
-        ("boolean-value", ConstraintValueObservation::BooleanValue(v), toml::Value::Boolean(e)) => v == e,
-        ("list-string-value", ConstraintValueObservation::ListStringValue(v), toml::Value::Array(e)) => {
+        ("integer-value", ConstraintValueObservation::IntegerValue(v), toml::Value::Integer(e)) => {
+            v == e
+        }
+        ("boolean-value", ConstraintValueObservation::BooleanValue(v), toml::Value::Boolean(e)) => {
+            v == e
+        }
+        (
+            "list-string-value",
+            ConstraintValueObservation::ListStringValue(v),
+            toml::Value::Array(e),
+        ) => {
             if v.len() != e.len() {
                 false
             } else {
-                v.iter().zip(e.iter()).all(|(vs, es)| {
-                    matches!(es, toml::Value::String(s) if s == vs)
-                })
+                v.iter()
+                    .zip(e.iter())
+                    .all(|(vs, es)| matches!(es, toml::Value::String(s) if s == vs))
             }
         }
         _ => false,
@@ -276,7 +317,13 @@ fn diff_produced_attributes(
         let base = format!("produced_attributes[{i}]");
         diff_str(&format!("{base}.key"), &exp.key, &obs.key, diffs);
         diff_str(&format!("{base}.kind"), &exp.kind, obs.kind_str(), diffs);
-        diff_attribute_value(&format!("{base}.value"), &exp.kind, &exp.value, &obs.value, diffs);
+        diff_attribute_value(
+            &format!("{base}.value"),
+            &exp.kind,
+            &exp.value,
+            &obs.value,
+            diffs,
+        );
     }
 }
 
@@ -298,9 +345,9 @@ fn diff_attribute_value(
             if v.len() != e.len() {
                 false
             } else {
-                v.iter().zip(e.iter()).all(|(vs, es)| {
-                    matches!(es, toml::Value::String(s) if s == vs)
-                })
+                v.iter()
+                    .zip(e.iter())
+                    .all(|(vs, es)| matches!(es, toml::Value::String(s) if s == vs))
             }
         }
         _ => false,
@@ -330,8 +377,18 @@ fn diff_explanations(
     }
     for (i, (exp, obs)) in expected.iter().zip(observed.iter()).enumerate() {
         let base = format!("explanations[{i}]");
-        diff_str(&format!("{base}.summary"), &exp.summary, &obs.summary, diffs);
-        diff_str(&format!("{base}.severity"), &exp.severity, &obs.severity, diffs);
+        diff_str(
+            &format!("{base}.summary"),
+            &exp.summary,
+            &obs.summary,
+            diffs,
+        );
+        diff_str(
+            &format!("{base}.severity"),
+            &exp.severity,
+            &obs.severity,
+            diffs,
+        );
     }
 }
 
@@ -375,7 +432,12 @@ fn diff_str(field: &str, expected: &str, observed: &str, diffs: &mut Vec<String>
     }
 }
 
-fn diff_opt_str(field: &str, expected: Option<&str>, observed: Option<&str>, diffs: &mut Vec<String>) {
+fn diff_opt_str(
+    field: &str,
+    expected: Option<&str>,
+    observed: Option<&str>,
+    diffs: &mut Vec<String>,
+) {
     if expected != observed {
         diffs.push(format!(
             "{field}: expected {:?}, observed {:?}",

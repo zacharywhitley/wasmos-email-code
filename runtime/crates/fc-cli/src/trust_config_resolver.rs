@@ -48,9 +48,7 @@ use thiserror::Error;
 use fc_principal_resolver::{
     DidKeyResolver, DidWebResolver, HttpTransport, PrincipalResolverRegistry, RegistryError,
 };
-use fc_principal_resolver_pkcs11::{
-    CertFetchError, CertFetcher, Pkcs11Config, Pkcs11Resolver,
-};
+use fc_principal_resolver_pkcs11::{CertFetchError, CertFetcher, Pkcs11Config, Pkcs11Resolver};
 
 /// One supported resolver kind. The `#[serde(tag = "type", ...)]`
 /// attribute makes serde route to the correct arm from the operator's
@@ -76,9 +74,7 @@ enum RawResolver {
         transport: RawTransport,
     },
     /// `did:key` resolver — pure byte decode, no configuration.
-    DidKey {
-        scheme: String,
-    },
+    DidKey { scheme: String },
 }
 
 /// Cert-fetcher shape for `pkcs11-x509`.
@@ -115,9 +111,7 @@ enum RawCertFetcher {
     },
     /// Reserved for a follow-on wave. Rejected today with
     /// [`TrustConfigResolverError::WasmComponentReserved`].
-    WasmComponent {
-        path: String,
-    },
+    WasmComponent { path: String },
 }
 
 /// Transport shape for `did-web`.
@@ -125,9 +119,7 @@ enum RawCertFetcher {
 #[serde(tag = "type", rename_all = "kebab-case")]
 enum RawTransport {
     /// Canned bytes closure — for tests.
-    Stub {
-        canned_json: String,
-    },
+    Stub { canned_json: String },
     /// Real HTTPS via a blocking client. Backed by [`ureq`] under the
     /// hood (see [`build_blocking_https_transport`]); the TOML `type`
     /// keyword is deliberately library-agnostic so a future switch of
@@ -138,10 +130,7 @@ enum RawTransport {
     /// was renamed here to `BlockingHttps` before any operator had a
     /// chance to depend on the older spelling — no backward-compat
     /// alias is kept.
-    BlockingHttps {
-        user_agent: String,
-        timeout_ms: u64,
-    },
+    BlockingHttps { user_agent: String, timeout_ms: u64 },
 }
 
 /// Top-level TOML shape for the resolver half of the trust-config file.
@@ -232,8 +221,7 @@ pub enum TrustConfigResolverError {
 /// intentionally throwaway. The stub cert_fetcher docstring on
 /// [`RawCertFetcher::Stub`] spells out that real deployments must swap in
 /// a `process`-shape fetcher and a real CA.
-pub const STUB_FIXTURE_CA_DER: &[u8] =
-    include_bytes!("stub_fixture/stub_fixture_ca.der");
+pub const STUB_FIXTURE_CA_DER: &[u8] = include_bytes!("stub_fixture/stub_fixture_ca.der");
 
 /// DER bytes of the canned leaf the stub cert_fetcher emits.
 ///
@@ -242,8 +230,7 @@ pub const STUB_FIXTURE_CA_DER: &[u8] =
 /// signed by the private key that also signed [`STUB_FIXTURE_CA_DER`].
 /// The signature verifies against that fixture CA and *only* that CA —
 /// which is why the stub is smoke-test scaffolding, not production.
-pub const STUB_FIXTURE_LEAF_DER: &[u8] =
-    include_bytes!("stub_fixture/stub_fixture_leaf.der");
+pub const STUB_FIXTURE_LEAF_DER: &[u8] = include_bytes!("stub_fixture/stub_fixture_leaf.der");
 
 /// Response-body cap applied to the blocking-HTTPS `did:web` transport.
 ///
@@ -270,8 +257,8 @@ pub fn build_registry_from_str(
     text: &str,
     warnings: &mut dyn Write,
 ) -> Result<Option<Arc<PrincipalResolverRegistry>>, TrustConfigResolverError> {
-    let raw: RawFile = toml::from_str(text)
-        .map_err(|e| TrustConfigResolverError::Toml(e.to_string()))?;
+    let raw: RawFile =
+        toml::from_str(text).map_err(|e| TrustConfigResolverError::Toml(e.to_string()))?;
     if raw.resolvers.is_empty() {
         return Ok(None);
     }
@@ -346,10 +333,9 @@ fn register(
     resolver: Arc<dyn fc_principal_resolver::PrincipalResolver>,
 ) -> Result<(), TrustConfigResolverError> {
     registry.register(resolver).map_err(|e| match e {
-        RegistryError::DuplicateScheme(s) => TrustConfigResolverError::DuplicateScheme {
-            index,
-            scheme: s,
-        },
+        RegistryError::DuplicateScheme(s) => {
+            TrustConfigResolverError::DuplicateScheme { index, scheme: s }
+        }
         // No other variant can arise from `register()`.
         other => TrustConfigResolverError::Toml(format!(
             "internal: unexpected registry error while registering `{scheme}`: {other}"
@@ -392,13 +378,12 @@ fn build_pkcs11_x509(
     })?;
 
     let dbx = if let Some(path) = revocation {
-        let ders =
-            load_pem_certs(path).map_err(|e| TrustConfigResolverError::Pkcs11File {
-                index,
-                source_kind: "revocation",
-                path: path.to_string(),
-                message: e,
-            })?;
+        let ders = load_pem_certs(path).map_err(|e| TrustConfigResolverError::Pkcs11File {
+            index,
+            source_kind: "revocation",
+            path: path.to_string(),
+            message: e,
+        })?;
         let mut revs = x509_path::Revocations::empty();
         for der in ders {
             revs.revoke_der(&der);
@@ -416,14 +401,9 @@ fn build_pkcs11_x509(
             );
             build_stub_fetcher(anchor_ders.clone())
         }
-        RawCertFetcher::Process { command, args } => {
-            build_process_fetcher(command, args)
-        }
+        RawCertFetcher::Process { command, args } => build_process_fetcher(command, args),
         RawCertFetcher::WasmComponent { path } => {
-            return Err(TrustConfigResolverError::WasmComponentReserved {
-                index,
-                path,
-            });
+            return Err(TrustConfigResolverError::WasmComponentReserved { index, path });
         }
     };
 
@@ -471,8 +451,7 @@ fn build_stub_fetcher(anchor_ders: Vec<Vec<u8>>) -> CertFetcher {
                     .to_string(),
             ));
         };
-        let mut out =
-            Vec::with_capacity(STUB_FIXTURE_LEAF_DER.len() + first_anchor.len());
+        let mut out = Vec::with_capacity(STUB_FIXTURE_LEAF_DER.len() + first_anchor.len());
         out.extend_from_slice(STUB_FIXTURE_LEAF_DER);
         out.extend_from_slice(first_anchor);
         Ok(out)
@@ -495,9 +474,7 @@ fn build_process_fetcher(command: String, args: Vec<String>) -> CertFetcher {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| {
-                CertFetchError::TokenError(format!("spawn {command}: {e}"))
-            })?;
+            .map_err(|e| CertFetchError::TokenError(format!("spawn {command}: {e}")))?;
 
         if let Some(mut stdin) = child.stdin.take() {
             if let Err(e) = stdin.write_all(uri.as_bytes()) {
@@ -538,9 +515,7 @@ fn build_process_fetcher(command: String, args: Vec<String>) -> CertFetcher {
 }
 
 /// Build the did:web HttpTransport closure from its raw shape.
-fn build_did_web_transport(
-    raw: RawTransport,
-) -> Result<HttpTransport, TrustConfigResolverError> {
+fn build_did_web_transport(raw: RawTransport) -> Result<HttpTransport, TrustConfigResolverError> {
     match raw {
         RawTransport::Stub { canned_json } => {
             let bytes = canned_json.into_bytes();
@@ -581,10 +556,7 @@ fn build_did_web_transport(
 /// * On a timeout, returns `Err("timed out: …")`. On a connect/DNS
 ///   failure, returns `Err("connect failed: …")`. Both project onto
 ///   [`fc_principal_resolver::ResolveError::NetworkError`].
-pub fn build_blocking_https_transport(
-    user_agent: String,
-    timeout_ms: u64,
-) -> HttpTransport {
+pub fn build_blocking_https_transport(user_agent: String, timeout_ms: u64) -> HttpTransport {
     // Build the agent once at closure-construction time and reuse it
     // for every request the closure services. `ureq::Agent` is `Clone`
     // and internally pooled, matching the pattern
@@ -613,9 +585,7 @@ pub fn build_blocking_https_transport(
                 // normalised "timed out reading response" (macOS
                 // WouldBlock →  TimedOut). Both stringify with
                 // "timed out" so the substring check is portable.
-                let phrase = if lower.contains("timed out")
-                    || lower.contains("timeout")
-                {
+                let phrase = if lower.contains("timed out") || lower.contains("timeout") {
                     "timed out"
                 } else if matches!(
                     kind,
@@ -685,10 +655,7 @@ struct AliasedResolver {
 }
 
 impl AliasedResolver {
-    fn new(
-        scheme: String,
-        inner: Arc<dyn fc_principal_resolver::PrincipalResolver>,
-    ) -> Self {
+    fn new(scheme: String, inner: Arc<dyn fc_principal_resolver::PrincipalResolver>) -> Self {
         Self { scheme, inner }
     }
 }
@@ -701,10 +668,7 @@ impl fc_principal_resolver::PrincipalResolver for AliasedResolver {
     fn resolve(
         &self,
         value: &str,
-    ) -> Result<
-        fc_principal_resolver::ResolvedPrincipal,
-        fc_principal_resolver::ResolveError,
-    > {
+    ) -> Result<fc_principal_resolver::ResolvedPrincipal, fc_principal_resolver::ResolveError> {
         self.inner.resolve(value)
     }
 }
@@ -877,8 +841,8 @@ mod tests {
         // TOML→registry→resolve happy path against the checked-in
         // `STUB_FIXTURE_CA_DER` fixture.
         use rcgen::{
-            date_time_ymd, BasicConstraints as RcBasicConstraints, CertificateParams,
-            DnType, IsCa, KeyPair, PKCS_ED25519,
+            date_time_ymd, BasicConstraints as RcBasicConstraints, CertificateParams, DnType, IsCa,
+            KeyPair, PKCS_ED25519,
         };
         let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
         params.is_ca = IsCa::Ca(RcBasicConstraints::Unconstrained);
@@ -890,8 +854,7 @@ mod tests {
         let key = KeyPair::generate_for(&PKCS_ED25519).unwrap();
         let cert = params.self_signed(&key).unwrap();
         let anchor_der = cert.der().as_ref().to_vec();
-        let pem_text =
-            pem::encode(&pem::Pem::new("CERTIFICATE", anchor_der.clone()));
+        let pem_text = pem::encode(&pem::Pem::new("CERTIFICATE", anchor_der.clone()));
 
         let mut anchor_path = std::env::temp_dir();
         anchor_path.push(format!(
@@ -997,10 +960,7 @@ mod tests {
         // corresponds to the canned leaf, and assert the resolve
         // succeeds. The important invariant is that the leaf → anchor
         // walk validated against the configured trust anchor.
-        let pem_text = pem::encode(&pem::Pem::new(
-            "CERTIFICATE",
-            STUB_FIXTURE_CA_DER.to_vec(),
-        ));
+        let pem_text = pem::encode(&pem::Pem::new("CERTIFICATE", STUB_FIXTURE_CA_DER.to_vec()));
         let mut anchor_path = std::env::temp_dir();
         anchor_path.push(format!(
             "fc-cli-resolver-stub-e2e-{}-{}.pem",
@@ -1039,10 +999,8 @@ mod tests {
         // Pin the checked-in fixture DERs against a fresh parse. If
         // either file drifts (bad regeneration, wrong subject), this
         // asserts near-source so operators see the exact mismatch.
-        let ca = x509_path::Cert::from_der(STUB_FIXTURE_CA_DER)
-            .expect("stub CA DER parses");
-        let leaf = x509_path::Cert::from_der(STUB_FIXTURE_LEAF_DER)
-            .expect("stub leaf DER parses");
+        let ca = x509_path::Cert::from_der(STUB_FIXTURE_CA_DER).expect("stub CA DER parses");
+        let leaf = x509_path::Cert::from_der(STUB_FIXTURE_LEAF_DER).expect("stub leaf DER parses");
         assert_eq!(
             ca.certificate().tbs_certificate.subject.to_string(),
             "CN=fc-cli stub CA",

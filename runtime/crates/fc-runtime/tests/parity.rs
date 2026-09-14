@@ -27,9 +27,7 @@ use fc_context::{Attribute, AttributeValue, Attributes, Decision};
 use fc_manifest::{ComponentRole, Principal};
 use fc_runtime::{ComponentBehaviour, ComponentRegistry, Executor};
 use fc_runtime_wasmtime::WasmtimeExecutor;
-use fc_testing::{
-    build_signed_envelope, ManifestBuilder, Phase6GuestBuilder, StubSigner,
-};
+use fc_testing::{build_signed_envelope, ManifestBuilder, Phase6GuestBuilder, StubSigner};
 
 const NOW: i64 = 1_800_000_100;
 const ISSUED: i64 = 1_800_000_000;
@@ -51,12 +49,10 @@ fn native_and_wasmtime_executors_agree_on_verify_allow_plus_produce() {
     // under the same component ids so both paths see the same
     // manifest.
     // -----------------------------------------------------------------
-    let verify_bytes =
-        Phase6GuestBuilder::verify_only_allow().expect("verify_only_allow builds");
+    let verify_bytes = Phase6GuestBuilder::verify_only_allow().expect("verify_only_allow builds");
     let produce_input: &[(&str, AttributeValue)] =
         &[("parity.probe", AttributeValue::Boolean(true))];
-    let produce_bytes =
-        Phase6GuestBuilder::produce(produce_input).expect("produce_ok builds");
+    let produce_bytes = Phase6GuestBuilder::produce(produce_input).expect("produce_ok builds");
 
     let verify_id = component_id(&verify_bytes);
     let produce_id = component_id(&produce_bytes);

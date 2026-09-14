@@ -208,8 +208,7 @@ pub(crate) fn build_static_grants(
             }
         }
 
-        let mut constraints: Vec<Constraint> =
-            Vec::with_capacity(entry.constraints.len());
+        let mut constraints: Vec<Constraint> = Vec::with_capacity(entry.constraints.len());
         let mut c_seen: BTreeMap<String, ()> = BTreeMap::new();
         for c in entry.constraints {
             if c_seen.insert(c.key.clone(), ()).is_some() {
@@ -293,15 +292,11 @@ mod tests {
             constraints: vec![
                 JsonInterfaceConstraint {
                     key: "root".into(),
-                    value: JsonConstraintValue::String {
-                        value: "/a".into(),
-                    },
+                    value: JsonConstraintValue::String { value: "/a".into() },
                 },
                 JsonInterfaceConstraint {
                     key: "root".into(),
-                    value: JsonConstraintValue::String {
-                        value: "/b".into(),
-                    },
+                    value: JsonConstraintValue::String { value: "/b".into() },
                 },
             ],
         }];

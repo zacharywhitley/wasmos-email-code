@@ -39,8 +39,7 @@ use std::io::Cursor;
 mod poller;
 
 pub use poller::{
-    PollError, PollOutcome, RevocationPoller, RevocationPollerBuilder,
-    MAX_BODY_BYTES,
+    PollError, PollOutcome, RevocationPoller, RevocationPollerBuilder, MAX_BODY_BYTES,
 };
 
 use sha2::{Digest, Sha256};
@@ -564,8 +563,7 @@ impl RevocationSet {
         if let Some(scope) = &self.scope {
             pairs.push(("scope", encode_scope(scope)));
         }
-        let array: Vec<ciborium::Value> =
-            self.revocations.iter().map(encode_entry).collect();
+        let array: Vec<ciborium::Value> = self.revocations.iter().map(encode_entry).collect();
         pairs.push(("revocations", ciborium::Value::Array(array)));
 
         let map = canonical_map(pairs);
@@ -830,9 +828,7 @@ impl RevocationCache {
             ("version", cbor_uint(u64::from(CACHE_VERSION_1))),
             (
                 "sets",
-                ciborium::Value::Array(
-                    set_bytes.into_iter().map(ciborium::Value::Bytes).collect(),
-                ),
+                ciborium::Value::Array(set_bytes.into_iter().map(ciborium::Value::Bytes).collect()),
             ),
         ]);
         let mut body = Vec::new();
@@ -990,12 +986,7 @@ fn canonical_map(entries: Vec<(&'static str, ciborium::Value)>) -> ciborium::Val
         })
         .collect();
     with_bytes.sort_by(|a, b| a.0.cmp(&b.0));
-    ciborium::Value::Map(
-        with_bytes
-            .into_iter()
-            .map(|(_, k, v)| (k, v))
-            .collect(),
-    )
+    ciborium::Value::Map(with_bytes.into_iter().map(|(_, k, v)| (k, v)).collect())
 }
 
 fn encode_principal(p: &Principal) -> ciborium::Value {
@@ -1772,7 +1763,13 @@ mod tests {
 
     // ─── Cache tests ────────────────────────────────────────────────
 
-    fn set_at(issuer: Principal, epoch: u64, issued: i64, expires: i64, entries: Vec<RevocationEntry>) -> RevocationSet {
+    fn set_at(
+        issuer: Principal,
+        epoch: u64,
+        issued: i64,
+        expires: i64,
+        entries: Vec<RevocationEntry>,
+    ) -> RevocationSet {
         RevocationSet {
             version: REVOCATION_SET_VERSION,
             issuer,

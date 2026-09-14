@@ -23,9 +23,9 @@ use std::path::PathBuf;
 use assert_cmd::Command;
 use fc_artifact::{external_aad, Envelope, ENVELOPE_VERSION_1};
 use fc_manifest::Manifest;
+use fc_manifest::Principal as ManifestPrincipal;
 use fc_signature::{PublicKey, SignatureTable};
 use fc_signer_software::{Ed25519Signer, RsaPssWidth};
-use fc_manifest::Principal as ManifestPrincipal;
 
 mod common;
 use common::*;
@@ -50,9 +50,8 @@ fn write_file(path: &std::path::Path, contents: &str) {
 /// A different bit pattern from any other test in the crate so a stray
 /// key-reuse would show up quickly.
 const TEST_SEED: [u8; 32] = [
-    0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad,
-    0xae, 0xaf, 0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba,
-    0xbb, 0xbc, 0xbd, 0xbe, 0xbf, 0xc0,
+    0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf, 0xb0,
+    0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xbb, 0xbc, 0xbd, 0xbe, 0xbf, 0xc0,
 ];
 
 fn trust_store_toml(host: &str, pubkey_hex: &str) -> String {
@@ -123,10 +122,8 @@ fn issue_writes_envelope_that_roundtrips_and_verifies() {
     // into the same logical manifest.
     let bytes = std::fs::read(&output).expect("issued envelope readable");
     let envelope = Envelope::parse(&bytes).expect("envelope parses");
-    let table =
-        SignatureTable::parse(&envelope.cose_sign_bytes).expect("cose parses");
-    let manifest =
-        Manifest::parse_canonical(&table.payload).expect("manifest canonical");
+    let table = SignatureTable::parse(&envelope.cose_sign_bytes).expect("cose parses");
+    let manifest = Manifest::parse_canonical(&table.payload).expect("manifest canonical");
     assert_eq!(
         manifest.issuer,
         ManifestPrincipal::did_web("issuer.example.com"),
@@ -139,10 +136,8 @@ fn issue_writes_envelope_that_roundtrips_and_verifies() {
     // that carries the corresponding Ed25519 public key. Building the
     // Ed25519Signer inline is the shortest path to the public key —
     // we don't need the private half here.
-    let signer = Ed25519Signer::from_seed(
-        TEST_SEED,
-        ManifestPrincipal::did_web("issuer.example.com"),
-    );
+    let signer =
+        Ed25519Signer::from_seed(TEST_SEED, ManifestPrincipal::did_web("issuer.example.com"));
     let pubkey_hex = hex::encode(signer.public_key_bytes());
     write_file(
         &trust_store,
@@ -375,11 +370,7 @@ fn make_ps256_pkcs8_der() -> Vec<u8> {
     test_ps256_pkcs8_der().to_vec()
 }
 
-fn trust_store_toml_for(
-    host: &str,
-    algorithm: &str,
-    pubkey_hex: &str,
-) -> String {
+fn trust_store_toml_for(host: &str, algorithm: &str, pubkey_hex: &str) -> String {
     format!(
         r#"
 [[signer]]
@@ -583,8 +574,7 @@ fn issue_ps256_pkcs8_der_roundtrips_through_fc_signature() {
     // Rebuild an RsaPssSigner from the shared RSA-3072 fixture so we
     // can pull out the matching public key. Everything up to
     // `.public_key()` is deterministic given the cached RSA key.
-    let signer =
-        deterministic_rsa3072_signer(ManifestPrincipal::did_web(host));
+    let signer = deterministic_rsa3072_signer(ManifestPrincipal::did_web(host));
     assert_eq!(signer.width(), RsaPssWidth::Rsa3072);
 
     let aad = external_aad(ENVELOPE_VERSION_1);
@@ -789,10 +779,8 @@ fn issue_with_delegation_constraints_round_trips() {
     // survived the canonical CBOR encoding path.
     let bytes = std::fs::read(&output).expect("envelope readable");
     let envelope = Envelope::parse(&bytes).expect("envelope parses");
-    let table =
-        SignatureTable::parse(&envelope.cose_sign_bytes).expect("cose parses");
-    let manifest =
-        Manifest::parse_canonical(&table.payload).expect("manifest canonical");
+    let table = SignatureTable::parse(&envelope.cose_sign_bytes).expect("cose parses");
+    let manifest = Manifest::parse_canonical(&table.payload).expect("manifest canonical");
     let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
     let list = manifest
         .delegation_constraints
@@ -865,20 +853,16 @@ fn issue_stdin_dash_reads_from_pipe() {
     // material is the deterministic TEST_SEED.
     let bytes = std::fs::read(&output).expect("issued envelope readable");
     let envelope = Envelope::parse(&bytes).expect("envelope parses");
-    let table =
-        SignatureTable::parse(&envelope.cose_sign_bytes).expect("cose parses");
-    let manifest =
-        Manifest::parse_canonical(&table.payload).expect("manifest canonical");
+    let table = SignatureTable::parse(&envelope.cose_sign_bytes).expect("cose parses");
+    let manifest = Manifest::parse_canonical(&table.payload).expect("manifest canonical");
     assert_eq!(
         manifest.issuer,
         ManifestPrincipal::did_web("issuer.example.com"),
     );
     assert_eq!(manifest.issued, 0);
 
-    let signer = Ed25519Signer::from_seed(
-        TEST_SEED,
-        ManifestPrincipal::did_web("issuer.example.com"),
-    );
+    let signer =
+        Ed25519Signer::from_seed(TEST_SEED, ManifestPrincipal::did_web("issuer.example.com"));
     let pubkey_hex = hex::encode(signer.public_key_bytes());
     write_file(
         &trust_store,
@@ -1117,7 +1101,10 @@ fn issue_stdin_manifest_cap_override_accepts_larger_payload() {
         stdout.contains("wrote"),
         "expected envelope-size line on stdout, got:\n{stdout}",
     );
-    assert!(output.exists(), "envelope must be written when payload fits");
+    assert!(
+        output.exists(),
+        "envelope must be written when payload fits"
+    );
 
     let _ = std::fs::remove_file(&output);
     let _ = std::fs::remove_dir(&dir);
@@ -1156,7 +1143,10 @@ fn issue_stdin_manifest_cap_zero_returns_config() {
         stderr.contains("greater than 0"),
         "expected floor-violation diagnostic, got:\n{stderr}",
     );
-    assert!(!output.exists(), "envelope must not be written on Config failure");
+    assert!(
+        !output.exists(),
+        "envelope must not be written on Config failure"
+    );
 
     let _ = std::fs::remove_dir(&dir);
 }
@@ -1200,7 +1190,10 @@ fn issue_stdin_manifest_cap_too_large_returns_config() {
         stderr.contains(&ceiling.to_string()),
         "expected ceiling ({ceiling}) in diagnostic, got:\n{stderr}",
     );
-    assert!(!output.exists(), "envelope must not be written on Config failure");
+    assert!(
+        !output.exists(),
+        "envelope must not be written on Config failure"
+    );
 
     let _ = std::fs::remove_dir(&dir);
 }

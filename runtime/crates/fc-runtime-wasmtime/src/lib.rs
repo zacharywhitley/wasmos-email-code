@@ -579,8 +579,7 @@ const EVIDENCE_KIND_VERIFIED: &str = "fc.verified";
 /// error message so guests receiving `Err` can enumerate the supported
 /// set without a separate discovery call, and so the error text is
 /// stable across releases (test suites match on this exact phrase).
-const SUPPORTED_HASH_NAMES: &str =
-    "sha-256, sha-384, sha-512, sha3-256, sha3-384, sha3-512";
+const SUPPORTED_HASH_NAMES: &str = "sha-256, sha-384, sha-512, sha3-256, sha3-384, sha3-512";
 
 impl wit_signatures::Host for WasmtimeHost {
     fn list(&mut self) -> wasmtime::Result<Vec<wit_signatures::SignatureId>> {
@@ -881,7 +880,9 @@ fn effective_grant_to_wit(g: &EffectiveGrant) -> wit_grants::EffectiveGrant {
 
 fn constraint_to_wit(c: &Constraint) -> wit_grants::Constraint {
     match c {
-        Constraint::StringValue(k, v) => wit_grants::Constraint::StringValue((k.clone(), v.clone())),
+        Constraint::StringValue(k, v) => {
+            wit_grants::Constraint::StringValue((k.clone(), v.clone()))
+        }
         Constraint::BytesValue(k, v) => wit_grants::Constraint::BytesValue((k.clone(), v.clone())),
         Constraint::IntegerValue(k, v) => wit_grants::Constraint::IntegerValue((k.clone(), *v)),
         Constraint::BooleanValue(k, v) => wit_grants::Constraint::BooleanValue((k.clone(), *v)),
@@ -1008,10 +1009,8 @@ fn register_ctx_at(
         |mut caller: wasmtime::StoreContextMut<'_, WasmtimeHost>,
          (this,): (Resource<Ctx>,)|
          -> wasmtime::Result<(String,)> {
-            let r = <WasmtimeHost as wit_shared_context::HostCtx>::self_name(
-                caller.data_mut(),
-                this,
-            )?;
+            let r =
+                <WasmtimeHost as wit_shared_context::HostCtx>::self_name(caller.data_mut(), this)?;
             Ok((r,))
         },
     )?;
@@ -1020,10 +1019,8 @@ fn register_ctx_at(
         |mut caller: wasmtime::StoreContextMut<'_, WasmtimeHost>,
          (this,): (Resource<Ctx>,)|
          -> wasmtime::Result<(Vec<u8>,)> {
-            let r = <WasmtimeHost as wit_shared_context::HostCtx>::cookie_id(
-                caller.data_mut(),
-                this,
-            )?;
+            let r =
+                <WasmtimeHost as wit_shared_context::HostCtx>::cookie_id(caller.data_mut(), this)?;
             Ok((r,))
         },
     )?;
@@ -1053,11 +1050,8 @@ fn register_ctx_at(
         |mut caller: wasmtime::StoreContextMut<'_, WasmtimeHost>,
          (this, key): (Resource<Ctx>, String)|
          -> wasmtime::Result<(Option<wit_shared_types::AttributeValue>,)> {
-            let r = <WasmtimeHost as wit_shared_context::HostCtx>::get(
-                caller.data_mut(),
-                this,
-                key,
-            )?;
+            let r =
+                <WasmtimeHost as wit_shared_context::HostCtx>::get(caller.data_mut(), this, key)?;
             Ok((r,))
         },
     )?;
@@ -1243,9 +1237,7 @@ pub enum WasmtimeExecutorError {
     /// guest export that produced the malformed id
     /// (`"delegate.additional-components"` /
     /// `"authorize.requested-grant"`).
-    #[error(
-        "component id length mismatch in {role}: expected {expected} bytes, got {actual}"
-    )]
+    #[error("component id length mismatch in {role}: expected {expected} bytes, got {actual}")]
     ComponentIdMismatch {
         /// Canonical FC-0002 length (currently 32).
         expected: usize,

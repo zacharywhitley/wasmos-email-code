@@ -100,7 +100,10 @@ impl bindings::fortunecookie::admission_config::config::Host for HostState {
 }
 
 impl bindings::host::artifact_fetch::fetch::Host for HostState {
-    fn fetch(&mut self, digest: wasmtime::component::__internal::String) -> wasmtime::Result<Result<Vec<u8>, CommonError>> {
+    fn fetch(
+        &mut self,
+        digest: wasmtime::component::__internal::String,
+    ) -> wasmtime::Result<Result<Vec<u8>, CommonError>> {
         match self.artifacts.get(digest.as_str()) {
             Some(b) => Ok(Ok(b.clone())),
             None => Ok(Err(CommonError {
@@ -166,7 +169,11 @@ impl Harness {
         )
         .expect("wire host imports into linker");
 
-        Self { engine, component, linker }
+        Self {
+            engine,
+            component,
+            linker,
+        }
     }
 
     /// Instantiate + invoke `admit` with the given host state and
@@ -205,7 +212,11 @@ impl FixtureSigner {
         let principal = default_signer_principal();
         let signer = Ed25519Signer::from_seed(DEFAULT_SIGNER_SEED, principal.clone());
         let public_key = signer.public_key_bytes();
-        Self { signer, principal, public_key }
+        Self {
+            signer,
+            principal,
+            public_key,
+        }
     }
 
     /// Render this signer as a [`TrustedSigner`] fc-admission accepts.

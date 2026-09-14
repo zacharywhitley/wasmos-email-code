@@ -223,7 +223,8 @@ impl TrustStore {
     pub(crate) fn parse_collecting_diagnostic(
         text: &str,
     ) -> Result<(Self, Option<String>), TrustStoreError> {
-        let raw: RawFile = toml::from_str(text).map_err(|e| TrustStoreError::Toml(e.to_string()))?;
+        let raw: RawFile =
+            toml::from_str(text).map_err(|e| TrustStoreError::Toml(e.to_string()))?;
         let mut entries = Vec::with_capacity(raw.signer.len());
         let mut deprecated_count = 0usize;
         for (index, signer) in raw.signer.into_iter().enumerate() {
@@ -331,9 +332,7 @@ pub enum TrustStoreError {
 
     /// The decoded public-key byte length did not match the length
     /// required for the declared algorithm.
-    #[error(
-        "public key at index {index} has wrong length: expected {expected}, got {actual}"
-    )]
+    #[error("public key at index {index} has wrong length: expected {expected}, got {actual}")]
     WrongKeyLength {
         /// 0-based signer index in the TOML file.
         index: usize,
@@ -356,9 +355,7 @@ pub enum TrustStoreError {
     /// [`MIN_RSA_MODULUS_BITS`] bits. The trust store refuses to admit
     /// keys narrower than the 3072-bit floor
     /// [`fc_signature::PublicKey`] exposes on its RSA variants.
-    #[error(
-        "RSA modulus at index {index} is too narrow: {actual_bits} bits < {minimum_bits}"
-    )]
+    #[error("RSA modulus at index {index} is too narrow: {actual_bits} bits < {minimum_bits}")]
     ModulusTooShort {
         /// 0-based signer index in the TOML file.
         index: usize,
@@ -458,10 +455,7 @@ fn build_entry(index: usize, raw: RawSigner) -> Result<TrustEntry, TrustStoreErr
         // shape conflict — the resolver would silently win over the
         // inline bytes, which is exactly the footgun the shape split
         // exists to prevent.
-        if inline_key_hex.is_some()
-            || raw.modulus.is_some()
-            || raw.exponent.is_some()
-        {
+        if inline_key_hex.is_some() || raw.modulus.is_some() || raw.exponent.is_some() {
             return Err(TrustStoreError::InvalidRsaShape(
                 index,
                 "`key_ref` is exclusive with `key`/`modulus`/`exponent`".to_string(),
@@ -584,8 +578,7 @@ fn decode_key(
                     format!("algorithm `{algorithm}` requires `key`"),
                 )
             })?;
-            let raw = hex::decode(hex_body)
-                .map_err(|e| TrustStoreError::HexDecode(e, index))?;
+            let raw = hex::decode(hex_body).map_err(|e| TrustStoreError::HexDecode(e, index))?;
             match algorithm {
                 "EdDSA" => {
                     if raw.len() != ED25519_KEY_LEN {
@@ -623,10 +616,7 @@ fn decode_key(
             }
         }
         "PS256" => decode_ps256_key(index, key_hex, modulus_hex, exponent_hex),
-        other => Err(TrustStoreError::UnknownAlgorithm(
-            index,
-            other.to_string(),
-        )),
+        other => Err(TrustStoreError::UnknownAlgorithm(index, other.to_string())),
     }
 }
 
@@ -655,22 +645,14 @@ fn decode_ps256_key(
         ));
     }
     let modulus_hex = modulus_hex.ok_or_else(|| {
-        TrustStoreError::InvalidRsaShape(
-            index,
-            "algorithm `PS256` requires `modulus`".to_string(),
-        )
+        TrustStoreError::InvalidRsaShape(index, "algorithm `PS256` requires `modulus`".to_string())
     })?;
     let exponent_hex = exponent_hex.ok_or_else(|| {
-        TrustStoreError::InvalidRsaShape(
-            index,
-            "algorithm `PS256` requires `exponent`".to_string(),
-        )
+        TrustStoreError::InvalidRsaShape(index, "algorithm `PS256` requires `exponent`".to_string())
     })?;
 
-    let n_be = hex::decode(modulus_hex)
-        .map_err(|e| TrustStoreError::HexDecode(e, index))?;
-    let e_be = hex::decode(exponent_hex)
-        .map_err(|e| TrustStoreError::HexDecode(e, index))?;
+    let n_be = hex::decode(modulus_hex).map_err(|e| TrustStoreError::HexDecode(e, index))?;
+    let e_be = hex::decode(exponent_hex).map_err(|e| TrustStoreError::HexDecode(e, index))?;
 
     // Route the modulus through the `rsa` crate. This validates the
     // `(n, e)` pair (rejects even moduli, e < 2, etc.) and gives us
@@ -771,8 +753,7 @@ mod tests {
     // A 32-byte hex-encoded Ed25519 key (64 hex chars). Content is
     // arbitrary — nothing in this crate checks that the bytes actually
     // encode a valid curve point.
-    const ED25519_HEX: &str =
-        "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c";
+    const ED25519_HEX: &str = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c";
 
     fn make_es256_hex() -> String {
         // 65 bytes = 130 hex chars: 0x04 || X (32) || Y (32).
@@ -903,8 +884,14 @@ mod tests {
         );
         let store = TrustStore::from_toml_str(&toml).expect("parse");
         assert_eq!(store.len(), 2);
-        assert_eq!(store.entries()[0].principal.as_did_web(), Some("a.example.com"));
-        assert_eq!(store.entries()[1].principal.as_did_web(), Some("b.example.com"));
+        assert_eq!(
+            store.entries()[0].principal.as_did_web(),
+            Some("a.example.com")
+        );
+        assert_eq!(
+            store.entries()[1].principal.as_did_web(),
+            Some("b.example.com")
+        );
     }
 
     #[test]
@@ -1491,8 +1478,8 @@ mod tests {
         // TOML trust store, load the store, and wire the resulting
         // PublicKey through fc-verify. The verifier must accept the
         // envelope and mark the entry as cryptographically verified.
-        use fc_signer_software::{RsaPssSigner, RsaPssWidth};
         use fc_manifest::{Manifest, Principal as ManifestPrincipal, MANIFEST_VERSION};
+        use fc_signer_software::{RsaPssSigner, RsaPssWidth};
         use rsa::pkcs1::EncodeRsaPrivateKey;
         use std::collections::BTreeMap as StdBTreeMap;
 
@@ -1552,7 +1539,11 @@ mod tests {
         // fc-signature's exact-width check on verify.
         let store = TrustStore::from_toml_str(&toml).expect("trust store parses");
         let entry = &store.entries()[0];
-        let PublicKey::Rsa3072Pss { n_be: store_n, e: store_e } = &entry.key else {
+        let PublicKey::Rsa3072Pss {
+            n_be: store_n,
+            e: store_e,
+        } = &entry.key
+        else {
             panic!("expected Rsa3072Pss, got {:?}", entry.key);
         };
         assert_eq!(store_n, &n_be, "modulus round-trips byte-identical");
@@ -1625,10 +1616,7 @@ mod tests {
         );
         assert!(msg.contains("3 entries"), "counts entries: {msg}");
         assert!(msg.contains("deprecated"), "names the deprecation: {msg}");
-        assert!(
-            msg.contains("FC-0022"),
-            "cites the RFC pointer: {msg}",
-        );
+        assert!(msg.contains("FC-0022"), "cites the RFC pointer: {msg}",);
 
         // And the same load through the public API still yields a
         // working store — the diagnostic is purely a signal.
@@ -1724,7 +1712,11 @@ mod tests {
         // encoding for ES256 keeps the byte count matching P256.
         match &entry.key {
             PublicKey::P256(bytes) => {
-                assert_eq!(bytes.len(), P256_KEY_LEN, "placeholder respects the algorithm's byte shape");
+                assert_eq!(
+                    bytes.len(),
+                    P256_KEY_LEN,
+                    "placeholder respects the algorithm's byte shape"
+                );
             }
             other => panic!("expected P256 placeholder, got {other:?}"),
         }
@@ -1754,8 +1746,12 @@ mod tests {
 
     #[test]
     fn empty_store_emits_no_diagnostic() {
-        let (store, diagnostic) = TrustStore::parse_collecting_diagnostic("").expect("empty parses");
+        let (store, diagnostic) =
+            TrustStore::parse_collecting_diagnostic("").expect("empty parses");
         assert!(store.is_empty());
-        assert!(diagnostic.is_none(), "empty store never fires the deprecation");
+        assert!(
+            diagnostic.is_none(),
+            "empty store never fires the deprecation"
+        );
     }
 }

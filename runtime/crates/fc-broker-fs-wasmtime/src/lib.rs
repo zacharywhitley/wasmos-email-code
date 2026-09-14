@@ -67,12 +67,10 @@
 use std::fmt;
 use std::path::Path;
 
-use fc_broker::{
-    Constraint, EffectiveGrant, GrantProvenance, InterfaceId, COOKIE_ID_LEN,
-};
+use fc_broker::{Constraint, EffectiveGrant, GrantProvenance, InterfaceId, COOKIE_ID_LEN};
 use fc_broker_fs::{
-    FsBrokerError, RestrictedDirectory, CONSTRAINT_FOLLOW_SYMLINKS,
-    CONSTRAINT_MAX_BODY_BYTES, CONSTRAINT_MAX_OPEN_DESCRIPTORS, CONSTRAINT_ROOT,
+    FsBrokerError, RestrictedDirectory, CONSTRAINT_FOLLOW_SYMLINKS, CONSTRAINT_MAX_BODY_BYTES,
+    CONSTRAINT_MAX_OPEN_DESCRIPTORS, CONSTRAINT_ROOT,
 };
 use thiserror::Error;
 use wasmtime::component::{HasData, Linker, Resource, ResourceTable};
@@ -114,8 +112,10 @@ use generated::fortunecookie::broker_fs::fs as wit_fs;
 // guests typically instantiate a different world (e.g. the FC-0004
 // verifier world) and use `add_to_linker` from this crate to attach
 // the fs interface as an additional import.
+pub use generated::fortunecookie::broker_fs::fs::{
+    FsError as WitFsError, FsMetadata as WitFsMetadata,
+};
 pub use generated::BrokerFsGuest;
-pub use generated::fortunecookie::broker_fs::fs::{FsError as WitFsError, FsMetadata as WitFsMetadata};
 
 // ---------------------------------------------------------------------------
 // Host-side wrapper type.
@@ -504,10 +504,7 @@ impl wit_fs::Host for &mut FilesystemBrokerHost {
             Ok(dir) => dir,
             Err(e) => return Ok(Err(fs_error_to_wit(e))),
         };
-        let resource = RestrictedDirectoryResource {
-            inner: dir,
-            grant,
-        };
+        let resource = RestrictedDirectoryResource { inner: dir, grant };
         let handle = self
             .table
             .push(resource)

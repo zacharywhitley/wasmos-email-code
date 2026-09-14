@@ -17,9 +17,8 @@ use fc_manifest::{Manifest, MetadataValue, Principal};
 use fc_signature::SignatureTable;
 
 const ANCHOR_SEED: [u8; 32] = [
-    0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f,
-    0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c,
-    0x4d, 0x4e, 0x4f, 0x50, 0x51, 0x52,
+    0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f, 0x40, 0x41, 0x42,
+    0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f, 0x50, 0x51, 0x52,
 ];
 
 fn tempdir(name: &str) -> PathBuf {
@@ -86,10 +85,8 @@ fn issue_policy_end_to_end_produces_valid_envelope() {
     // menu grants and the FC-issuer principal on `metadata`.
     let bytes = std::fs::read(&out).expect("envelope written");
     let envelope = Envelope::parse(&bytes).expect("envelope parses");
-    let table = SignatureTable::parse(&envelope.cose_sign_bytes)
-        .expect("signature table parses");
-    let manifest = Manifest::parse_canonical(&table.payload)
-        .expect("manifest canonical");
+    let table = SignatureTable::parse(&envelope.cose_sign_bytes).expect("signature table parses");
+    let manifest = Manifest::parse_canonical(&table.payload).expect("manifest canonical");
     assert_eq!(manifest.issuer, Principal::did_web("wasmos-a.example"));
     assert_eq!(manifest.issued, 1_700_000_000);
     assert_eq!(manifest.expires, Some(2_000_000_000));

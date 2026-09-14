@@ -43,19 +43,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fc_revocation::{
-    PollError, PollOutcome, RevocationCache, RevocationEntry, RevocationError,
-    RevocationPoller,
+    PollError, PollOutcome, RevocationCache, RevocationEntry, RevocationError, RevocationPoller,
 };
 use fc_trust_store::{TrustStore, TrustStoreError};
 
 use crate::{ExitCode, RevokePollArgs, RevokeShowArgs};
 
 /// Run `fc revoke poll`. Returns the exit code.
-pub fn run_poll(
-    args: &RevokePollArgs,
-    stdout: &mut dyn Write,
-    stderr: &mut dyn Write,
-) -> ExitCode {
+pub fn run_poll(args: &RevokePollArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCode {
     // 1. Load the trust store. A config-file failure outranks any
     //    downstream error: the operator has to fix the config before
     //    they can meaningfully retry.
@@ -119,10 +114,7 @@ pub fn run_poll(
     let cache_guard = match cache.lock() {
         Ok(g) => g,
         Err(_) => {
-            let _ = writeln!(
-                stderr,
-                "fc revoke poll: cache mutex poisoned mid-flight"
-            );
+            let _ = writeln!(stderr, "fc revoke poll: cache mutex poisoned mid-flight");
             return ExitCode::RevocationCacheIo;
         }
     };
@@ -156,21 +148,14 @@ pub fn run_poll(
             );
         }
         PollOutcome::NoChange => {
-            let _ = writeln!(
-                stdout,
-                "fc revoke poll: no-change (inserted=0, rejected=1)",
-            );
+            let _ = writeln!(stdout, "fc revoke poll: no-change (inserted=0, rejected=1)",);
         }
     }
     ExitCode::Allow
 }
 
 /// Run `fc revoke show`. Returns the exit code.
-pub fn run_show(
-    args: &RevokeShowArgs,
-    stdout: &mut dyn Write,
-    stderr: &mut dyn Write,
-) -> ExitCode {
+pub fn run_show(args: &RevokeShowArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCode {
     let bytes = match std::fs::read(&args.cache) {
         Ok(b) => b,
         Err(e) => {
@@ -207,9 +192,7 @@ pub fn run_show(
 /// to [`ExitCode::RevocationCacheIo`].
 fn load_cache_optional(path: &Path) -> Result<RevocationCache, CacheLoadError> {
     match std::fs::read(path) {
-        Ok(bytes) => {
-            RevocationCache::parse_from_bytes(&bytes).map_err(CacheLoadError::Parse)
-        }
+        Ok(bytes) => RevocationCache::parse_from_bytes(&bytes).map_err(CacheLoadError::Parse),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(RevocationCache::new()),
         Err(e) => Err(CacheLoadError::Io(e)),
     }
@@ -227,10 +210,7 @@ enum CacheLoadError {
 /// Human-readable table dump for `fc revoke show`. One line per issuer
 /// header, then one indented line per revocation entry with its reason
 /// (advisory string, may be empty).
-fn write_show_table(
-    w: &mut dyn Write,
-    cache: &RevocationCache,
-) -> std::io::Result<()> {
+fn write_show_table(w: &mut dyn Write, cache: &RevocationCache) -> std::io::Result<()> {
     writeln!(w, "revocation-cache: {} issuer(s)", cache.len())?;
     for set in cache.iter_sets_canonical() {
         writeln!(
@@ -325,9 +305,7 @@ fn exit_code_for_poll(err: &PollError) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fc_revocation::{
-        Principal as RevPrincipal, RevocationSet, SignerRef, COOKIE_ID_LEN,
-    };
+    use fc_revocation::{Principal as RevPrincipal, RevocationSet, SignerRef, COOKIE_ID_LEN};
 
     #[test]
     fn poll_error_mapping_uses_distinct_codes() {
@@ -410,5 +388,4 @@ mod tests {
         assert!(s.contains("issued in error"));
         assert!(s.contains("compromise"));
     }
-
 }

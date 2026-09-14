@@ -41,14 +41,11 @@ use fc_principal_resolver::PrincipalResolverRegistry;
 use fc_signature::{Principal as SigPrincipal, SignatureTable};
 use fc_trust_store::{TrustStore, TrustStoreError};
 use fc_verify::{
-    MemoryParentSource, ParentSource, Verification, Verifier, VerifierBuilder,
-    VerifierError,
+    MemoryParentSource, ParentSource, Verification, Verifier, VerifierBuilder, VerifierError,
 };
 use serde::Serialize;
 
-use crate::trust_config_resolver::{
-    build_registry_from_str, TrustConfigResolverError,
-};
+use crate::trust_config_resolver::{build_registry_from_str, TrustConfigResolverError};
 use crate::{ExitCode, VerifyArgs};
 
 /// Stdout note that makes the scaffold trust posture visible. Downstream
@@ -59,8 +56,7 @@ pub const TRUST_NOTE: &str =
 /// Stdout note when `--trust-config` was loaded and cryptographic
 /// verification is in force. Contains the loaded signer count so the
 /// operator can spot an accidentally-empty file.
-pub const CRYPTO_TRUST_NOTE_PREFIX: &str =
-    "verification: cryptographic (loaded";
+pub const CRYPTO_TRUST_NOTE_PREFIX: &str = "verification: cryptographic (loaded";
 
 /// Errors surfaced from `fc verify` that are not
 /// [`VerifierError`] — currently only trust-config loading.
@@ -111,10 +107,7 @@ pub fn run(args: &VerifyArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) ->
             let text = match std::fs::read_to_string(path) {
                 Ok(t) => t,
                 Err(e) => {
-                    let _ = writeln!(
-                        stderr,
-                        "fc verify: trust-config: I/O: {e}"
-                    );
+                    let _ = writeln!(stderr, "fc verify: trust-config: I/O: {e}");
                     return ExitCode::Config;
                 }
             };
@@ -132,10 +125,7 @@ pub fn run(args: &VerifyArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) ->
             match build_registry_from_str(&text, stderr) {
                 Ok(r) => resolver_registry = r,
                 Err(e) => {
-                    let _ = writeln!(
-                        stderr,
-                        "fc verify: trust-config: {e}"
-                    );
+                    let _ = writeln!(stderr, "fc verify: trust-config: {e}");
                     return ExitCode::Config;
                 }
             }
@@ -206,10 +196,7 @@ pub fn run(args: &VerifyArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) ->
                 return ExitCode::Config;
             }
             Err(VerifyRunError::TrustConfigResolver(e)) => {
-                let _ = writeln!(
-                    stderr,
-                    "fc verify: trust-config: {e}"
-                );
+                let _ = writeln!(stderr, "fc verify: trust-config: {e}");
                 return ExitCode::Config;
             }
         };
@@ -221,11 +208,19 @@ pub fn run(args: &VerifyArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) ->
         }
         let _ = writeln!(stdout);
     } else {
-        let _ = writeln!(stdout, "envelope-version : 0x{:02x}", report.envelope_version);
+        let _ = writeln!(
+            stdout,
+            "envelope-version : 0x{:02x}",
+            report.envelope_version
+        );
         let _ = writeln!(stdout, "cookie-id        : {}", report.cookie_id);
         let _ = writeln!(stdout, "signers          : {}", report.signer_count);
         let _ = writeln!(stdout, "trusted-signers  : {}", report.trusted_signer_count);
-        let _ = writeln!(stdout, "verified-signers : {}", report.verified_signer_count);
+        let _ = writeln!(
+            stdout,
+            "verified-signers : {}",
+            report.verified_signer_count
+        );
         let _ = writeln!(stdout, "components       : {}", report.component_count);
         let _ = writeln!(stdout, "graph-nodes      : {}", report.graph_node_count);
         let _ = writeln!(
@@ -233,11 +228,7 @@ pub fn run(args: &VerifyArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) ->
             "parents-loaded   : {}",
             report.parent_envelopes_loaded
         );
-        let _ = writeln!(
-            stdout,
-            "delegation-depth : {}",
-            report.delegation_depth
-        );
+        let _ = writeln!(stdout, "delegation-depth : {}", report.delegation_depth);
         if !report.delegation_chain.is_empty() {
             let _ = writeln!(
                 stdout,
@@ -393,20 +384,16 @@ pub fn run_verified_with_options(
     let (note, trust_config_loaded) = match trust_store {
         None => {
             for entry in &table.entries {
-                builder =
-                    builder.trusted_signer(principal_sig_to_manifest(&entry.signer));
+                builder = builder.trusted_signer(principal_sig_to_manifest(&entry.signer));
             }
             (TRUST_NOTE.to_string(), false)
         }
         Some(store) => {
             for entry in store.entries() {
-                builder = builder
-                    .trusted_signer_key(entry.principal.clone(), entry.key.clone());
+                builder = builder.trusted_signer_key(entry.principal.clone(), entry.key.clone());
             }
             let n = store.len();
-            let note = format!(
-                "{CRYPTO_TRUST_NOTE_PREFIX} {n} signer(s) from trust config)"
-            );
+            let note = format!("{CRYPTO_TRUST_NOTE_PREFIX} {n} signer(s) from trust config)");
             (note, true)
         }
     };
@@ -422,9 +409,7 @@ pub fn run_verified_with_options(
     }
 
     let verifier = builder.build().map_err(VerifyRunError::Verifier)?;
-    let verification: Verification = verifier
-        .verify(bytes)
-        .map_err(VerifyRunError::Verifier)?;
+    let verification: Verification = verifier.verify(bytes).map_err(VerifyRunError::Verifier)?;
 
     Ok(VerifiedReport {
         envelope_version: verification.envelope.version,
@@ -562,7 +547,10 @@ mod tests {
     #[test]
     fn crypto_trust_note_prefix_is_stable() {
         // The prefix is what downstream tooling greps for; pin it.
-        assert_eq!(CRYPTO_TRUST_NOTE_PREFIX, "verification: cryptographic (loaded");
+        assert_eq!(
+            CRYPTO_TRUST_NOTE_PREFIX,
+            "verification: cryptographic (loaded"
+        );
     }
 
     #[test]

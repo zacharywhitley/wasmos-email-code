@@ -9,9 +9,7 @@
 use std::path::PathBuf;
 
 use assert_cmd::Command;
-use fc_audit::{
-    AuditEvent, AuditSink, EffectiveGrantSummary, EventKind, InterfaceId,
-};
+use fc_audit::{AuditEvent, AuditSink, EffectiveGrantSummary, EventKind, InterfaceId};
 use fc_audit_secure_log::SecureLogSink;
 use secure_log::{CborEncoder, NativeSecureLog, SecureLog};
 use secure_log_sqlite::SqliteSecureLogStore;
@@ -157,8 +155,10 @@ fn tail_prints_one_line_per_event_with_expected_shape() {
             line.starts_with(&format!("[1.{expected_seq}]")),
             "line {i} does not start with [1.{expected_seq}]: {line}",
         );
-        assert!(line.contains("iface=wasi:filesystem/types@0.2.3"),
-            "line {i} missing iface token: {line}");
+        assert!(
+            line.contains("iface=wasi:filesystem/types@0.2.3"),
+            "line {i} missing iface token: {line}"
+        );
         assert!(
             line.contains(&format!("instance=component-{i}")),
             "line {i} missing instance token: {line}",
@@ -198,7 +198,10 @@ fn tail_missing_source_maps_to_source_io_code() {
         .assert()
         .code(0);
     let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
-    assert!(stdout.is_empty(), "expected no output for empty log, got:\n{stdout}");
+    assert!(
+        stdout.is_empty(),
+        "expected no output for empty log, got:\n{stdout}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

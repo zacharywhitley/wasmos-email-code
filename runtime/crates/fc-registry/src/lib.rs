@@ -126,7 +126,10 @@ impl MemoryRegistry {
     /// and for the "L1 backfilled from L2" observation in
     /// [`LayeredRegistry`].
     pub fn len(&self) -> usize {
-        self.inner.lock().expect("MemoryRegistry mutex poisoned").len()
+        self.inner
+            .lock()
+            .expect("MemoryRegistry mutex poisoned")
+            .len()
     }
 
     /// `true` iff the registry currently holds zero entries.
@@ -221,7 +224,9 @@ impl FileCache {
 
 impl std::fmt::Debug for FileCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FileCache").field("root", &self.root).finish()
+        f.debug_struct("FileCache")
+            .field("root", &self.root)
+            .finish()
     }
 }
 
@@ -551,7 +556,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let cache = FileCache::open(tmp.path()).unwrap();
         let bogus = [0u8; COMPONENT_ID_LEN];
-        assert!(matches!(cache.fetch(&bogus), Err(RegistryError::NotFound(_))));
+        assert!(matches!(
+            cache.fetch(&bogus),
+            Err(RegistryError::NotFound(_))
+        ));
         assert!(!cache.has(&bogus));
     }
 
@@ -618,8 +626,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let memory = MemoryRegistry::new();
         let disk = FileCache::open(tmp.path()).unwrap();
-        let layered =
-            LayeredRegistry::new(vec![Box::new(memory), Box::new(disk)]);
+        let layered = LayeredRegistry::new(vec![Box::new(memory), Box::new(disk)]);
 
         let id = layered.insert(b"just-l1".to_vec()).unwrap();
         assert!(layered.has(&id));

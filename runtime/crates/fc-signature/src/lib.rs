@@ -26,8 +26,7 @@
 
 use ciborium::Value;
 use coset::{
-    iana, Algorithm as CoseAlg, CoseSign, Label, RegisteredLabelWithPrivate,
-    TaggedCborSerializable,
+    iana, Algorithm as CoseAlg, CoseSign, Label, RegisteredLabelWithPrivate, TaggedCborSerializable,
 };
 // `ed25519_dalek::Verifier` is a re-export of the `signature::Verifier`
 // trait; bringing it into scope lets `.verify(...)` resolve on both
@@ -410,7 +409,11 @@ impl SignatureTable {
         // short-cut). `unwrap_or_default()` is defensive against the
         // (impossible-in-practice) `None` case rather than a real code
         // path.
-        let body_protected_bytes = cose_sign.protected.original_data.clone().unwrap_or_default();
+        let body_protected_bytes = cose_sign
+            .protected
+            .original_data
+            .clone()
+            .unwrap_or_default();
         let mut entries = Vec::with_capacity(cose_sign.signatures.len());
         for sig in cose_sign.signatures {
             entries.push(parse_entry(sig)?);
@@ -487,11 +490,9 @@ impl SignatureTable {
 
         // 3. Dispatch by algorithm.
         match (entry.algorithm, public_key) {
-            (Algorithm::EdDSA, PublicKey::Ed25519(key_bytes)) => verify_ed25519(
-                key_bytes,
-                &entry.signature,
-                &tbs,
-            ),
+            (Algorithm::EdDSA, PublicKey::Ed25519(key_bytes)) => {
+                verify_ed25519(key_bytes, &entry.signature, &tbs)
+            }
             (Algorithm::ES256, PublicKey::P256(key_bytes)) => {
                 verify_es256(key_bytes, &entry.signature, &tbs)
             }
@@ -644,13 +645,11 @@ fn verify_ps256(
 
     let n = BigUint::from_bytes_be(n_be);
     let e = BigUint::from_bytes_be(e_be);
-    let rsa_public = RsaPublicKey::new(n, e)
-        .map_err(|err| SignatureError::PublicKeyParse(err.to_string()))?;
+    let rsa_public =
+        RsaPublicKey::new(n, e).map_err(|err| SignatureError::PublicKeyParse(err.to_string()))?;
     let verifying_key = VerifyingKey::<sha2::Sha256>::new(rsa_public);
     let sig = PssSignature::try_from(signature_bytes).map_err(|_| {
-        SignatureError::VerificationFailed(
-            "PS256 signature bytes were malformed".to_string(),
-        )
+        SignatureError::VerificationFailed("PS256 signature bytes were malformed".to_string())
     })?;
     verifying_key.verify(tbs, &sig).map_err(|_| {
         SignatureError::VerificationFailed(
@@ -1719,9 +1718,7 @@ mod tests {
             .build();
         let bytes = CoseSignBuilder::new()
             .payload(payload.clone())
-            .add_created_signature(ed_sig, &aad, |tbs| {
-                ed_key.sign(tbs).to_bytes().to_vec()
-            })
+            .add_created_signature(ed_sig, &aad, |tbs| ed_key.sign(tbs).to_bytes().to_vec())
             .add_created_signature(es_sig, &aad, |tbs| {
                 let sig: p256::ecdsa::Signature = es_key.sign(tbs);
                 sig.to_bytes().to_vec()
@@ -1754,7 +1751,9 @@ mod tests {
         // AlgorithmKeyMismatch — the key parses but the signature does
         // not check out.
         let other_ed = PublicKey::Ed25519(
-            ed25519_signing_key(ED25519_SEED_B).verifying_key().to_bytes(),
+            ed25519_signing_key(ED25519_SEED_B)
+                .verifying_key()
+                .to_bytes(),
         );
         let err = table
             .verify(&table.entries[0], &aad, &other_ed)

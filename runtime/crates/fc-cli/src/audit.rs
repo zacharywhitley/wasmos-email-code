@@ -82,11 +82,7 @@ const DETAILS_LIMIT: usize = 60;
 // ---------------------------------------------------------------------------
 
 /// Run `fc audit tail`. Returns the exit code.
-pub fn run_tail(
-    args: &AuditTailArgs,
-    stdout: &mut dyn Write,
-    stderr: &mut dyn Write,
-) -> ExitCode {
+pub fn run_tail(args: &AuditTailArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCode {
     let store = match open_source(&args.source) {
         Ok(s) => s,
         Err(e) => {
@@ -219,10 +215,7 @@ fn global_head(store: &SqliteSecureLogStore) -> Result<u64, AuditIoError> {
 
 /// Fetch one row by seqno. Missing rows return `None` so the caller
 /// can skip gaps caused by (future) retention pruning.
-fn read_row(
-    store: &SqliteSecureLogStore,
-    seqno: u64,
-) -> Result<Option<StoredEntry>, AuditIoError> {
+fn read_row(store: &SqliteSecureLogStore, seqno: u64) -> Result<Option<StoredEntry>, AuditIoError> {
     let row = store
         .secure_log_get(seqno)
         .map_err(|e| AuditIoError::Iterate(e.to_string()))?;

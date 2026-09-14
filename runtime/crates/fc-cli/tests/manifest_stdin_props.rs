@@ -63,8 +63,7 @@ const STDIN_MANIFEST_CAP: usize = 8 * 1024 * 1024;
 /// to every property here because the read-manifest path runs strictly
 /// before the signer is loaded. A bit-pattern distinct from the wave-
 /// 16 fixtures keeps a stray key-reuse visible in a debugger.
-const TEST_SEED_HEX: &str =
-    "0202020202020202020202020202020202020202020202020202020202020202";
+const TEST_SEED_HEX: &str = "0202020202020202020202020202020202020202020202020202020202020202";
 
 /// Create a per-invocation tempdir under [`std::env::temp_dir`]. Each
 /// proptest case gets its own directory so cases can run in any order

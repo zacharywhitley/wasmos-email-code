@@ -42,9 +42,7 @@ use tempfile::TempDir;
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Engine, Store};
 
-use super::{
-    add_to_linker, fs_error_to_wit, BrokerFsGuest, FilesystemBrokerHost, WitFsError,
-};
+use super::{add_to_linker, fs_error_to_wit, BrokerFsGuest, FilesystemBrokerHost, WitFsError};
 
 // -------------------------------------------------------------------------
 // Grant + directory fixture helpers.
@@ -879,8 +877,7 @@ fn run_guest(bytes: &[u8], host: FilesystemBrokerHost) -> i32 {
     let mut linker: Linker<FilesystemBrokerHost> = Linker::new(&engine);
     add_to_linker(&mut linker).expect("attach fs");
     let mut store = Store::new(&engine, host);
-    let broker = BrokerFsGuest::instantiate(&mut store, &component, &linker)
-        .expect("instantiate");
+    let broker = BrokerFsGuest::instantiate(&mut store, &component, &linker).expect("instantiate");
     broker.call_run(&mut store).expect("call run")
 }
 
@@ -1174,8 +1171,7 @@ fn open_primary_before_insert_traps() {
     let mut linker: Linker<FilesystemBrokerHost> = Linker::new(&engine);
     add_to_linker(&mut linker).expect("attach fs");
     let mut store = Store::new(&engine, host);
-    let broker =
-        BrokerFsGuest::instantiate(&mut store, &component, &linker).expect("instantiate");
+    let broker = BrokerFsGuest::instantiate(&mut store, &component, &linker).expect("instantiate");
     let err = broker.call_run(&mut store).expect_err("call must trap");
     // `wasmtime::Error` renders a backtrace at the top level; the
     // context we set via `wasmtime::Error::msg` is chained below.
@@ -1240,7 +1236,10 @@ fn grant_directory_wrong_interface_returns_error() {
 
     let bytes = grant_directory_only_guest(&wit_grant, 0);
     let ret = run_guest(&bytes, FilesystemBrokerHost::new());
-    assert_eq!(ret, 5, "wrong-interface must surface as fs-error::io (disc 4)");
+    assert_eq!(
+        ret, 5,
+        "wrong-interface must surface as fs-error::io (disc 4)"
+    );
 }
 
 #[test]
@@ -1304,10 +1303,8 @@ fn guest_writes_file_ok() {
     let ret = run_guest(&bytes, host);
     assert_eq!(ret, 0, "write-file with write op should succeed");
 
-    let written = std::fs::read(
-        std::fs::canonicalize(dir.path()).unwrap().join("out.txt"),
-    )
-    .expect("guest-written file must exist");
+    let written = std::fs::read(std::fs::canonicalize(dir.path()).unwrap().join("out.txt"))
+        .expect("guest-written file must exist");
     assert_eq!(written, b"broker-payload");
 }
 

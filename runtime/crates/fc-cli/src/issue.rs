@@ -139,15 +139,14 @@ use std::path::Path;
 
 use fc_issuer::IssuerError;
 use fc_manifest::{
-    ComponentDecl, ComponentRole, ComponentSource, DelegationRecord, Manifest,
-    MetadataValue, Principal, COMPONENT_ID_LEN, MANIFEST_VERSION,
+    ComponentDecl, ComponentRole, ComponentSource, DelegationRecord, Manifest, MetadataValue,
+    Principal, COMPONENT_ID_LEN, MANIFEST_VERSION,
 };
 use serde::Deserialize;
 use thiserror::Error;
 
 use crate::json_constraints::{
-    build_delegation_constraints, build_static_grants, JsonDelegationConstraint,
-    JsonStaticGrant,
+    build_delegation_constraints, build_static_grants, JsonDelegationConstraint, JsonStaticGrant,
 };
 use crate::signing_common::{load_signer, read_manifest_bytes, resolve_manifest_cap};
 use crate::{ExitCode, IssueArgs, SignerAlgorithm};
@@ -163,11 +162,7 @@ use crate::{ExitCode, IssueArgs, SignerAlgorithm};
 /// 4. Load the signing key from `--signer` according to `--algorithm`.
 /// 5. Call [`fc_issuer::issue`] to assemble the envelope bytes.
 /// 6. Write the bytes to `--output`.
-pub fn run(
-    args: &IssueArgs,
-    stdout: &mut dyn Write,
-    stderr: &mut dyn Write,
-) -> ExitCode {
+pub fn run(args: &IssueArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCode {
     // 0. Resolve the effective stdin manifest cap. The check runs
     //    before any manifest read so an out-of-range `--manifest-cap`
     //    fails loudly even when `--manifest` is a filesystem path (the
@@ -364,15 +359,15 @@ pub(crate) fn write_issue_dry_run_summary(
         }
     }
     let _ = writeln!(stdout, "  attributes        : {}", manifest.metadata.len());
-    let _ = writeln!(stdout, "  components        : {}", manifest.components.len());
+    let _ = writeln!(
+        stdout,
+        "  components        : {}",
+        manifest.components.len()
+    );
     let _ = writeln!(stdout, "  embedded bytes    : {} entries", bag.len());
     match &manifest.delegation {
         Some(d) => {
-            let _ = writeln!(
-                stdout,
-                "  delegation parent : {}",
-                hex::encode(d.parent),
-            );
+            let _ = writeln!(stdout, "  delegation parent : {}", hex::encode(d.parent),);
             match d.depth {
                 Some(depth) => {
                     let _ = writeln!(stdout, "  delegation depth  : {depth}");
@@ -437,8 +432,7 @@ fn load_manifest(
     path: &Path,
     cap: usize,
 ) -> Result<(Manifest, BTreeMap<[u8; 32], Vec<u8>>), IssueError> {
-    let bytes = read_manifest_bytes(path, cap)
-        .map_err(|e| IssueError::Framing(e.to_string()))?;
+    let bytes = read_manifest_bytes(path, cap).map_err(|e| IssueError::Framing(e.to_string()))?;
     let json: JsonManifest = serde_json::from_slice(&bytes)
         .map_err(|e| IssueError::Framing(format!("parsing manifest JSON: {e}")))?;
     json.into_manifest()
@@ -517,9 +511,7 @@ struct JsonManifest {
 }
 
 impl JsonManifest {
-    fn into_manifest(
-        self,
-    ) -> Result<(Manifest, BTreeMap<[u8; 32], Vec<u8>>), IssueError> {
+    fn into_manifest(self) -> Result<(Manifest, BTreeMap<[u8; 32], Vec<u8>>), IssueError> {
         // The Manifest struct requires `issued`; if the JSON omits it
         // AND the caller did not pass --issued-at, we default to
         // wall-clock time. `run` will still overlay --issued-at after
@@ -639,15 +631,13 @@ impl JsonAttrValue {
             JsonAttrValue::Boolean { value } => MetadataValue::Bool(value),
             JsonAttrValue::BytesHex { value } => {
                 let bytes = hex::decode(&value).map_err(|e| {
-                    IssueError::Framing(format!(
-                        "attribute value bytes-hex decode: {e}"
-                    ))
+                    IssueError::Framing(format!("attribute value bytes-hex decode: {e}"))
                 })?;
                 MetadataValue::Bytes(bytes)
             }
-            JsonAttrValue::ListString { value } => MetadataValue::Array(
-                value.into_iter().map(MetadataValue::Text).collect(),
-            ),
+            JsonAttrValue::ListString { value } => {
+                MetadataValue::Array(value.into_iter().map(MetadataValue::Text).collect())
+            }
         })
     }
 }
@@ -720,16 +710,12 @@ pub(crate) fn build_components(
         let source = match comp.source {
             JsonComponentSource::InlineHex { data } => {
                 let raw = hex::decode(&data).map_err(|e| {
-                    IssueError::Framing(format!(
-                        "components[].source.data hex decode: {e}"
-                    ))
+                    IssueError::Framing(format!("components[].source.data hex decode: {e}"))
                 })?;
                 bag.insert(id, raw);
                 ComponentSource::Embedded
             }
-            JsonComponentSource::Oci { reference } => {
-                ComponentSource::Oci(reference)
-            }
+            JsonComponentSource::Oci { reference } => ComponentSource::Oci(reference),
         };
         decls.push(ComponentDecl {
             id,
@@ -772,13 +758,9 @@ struct JsonConstraint {
     interface: String,
 }
 
-pub(crate) fn decode_hex_id(
-    hex_str: &str,
-    field: &'static str,
-) -> Result<[u8; 32], IssueError> {
-    let raw = hex::decode(hex_str).map_err(|e| {
-        IssueError::Framing(format!("{field} hex decode: {e}"))
-    })?;
+pub(crate) fn decode_hex_id(hex_str: &str, field: &'static str) -> Result<[u8; 32], IssueError> {
+    let raw = hex::decode(hex_str)
+        .map_err(|e| IssueError::Framing(format!("{field} hex decode: {e}")))?;
     if raw.len() != COMPONENT_ID_LEN {
         return Err(IssueError::Framing(format!(
             "{field} must be {COMPONENT_ID_LEN} bytes ({} hex chars), got {} bytes",
@@ -828,19 +810,21 @@ mod tests {
     #[test]
     fn attr_value_projection_covers_all_kinds() {
         assert!(matches!(
-            JsonAttrValue::String {
-                value: "hi".into()
-            }
-            .into_metadata()
-            .unwrap(),
+            JsonAttrValue::String { value: "hi".into() }
+                .into_metadata()
+                .unwrap(),
             MetadataValue::Text(_),
         ));
         assert!(matches!(
-            JsonAttrValue::Integer { value: -7 }.into_metadata().unwrap(),
+            JsonAttrValue::Integer { value: -7 }
+                .into_metadata()
+                .unwrap(),
             MetadataValue::Int(-7),
         ));
         assert!(matches!(
-            JsonAttrValue::Boolean { value: true }.into_metadata().unwrap(),
+            JsonAttrValue::Boolean { value: true }
+                .into_metadata()
+                .unwrap(),
             MetadataValue::Bool(true),
         ));
         assert!(matches!(
@@ -911,9 +895,7 @@ mod tests {
         // `delegation_constraints[]` on the JSON input. The CLI only
         // enforces schema shape here; no widening check runs because
         // there is no parent to widen against.
-        use crate::json_constraints::{
-            JsonConstraintValue, JsonInterfaceConstraint,
-        };
+        use crate::json_constraints::{JsonConstraintValue, JsonInterfaceConstraint};
         use fc_manifest::{Constraint, InterfaceId};
 
         let m = JsonManifest {
@@ -1010,5 +992,4 @@ mod tests {
         // wraps this into IssueError::Framing (see load_manifest).
         assert!(err.to_string().to_lowercase().contains("issuer"));
     }
-
 }

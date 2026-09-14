@@ -117,11 +117,7 @@ fn every_expected_toml_has_a_matching_fc() {
             if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
                 if let Some(stem) = name.strip_suffix(".expected.toml") {
                     let fc = category.join(format!("{stem}.fc"));
-                    assert!(
-                        fc.exists(),
-                        "{}: missing .fc sibling",
-                        path.display()
-                    );
+                    assert!(fc.exists(), "{}: missing .fc sibling", path.display());
                 }
             }
         }

@@ -246,12 +246,8 @@ impl From<&fc_manifest::Constraint> for Constraint {
             fc_manifest::Constraint::BytesValue(k, v) => {
                 Constraint::BytesValue(k.clone(), v.clone())
             }
-            fc_manifest::Constraint::IntegerValue(k, v) => {
-                Constraint::IntegerValue(k.clone(), *v)
-            }
-            fc_manifest::Constraint::BooleanValue(k, v) => {
-                Constraint::BooleanValue(k.clone(), *v)
-            }
+            fc_manifest::Constraint::IntegerValue(k, v) => Constraint::IntegerValue(k.clone(), *v),
+            fc_manifest::Constraint::BooleanValue(k, v) => Constraint::BooleanValue(k.clone(), *v),
             fc_manifest::Constraint::ListStringValue(k, v) => {
                 Constraint::ListStringValue(k.clone(), v.clone())
             }
@@ -687,27 +683,17 @@ mod tests {
                 "bytes-value",
                 Constraint::BytesValue("k".into(), vec![0, 1, 2]),
             ),
-            (
-                "integer-value",
-                Constraint::IntegerValue("k".into(), -1),
-            ),
-            (
-                "boolean-value",
-                Constraint::BooleanValue("k".into(), false),
-            ),
+            ("integer-value", Constraint::IntegerValue("k".into(), -1)),
+            ("boolean-value", Constraint::BooleanValue("k".into(), false)),
             (
                 "list-string-value",
-                Constraint::ListStringValue(
-                    "k".into(),
-                    vec!["a".into(), "b".into()],
-                ),
+                Constraint::ListStringValue("k".into(), vec!["a".into(), "b".into()]),
             ),
         ];
 
         for (tag, constraint) in cases {
             let json = serde_json::to_string(&constraint).expect("serialize");
-            let value: serde_json::Value =
-                serde_json::from_str(&json).expect("json value");
+            let value: serde_json::Value = serde_json::from_str(&json).expect("json value");
             let obj = value
                 .as_object()
                 .expect("constraint serialises as an object");
@@ -716,8 +702,7 @@ mod tests {
                 obj.contains_key(tag),
                 "expected top-level tag {tag:?}, got {obj:?}",
             );
-            let back: Constraint =
-                serde_json::from_str(&json).expect("deserialize");
+            let back: Constraint = serde_json::from_str(&json).expect("deserialize");
             assert_eq!(back, constraint);
         }
     }
@@ -867,12 +852,7 @@ mod tests {
     fn serde_roundtrip_interface_id() {
         json_roundtrip(&iface_fs());
         json_roundtrip(&iface_http());
-        json_roundtrip(&InterfaceId::new(
-            "fortunecookie",
-            "core",
-            "types",
-            "0.1.0",
-        ));
+        json_roundtrip(&InterfaceId::new("fortunecookie", "core", "types", "0.1.0"));
     }
 
     #[test]
@@ -894,10 +874,7 @@ mod tests {
             "fc.http.max-bytes".into(),
             i64::MAX,
         ));
-        json_roundtrip(&Constraint::BooleanValue(
-            "fc.fs.read-only".into(),
-            true,
-        ));
+        json_roundtrip(&Constraint::BooleanValue("fc.fs.read-only".into(), true));
         json_roundtrip(&Constraint::ListStringValue(
             "fc.http.authorities".into(),
             vec!["a.example.com".into(), "b.example.com".into()],
@@ -935,10 +912,7 @@ mod tests {
             interface: iface_fs(),
             resource: Some("/var/data".into()),
             operations: vec!["read".into()],
-            constraints: vec![Constraint::BooleanValue(
-                "fc.fs.read-only".into(),
-                true,
-            )],
+            constraints: vec![Constraint::BooleanValue("fc.fs.read-only".into(), true)],
             expires_at: Some(1_700_000_060),
             provenance: fixed_provenance(),
         };
@@ -964,10 +938,7 @@ mod tests {
             interface: iface_fs(),
             resource: None,
             operations: vec!["read".into()],
-            constraints: vec![Constraint::IntegerValue(
-                "fc.fs.max-bytes".into(),
-                42,
-            )],
+            constraints: vec![Constraint::IntegerValue("fc.fs.max-bytes".into(), 42)],
             expires_at: None,
             provenance: GrantProvenance {
                 cookie_id: [0u8; COOKIE_ID_LEN],

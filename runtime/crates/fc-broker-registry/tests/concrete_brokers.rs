@@ -144,8 +144,7 @@ fn make_attenuation_broker() -> Arc<AttenuationBroker> {
     let child_signer_principal = Principal::did_web("child.signer.example.com");
     let parent_signer =
         Ed25519Signer::from_seed(PARENT_SIGNER_SEED, parent_signer_principal.clone());
-    let child_signer =
-        Ed25519Signer::from_seed(CHILD_SIGNER_SEED, child_signer_principal.clone());
+    let child_signer = Ed25519Signer::from_seed(CHILD_SIGNER_SEED, child_signer_principal.clone());
 
     // Mint a parent envelope carrying a well-formed grant surface so a
     // future `attenuate` call would have something to narrow. This is
@@ -161,19 +160,17 @@ fn make_attenuation_broker() -> Arc<AttenuationBroker> {
         )],
         expires_at: Some(YEAR_2100),
     };
-    let parent_manifest = ManifestBuilder::new(Principal::did_web(
-        "parent.issuer.example.com",
-    ))
-    .issued(0)
-    .expires(YEAR_2100)
-    .embed(
-        "scope",
-        ComponentRole::Verify,
-        b"parent-scope-marker".to_vec(),
-    )
-    .verify_order(vec!["scope".into()])
-    .metadata(GRANT_METADATA_KEY, parent_grant.to_metadata())
-    .build();
+    let parent_manifest = ManifestBuilder::new(Principal::did_web("parent.issuer.example.com"))
+        .issued(0)
+        .expires(YEAR_2100)
+        .embed(
+            "scope",
+            ComponentRole::Verify,
+            b"parent-scope-marker".to_vec(),
+        )
+        .verify_order(vec!["scope".into()])
+        .metadata(GRANT_METADATA_KEY, parent_grant.to_metadata())
+        .build();
     let mut bag: BTreeMap<[u8; 32], Vec<u8>> = BTreeMap::new();
     bag.insert(
         component_id(b"parent-scope-marker"),
@@ -210,7 +207,10 @@ fn concrete_brokers_register_and_look_up() {
     // for the wrong reason.
     assert_eq!(iface_fs().canonical(), WASI_FILESYSTEM_TYPES);
     assert_eq!(iface_http().canonical(), WASI_HTTP_TYPES);
-    assert_eq!(iface_attenuation().canonical(), ATTENUATION_BROKER_INTERFACE);
+    assert_eq!(
+        iface_attenuation().canonical(),
+        ATTENUATION_BROKER_INTERFACE
+    );
 
     let (fs, _tempdir) = make_fs_broker();
     let http = make_http_broker();

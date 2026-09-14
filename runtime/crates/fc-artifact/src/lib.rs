@@ -67,7 +67,10 @@ impl std::fmt::Debug for Envelope {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Envelope")
             .field("version", &self.version)
-            .field("cose_sign_bytes", &format!("<{} bytes>", self.cose_sign_bytes.len()))
+            .field(
+                "cose_sign_bytes",
+                &format!("<{} bytes>", self.cose_sign_bytes.len()),
+            )
             .field(
                 "component_bag",
                 &format!("<{} entries>", self.component_bag.len()),
@@ -346,10 +349,7 @@ mod tests {
         vec![0xd8, 0x62, 0x80]
     }
 
-    fn envelope_bytes_with(
-        cose: &[u8],
-        components: &BTreeMap<Vec<u8>, Vec<u8>>,
-    ) -> Vec<u8> {
+    fn envelope_bytes_with(cose: &[u8], components: &BTreeMap<Vec<u8>, Vec<u8>>) -> Vec<u8> {
         let mut out = vec![0x00, 0x66, 0x63, 0x01, 0x01];
         out.extend_from_slice(cose);
         let map_value = ciborium::Value::Map(

@@ -106,8 +106,9 @@ impl RekorClient {
         // integratedTime, body, verification: { inclusionProof: {…} }
         // } }. Deserialize into a serde_json::Map, take the sole
         // entry.
-        let raw: serde_json::Value =
-            response.into_json().map_err(|e| RekorError::Body(e.to_string()))?;
+        let raw: serde_json::Value = response
+            .into_json()
+            .map_err(|e| RekorError::Body(e.to_string()))?;
 
         let map = raw
             .as_object()
@@ -307,8 +308,7 @@ mod tests {
 
     #[test]
     fn submit_hashedrekord_parses_response_and_builds_cbor_evidence() {
-        let uuid =
-            "24296fb24b8ad77a1234567890abcdef1234567890abcdef1234567890abcdef";
+        let uuid = "24296fb24b8ad77a1234567890abcdef1234567890abcdef1234567890abcdef";
         let mut server = mockito::Server::new();
         let mock = server
             .mock("POST", "/api/v1/log/entries")

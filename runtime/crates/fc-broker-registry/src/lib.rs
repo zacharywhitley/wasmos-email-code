@@ -179,10 +179,7 @@ impl BrokerRegistry {
     /// a concrete `Arc<MyBroker>` directly: Rust performs the
     /// `Arc<MyBroker> → Arc<dyn Broker>` unsize coercion automatically
     /// at the call site (see the tests, which exercise both paths).
-    pub fn register(
-        &mut self,
-        broker: Arc<dyn Broker>,
-    ) -> Result<(), RegistryError> {
+    pub fn register(&mut self, broker: Arc<dyn Broker>) -> Result<(), RegistryError> {
         let iface = broker.interface_id().clone();
         self.inner
             .register(iface.canonical(), broker)
@@ -204,10 +201,7 @@ impl BrokerRegistry {
     /// The error's `known` field lists every interface-id currently
     /// registered, sorted by canonical form, so diagnostics can render
     /// a useful "known interfaces" hint without a second call.
-    pub fn get_or_error(
-        &self,
-        iface: &InterfaceId,
-    ) -> Result<Arc<dyn Broker>, RegistryError> {
+    pub fn get_or_error(&self, iface: &InterfaceId) -> Result<Arc<dyn Broker>, RegistryError> {
         self.inner
             .get(&iface.canonical())
             .ok_or_else(|| RegistryError::UnknownInterface {
@@ -295,7 +289,9 @@ mod tests {
     fn register_lookup_positive_round_trip() {
         let broker = Arc::new(TestBroker::new(iface_fs()));
         let mut registry = BrokerRegistry::new();
-        registry.register(broker.clone()).expect("first registration");
+        registry
+            .register(broker.clone())
+            .expect("first registration");
 
         let found = registry.get(&iface_fs()).expect("broker present");
         assert_eq!(found.interface_id(), &iface_fs());
@@ -336,7 +332,9 @@ mod tests {
             Some(iface_fs()),
         );
         assert_eq!(
-            registry.get(&iface_http()).map(|b| b.interface_id().clone()),
+            registry
+                .get(&iface_http())
+                .map(|b| b.interface_id().clone()),
             Some(iface_http()),
         );
 

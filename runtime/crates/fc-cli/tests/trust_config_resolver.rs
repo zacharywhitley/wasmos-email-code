@@ -19,13 +19,13 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use fc_cli::trust_config_resolver::{
-    build_blocking_https_transport, build_registry_from_str,
-    TrustConfigResolverError, DID_WEB_MAX_BODY_BYTES,
+    build_blocking_https_transport, build_registry_from_str, TrustConfigResolverError,
+    DID_WEB_MAX_BODY_BYTES,
 };
 
 use rcgen::{
-    date_time_ymd, BasicConstraints as RcBasicConstraints, CertificateParams, DnType,
-    IsCa, KeyPair, PKCS_ED25519,
+    date_time_ymd, BasicConstraints as RcBasicConstraints, CertificateParams, DnType, IsCa,
+    KeyPair, PKCS_ED25519,
 };
 
 /// Ephemeral scratch dir path — everything under here is cleaned up at
@@ -197,8 +197,7 @@ transport = { type = "blocking-https", user_agent = "fc/0.1", timeout_ms = 5000 
     // arm, so verifying the helper here verifies the wired closure.
     let server = HttpServer::spawn(ok_response(b"{\"stub\": true}"));
     let transport = build_blocking_https_transport("fc/0.1".to_string(), 5_000);
-    let body = transport(&server.url)
-        .expect("blocking-https closure returns body bytes");
+    let body = transport(&server.url).expect("blocking-https closure returns body bytes");
     assert_eq!(body, b"{\"stub\": true}");
 }
 
@@ -220,10 +219,7 @@ fn trust_config_did_web_blocking_https_timeout_returns_transport_error() {
     // or `WouldBlock` on macOS) into a Transport error whose message
     // contains "timed out"; the closure re-formats that as
     // "timed out: <ureq msg>".
-    let server = HttpServer::spawn_delayed(
-        ok_response(b"unused"),
-        Duration::from_secs(2),
-    );
+    let server = HttpServer::spawn_delayed(ok_response(b"unused"), Duration::from_secs(2));
     let transport = build_blocking_https_transport("fc/0.1".to_string(), 200);
     let err = transport(&server.url).expect_err("timeout must surface as Err");
     assert!(
@@ -357,7 +353,10 @@ key = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
 "#;
 
     let registry = build_registry_from_str(toml, &mut sink()).expect("parse");
-    assert!(registry.is_none(), "signer-only file must yield no registry");
+    assert!(
+        registry.is_none(),
+        "signer-only file must yield no registry"
+    );
 }
 
 #[test]

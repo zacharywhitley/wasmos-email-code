@@ -698,13 +698,7 @@ mod tests {
         // producer("x") -> consumer(x, y) -> verifier(y)
         let manifest = base_manifest(vec![
             comp(1, "producer", ComponentRole::Produce, vec!["x"], vec![]),
-            comp(
-                2,
-                "consumer",
-                ComponentRole::Produce,
-                vec!["y"],
-                vec!["x"],
-            ),
+            comp(2, "consumer", ComponentRole::Produce, vec!["y"], vec!["x"]),
             comp(3, "verifier", ComponentRole::Verify, vec![], vec!["y"]),
         ]);
 
@@ -762,13 +756,7 @@ mod tests {
         // appear in verify_order in topological order.
         let manifest = base_manifest(vec![
             comp(1, "src", ComponentRole::Produce, vec!["ctx"], vec![]),
-            comp(
-                2,
-                "grant",
-                ComponentRole::Authorize,
-                vec![],
-                vec!["ctx"],
-            ),
+            comp(2, "grant", ComponentRole::Authorize, vec![], vec!["ctx"]),
             comp(3, "check", ComponentRole::Verify, vec![], vec!["ctx"]),
         ]);
 
@@ -902,13 +890,7 @@ mod tests {
                 verify: vec!["ghost".into()],
                 imports: vec![],
             }),
-            ..base_manifest(vec![comp(
-                1,
-                "v",
-                ComponentRole::Verify,
-                vec![],
-                vec![],
-            )])
+            ..base_manifest(vec![comp(1, "v", ComponentRole::Verify, vec![], vec![])])
         };
         assert_eq!(
             Graph::build(&manifest).unwrap_err(),
@@ -927,13 +909,7 @@ mod tests {
                 verify: vec![],
                 imports: vec![],
             }),
-            ..base_manifest(vec![comp(
-                1,
-                "a",
-                ComponentRole::Verify,
-                vec![],
-                vec![],
-            )])
+            ..base_manifest(vec![comp(1, "a", ComponentRole::Verify, vec![], vec![])])
         };
         assert_eq!(
             Graph::build(&manifest).unwrap_err(),
@@ -1017,13 +993,7 @@ mod tests {
 
     #[test]
     fn node_lookup_returns_borrowed_component() {
-        let manifest = base_manifest(vec![comp(
-            1,
-            "only",
-            ComponentRole::Verify,
-            vec![],
-            vec![],
-        )]);
+        let manifest = base_manifest(vec![comp(1, "only", ComponentRole::Verify, vec![], vec![])]);
         let g = Graph::build(&manifest).unwrap();
         let node = g.node(NodeId(0));
         assert_eq!(node.id, NodeId(0));

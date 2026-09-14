@@ -219,9 +219,7 @@ struct CertificateChain {
 
 // ---- helpers -------------------------------------------------------
 
-fn parse_cert_chain(
-    response: &SigningCertificateResponse,
-) -> Result<FulcioCertChain, FulcioError> {
+fn parse_cert_chain(response: &SigningCertificateResponse) -> Result<FulcioCertChain, FulcioError> {
     let chain = response
         .embedded
         .as_ref()
@@ -235,8 +233,7 @@ fn parse_cert_chain(
         // Each string is a single PEM block ("-----BEGIN
         // CERTIFICATE-----\n..."). `pem::parse` returns the DER
         // contents; that's what the x5chain evidence entry needs.
-        let block = pem::parse(pem_str.as_bytes())
-            .map_err(|e| FulcioError::Pem(e.to_string()))?;
+        let block = pem::parse(pem_str.as_bytes()).map_err(|e| FulcioError::Pem(e.to_string()))?;
         certificates.push(block.contents().to_vec());
         pem.push_str(pem_str);
         if !pem_str.ends_with('\n') {
@@ -333,12 +330,7 @@ mod tests {
 
         let client = FulcioClient::new(server.url());
         let chain = client
-            .issue_cert(
-                "fake-oidc-jwt",
-                &[0u8; 32],
-                &[0u8; 64],
-                "user@example.com",
-            )
+            .issue_cert("fake-oidc-jwt", &[0u8; 32], &[0u8; 64], "user@example.com")
             .expect("issue_cert");
 
         mock.assert();

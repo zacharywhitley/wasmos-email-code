@@ -233,7 +233,10 @@ fn render_expected_toml(expected: &Expected) -> String {
     // [[verification.signatures]]
     let sig = &expected.signature;
     out.push_str("\n[[verification.signatures]]\n");
-    out.push_str(&format!("algorithm = {}\n", escape_toml_string(sig.algorithm)));
+    out.push_str(&format!(
+        "algorithm = {}\n",
+        escape_toml_string(sig.algorithm)
+    ));
     out.push_str(&format!(
         "principal_type = {}\n",
         escape_toml_string(sig.principal_type)
@@ -341,8 +344,7 @@ fn build_envelope(
     // Emitted verbatim from `Phase6GuestBuilder::authorize_ok`; the
     // resulting bytes are byte-deterministic and the runtime dispatches
     // them from `graph.authorize_order()`.
-    let authorize_bytes =
-        Phase6GuestBuilder::authorize_ok(grants).expect("authorize_ok builds");
+    let authorize_bytes = Phase6GuestBuilder::authorize_ok(grants).expect("authorize_ok builds");
     let authorize_id = fc_artifact::component_id(&authorize_bytes);
     components.push(ComponentDecl {
         id: authorize_id,
@@ -363,8 +365,7 @@ fn build_envelope(
     if let Some(attrs) = produce_attributes {
         let attr_refs: Vec<(&str, AttributeValue)> =
             attrs.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-        let produce_bytes =
-            Phase6GuestBuilder::produce(&attr_refs).expect("produce guest builds");
+        let produce_bytes = Phase6GuestBuilder::produce(&attr_refs).expect("produce guest builds");
         let produce_id = fc_artifact::component_id(&produce_bytes);
         components.push(ComponentDecl {
             id: produce_id,
@@ -409,8 +410,7 @@ fn build_envelope_no_authorize(
     if let Some(attrs) = produce_attributes {
         let attr_refs: Vec<(&str, AttributeValue)> =
             attrs.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-        let produce_bytes =
-            Phase6GuestBuilder::produce(&attr_refs).expect("produce guest builds");
+        let produce_bytes = Phase6GuestBuilder::produce(&attr_refs).expect("produce guest builds");
         let produce_id = fc_artifact::component_id(&produce_bytes);
         components.push(ComponentDecl {
             id: produce_id,
@@ -739,10 +739,7 @@ fn fx_constraints_integer_max() -> Fixture {
         interface: wasi_http_iface(),
         resource: None,
         operations: Vec::new(),
-        constraints: vec![GuestConstraint::IntegerValue(
-            "max-body-bytes".into(),
-            4096,
-        )],
+        constraints: vec![GuestConstraint::IntegerValue("max-body-bytes".into(), 4096)],
         expires_at: None,
     };
     let envelope = build_envelope(CATEGORY_CONSTRAINTS, &[spec], BTreeMap::new(), None);
@@ -850,8 +847,7 @@ fn fx_attributes_produced_merged() -> Fixture {
         ("produce.probe".to_string(), AttributeValue::Boolean(true)),
         ("produce.count".to_string(), AttributeValue::Integer(42)),
     ];
-    let envelope =
-        build_envelope_no_authorize(CATEGORY_ATTRIBUTES, metadata, Some(produce));
+    let envelope = build_envelope_no_authorize(CATEGORY_ATTRIBUTES, metadata, Some(produce));
     Fixture {
         category: "attributes",
         name: "produced-merged",
@@ -929,8 +925,7 @@ fn write_fixture(root: &Path, fx: &Fixture) {
     let envelope_path = dir.join(format!("{}.fc", fx.name));
     let expected_path = dir.join(format!("{}.expected.toml", fx.name));
     fs::write(&envelope_path, &fx.envelope).expect("write .fc envelope");
-    fs::write(&expected_path, render_expected_toml(&fx.expected))
-        .expect("write .expected.toml");
+    fs::write(&expected_path, render_expected_toml(&fx.expected)).expect("write .expected.toml");
     println!("wrote {}", envelope_path.display());
     println!("wrote {}", expected_path.display());
 }
@@ -961,10 +956,7 @@ fn main() {
         None => workspace_fixtures_root(),
     };
 
-    println!(
-        "generating fixtures into {}",
-        root.display()
-    );
+    println!("generating fixtures into {}", root.display());
     for fx in all_fixtures() {
         write_fixture(&root, &fx);
     }

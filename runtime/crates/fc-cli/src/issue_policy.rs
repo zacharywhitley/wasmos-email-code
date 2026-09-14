@@ -66,13 +66,11 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
-use fc_manifest::{
-    Constraint, InterfaceId, Manifest, MetadataValue, Principal, MANIFEST_VERSION,
-};
+use fc_manifest::{Constraint, InterfaceId, Manifest, MetadataValue, Principal, MANIFEST_VERSION};
 use serde::Deserialize;
 
 use crate::issue::IssueError;
-use crate::signing_common::{load_signer, resolve_manifest_cap, read_manifest_bytes};
+use crate::signing_common::{load_signer, read_manifest_bytes, resolve_manifest_cap};
 use crate::{ExitCode, IssuePolicyArgs};
 
 /// Metadata key under which the FC-issuer principal is carried on the
@@ -88,11 +86,7 @@ pub const OPERATIONS_CONSTRAINT_KEY: &str = "operations";
 /// Run `fc issue policy`. Returns the exit code.
 ///
 /// See the module docstring for the six-step outline.
-pub fn run(
-    args: &IssuePolicyArgs,
-    stdout: &mut dyn Write,
-    stderr: &mut dyn Write,
-) -> ExitCode {
+pub fn run(args: &IssuePolicyArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCode {
     // 0. Resolve the effective menu-file cap. Menus are read from disk
     //    (not stdin) so the cap only affects an accidental `--menu -`
     //    invocation; still, resolving it here keeps the diagnostic
@@ -259,8 +253,7 @@ pub(crate) enum PolicyError {
 /// keeps the same reader helper `fc issue` / `fc delegate` use so a
 /// future `--menu -` extension is a mechanical change.
 fn load_menu(path: &Path, cap: usize) -> Result<JsonPolicyMenu, PolicyError> {
-    let bytes = read_manifest_bytes(path, cap)
-        .map_err(|e| PolicyError::Config(e.to_string()))?;
+    let bytes = read_manifest_bytes(path, cap).map_err(|e| PolicyError::Config(e.to_string()))?;
     serde_json::from_slice::<JsonPolicyMenu>(&bytes)
         .map_err(|e| PolicyError::Framing(format!("parsing menu JSON: {e}")))
 }
@@ -326,14 +319,10 @@ pub(crate) fn build_menu_grants(
     let mut out: BTreeMap<InterfaceId, Vec<Constraint>> = BTreeMap::new();
     for grant in grants {
         let iface = InterfaceId::parse(&grant.interface).map_err(|e| {
-            PolicyError::Framing(format!(
-                "grants[].interface `{}`: {e}",
-                grant.interface,
-            ))
+            PolicyError::Framing(format!("grants[].interface `{}`: {e}", grant.interface,))
         })?;
-        let mut constraints: Vec<Constraint> = Vec::with_capacity(
-            grant.constraints.len() + usize::from(!grant.operations.is_empty()),
-        );
+        let mut constraints: Vec<Constraint> =
+            Vec::with_capacity(grant.constraints.len() + usize::from(!grant.operations.is_empty()));
         let mut seen_keys: BTreeMap<String, ()> = BTreeMap::new();
         if !grant.operations.is_empty() {
             seen_keys.insert(OPERATIONS_CONSTRAINT_KEY.to_string(), ());
@@ -471,7 +460,9 @@ impl JsonGrantConstraint {
                 })?;
                 Constraint::BytesValue(key, bytes)
             }
-            JsonGrantConstraint::ListString { key, value } => Constraint::ListStringValue(key, value),
+            JsonGrantConstraint::ListString { key, value } => {
+                Constraint::ListStringValue(key, value)
+            }
         })
     }
 }
@@ -637,7 +628,9 @@ mod tests {
         }];
         let err = build_menu_grants(&grants).unwrap_err();
         match err {
-            PolicyError::Framing(msg) => assert!(msg.contains("duplicate constraint key"), "got: {msg}"),
+            PolicyError::Framing(msg) => {
+                assert!(msg.contains("duplicate constraint key"), "got: {msg}")
+            }
             other => panic!("expected Framing, got {other:?}"),
         }
     }
@@ -694,10 +687,9 @@ mod tests {
         // menu-declared grants + the FC-issuer principal metadata.
         let bytes = std::fs::read(&out_path).unwrap();
         let envelope = Envelope::parse(&bytes).expect("envelope parses");
-        let table = SignatureTable::parse(&envelope.cose_sign_bytes)
-            .expect("signature table parses");
-        let manifest = Manifest::parse_canonical(&table.payload)
-            .expect("manifest canonical");
+        let table =
+            SignatureTable::parse(&envelope.cose_sign_bytes).expect("signature table parses");
+        let manifest = Manifest::parse_canonical(&table.payload).expect("manifest canonical");
         assert_eq!(manifest.issuer, Principal::did_web("wasmos-a.example"));
         assert_eq!(manifest.expires, Some(2_000_000_000));
         assert_eq!(manifest.issued, 1_700_000_000);
@@ -714,10 +706,7 @@ mod tests {
         );
 
         // Signature verifies against the anchor Ed25519 public key.
-        let anchor_signer = Ed25519Signer::from_seed(
-            seed,
-            Principal::did_web("wasmos-a.example"),
-        );
+        let anchor_signer = Ed25519Signer::from_seed(seed, Principal::did_web("wasmos-a.example"));
         let pubkey = fc_signature::PublicKey::Ed25519(anchor_signer.public_key_bytes());
         table
             .verify(
@@ -740,7 +729,11 @@ mod tests {
         // Wrong JSON — `grants` is a string, not an array. The
         // schema-deny_unknown_fields path surfaces this as a
         // Framing-class error before signing.
-        std::fs::write(&menu_path, r#"{ "issuer": "did:web:x", "grants": "not-an-array" }"#).unwrap();
+        std::fs::write(
+            &menu_path,
+            r#"{ "issuer": "did:web:x", "grants": "not-an-array" }"#,
+        )
+        .unwrap();
 
         let seed = [0x7bu8; 32];
         let args = IssuePolicyArgs {
@@ -758,7 +751,10 @@ mod tests {
         let code = run(&args, &mut stdout, &mut stderr);
         assert_eq!(code, ExitCode::Framing);
         let msg = String::from_utf8_lossy(&stderr);
-        assert!(msg.contains("menu"), "expected menu-related diagnostic, got: {msg}");
+        assert!(
+            msg.contains("menu"),
+            "expected menu-related diagnostic, got: {msg}"
+        );
         assert!(!out_path.exists(), "no output on malformed menu");
 
         let _ = std::fs::remove_file(&menu_path);
@@ -801,7 +797,11 @@ mod tests {
         let dir = tempdir("fc-issue-policy-run-bad-issuer");
         let menu_path = dir.join("menu.json");
         let out_path = dir.join("policy.fc");
-        std::fs::write(&menu_path, r#"{ "issuer": "kerberos:foo@BAR", "grants": [] }"#).unwrap();
+        std::fs::write(
+            &menu_path,
+            r#"{ "issuer": "kerberos:foo@BAR", "grants": [] }"#,
+        )
+        .unwrap();
 
         let seed = [0x7du8; 32];
         let args = IssuePolicyArgs {
@@ -825,11 +825,41 @@ mod tests {
     #[test]
     fn json_grant_constraint_key_accessor_matches_variant() {
         let cases: Vec<(JsonGrantConstraint, &str)> = vec![
-            (JsonGrantConstraint::String { key: "s".into(), value: "v".into() }, "s"),
-            (JsonGrantConstraint::Integer { key: "i".into(), value: 1 }, "i"),
-            (JsonGrantConstraint::Boolean { key: "b".into(), value: true }, "b"),
-            (JsonGrantConstraint::BytesHex { key: "h".into(), value: "aa".into() }, "h"),
-            (JsonGrantConstraint::ListString { key: "l".into(), value: vec!["a".into()] }, "l"),
+            (
+                JsonGrantConstraint::String {
+                    key: "s".into(),
+                    value: "v".into(),
+                },
+                "s",
+            ),
+            (
+                JsonGrantConstraint::Integer {
+                    key: "i".into(),
+                    value: 1,
+                },
+                "i",
+            ),
+            (
+                JsonGrantConstraint::Boolean {
+                    key: "b".into(),
+                    value: true,
+                },
+                "b",
+            ),
+            (
+                JsonGrantConstraint::BytesHex {
+                    key: "h".into(),
+                    value: "aa".into(),
+                },
+                "h",
+            ),
+            (
+                JsonGrantConstraint::ListString {
+                    key: "l".into(),
+                    value: vec!["a".into()],
+                },
+                "l",
+            ),
         ];
         for (c, expected) in cases {
             assert_eq!(c.key(), expected);

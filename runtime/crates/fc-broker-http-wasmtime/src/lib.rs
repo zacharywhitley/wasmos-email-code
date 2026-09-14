@@ -50,13 +50,10 @@
 use std::fmt;
 use std::sync::Arc;
 
-use fc_broker::{
-    Constraint, EffectiveGrant, GrantProvenance, InterfaceId, COOKIE_ID_LEN,
-};
+use fc_broker::{Constraint, EffectiveGrant, GrantProvenance, InterfaceId, COOKIE_ID_LEN};
 use fc_broker_http::{
     HttpBrokerError, IncomingResponseSpec, OutgoingRequestSpec, RestrictedOutgoingHandler,
-    CONSTRAINT_AUTHORITIES, CONSTRAINT_MAX_BODY_BYTES, CONSTRAINT_METHODS,
-    CONSTRAINT_PATH_PREFIX,
+    CONSTRAINT_AUTHORITIES, CONSTRAINT_MAX_BODY_BYTES, CONSTRAINT_METHODS, CONSTRAINT_PATH_PREFIX,
 };
 use thiserror::Error;
 use wasmtime::component::{HasData, Linker, Resource, ResourceTable};
@@ -552,19 +549,14 @@ impl wit_http::HostRestrictedOutgoingHandler for &mut HttpBrokerHost {
         let resource = self.table.get(&this)?;
         let request = request_from_wit(req);
         let transport = resource.transport.clone();
-        let outcome = resource
-            .inner
-            .send_request(request, move |r| transport(r));
+        let outcome = resource.inner.send_request(request, move |r| transport(r));
         match outcome {
             Ok(resp) => Ok(Ok(response_to_wit(resp))),
             Err(e) => Ok(Err(http_error_to_wit(e))),
         }
     }
 
-    fn drop(
-        &mut self,
-        this: Resource<RestrictedOutgoingHandlerResource>,
-    ) -> wasmtime::Result<()> {
+    fn drop(&mut self, this: Resource<RestrictedOutgoingHandlerResource>) -> wasmtime::Result<()> {
         let _ = self.table.delete(this)?;
         Ok(())
     }

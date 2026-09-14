@@ -70,9 +70,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use fc_artifact::{component_id, external_aad, Envelope, ENVELOPE_VERSION_1};
-use fc_manifest::{
-    ComponentSource, Constraint, DelegationRecord, InterfaceId, Manifest,
-};
+use fc_manifest::{ComponentSource, Constraint, DelegationRecord, InterfaceId, Manifest};
 use fc_signature::{Algorithm, SignatureTable, SIGNER_LABEL};
 
 // Re-export the two upstream types the [`Signer`] trait signature
@@ -175,9 +173,7 @@ pub enum IssuerError {
     /// A bag entry was keyed under a byte string that is not the
     /// SHA-256 of its value. `declared` is the offending bag key
     /// (hex); `actual` is what the bytes actually hash to.
-    #[error(
-        "embedded-component id mismatch: manifest declared {declared}, bag key {actual}"
-    )]
+    #[error("embedded-component id mismatch: manifest declared {declared}, bag key {actual}")]
     ComponentIdMismatch {
         /// The offending bag key (hex).
         declared: String,
@@ -232,9 +228,7 @@ pub enum IssuerError {
     /// parent's for the same `(interface_id, key)`. FC-0009 forbids
     /// widening across a delegation boundary; the diagnostic names
     /// the interface, key, and the widening detail (kind-specific).
-    #[error(
-        "delegation constraint widens: interface `{interface}`, key `{key}` — {detail}"
-    )]
+    #[error("delegation constraint widens: interface `{interface}`, key `{key}` — {detail}")]
     DelegationConstraintWidens {
         /// Canonical WIT reference (`namespace:package/interface@version`).
         interface: String,
@@ -406,13 +400,12 @@ fn parent_cookie_info(parent_envelope: &[u8]) -> Result<ParentCookieInfo, Issuer
     //    `ParentEnvelope` rather than `Artifact` so a caller can tell
     //    a *parent* framing failure apart from a bug in this crate's
     //    own envelope writer.
-    let envelope =
-        Envelope::parse(parent_envelope).map_err(IssuerError::ParentEnvelope)?;
+    let envelope = Envelope::parse(parent_envelope).map_err(IssuerError::ParentEnvelope)?;
     // 2. Parse the signature table. The signed payload IS the canonical
     //    manifest bytes — the exact bytes the parent signature covers,
     //    and the exact bytes we hash for the parent's cookie id.
-    let table = SignatureTable::parse(&envelope.cose_sign_bytes)
-        .map_err(IssuerError::ParentSignature)?;
+    let table =
+        SignatureTable::parse(&envelope.cose_sign_bytes).map_err(IssuerError::ParentSignature)?;
     // 3. Canonically-parse the manifest. `parse_canonical` is the right
     //    parser here — the parent's cookie id is the SHA-256 of the
     //    exact wire bytes, and if the parent envelope was crafted with
@@ -550,8 +543,7 @@ pub fn issue_delegate(
     // Skip the clone when there is nothing to do (no parent
     // constraints and no child constraints → merged is empty).
     let signed_manifest;
-    let manifest_ref: &Manifest = if merged == delegate_manifest.delegation_constraints
-    {
+    let manifest_ref: &Manifest = if merged == delegate_manifest.delegation_constraints {
         // Common fast path — no change needed.
         delegate_manifest
     } else {
@@ -694,18 +686,12 @@ fn narrowing_error_to_issuer(
         ),
         NE::StringWidens { key, parent, child } => (
             key,
-            format!(
-                "string-value widens: parent = `{parent}`, child = `{child}`"
-            ),
+            format!("string-value widens: parent = `{parent}`, child = `{child}`"),
         ),
-        NE::BytesDiffer { key } => {
-            (key, "bytes-value differs from parent".to_string())
-        }
+        NE::BytesDiffer { key } => (key, "bytes-value differs from parent".to_string()),
         NE::IntegerWidens { key, parent, child } => (
             key,
-            format!(
-                "integer-value widens: parent cap = {parent}, child cap = {child}"
-            ),
+            format!("integer-value widens: parent cap = {parent}, child cap = {child}"),
         ),
         NE::BooleanWidens { key } => (
             key,
@@ -793,12 +779,8 @@ mod tests {
 
     use std::cell::RefCell;
 
-    use fc_manifest::{
-        ComponentDecl, ComponentRole, ComponentSource, MANIFEST_VERSION,
-    };
-    use fc_signature::{
-        Principal as SigPrincipal, SignatureTable,
-    };
+    use fc_manifest::{ComponentDecl, ComponentRole, ComponentSource, MANIFEST_VERSION};
+    use fc_signature::{Principal as SigPrincipal, SignatureTable};
     use sha2::{Digest, Sha256};
 
     /// A minimal deterministic Signer for tests. `sign` returns
@@ -1165,8 +1147,7 @@ mod tests {
         assert_eq!(env.version, ENVELOPE_VERSION_1);
 
         // Signature-table round-trip.
-        let table =
-            SignatureTable::parse(&env.cose_sign_bytes).expect("delegate COSE parses");
+        let table = SignatureTable::parse(&env.cose_sign_bytes).expect("delegate COSE parses");
         assert_eq!(table.entries.len(), 1);
 
         // Round-tripped manifest carries the delegation record we set,
@@ -1200,9 +1181,8 @@ mod tests {
             static_grants: None,
         };
         let signer = StubSigner::new();
-        let err =
-            issue_delegate(&parent_bytes, &delegate_manifest, &BTreeMap::new(), &signer)
-                .unwrap_err();
+        let err = issue_delegate(&parent_bytes, &delegate_manifest, &BTreeMap::new(), &signer)
+            .unwrap_err();
         assert!(
             matches!(err, IssuerError::MissingDelegationRecord),
             "expected MissingDelegationRecord, got {err:?}"
@@ -1236,9 +1216,8 @@ mod tests {
             static_grants: None,
         };
         let signer = StubSigner::new();
-        let err =
-            issue_delegate(&parent_bytes, &delegate_manifest, &BTreeMap::new(), &signer)
-                .unwrap_err();
+        let err = issue_delegate(&parent_bytes, &delegate_manifest, &BTreeMap::new(), &signer)
+            .unwrap_err();
         assert!(
             matches!(err, IssuerError::DelegationParentMismatch),
             "expected DelegationParentMismatch, got {err:?}"
@@ -1272,9 +1251,8 @@ mod tests {
             static_grants: None,
         };
         let signer = StubSigner::new();
-        let err =
-            issue_delegate(&parent_bytes, &delegate_manifest, &BTreeMap::new(), &signer)
-                .unwrap_err();
+        let err = issue_delegate(&parent_bytes, &delegate_manifest, &BTreeMap::new(), &signer)
+            .unwrap_err();
         assert!(
             matches!(err, IssuerError::DelegationDepthTooLow(0)),
             "expected DelegationDepthTooLow(0), got {err:?}"
@@ -1288,8 +1266,8 @@ mod tests {
         let (parent_bytes, parent_id) =
             make_parent_envelope(Principal::did_web("parent.example.com"));
 
-        let record = delegation_record_from_parent(&parent_bytes)
-            .expect("delegation_record_from_parent");
+        let record =
+            delegation_record_from_parent(&parent_bytes).expect("delegation_record_from_parent");
         assert_eq!(record.parent, parent_id);
         assert_eq!(record.depth, Some(1));
         assert!(record.via.is_empty());
@@ -1318,8 +1296,8 @@ mod tests {
             make_parent_envelope(Principal::did_web("parent.example.com"));
 
         // Delegate A.
-        let a_record = delegation_record_from_parent(&parent_bytes)
-            .expect("record for A from parent");
+        let a_record =
+            delegation_record_from_parent(&parent_bytes).expect("record for A from parent");
         assert_eq!(a_record.parent, parent_id);
         assert_eq!(a_record.depth, Some(1));
 
@@ -1339,16 +1317,14 @@ mod tests {
         };
         let signer = StubSigner::new();
         let a_bytes =
-            issue_delegate(&parent_bytes, &a_manifest, &BTreeMap::new(), &signer)
-                .expect("issue A");
+            issue_delegate(&parent_bytes, &a_manifest, &BTreeMap::new(), &signer).expect("issue A");
 
         // Cookie id of A is the SHA-256 of its canonical manifest.
         let a_id = a_manifest.cookie_id();
 
         // Delegate B of A — the whole point is that
         // delegation_record_from_parent(A) computes depth = 1 + 1 = 2.
-        let b_record =
-            delegation_record_from_parent(&a_bytes).expect("record for B from A");
+        let b_record = delegation_record_from_parent(&a_bytes).expect("record for B from A");
         assert_eq!(b_record.parent, a_id);
         assert_eq!(b_record.depth, Some(2));
 
@@ -1366,8 +1342,8 @@ mod tests {
             delegation_constraints: BTreeMap::new(),
             static_grants: None,
         };
-        let b_bytes = issue_delegate(&a_bytes, &b_manifest, &BTreeMap::new(), &signer)
-            .expect("issue B");
+        let b_bytes =
+            issue_delegate(&a_bytes, &b_manifest, &BTreeMap::new(), &signer).expect("issue B");
 
         // Round-trip B and confirm depth=2 survived encoding.
         let env = Envelope::parse(&b_bytes).expect("B envelope parses");
@@ -1387,22 +1363,16 @@ mod tests {
         // NarrowingError::RootEscape, and the issuer must translate it
         // to IssuerError::DelegationConstraintWidens (the public
         // surface the wave-13 IssuerError variants stabilised).
-        let iface = fc_manifest::InterfaceId::new(
-            "wasi", "filesystem", "types", "0.2.3",
-        );
+        let iface = fc_manifest::InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
 
         // Build a parent envelope that already carries the anchor
         // constraint so `intersect_delegation_constraints` sees the
         // parent bound.
         let signer = StubSigner::new();
-        let mut parent_constraints: BTreeMap<InterfaceId, Vec<Constraint>> =
-            BTreeMap::new();
+        let mut parent_constraints: BTreeMap<InterfaceId, Vec<Constraint>> = BTreeMap::new();
         parent_constraints.insert(
             iface.clone(),
-            vec![Constraint::StringValue(
-                "root".into(),
-                "/allowed".into(),
-            )],
+            vec![Constraint::StringValue("root".into(), "/allowed".into())],
         );
         let parent_manifest = Manifest {
             version: MANIFEST_VERSION,
@@ -1419,19 +1389,15 @@ mod tests {
             static_grants: None,
         };
         let parent_id = parent_manifest.cookie_id();
-        let parent_bytes = issue(&parent_manifest, &BTreeMap::new(), &signer)
-            .expect("issue parent");
+        let parent_bytes =
+            issue(&parent_manifest, &BTreeMap::new(), &signer).expect("issue parent");
 
         // Child requests `root = /other` — an entirely different
         // anchor; the fc_constraints subpath predicate must reject it.
-        let mut child_constraints: BTreeMap<InterfaceId, Vec<Constraint>> =
-            BTreeMap::new();
+        let mut child_constraints: BTreeMap<InterfaceId, Vec<Constraint>> = BTreeMap::new();
         child_constraints.insert(
             iface.clone(),
-            vec![Constraint::StringValue(
-                "root".into(),
-                "/other".into(),
-            )],
+            vec![Constraint::StringValue("root".into(), "/other".into())],
         );
         let child_manifest = Manifest {
             version: MANIFEST_VERSION,
@@ -1452,9 +1418,8 @@ mod tests {
             static_grants: None,
         };
 
-        let err =
-            issue_delegate(&parent_bytes, &child_manifest, &BTreeMap::new(), &signer)
-                .expect_err("delegation widening must be rejected");
+        let err = issue_delegate(&parent_bytes, &child_manifest, &BTreeMap::new(), &signer)
+            .expect_err("delegation widening must be rejected");
         match err {
             IssuerError::DelegationConstraintWidens {
                 interface,
@@ -1471,9 +1436,7 @@ mod tests {
                     "detail should mention both anchor paths, got {detail:?}"
                 );
             }
-            other => panic!(
-                "expected DelegationConstraintWidens, got {other:?}"
-            ),
+            other => panic!("expected DelegationConstraintWidens, got {other:?}"),
         }
     }
 
@@ -1484,19 +1447,13 @@ mod tests {
         // NarrowingError::TagMismatch, and the issuer maps that to
         // DelegationConstraintKindMismatch — the other wave-13 error
         // this refactor must preserve.
-        let iface = fc_manifest::InterfaceId::new(
-            "wasi", "filesystem", "types", "0.2.3",
-        );
+        let iface = fc_manifest::InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
 
         let signer = StubSigner::new();
-        let mut parent_constraints: BTreeMap<InterfaceId, Vec<Constraint>> =
-            BTreeMap::new();
+        let mut parent_constraints: BTreeMap<InterfaceId, Vec<Constraint>> = BTreeMap::new();
         parent_constraints.insert(
             iface.clone(),
-            vec![Constraint::BooleanValue(
-                "follow-symlinks".into(),
-                false,
-            )],
+            vec![Constraint::BooleanValue("follow-symlinks".into(), false)],
         );
         let parent_manifest = Manifest {
             version: MANIFEST_VERSION,
@@ -1513,11 +1470,10 @@ mod tests {
             static_grants: None,
         };
         let parent_id = parent_manifest.cookie_id();
-        let parent_bytes = issue(&parent_manifest, &BTreeMap::new(), &signer)
-            .expect("issue parent");
+        let parent_bytes =
+            issue(&parent_manifest, &BTreeMap::new(), &signer).expect("issue parent");
 
-        let mut child_constraints: BTreeMap<InterfaceId, Vec<Constraint>> =
-            BTreeMap::new();
+        let mut child_constraints: BTreeMap<InterfaceId, Vec<Constraint>> = BTreeMap::new();
         child_constraints.insert(
             iface.clone(),
             vec![Constraint::StringValue(
@@ -1544,9 +1500,8 @@ mod tests {
             static_grants: None,
         };
 
-        let err =
-            issue_delegate(&parent_bytes, &child_manifest, &BTreeMap::new(), &signer)
-                .expect_err("delegation kind mismatch must be rejected");
+        let err = issue_delegate(&parent_bytes, &child_manifest, &BTreeMap::new(), &signer)
+            .expect_err("delegation kind mismatch must be rejected");
         match err {
             IssuerError::DelegationConstraintKindMismatch {
                 interface,
@@ -1559,9 +1514,7 @@ mod tests {
                 assert_eq!(parent_kind, "boolean-value");
                 assert_eq!(child_kind, "string-value");
             }
-            other => panic!(
-                "expected DelegationConstraintKindMismatch, got {other:?}"
-            ),
+            other => panic!("expected DelegationConstraintKindMismatch, got {other:?}"),
         }
     }
 
@@ -1607,9 +1560,7 @@ mod tests {
             fn sign(&self, message: &[u8]) -> Result<Vec<u8>, SignerError> {
                 self.inner.sign(message)
             }
-            fn additional_protected_headers(
-                &self,
-            ) -> Vec<(Label, ciborium::value::Value)> {
+            fn additional_protected_headers(&self) -> Vec<(Label, ciborium::value::Value)> {
                 vec![(
                     Label::Int(fc_signature::HEADER_LABEL_X5CHAIN),
                     self.x5chain_cbor.clone(),
@@ -1675,9 +1626,7 @@ mod tests {
             fn sign(&self, message: &[u8]) -> Result<Vec<u8>, SignerError> {
                 self.inner.sign(message)
             }
-            fn additional_protected_headers(
-                &self,
-            ) -> Vec<(Label, ciborium::value::Value)> {
+            fn additional_protected_headers(&self) -> Vec<(Label, ciborium::value::Value)> {
                 vec![(Label::Int(self.label), self.value.clone())]
             }
         }

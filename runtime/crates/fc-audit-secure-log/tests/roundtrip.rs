@@ -3,9 +3,9 @@
 //! back to an AuditEvent and assert equality.
 
 use fc_audit::{
-    AuditEvent, AuditSink, EffectiveGrantSummary, EventKind, InterfaceId, SinkFormat, decode_event,
+    decode_event, AuditEvent, AuditSink, EffectiveGrantSummary, EventKind, InterfaceId, SinkFormat,
 };
-use fc_audit_secure_log::{SecureLogSink, event_kind_wire, severity_for_kind};
+use fc_audit_secure_log::{event_kind_wire, severity_for_kind, SecureLogSink};
 use secure_log::{CborEncoder, NativeSecureLog, SecureLog};
 use secure_log_sqlite::SqliteSecureLogStore;
 use std::sync::Arc;
@@ -142,7 +142,9 @@ fn segment_and_inclusion_proof_after_a_batch() {
     assert_eq!(segment.seq_start, 1);
     assert_eq!(segment.seq_end, 12);
 
-    let proof = guard.inclusion_proof(6).expect("inclusion proof for seqno 6");
+    let proof = guard
+        .inclusion_proof(6)
+        .expect("inclusion proof for seqno 6");
     secure_log::verify_inclusion_proof(&proof, &segment.merkle_root)
         .expect("proof verifies against the closed segment's root");
 }
@@ -151,12 +153,9 @@ fn segment_and_inclusion_proof_after_a_batch() {
 fn two_sinks_on_one_log_write_to_separate_streams() {
     let (sink_a, log) = build_sink();
     let stream_b_id = "fortunecookie/other-audience";
-    let sink_b = SecureLogSink::from_shared(
-        Arc::clone(&log),
-        stream_b_id,
-        "fc-runtime@test-integration",
-    )
-    .expect("build second sink");
+    let sink_b =
+        SecureLogSink::from_shared(Arc::clone(&log), stream_b_id, "fc-runtime@test-integration")
+            .expect("build second sink");
 
     // Interleaved appends across two streams. Sequence numbers are
     // global (one counter per log), so head(stream) returns the

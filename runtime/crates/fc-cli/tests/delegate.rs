@@ -134,8 +134,7 @@ fn delegate_writes_envelope_that_roundtrips_and_verifies() {
     let output = dir.join("delegate.fc");
     let trust_store = dir.join("trust-store.toml");
 
-    let parent_signer =
-        Ed25519Signer::from_seed(PARENT_SEED, parent_principal());
+    let parent_signer = Ed25519Signer::from_seed(PARENT_SEED, parent_principal());
     let parent_bytes = build_parent_envelope(&parent_signer, None);
     std::fs::write(&parent_path, &parent_bytes).unwrap();
 
@@ -183,18 +182,15 @@ fn delegate_writes_envelope_that_roundtrips_and_verifies() {
     let bytes = std::fs::read(&output).expect("delegate envelope readable");
     let env = Envelope::parse(&bytes).expect("envelope parses");
     assert_eq!(env.version, ENVELOPE_VERSION_1);
-    let table =
-        SignatureTable::parse(&env.cose_sign_bytes).expect("cose parses");
-    let manifest = Manifest::parse_canonical(&table.payload)
-        .expect("delegate manifest canonical");
+    let table = SignatureTable::parse(&env.cose_sign_bytes).expect("cose parses");
+    let manifest = Manifest::parse_canonical(&table.payload).expect("delegate manifest canonical");
     let record = manifest.delegation.expect("carries delegation");
     // Parent cookie id must be the parent envelope's SHA-256 signed
     // payload.
     let expected_parent_id = {
         use sha2::{Digest, Sha256};
         let parent_env = Envelope::parse(&parent_bytes).unwrap();
-        let parent_table =
-            SignatureTable::parse(&parent_env.cose_sign_bytes).unwrap();
+        let parent_table = SignatureTable::parse(&parent_env.cose_sign_bytes).unwrap();
         let mut h = Sha256::new();
         h.update(&parent_table.payload);
         let d: [u8; 32] = h.finalize().into();
@@ -269,8 +265,8 @@ fn delegate_es256_roundtrips_through_fc_verify() {
     // wave-11 test suite.
     let mut scalar = [0u8; 32];
     scalar[31] = 0x03;
-    let delegate_signer = Es256Signer::from_scalar(scalar, delegate_principal())
-        .expect("valid P-256 scalar");
+    let delegate_signer =
+        Es256Signer::from_scalar(scalar, delegate_principal()).expect("valid P-256 scalar");
     let pkcs8_hex = {
         use p256::pkcs8::EncodePrivateKey;
         let secret = p256::SecretKey::from_slice(&scalar).unwrap();
@@ -346,8 +342,8 @@ fn delegate_es384_roundtrips_through_fc_verify() {
 
     let mut scalar = [0u8; 48];
     scalar[47] = 0x07;
-    let delegate_signer = Es384Signer::from_scalar(scalar, delegate_principal())
-        .expect("valid P-384 scalar");
+    let delegate_signer =
+        Es384Signer::from_scalar(scalar, delegate_principal()).expect("valid P-384 scalar");
     let pkcs8_hex = {
         use p384::pkcs8::EncodePrivateKey;
         let secret = p384::SecretKey::from_slice(&scalar).unwrap();
@@ -456,8 +452,7 @@ fn delegate_expires_equal_to_parent_is_accepted() {
     let output = dir.join("delegate.fc");
 
     let parent_signer = Ed25519Signer::from_seed(PARENT_SEED, parent_principal());
-    let parent_bytes =
-        build_parent_envelope(&parent_signer, Some(9_999_999_999_i64));
+    let parent_bytes = build_parent_envelope(&parent_signer, Some(9_999_999_999_i64));
     std::fs::write(&parent_path, &parent_bytes).unwrap();
 
     write_file(
@@ -802,10 +797,7 @@ fn delegate_ps256_roundtrips_through_fc_verify() {
     );
     write_file(
         &trust_store,
-        &two_row_trust_config_ps256(
-            rsa3072_public_modulus_hex(),
-            rsa3072_public_exponent_hex(),
-        ),
+        &two_row_trust_config_ps256(rsa3072_public_modulus_hex(), rsa3072_public_exponent_hex()),
     );
 
     // `fc verify --parent-envelope <parent> --trust-config <toml>`
@@ -848,8 +840,7 @@ fn delegate_stdin_dash_reads_from_pipe() {
     let output = dir.join("delegate.fc");
     let trust_store = dir.join("trust-store.toml");
 
-    let parent_signer =
-        Ed25519Signer::from_seed(PARENT_SEED, parent_principal());
+    let parent_signer = Ed25519Signer::from_seed(PARENT_SEED, parent_principal());
     let parent_bytes = build_parent_envelope(&parent_signer, None);
     std::fs::write(&parent_path, &parent_bytes).unwrap();
 
@@ -888,8 +879,7 @@ fn delegate_stdin_dash_reads_from_pipe() {
     // the parent envelope handed in; identical trust posture to the
     // on-disk round-trip test.
     let parent_pk_hex = hex::encode(parent_signer.public_key_bytes());
-    let delegate_signer =
-        Ed25519Signer::from_seed(DELEGATE_SEED, delegate_principal());
+    let delegate_signer = Ed25519Signer::from_seed(DELEGATE_SEED, delegate_principal());
     let delegate_pk_hex = hex::encode(delegate_signer.public_key_bytes());
     write_file(
         &trust_store,
@@ -923,8 +913,7 @@ fn delegate_stdin_too_large_returns_framing() {
     let parent_path = dir.join("parent.fc");
     let output = dir.join("delegate.fc");
 
-    let parent_signer =
-        Ed25519Signer::from_seed(PARENT_SEED, parent_principal());
+    let parent_signer = Ed25519Signer::from_seed(PARENT_SEED, parent_principal());
     let parent_bytes = build_parent_envelope(&parent_signer, None);
     std::fs::write(&parent_path, &parent_bytes).unwrap();
 
@@ -987,8 +976,7 @@ fn delegate_stdin_empty_returns_framing() {
     let parent_path = dir.join("parent.fc");
     let output = dir.join("delegate.fc");
 
-    let parent_signer =
-        Ed25519Signer::from_seed(PARENT_SEED, parent_principal());
+    let parent_signer = Ed25519Signer::from_seed(PARENT_SEED, parent_principal());
     let parent_bytes = build_parent_envelope(&parent_signer, None);
     std::fs::write(&parent_path, &parent_bytes).unwrap();
 
@@ -1016,7 +1004,10 @@ fn delegate_stdin_empty_returns_framing() {
         stderr.contains("empty"),
         "expected `empty` diagnostic on stderr, got:\n{stderr}",
     );
-    assert!(!output.exists(), "delegate must not be written on empty stdin");
+    assert!(
+        !output.exists(),
+        "delegate must not be written on empty stdin"
+    );
 
     let _ = std::fs::remove_file(&parent_path);
     let _ = std::fs::remove_dir(&dir);
@@ -1039,8 +1030,7 @@ fn delegate_stdin_manifest_cap_override_accepts_larger_payload() {
     let parent_path = dir.join("parent.fc");
     let output = dir.join("delegate.fc");
 
-    let parent_signer =
-        Ed25519Signer::from_seed(PARENT_SEED, parent_principal());
+    let parent_signer = Ed25519Signer::from_seed(PARENT_SEED, parent_principal());
     let parent_bytes = build_parent_envelope(&parent_signer, None);
     std::fs::write(&parent_path, &parent_bytes).unwrap();
 
@@ -1091,7 +1081,10 @@ fn delegate_stdin_manifest_cap_override_accepts_larger_payload() {
         stdout.contains("wrote"),
         "expected envelope-size line on stdout, got:\n{stdout}",
     );
-    assert!(output.exists(), "delegate must be written when payload fits");
+    assert!(
+        output.exists(),
+        "delegate must be written when payload fits"
+    );
 
     let _ = std::fs::remove_file(&output);
     let _ = std::fs::remove_file(&parent_path);
@@ -1107,8 +1100,7 @@ fn delegate_stdin_manifest_cap_zero_returns_config() {
     let parent_path = dir.join("parent.fc");
     let output = dir.join("delegate.fc");
 
-    let parent_signer =
-        Ed25519Signer::from_seed(PARENT_SEED, parent_principal());
+    let parent_signer = Ed25519Signer::from_seed(PARENT_SEED, parent_principal());
     let parent_bytes = build_parent_envelope(&parent_signer, None);
     std::fs::write(&parent_path, &parent_bytes).unwrap();
 
@@ -1138,7 +1130,10 @@ fn delegate_stdin_manifest_cap_zero_returns_config() {
         stderr.contains("greater than 0"),
         "expected floor-violation diagnostic, got:\n{stderr}",
     );
-    assert!(!output.exists(), "delegate must not be written on Config failure");
+    assert!(
+        !output.exists(),
+        "delegate must not be written on Config failure"
+    );
 
     let _ = std::fs::remove_file(&parent_path);
     let _ = std::fs::remove_dir(&dir);
@@ -1152,8 +1147,7 @@ fn delegate_stdin_manifest_cap_too_large_returns_config() {
     let parent_path = dir.join("parent.fc");
     let output = dir.join("delegate.fc");
 
-    let parent_signer =
-        Ed25519Signer::from_seed(PARENT_SEED, parent_principal());
+    let parent_signer = Ed25519Signer::from_seed(PARENT_SEED, parent_principal());
     let parent_bytes = build_parent_envelope(&parent_signer, None);
     std::fs::write(&parent_path, &parent_bytes).unwrap();
 
@@ -1189,7 +1183,10 @@ fn delegate_stdin_manifest_cap_too_large_returns_config() {
         stderr.contains(&ceiling.to_string()),
         "expected ceiling ({ceiling}) in diagnostic, got:\n{stderr}",
     );
-    assert!(!output.exists(), "delegate must not be written on Config failure");
+    assert!(
+        !output.exists(),
+        "delegate must not be written on Config failure"
+    );
 
     let _ = std::fs::remove_file(&parent_path);
     let _ = std::fs::remove_dir(&dir);

@@ -38,8 +38,7 @@ fn cargo_component_available() -> bool {
 /// snapshot-and-restore invariant.
 fn bridge_policy_bytes() -> Vec<u8> {
     let path = default_bridge_crate_path().join("policy.rego");
-    fs::read(&path)
-        .unwrap_or_else(|e| panic!("read bridge policy at {}: {e}", path.display()))
+    fs::read(&path).unwrap_or_else(|e| panic!("read bridge policy at {}: {e}", path.display()))
 }
 
 /// End-to-end: compile the trivial policy into a wasm artifact and
@@ -137,6 +136,12 @@ fn invalid_policy_does_not_touch_bridge_crate() {
     // The fail-fast branch short-circuits before PolicyGuard is
     // constructed, so the bridge's policy.rego was never touched.
     let post = bridge_policy_bytes();
-    assert_eq!(pre, post, "bridge policy must be unmodified on validate-failure");
-    assert!(!out_path.exists(), "no wasm should be produced on validate-failure");
+    assert_eq!(
+        pre, post,
+        "bridge policy must be unmodified on validate-failure"
+    );
+    assert!(
+        !out_path.exists(),
+        "no wasm should be produced on validate-failure"
+    );
 }

@@ -385,9 +385,7 @@ pub enum ComponentBehaviour {
     /// [`RuntimeResult::delegations`], the `Err(Explanation)` branch
     /// appends to [`RuntimeResult::explanations`], and neither branch
     /// mutates the aggregated [`Decision`].
-    Delegate(
-        Box<dyn Fn(&HostCtx) -> Result<DelegationResult, Explanation> + Send + Sync>,
-    ),
+    Delegate(Box<dyn Fn(&HostCtx) -> Result<DelegationResult, Explanation> + Send + Sync>),
 }
 
 impl ComponentBehaviour {
@@ -716,9 +714,9 @@ impl Executor {
         //    behaviour for each `component-decl.id`.
         // -----------------------------------------------------------------
         for comp in &verification.manifest.components {
-            let behaviour = registry.get(&comp.id).ok_or_else(|| {
-                RuntimeError::MissingComponent(hex_encode(&comp.id))
-            })?;
+            let behaviour = registry
+                .get(&comp.id)
+                .ok_or_else(|| RuntimeError::MissingComponent(hex_encode(&comp.id)))?;
             let declared = role_str(comp.role);
             let registered = behaviour.role_str();
             if declared != registered {
@@ -782,8 +780,7 @@ impl Executor {
         // keys have already been seen so the first-writer-wins rule
         // silently drops later duplicates.
         let mut produced_attributes: Vec<Attribute> = Vec::new();
-        let mut produced_keys: std::collections::HashSet<String> =
-            std::collections::HashSet::new();
+        let mut produced_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut explanations: Vec<Explanation> = Vec::new();
         let mut delegations: Vec<DelegationResult> = Vec::new();
         let mut denied = false;
@@ -884,8 +881,7 @@ impl Executor {
                                             &g,
                                             &manifest_component_ids,
                                         ) {
-                                            grants_with_origin
-                                                .push((g, comp.name.clone()));
+                                            grants_with_origin.push((g, comp.name.clone()));
                                         } else {
                                             // Wave 11 grant routing —
                                             // the guest named a
@@ -897,12 +893,10 @@ impl Executor {
                                             // so operators can see the
                                             // misconfiguration in
                                             // RuntimeResult.explanations.
-                                            explanations.push(
-                                                unknown_component_explanation(
-                                                    &comp.name,
-                                                    &g.component,
-                                                ),
-                                            );
+                                            explanations.push(unknown_component_explanation(
+                                                &comp.name,
+                                                &g.component,
+                                            ));
                                         }
                                     }
                                     // FC-0005 § Decision aggregation: an
@@ -979,12 +973,7 @@ impl Executor {
         //    the flat `explanation` collapse (backward compat) and the
         //    FC-0018 v0.2 `explanations` aggregation surface.
         // -----------------------------------------------------------------
-        let explanation = self.run_explain(
-            verification,
-            registry,
-            &bag,
-            &mut explanations,
-        );
+        let explanation = self.run_explain(verification, registry, &bag, &mut explanations);
 
         // -----------------------------------------------------------------
         // 6. Audit — one Materialised event per granted RequestedGrant.
@@ -997,12 +986,8 @@ impl Executor {
         if let Some(sink) = &self.audit_sink {
             if matches!(final_decision, Decision::Allow) {
                 for (grant, origin) in grants.iter().zip(granting_origins.iter()) {
-                    let event = build_materialised_event(
-                        self.now,
-                        verification.cookie_id,
-                        origin,
-                        grant,
-                    );
+                    let event =
+                        build_materialised_event(self.now, verification.cookie_id, origin, grant);
                     sink.emit(&event);
                 }
             }
@@ -1315,8 +1300,7 @@ fn grant_targets_known_component(
     grant: &RequestedGrant,
     manifest_component_ids: &HashSet<[u8; COOKIE_ID_LEN]>,
 ) -> bool {
-    grant.component == [0u8; COOKIE_ID_LEN]
-        || manifest_component_ids.contains(&grant.component)
+    grant.component == [0u8; COOKIE_ID_LEN] || manifest_component_ids.contains(&grant.component)
 }
 
 /// Build the advisory [`Explanation`] a Wave 11 grant-routing drop
@@ -1501,8 +1485,13 @@ mod tests {
     #[test]
     fn linear_produce_then_verify_allow() {
         // producer("token") -> verifier(consumes token).
-        let (p_decl, p_bytes) =
-            comp_decl("prod-bytes", "prod", ComponentRole::Produce, &["token"], &[]);
+        let (p_decl, p_bytes) = comp_decl(
+            "prod-bytes",
+            "prod",
+            ComponentRole::Produce,
+            &["token"],
+            &[],
+        );
         let (v_decl, v_bytes) = comp_decl(
             "verif-bytes",
             "verif",
@@ -1525,14 +1514,12 @@ mod tests {
         );
         reg.register(
             v_decl.id,
-            ComponentBehaviour::Verify(Box::new(|ctx| {
-                match ctx.get("token") {
-                    Some(AttributeValue::String(s)) if s == "t42" => Decision::Allow,
-                    _ => Decision::Deny(DenyReason {
-                        code: "fc.test.bad".into(),
-                        message: "missing token".into(),
-                    }),
-                }
+            ComponentBehaviour::Verify(Box::new(|ctx| match ctx.get("token") {
+                Some(AttributeValue::String(s)) if s == "t42" => Decision::Allow,
+                _ => Decision::Deny(DenyReason {
+                    code: "fc.test.bad".into(),
+                    message: "missing token".into(),
+                }),
             })),
         );
 
@@ -1563,8 +1550,7 @@ mod tests {
         // provides list, which forces them into distinct Kahn batches —
         // the exact "further verify/authorize invocations in subsequent
         // batches are skipped" case the module docs call out.
-        let (p_decl, p_bytes) =
-            comp_decl("prod", "prod", ComponentRole::Produce, &["x"], &[]);
+        let (p_decl, p_bytes) = comp_decl("prod", "prod", ComponentRole::Produce, &["x"], &[]);
         // verify1 "provides" y so verify2 has to wait for it — putting
         // them in separate Kahn batches so the short-circuit is
         // observable across a batch boundary.
@@ -1581,13 +1567,7 @@ mod tests {
             &["y"],
             &["x"],
         );
-        let (v2_decl, v2_bytes) = comp_decl(
-            "v2",
-            "v2",
-            ComponentRole::Verify,
-            &[],
-            &["y"],
-        );
+        let (v2_decl, v2_bytes) = comp_decl("v2", "v2", ComponentRole::Verify, &[], &["y"]);
         let mut bag = BTreeMap::new();
         bag.insert(p_decl.id, p_bytes);
         bag.insert(v1_decl.id, v1_bytes);
@@ -1648,10 +1628,8 @@ mod tests {
         // write the same attribute key. Under FC-0018 v0.2 the
         // executor silently drops the second write instead of raising
         // ProducerConflict.
-        let (p1_decl, p1_bytes) =
-            comp_decl("p1", "p1", ComponentRole::Produce, &["a"], &[]);
-        let (p2_decl, p2_bytes) =
-            comp_decl("p2", "p2", ComponentRole::Produce, &["b"], &[]);
+        let (p1_decl, p1_bytes) = comp_decl("p1", "p1", ComponentRole::Produce, &["a"], &[]);
+        let (p2_decl, p2_bytes) = comp_decl("p2", "p2", ComponentRole::Produce, &["b"], &[]);
         let mut bag = BTreeMap::new();
         bag.insert(p1_decl.id, p1_bytes);
         bag.insert(p2_decl.id, p2_bytes);
@@ -1689,8 +1667,7 @@ mod tests {
 
     #[test]
     fn missing_component_from_registry() {
-        let (v_decl, v_bytes) =
-            comp_decl("v", "v", ComponentRole::Verify, &[], &[]);
+        let (v_decl, v_bytes) = comp_decl("v", "v", ComponentRole::Verify, &[], &[]);
         let mut bag = BTreeMap::new();
         bag.insert(v_decl.id, v_bytes);
         let m = manifest(vec![v_decl.clone()]);
@@ -1714,8 +1691,7 @@ mod tests {
     #[test]
     fn role_mismatch() {
         // Manifest declares Verify; registry has a Produce.
-        let (v_decl, v_bytes) =
-            comp_decl("v", "v", ComponentRole::Verify, &[], &[]);
+        let (v_decl, v_bytes) = comp_decl("v", "v", ComponentRole::Verify, &[], &[]);
         let mut bag = BTreeMap::new();
         bag.insert(v_decl.id, v_bytes);
         let m = manifest(vec![v_decl.clone()]);
@@ -1747,8 +1723,7 @@ mod tests {
 
     #[test]
     fn authorize_deny_projects_to_verify_deny() {
-        let (a_decl, a_bytes) =
-            comp_decl("a", "authz", ComponentRole::Authorize, &[], &[]);
+        let (a_decl, a_bytes) = comp_decl("a", "authz", ComponentRole::Authorize, &[], &[]);
         let mut bag = BTreeMap::new();
         bag.insert(a_decl.id, a_bytes);
         let m = manifest(vec![a_decl.clone()]);
@@ -1785,8 +1760,7 @@ mod tests {
         // Authorize::Ok projects to Decision::Allow, so aggregation
         // yields Allow and grants survive the § Grant integration
         // filter.
-        let (a_decl, a_bytes) =
-            comp_decl("a", "authz", ComponentRole::Authorize, &[], &[]);
+        let (a_decl, a_bytes) = comp_decl("a", "authz", ComponentRole::Authorize, &[], &[]);
         let mut bag = BTreeMap::new();
         bag.insert(a_decl.id, a_bytes);
         let m = manifest(vec![a_decl.clone()]);
@@ -1796,10 +1770,7 @@ mod tests {
         reg.register(
             a_decl.id,
             ComponentBehaviour::Authorize(Box::new(|_| {
-                AuthorizeOutput::Ok(vec![
-                    requested_grant("filesystem"),
-                    requested_grant("http"),
-                ])
+                AuthorizeOutput::Ok(vec![requested_grant("filesystem"), requested_grant("http")])
             })),
         );
 
@@ -1810,10 +1781,7 @@ mod tests {
             out.grants[0].interface.canonical(),
             "wasi:filesystem/types@0.2.3"
         );
-        assert_eq!(
-            out.grants[1].interface.canonical(),
-            "wasi:http/types@0.2.3"
-        );
+        assert_eq!(out.grants[1].interface.canonical(), "wasi:http/types@0.2.3");
     }
 
     // -----------------------------------------------------------------
@@ -1822,10 +1790,8 @@ mod tests {
 
     #[test]
     fn explain_runs_after_decision() {
-        let (v_decl, v_bytes) =
-            comp_decl("v", "v", ComponentRole::Verify, &[], &[]);
-        let (e_decl, e_bytes) =
-            comp_decl("e", "explainer", ComponentRole::Explain, &[], &[]);
+        let (v_decl, v_bytes) = comp_decl("v", "v", ComponentRole::Verify, &[], &[]);
+        let (e_decl, e_bytes) = comp_decl("e", "explainer", ComponentRole::Explain, &[], &[]);
         let mut bag = BTreeMap::new();
         bag.insert(v_decl.id, v_bytes);
         bag.insert(e_decl.id, e_bytes);
@@ -1849,7 +1815,10 @@ mod tests {
             })),
         );
 
-        let out = Executor::new().with_now(42).execute(&ver, &reg).expect("execute");
+        let out = Executor::new()
+            .with_now(42)
+            .execute(&ver, &reg)
+            .expect("execute");
         assert_eq!(out.decision, Decision::Allow);
         let expl = out.explanation.expect("explanation present");
         assert!(expl.summary.contains("explained"));
@@ -1863,10 +1832,8 @@ mod tests {
 
     #[test]
     fn all_abstain_returns_abstain() {
-        let (v1_decl, v1_bytes) =
-            comp_decl("v1", "v1", ComponentRole::Verify, &[], &[]);
-        let (v2_decl, v2_bytes) =
-            comp_decl("v2", "v2", ComponentRole::Verify, &[], &[]);
+        let (v1_decl, v1_bytes) = comp_decl("v1", "v1", ComponentRole::Verify, &[], &[]);
+        let (v2_decl, v2_bytes) = comp_decl("v2", "v2", ComponentRole::Verify, &[], &[]);
         let mut bag = BTreeMap::new();
         bag.insert(v1_decl.id, v1_bytes);
         bag.insert(v2_decl.id, v2_bytes);
@@ -1894,8 +1861,7 @@ mod tests {
 
     #[test]
     fn audit_sink_receives_materialised_events() {
-        let (a_decl, a_bytes) =
-            comp_decl("a", "authz", ComponentRole::Authorize, &[], &[]);
+        let (a_decl, a_bytes) = comp_decl("a", "authz", ComponentRole::Authorize, &[], &[]);
         let mut bag = BTreeMap::new();
         bag.insert(a_decl.id, a_bytes);
         let m = manifest(vec![a_decl.clone()]);
@@ -1905,10 +1871,7 @@ mod tests {
         reg.register(
             a_decl.id,
             ComponentBehaviour::Authorize(Box::new(|_| {
-                AuthorizeOutput::Ok(vec![
-                    requested_grant("filesystem"),
-                    requested_grant("http"),
-                ])
+                AuthorizeOutput::Ok(vec![requested_grant("filesystem"), requested_grant("http")])
             })),
         );
 
@@ -1946,10 +1909,8 @@ mod tests {
         // Grants are dropped on non-Allow decisions, and audit events
         // follow the grants — so a Deny run emits zero events even
         // though an Authorize::Ok fired.
-        let (a_decl, a_bytes) =
-            comp_decl("a", "authz", ComponentRole::Authorize, &[], &[]);
-        let (v_decl, v_bytes) =
-            comp_decl("v", "veto", ComponentRole::Verify, &[], &[]);
+        let (a_decl, a_bytes) = comp_decl("a", "authz", ComponentRole::Authorize, &[], &[]);
+        let (v_decl, v_bytes) = comp_decl("v", "veto", ComponentRole::Verify, &[], &[]);
         let mut bag = BTreeMap::new();
         bag.insert(a_decl.id, a_bytes);
         bag.insert(v_decl.id, v_bytes);
@@ -2014,24 +1975,11 @@ mod tests {
         //   * Every closure fires exactly once.
         //   * Order of closure invocations is A, B, C, D (deterministic
         //     within a Kahn batch by manifest declaration order).
-        let (a_decl, a_bytes) =
-            comp_decl("A", "A", ComponentRole::Produce, &["x"], &[]);
-        let (b_decl, b_bytes) =
-            comp_decl("B", "B", ComponentRole::Produce, &["y"], &[]);
-        let (c_decl, c_bytes) = comp_decl(
-            "C",
-            "C",
-            ComponentRole::Produce,
-            &["combined"],
-            &["x", "y"],
-        );
-        let (d_decl, d_bytes) = comp_decl(
-            "D",
-            "D",
-            ComponentRole::Verify,
-            &[],
-            &["combined"],
-        );
+        let (a_decl, a_bytes) = comp_decl("A", "A", ComponentRole::Produce, &["x"], &[]);
+        let (b_decl, b_bytes) = comp_decl("B", "B", ComponentRole::Produce, &["y"], &[]);
+        let (c_decl, c_bytes) =
+            comp_decl("C", "C", ComponentRole::Produce, &["combined"], &["x", "y"]);
+        let (d_decl, d_bytes) = comp_decl("D", "D", ComponentRole::Verify, &[], &["combined"]);
 
         let mut bag = BTreeMap::new();
         bag.insert(a_decl.id, a_bytes);
@@ -2114,10 +2062,8 @@ mod tests {
         // FC-0005 § Decision aggregation: challenge outranks Allow when
         // no Deny is present. This test is the runtime-level analogue of
         // fc-context's aggregate_challenge_beats_allow_and_abstain.
-        let (v1_decl, v1_bytes) =
-            comp_decl("v1", "v1", ComponentRole::Verify, &[], &[]);
-        let (v2_decl, v2_bytes) =
-            comp_decl("v2", "v2", ComponentRole::Verify, &[], &[]);
+        let (v1_decl, v1_bytes) = comp_decl("v1", "v1", ComponentRole::Verify, &[], &[]);
+        let (v2_decl, v2_bytes) = comp_decl("v2", "v2", ComponentRole::Verify, &[], &[]);
         let mut bag = BTreeMap::new();
         bag.insert(v1_decl.id, v1_bytes);
         bag.insert(v2_decl.id, v2_bytes);
@@ -2156,27 +2102,10 @@ mod tests {
         // We wire the batches via a produce chain: verify emits "seed",
         // producer2 consumes "seed" and emits "final", explain consumes
         // "final".
-        let (v_decl, v_bytes) = comp_decl(
-            "v",
-            "v",
-            ComponentRole::Verify,
-            &["seed"],
-            &[],
-        );
-        let (p_decl, p_bytes) = comp_decl(
-            "p2",
-            "p2",
-            ComponentRole::Produce,
-            &["final"],
-            &["seed"],
-        );
-        let (e_decl, e_bytes) = comp_decl(
-            "e",
-            "e",
-            ComponentRole::Explain,
-            &[],
-            &["final"],
-        );
+        let (v_decl, v_bytes) = comp_decl("v", "v", ComponentRole::Verify, &["seed"], &[]);
+        let (p_decl, p_bytes) =
+            comp_decl("p2", "p2", ComponentRole::Produce, &["final"], &["seed"]);
+        let (e_decl, e_bytes) = comp_decl("e", "e", ComponentRole::Explain, &[], &["final"]);
 
         let mut bag = BTreeMap::new();
         bag.insert(v_decl.id, v_bytes);
@@ -2327,10 +2256,7 @@ mod tests {
     //    continue to land on grants unchanged.
     // -----------------------------------------------------------------
 
-    fn requested_grant_targeting(
-        iface: &str,
-        component: [u8; 32],
-    ) -> RequestedGrant {
+    fn requested_grant_targeting(iface: &str, component: [u8; 32]) -> RequestedGrant {
         RequestedGrant {
             component,
             interface: InterfaceId::new("wasi", iface, "types", "0.2.3"),
@@ -2347,10 +2273,8 @@ mod tests {
         // names a real component in the manifest (its verify sibling).
         // The grant must land on RuntimeResult.grants verbatim and
         // NOT produce an advisory drop explanation.
-        let (a_decl, a_bytes) =
-            comp_decl("a", "authz", ComponentRole::Authorize, &[], &[]);
-        let (v_decl, v_bytes) =
-            comp_decl("v", "verify-target", ComponentRole::Verify, &[], &[]);
+        let (a_decl, a_bytes) = comp_decl("a", "authz", ComponentRole::Authorize, &[], &[]);
+        let (v_decl, v_bytes) = comp_decl("v", "verify-target", ComponentRole::Verify, &[], &[]);
         let mut bag = BTreeMap::new();
         bag.insert(a_decl.id, a_bytes);
         bag.insert(v_decl.id, v_bytes);
@@ -2362,10 +2286,7 @@ mod tests {
         reg.register(
             a_decl.id,
             ComponentBehaviour::Authorize(Box::new(move |_| {
-                AuthorizeOutput::Ok(vec![requested_grant_targeting(
-                    "filesystem",
-                    target_id,
-                )])
+                AuthorizeOutput::Ok(vec![requested_grant_targeting("filesystem", target_id)])
             })),
         );
         reg.register(
@@ -2389,8 +2310,7 @@ mod tests {
         // manifest. The grant must be dropped and RuntimeResult
         // .explanations must grow by exactly one advisory entry naming
         // the authorizer.
-        let (a_decl, a_bytes) =
-            comp_decl("a", "authz", ComponentRole::Authorize, &[], &[]);
+        let (a_decl, a_bytes) = comp_decl("a", "authz", ComponentRole::Authorize, &[], &[]);
         let mut bag = BTreeMap::new();
         bag.insert(a_decl.id, a_bytes);
         let m = manifest(vec![a_decl.clone()]);
@@ -2403,9 +2323,7 @@ mod tests {
         reg.register(
             a_decl.id,
             ComponentBehaviour::Authorize(Box::new(move |_| {
-                AuthorizeOutput::Ok(vec![
-                    requested_grant_targeting("filesystem", unknown_id),
-                ])
+                AuthorizeOutput::Ok(vec![requested_grant_targeting("filesystem", unknown_id)])
             })),
         );
 
@@ -2444,8 +2362,7 @@ mod tests {
         // on RuntimeResult.grants unchanged (wildcard / "applies to any
         // component"). This is the backward-compat path every wave-10
         // test relies on.
-        let (a_decl, a_bytes) =
-            comp_decl("a", "authz", ComponentRole::Authorize, &[], &[]);
+        let (a_decl, a_bytes) = comp_decl("a", "authz", ComponentRole::Authorize, &[], &[]);
         let mut bag = BTreeMap::new();
         bag.insert(a_decl.id, a_bytes);
         let m = manifest(vec![a_decl.clone()]);
@@ -2455,10 +2372,7 @@ mod tests {
         reg.register(
             a_decl.id,
             ComponentBehaviour::Authorize(Box::new(|_| {
-                AuthorizeOutput::Ok(vec![requested_grant_targeting(
-                    "filesystem",
-                    [0u8; 32],
-                )])
+                AuthorizeOutput::Ok(vec![requested_grant_targeting("filesystem", [0u8; 32])])
             })),
         );
 

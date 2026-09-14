@@ -113,12 +113,11 @@ use fc_manifest::{Constraint, DelegationRecord, InterfaceId, Manifest, MANIFEST_
 use serde::Deserialize;
 
 use crate::issue::{
-    build_components, build_metadata, external_source_count, format_principal_kv,
-    IssueError, JsonAttribute, JsonComponent, JsonPrincipal,
+    build_components, build_metadata, external_source_count, format_principal_kv, IssueError,
+    JsonAttribute, JsonComponent, JsonPrincipal,
 };
 use crate::json_constraints::{
-    build_delegation_constraints, build_static_grants, JsonDelegationConstraint,
-    JsonStaticGrant,
+    build_delegation_constraints, build_static_grants, JsonDelegationConstraint, JsonStaticGrant,
 };
 use crate::signing_common::{load_signer, read_manifest_bytes, resolve_manifest_cap};
 use crate::{DelegateArgs, ExitCode};
@@ -135,11 +134,7 @@ use crate::{DelegateArgs, ExitCode};
 /// 5. Load the signing key from `--signer` per `--algorithm`.
 /// 6. Call [`fc_issuer::issue_delegate`] to assemble the envelope.
 /// 7. Write the bytes to `--output`.
-pub fn run(
-    args: &DelegateArgs,
-    stdout: &mut dyn Write,
-    stderr: &mut dyn Write,
-) -> ExitCode {
+pub fn run(args: &DelegateArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCode {
     // 0. Resolve the effective stdin manifest cap. Same up-front
     //    validation `fc issue` runs — an out-of-range `--manifest-cap`
     //    fails loudly before the parent envelope is even opened so
@@ -175,22 +170,22 @@ pub fn run(
     };
 
     // 2 + 3. Load and materialise the delegation spec.
-    let (mut manifest, bag) =
-        match load_delegation_spec(&args.manifest, manifest_cap, &parent_info) {
-            Ok(v) => v,
-            Err(IssueError::Framing(msg)) => {
-                let _ = writeln!(stderr, "fc delegate: {msg}");
-                return ExitCode::Framing;
-            }
-            Err(IssueError::Config(msg)) => {
-                let _ = writeln!(stderr, "fc delegate: {msg}");
-                return ExitCode::Config;
-            }
-            Err(IssueError::IssueOutput(msg)) => {
-                let _ = writeln!(stderr, "fc delegate: {msg}");
-                return ExitCode::DelegateOutput;
-            }
-        };
+    let (mut manifest, bag) = match load_delegation_spec(&args.manifest, manifest_cap, &parent_info)
+    {
+        Ok(v) => v,
+        Err(IssueError::Framing(msg)) => {
+            let _ = writeln!(stderr, "fc delegate: {msg}");
+            return ExitCode::Framing;
+        }
+        Err(IssueError::Config(msg)) => {
+            let _ = writeln!(stderr, "fc delegate: {msg}");
+            return ExitCode::Config;
+        }
+        Err(IssueError::IssueOutput(msg)) => {
+            let _ = writeln!(stderr, "fc delegate: {msg}");
+            return ExitCode::DelegateOutput;
+        }
+    };
 
     // Apply --issued-at (explicit override wins over JSON default).
     if let Some(ts) = args.issued_at {
@@ -199,9 +194,7 @@ pub fn run(
 
     // 4. Attenuation-on-expires. Root cookies (parent_expires=None)
     //    never widen because there is no upper bound to widen against.
-    if let (Some(child_exp), Some(parent_exp)) =
-        (manifest.expires, parent_info.expires)
-    {
+    if let (Some(child_exp), Some(parent_exp)) = (manifest.expires, parent_info.expires) {
         if child_exp > parent_exp {
             let _ = writeln!(
                 stderr,
@@ -215,14 +208,13 @@ pub fn run(
     //    step because the caller wants to know at CI time that the key
     //    material is loadable — deferring it to a later `fc delegate`
     //    invocation would defeat the point of a dry run.
-    let signer =
-        match load_signer(args.algorithm, &args.signer, manifest.issuer.clone()) {
-            Ok(s) => s,
-            Err(e) => {
-                let _ = writeln!(stderr, "fc delegate: signer: {e}");
-                return ExitCode::Config;
-            }
-        };
+    let signer = match load_signer(args.algorithm, &args.signer, manifest.issuer.clone()) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = writeln!(stderr, "fc delegate: signer: {e}");
+            return ExitCode::Config;
+        }
+    };
 
     // 5b. Dry-run branch. Preview the intersection of parent + child
     //     `delegation_constraints[]`, print the summary, and exit
@@ -240,28 +232,20 @@ pub fn run(
             args.output.display(),
         );
         drop(signer);
-        return run_dry_run(
-            args,
-            &manifest,
-            &bag,
-            &parent_info,
-            stdout,
-            stderr,
-        );
+        return run_dry_run(args, &manifest, &bag, &parent_info, stdout, stderr);
     }
 
     // 6. Assemble the delegate envelope. `issue_delegate` re-runs the
     //    parent-cookie-id / depth checks internally; here they should
     //    all pass because we built the delegation record from the same
     //    parent envelope.
-    let bytes =
-        match fc_issuer::issue_delegate(&parent_bytes, &manifest, &bag, signer.as_ref()) {
-            Ok(b) => b,
-            Err(e) => {
-                let _ = writeln!(stderr, "fc delegate: assemble: {e}");
-                return exit_code_for_issuer(&e);
-            }
-        };
+    let bytes = match fc_issuer::issue_delegate(&parent_bytes, &manifest, &bag, signer.as_ref()) {
+        Ok(b) => b,
+        Err(e) => {
+            let _ = writeln!(stderr, "fc delegate: assemble: {e}");
+            return exit_code_for_issuer(&e);
+        }
+    };
 
     // 7. Write the bytes out. Dedicated exit code so a shell wrapper
     //    can wire disk-full / permission errors to a specific retry.
@@ -358,9 +342,7 @@ fn preview_delegation_constraints(
                 Some(cc) => {
                     let parent_bk = fc_broker::Constraint::from(pc);
                     let child_bk = fc_broker::Constraint::from(*cc);
-                    if let Err(err) =
-                        fc_constraints::constraint_narrows(&parent_bk, &child_bk)
-                    {
+                    if let Err(err) = fc_constraints::constraint_narrows(&parent_bk, &child_bk) {
                         return IntersectionPreview::WouldWiden {
                             interface: iface.canonical(),
                             key: pc.key().to_string(),
@@ -567,27 +549,24 @@ struct ParentInfo {
 fn load_parent_info(parent_bytes: &[u8]) -> Result<ParentInfo, String> {
     // Reuse the issuer's fully-checked parse path for cookie id +
     // depth (framing, signature table, canonical manifest).
-    let record = fc_issuer::delegation_record_from_parent(parent_bytes)
-        .map_err(|e| e.to_string())?;
+    let record =
+        fc_issuer::delegation_record_from_parent(parent_bytes).map_err(|e| e.to_string())?;
 
     // Re-parse to recover expires. Framing + signature table + strict
     // canonical decode all had to succeed inside `delegation_record_from_parent`,
     // so these calls are effectively guaranteed to succeed as well; we
     // still handle every failure explicitly to avoid an inline panic.
-    let envelope =
-        fc_artifact::Envelope::parse(parent_bytes).map_err(|e| e.to_string())?;
+    let envelope = fc_artifact::Envelope::parse(parent_bytes).map_err(|e| e.to_string())?;
     let table = fc_signature::SignatureTable::parse(&envelope.cose_sign_bytes)
         .map_err(|e| e.to_string())?;
-    let parent_manifest = Manifest::parse_canonical(&table.payload)
-        .map_err(|e| e.to_string())?;
+    let parent_manifest = Manifest::parse_canonical(&table.payload).map_err(|e| e.to_string())?;
 
     // `record.depth` is the *child*'s depth (parent_depth + 1) per
     // fc_issuer::delegation_record_from_parent. We want the parent's
     // own depth here, which the issuer helper doesn't expose. Read it
     // straight off the re-parsed manifest so we don't take a
     // subtraction that assumes a specific bump semantic.
-    let parent_depth =
-        parent_manifest.delegation.as_ref().and_then(|d| d.depth);
+    let parent_depth = parent_manifest.delegation.as_ref().and_then(|d| d.depth);
 
     Ok(ParentInfo {
         cookie_id: record.parent,
@@ -615,8 +594,7 @@ fn load_delegation_spec(
     cap: usize,
     parent_info: &ParentInfo,
 ) -> Result<(Manifest, BTreeMap<[u8; 32], Vec<u8>>), IssueError> {
-    let bytes = read_manifest_bytes(path, cap)
-        .map_err(|e| IssueError::Framing(e.to_string()))?;
+    let bytes = read_manifest_bytes(path, cap).map_err(|e| IssueError::Framing(e.to_string()))?;
     let json: JsonDelegationSpec = serde_json::from_slice(&bytes)
         .map_err(|e| IssueError::Framing(format!("parsing delegation spec JSON: {e}")))?;
     json.into_manifest(parent_info)
@@ -813,15 +791,11 @@ mod tests {
                 constraints: vec![
                     JsonInterfaceConstraint {
                         key: "root".into(),
-                        value: JsonConstraintValue::String {
-                            value: "/a".into(),
-                        },
+                        value: JsonConstraintValue::String { value: "/a".into() },
                     },
                     JsonInterfaceConstraint {
                         key: "root".into(),
-                        value: JsonConstraintValue::String {
-                            value: "/b".into(),
-                        },
+                        value: JsonConstraintValue::String { value: "/b".into() },
                     },
                 ],
             }],
@@ -881,7 +855,9 @@ mod tests {
             static_grants: vec![],
         };
         let (manifest, _) = spec.into_manifest(&dummy_parent_info()).unwrap();
-        let d = manifest.delegation.expect("delegate manifest has delegation");
+        let d = manifest
+            .delegation
+            .expect("delegate manifest has delegation");
         assert_eq!(d.depth, Some(0));
     }
 
@@ -907,10 +883,7 @@ mod tests {
             delegation_constraints: BTreeMap::new(),
         };
         let (manifest, _) = spec.into_manifest(&parent_info).unwrap();
-        assert_eq!(
-            manifest.delegation.as_ref().unwrap().parent,
-            [0xcd; 32],
-        );
+        assert_eq!(manifest.delegation.as_ref().unwrap().parent, [0xcd; 32],);
     }
 
     #[test]

@@ -26,8 +26,8 @@
 
 use std::collections::BTreeMap;
 
-use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -150,10 +150,9 @@ pub fn wrap(
         return Err(WrapError::ReservedClaim("fc-envelope"));
     }
     let b64 = URL_SAFE_NO_PAD.encode(envelope);
-    claims.custom.insert(
-        "fc-envelope".to_string(),
-        serde_json::Value::String(b64),
-    );
+    claims
+        .custom
+        .insert("fc-envelope".to_string(), serde_json::Value::String(b64));
     Ok(encode_jwt(&claims, signer)?)
 }
 
@@ -191,10 +190,7 @@ pub fn unwrap(jwt: &str) -> Result<Vec<u8>, UnwrapError> {
     // Strict base64url: no padding, only URL-safe alphabet. Non-
     // canonical forms are a hard reject per FC-0027 §Variant 1
     // §Encoding — see the security rationale in that section.
-    if envelope_b64.contains('=')
-        || envelope_b64.contains('+')
-        || envelope_b64.contains('/')
-    {
+    if envelope_b64.contains('=') || envelope_b64.contains('+') || envelope_b64.contains('/') {
         return Err(UnwrapError::NonCanonicalBase64);
     }
 
@@ -209,10 +205,7 @@ pub fn unwrap(jwt: &str) -> Result<Vec<u8>, UnwrapError> {
 /// hand-rolled two-step sequences make it easy to accidentally
 /// authorise on the outer JWT claims without opening the envelope
 /// (see FC-0027 §Security §Wrap-vs-verify).
-pub fn verify_wrapped(
-    jwt: &str,
-    verifier: &Verifier,
-) -> Result<Verification, VerifyWrappedError> {
+pub fn verify_wrapped(jwt: &str, verifier: &Verifier) -> Result<Verification, VerifyWrappedError> {
     let envelope_bytes = unwrap(jwt)?;
     Ok(verifier.verify(&envelope_bytes)?)
 }
@@ -281,10 +274,7 @@ pub fn project(
                 obj.insert("resource".into(), serde_json::Value::String(r.clone()));
             }
             if let Some(e) = grant.expires_at {
-                obj.insert(
-                    "expires_at".into(),
-                    serde_json::Value::Number(e.into()),
-                );
+                obj.insert("expires_at".into(), serde_json::Value::Number(e.into()));
             }
             serde_json::Value::Object(obj)
         })
@@ -327,12 +317,10 @@ fn encode_jwt(claims: &JwtClaims, signer: &dyn Signer) -> Result<String, EncodeE
         "alg": alg,
         "typ": "JWT",
     });
-    let header_b64 = URL_SAFE_NO_PAD.encode(
-        serde_json::to_vec(&header).map_err(|e| EncodeError::Serialize(e.to_string()))?,
-    );
-    let payload_b64 = URL_SAFE_NO_PAD.encode(
-        serde_json::to_vec(claims).map_err(|e| EncodeError::Serialize(e.to_string()))?,
-    );
+    let header_b64 = URL_SAFE_NO_PAD
+        .encode(serde_json::to_vec(&header).map_err(|e| EncodeError::Serialize(e.to_string()))?);
+    let payload_b64 = URL_SAFE_NO_PAD
+        .encode(serde_json::to_vec(claims).map_err(|e| EncodeError::Serialize(e.to_string()))?);
     let signing_input = format!("{}.{}", header_b64, payload_b64);
     let sig_bytes = signer
         .sign(signing_input.as_bytes())
@@ -382,8 +370,7 @@ fn hex32(bytes: &[u8; 32]) -> String {
 #[allow(dead_code)]
 fn envelope_cookie_id_hex(envelope_bytes: &[u8]) -> Result<String, String> {
     let env = Envelope::parse(envelope_bytes).map_err(|e| e.to_string())?;
-    let table =
-        SignatureTable::parse(&env.cose_sign_bytes).map_err(|e| e.to_string())?;
+    let table = SignatureTable::parse(&env.cose_sign_bytes).map_err(|e| e.to_string())?;
     let hash: [u8; 32] = Sha256::digest(&table.payload).into();
     Ok(hex32(&hash))
 }

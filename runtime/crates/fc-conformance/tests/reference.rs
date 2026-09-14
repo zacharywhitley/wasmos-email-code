@@ -30,9 +30,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use fc_manifest::Principal;
 use fc_runtime_wasmtime::WasmtimeExecutor;
 use fc_signer_software::Ed25519Signer;
-use fc_manifest::Principal;
 
 /// Root of the fixture tree relative to this crate's `CARGO_MANIFEST_DIR`.
 ///
@@ -224,11 +224,15 @@ fn parse_expected(text: &str) -> ExpectedOutcome {
                     section = Section::GrantConstraint;
                 }
                 "manifest_attributes" => {
-                    outcome.manifest_attributes.push(ExpectedAttribute::default());
+                    outcome
+                        .manifest_attributes
+                        .push(ExpectedAttribute::default());
                     section = Section::ManifestAttribute;
                 }
                 "produced_attributes" => {
-                    outcome.produced_attributes.push(ExpectedAttribute::default());
+                    outcome
+                        .produced_attributes
+                        .push(ExpectedAttribute::default());
                     section = Section::ProducedAttribute;
                 }
                 other => panic!("unknown [[section]] `{other}` in expected TOML"),
@@ -415,7 +419,10 @@ fn drive_one(
     // for every fixture regardless of category.
     let signer = signer_for(category);
     let verifier = fc_verify::Verifier::builder()
-        .trusted_signer_key(Principal::did_web("signer.example.com"), signer.public_key())
+        .trusted_signer_key(
+            Principal::did_web("signer.example.com"),
+            signer.public_key(),
+        )
         .now(1_700_000_100)
         .build()
         .map_err(|e| format!("verifier builder: {e}"))?;
@@ -477,7 +484,12 @@ fn drive_one(
                 got.constraints.len()
             ));
         }
-        for (cidx, (gc, wc)) in got.constraints.iter().zip(want.constraints.iter()).enumerate() {
+        for (cidx, (gc, wc)) in got
+            .constraints
+            .iter()
+            .zip(want.constraints.iter())
+            .enumerate()
+        {
             let (got_key, got_kind, got_value_raw) = project_constraint(gc);
             if got_key != wc.key {
                 return Err(format!(
@@ -584,7 +596,13 @@ fn project_constraint(c: &fc_broker::Constraint) -> (String, String, String) {
         fc_broker::Constraint::BytesValue(k, v) => (
             k.clone(),
             "bytes-value".into(),
-            format!("[{}]", v.iter().map(|b| format!("{b}")).collect::<Vec<_>>().join(", ")),
+            format!(
+                "[{}]",
+                v.iter()
+                    .map(|b| format!("{b}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
         ),
         fc_broker::Constraint::IntegerValue(k, v) => {
             (k.clone(), "integer-value".into(), format!("{v}"))
@@ -610,7 +628,9 @@ fn project_attribute_value(v: &fc_context::AttributeValue) -> (String, String) {
         fc_context::AttributeValue::String(s) => ("string".into(), toml_string(s)),
         fc_context::AttributeValue::Bytes(b) => (
             "bytes-hex".into(),
-            b.iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
+            b.iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>(),
         ),
         fc_context::AttributeValue::ListString(v) => {
             let items: Vec<String> = v.iter().map(|s| toml_string(s)).collect();
@@ -631,9 +651,7 @@ fn project_manifest_attributes(manifest: &fc_manifest::Manifest) -> Vec<Expected
             fc_manifest::MetadataValue::Text(s) => ("string".to_string(), toml_string(s)),
             fc_manifest::MetadataValue::Bool(b) => ("boolean".to_string(), format!("{b}")),
             fc_manifest::MetadataValue::Int(i) => ("integer".to_string(), format!("{i}")),
-            other => panic!(
-                "unsupported manifest metadata shape for key `{key}`: {other:?}"
-            ),
+            other => panic!("unsupported manifest metadata shape for key `{key}`: {other:?}"),
         };
         out.push(ExpectedAttribute {
             key: key.clone(),

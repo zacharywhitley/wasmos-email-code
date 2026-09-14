@@ -120,10 +120,7 @@ fn principal_wire_fixtures_decode_to_expected_shape() {
         // Assert: the decoded structure is a CBOR map.
         let entries = match &decoded {
             CborValue::Map(entries) => entries,
-            other => panic!(
-                "[{}] expected top-level CBOR map, got {other:?}",
-                fx.label
-            ),
+            other => panic!("[{}] expected top-level CBOR map, got {other:?}", fx.label),
         };
 
         // Assert: exactly two entries.

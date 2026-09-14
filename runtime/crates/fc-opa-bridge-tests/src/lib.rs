@@ -57,12 +57,10 @@ mod bindings {
     });
 }
 
-pub use bindings::fortunecookie::types::types::{
-    Attribute, AttributeValue, Attributes, Severity,
-};
 pub use bindings::exports::fortunecookie::core::verify::Decision;
 pub use bindings::fortunecookie::authorization::grants::{Constraint, InterfaceId};
 pub use bindings::fortunecookie::core::types::DenyReason;
+pub use bindings::fortunecookie::types::types::{Attribute, AttributeValue, Attributes, Severity};
 pub use bindings::FcOpaBridge;
 
 // Shorthand re-imports so this module's Host impls and fixture
@@ -305,10 +303,7 @@ impl wit_signatures::Host for HostState {
             issued_at: Some(f.issued_at),
         })
     }
-    fn get_signature(
-        &mut self,
-        _id: wit_signatures::SignatureId,
-    ) -> wasmtime::Result<Vec<u8>> {
+    fn get_signature(&mut self, _id: wit_signatures::SignatureId) -> wasmtime::Result<Vec<u8>> {
         unreachable!(
             "test double: bridge does not call signatures::get-signature; \
              SignatureFixture omits raw signature bytes"
@@ -318,9 +313,7 @@ impl wit_signatures::Host for HostState {
         &mut self,
         _id: wit_signatures::SignatureId,
     ) -> wasmtime::Result<Vec<u8>> {
-        unreachable!(
-            "test double: bridge does not call signatures::get-protected-header"
-        )
+        unreachable!("test double: bridge does not call signatures::get-protected-header")
     }
     fn get_signed_payload(&mut self) -> wasmtime::Result<Vec<u8>> {
         Ok(vec![])
@@ -332,23 +325,15 @@ impl wit_signatures::Host for HostState {
         &mut self,
         _id: wit_signatures::SignatureId,
     ) -> wasmtime::Result<Vec<wit_signatures::EvidenceEntry>> {
-        unreachable!(
-            "test double: bridge does not call signatures::get-evidence"
-        )
+        unreachable!("test double: bridge does not call signatures::get-evidence")
     }
     fn get_external_aad(&mut self) -> wasmtime::Result<Vec<u8>> {
         Ok(vec![])
     }
-    fn is_trusted(
-        &mut self,
-        id: wit_signatures::SignatureId,
-    ) -> wasmtime::Result<bool> {
+    fn is_trusted(&mut self, id: wit_signatures::SignatureId) -> wasmtime::Result<bool> {
         Ok(self.signatures[id.index as usize].trusted)
     }
-    fn is_verified(
-        &mut self,
-        id: wit_signatures::SignatureId,
-    ) -> wasmtime::Result<bool> {
+    fn is_verified(&mut self, id: wit_signatures::SignatureId) -> wasmtime::Result<bool> {
         Ok(self.signatures[id.index as usize].verified)
     }
 }
@@ -423,10 +408,7 @@ impl bindings::fortunecookie::types::context::HostCtx for HostState {
         Ok(ctx.cookie_id.clone())
     }
 
-    fn delegation_chain(
-        &mut self,
-        this: Resource<CtxState>,
-    ) -> wasmtime::Result<Vec<Vec<u8>>> {
+    fn delegation_chain(&mut self, this: Resource<CtxState>) -> wasmtime::Result<Vec<Vec<u8>>> {
         let ctx = self.table.get(&this)?;
         Ok(ctx.delegation_chain.clone())
     }
@@ -450,7 +432,10 @@ impl bindings::fortunecookie::types::context::HostCtx for HostState {
         let mut entries: Vec<Attribute> = ctx
             .attributes
             .iter()
-            .map(|(k, v)| Attribute { key: k.clone(), value: v.clone() })
+            .map(|(k, v)| Attribute {
+                key: k.clone(),
+                value: v.clone(),
+            })
             .collect();
         entries.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(Attributes { entries })
@@ -529,7 +514,11 @@ impl Harness {
         )
         .expect("wire host imports into linker");
 
-        Self { engine, component, linker }
+        Self {
+            engine,
+            component,
+            linker,
+        }
     }
 
     /// Instantiate + invoke `verify` with the given ctx state and a

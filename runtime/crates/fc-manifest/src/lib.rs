@@ -239,10 +239,7 @@ impl InterfaceId {
         let (interface, version) = rest
             .split_once('@')
             .ok_or_else(|| ManifestError::InvalidInterfaceId(s.to_string()))?;
-        if namespace.is_empty()
-            || package.is_empty()
-            || interface.is_empty()
-            || version.is_empty()
+        if namespace.is_empty() || package.is_empty() || interface.is_empty() || version.is_empty()
         {
             return Err(ManifestError::InvalidInterfaceId(s.to_string()));
         }
@@ -636,9 +633,7 @@ pub enum ManifestError {
     BadComponentIdLen(usize),
 
     /// The nonce was outside the CDDL-declared size range.
-    #[error(
-        "nonce length {0} out of range [{NONCE_MIN_LEN}, {NONCE_MAX_LEN}]"
-    )]
+    #[error("nonce length {0} out of range [{NONCE_MIN_LEN}, {NONCE_MAX_LEN}]")]
     NonceOutOfRange(usize),
 
     /// A component name was empty or exceeded [`NAME_MAX_LEN`] bytes.
@@ -919,10 +914,7 @@ impl Manifest {
     ///   declaration and `computed` differ. The error string names
     ///   the first divergence found — sufficient for logs and
     ///   operator diagnosis.
-    pub fn verify_static_grants_match<I>(
-        &self,
-        computed: I,
-    ) -> Result<(), ManifestError>
+    pub fn verify_static_grants_match<I>(&self, computed: I) -> Result<(), ManifestError>
     where
         I: IntoIterator<Item = (InterfaceId, StaticGrant)>,
     {
@@ -1157,7 +1149,12 @@ fn static_grant_to_cbor(
     ));
     entries.push((
         text("constraints"),
-        CborValue::Array(sorted_constraints.iter().map(|c| constraint_to_cbor(c)).collect()),
+        CborValue::Array(
+            sorted_constraints
+                .iter()
+                .map(|c| constraint_to_cbor(c))
+                .collect(),
+        ),
     ));
     if let Some(resource) = &grant.resource {
         entries.push((text("resource"), text(resource)));
@@ -1375,9 +1372,7 @@ fn delegation_to_cbor(d: &DelegationRecord) -> CborValue {
     sort_map(entries)
 }
 
-fn metadata_map_to_cbor(
-    m: &BTreeMap<String, MetadataValue>,
-) -> Result<CborValue, ManifestError> {
+fn metadata_map_to_cbor(m: &BTreeMap<String, MetadataValue>) -> Result<CborValue, ManifestError> {
     let mut entries: Vec<(CborValue, CborValue)> = Vec::with_capacity(m.len());
     for (k, v) in m {
         entries.push((text(k), metadata_value_to_cbor(v)?));
@@ -1417,8 +1412,7 @@ fn decode_manifest(value: CborValue) -> Result<Manifest, ManifestError> {
     let mut graph: Option<ExecutionGraph> = None;
     let mut delegation: Option<DelegationRecord> = None;
     let mut metadata: BTreeMap<String, MetadataValue> = BTreeMap::new();
-    let mut delegation_constraints: BTreeMap<InterfaceId, Vec<Constraint>> =
-        BTreeMap::new();
+    let mut delegation_constraints: BTreeMap<InterfaceId, Vec<Constraint>> = BTreeMap::new();
     let mut static_grants: Option<BTreeMap<InterfaceId, StaticGrant>> = None;
 
     for (k, v) in entries {
@@ -1464,12 +1458,7 @@ fn decode_manifest(value: CborValue) -> Result<Manifest, ManifestError> {
             "static-grants" => {
                 static_grants = Some(decode_static_grants(v, expires)?);
             }
-            other => {
-                return Err(ManifestError::UnknownField(
-                    other.to_string(),
-                    "<manifest>",
-                ))
-            }
+            other => return Err(ManifestError::UnknownField(other.to_string(), "<manifest>")),
         }
     }
 
@@ -1500,9 +1489,7 @@ fn decode_static_grants(
         let iface = InterfaceId::parse(&iface_text)?;
         let grant = decode_static_grant(v, &iface, manifest_expires)?;
         if out.insert(iface.clone(), grant).is_some() {
-            return Err(ManifestError::DuplicateStaticGrantInterface(
-                iface_text,
-            ));
+            return Err(ManifestError::DuplicateStaticGrantInterface(iface_text));
         }
     }
     Ok(out)
@@ -1523,8 +1510,7 @@ fn decode_static_grant(
         let key = expect_text_key(k, "static-grants[iface]")?;
         match key.as_str() {
             "operations" => {
-                operations =
-                    decode_string_array(v, "static-grants[iface].operations")?;
+                operations = decode_string_array(v, "static-grants[iface].operations")?;
             }
             "constraints" => {
                 let arr = expect_array(v, "static-grants[iface].constraints")?;
@@ -1641,10 +1627,8 @@ fn decode_constraint(v: CborValue) -> Result<Constraint, ManifestError> {
         });
     }
     let mut iter = items.into_iter();
-    let kind =
-        expect_text(iter.next().unwrap(), "delegation-constraints[iface][].kind")?;
-    let key =
-        expect_text(iter.next().unwrap(), "delegation-constraints[iface][].key")?;
+    let kind = expect_text(iter.next().unwrap(), "delegation-constraints[iface][].kind")?;
+    let key = expect_text(iter.next().unwrap(), "delegation-constraints[iface][].key")?;
     let value = iter.next().unwrap();
     Ok(match kind.as_str() {
         "string-value" => Constraint::StringValue(
@@ -1738,9 +1722,7 @@ fn decode_component(v: CborValue) -> Result<ComponentDecl, ManifestError> {
                     "authorize" => ComponentRole::Authorize,
                     "explain" => ComponentRole::Explain,
                     "delegate" => ComponentRole::Delegate,
-                    other => {
-                        return Err(ManifestError::UnknownComponentRole(other.to_string()))
-                    }
+                    other => return Err(ManifestError::UnknownComponentRole(other.to_string())),
                 });
             }
             "source" => source = Some(decode_component_source(v)?),
@@ -1773,7 +1755,9 @@ fn decode_component_source(v: CborValue) -> Result<ComponentSource, ManifestErro
     match v {
         CborValue::Text(s) => match s.as_str() {
             "embedded" => Ok(ComponentSource::Embedded),
-            other => Err(ManifestError::UnknownComponentSourceScheme(other.to_string())),
+            other => Err(ManifestError::UnknownComponentSourceScheme(
+                other.to_string(),
+            )),
         },
         CborValue::Map(entries) => {
             let mut scheme: Option<String> = None;
@@ -1781,9 +1765,7 @@ fn decode_component_source(v: CborValue) -> Result<ComponentSource, ManifestErro
             for (k, v) in entries {
                 let key = expect_text_key(k, "components[].source")?;
                 match key.as_str() {
-                    "scheme" => {
-                        scheme = Some(expect_text(v, "components[].source.scheme")?)
-                    }
+                    "scheme" => scheme = Some(expect_text(v, "components[].source.scheme")?),
                     "value" => value = Some(expect_text(v, "components[].source.value")?),
                     other => {
                         return Err(ManifestError::UnknownField(
@@ -1793,10 +1775,8 @@ fn decode_component_source(v: CborValue) -> Result<ComponentSource, ManifestErro
                     }
                 }
             }
-            let scheme = scheme
-                .ok_or(ManifestError::MissingField("components[].source.scheme"))?;
-            let value = value
-                .ok_or(ManifestError::MissingField("components[].source.value"))?;
+            let scheme = scheme.ok_or(ManifestError::MissingField("components[].source.scheme"))?;
+            let value = value.ok_or(ManifestError::MissingField("components[].source.value"))?;
             match scheme.as_str() {
                 "oci" => Ok(ComponentSource::Oci(value)),
                 "https" => Ok(ComponentSource::Https(value)),
@@ -1918,12 +1898,7 @@ fn decode_delegation(v: CborValue) -> Result<DelegationRecord, ManifestError> {
                 }
                 depth = Some(n as u64);
             }
-            other => {
-                return Err(ManifestError::UnknownField(
-                    other.to_string(),
-                    "delegation",
-                ))
-            }
+            other => return Err(ManifestError::UnknownField(other.to_string(), "delegation")),
         }
     }
     Ok(DelegationRecord {
@@ -1933,7 +1908,10 @@ fn decode_delegation(v: CborValue) -> Result<DelegationRecord, ManifestError> {
     })
 }
 
-fn decode_component_id(v: CborValue, field: &'static str) -> Result<[u8; COMPONENT_ID_LEN], ManifestError> {
+fn decode_component_id(
+    v: CborValue,
+    field: &'static str,
+) -> Result<[u8; COMPONENT_ID_LEN], ManifestError> {
     let raw = expect_bytes(v, field)?;
     if raw.len() != COMPONENT_ID_LEN {
         return Err(ManifestError::BadComponentIdLen(raw.len()));
@@ -1943,9 +1921,7 @@ fn decode_component_id(v: CborValue, field: &'static str) -> Result<[u8; COMPONE
     Ok(out)
 }
 
-fn decode_metadata_map(
-    v: CborValue,
-) -> Result<BTreeMap<String, MetadataValue>, ManifestError> {
+fn decode_metadata_map(v: CborValue) -> Result<BTreeMap<String, MetadataValue>, ManifestError> {
     let entries = expect_map(v, "metadata")?;
     let mut out = BTreeMap::new();
     for (k, v) in entries {
@@ -1976,7 +1952,10 @@ fn decode_metadata_value(v: CborValue) -> Result<MetadataValue, ManifestError> {
             let mut inner = BTreeMap::new();
             for (k, v) in entries {
                 let key = expect_text_key(k, "metadata[..]")?;
-                if inner.insert(key.clone(), decode_metadata_value(v)?).is_some() {
+                if inner
+                    .insert(key.clone(), decode_metadata_value(v)?)
+                    .is_some()
+                {
                     return Err(ManifestError::UnknownField(key, "metadata[..]"));
                 }
             }
@@ -1988,7 +1967,11 @@ fn decode_metadata_value(v: CborValue) -> Result<MetadataValue, ManifestError> {
         // conservative rejection for any variant we don't recognise
         // (e.g. a future `Undefined`).
         other => {
-            return Err(unexpected_type(other, "metadata", "manifest-permitted value"))
+            return Err(unexpected_type(
+                other,
+                "metadata",
+                "manifest-permitted value",
+            ))
         }
     })
 }
@@ -2454,14 +2437,14 @@ mod tests {
                         CborValue::Text("type".into()),
                         CborValue::Text("did:web".into()),
                     ),
-                    (
-                        CborValue::Text("value".into()),
-                        CborValue::Text("x".into()),
-                    ),
+                    (CborValue::Text("value".into()), CborValue::Text("x".into())),
                 ]),
             ),
             (CborValue::Text("issued".into()), CborValue::Float(1.0)),
-            (CborValue::Text("components".into()), CborValue::Array(vec![])),
+            (
+                CborValue::Text("components".into()),
+                CborValue::Array(vec![]),
+            ),
         ]);
         let sorted = sort_map(match value {
             CborValue::Map(e) => e,
@@ -2496,7 +2479,10 @@ mod tests {
     fn reject_long_nonce() {
         let mut m = minimal_manifest();
         m.nonce = Some(vec![0u8; 128]);
-        assert!(matches!(m.write(), Err(ManifestError::NonceOutOfRange(128))));
+        assert!(matches!(
+            m.write(),
+            Err(ManifestError::NonceOutOfRange(128))
+        ));
     }
 
     #[test]
@@ -2695,14 +2681,14 @@ mod tests {
                         CborValue::Text("type".into()),
                         CborValue::Text("did:web".into()),
                     ),
-                    (
-                        CborValue::Text("value".into()),
-                        CborValue::Text("x".into()),
-                    ),
+                    (CborValue::Text("value".into()), CborValue::Text("x".into())),
                 ]),
             ),
             // missing `issued`
-            (CborValue::Text("components".into()), CborValue::Array(vec![])),
+            (
+                CborValue::Text("components".into()),
+                CborValue::Array(vec![]),
+            ),
         ]);
         let mut buf = Vec::new();
         ciborium::ser::into_writer(&value, &mut buf).unwrap();
@@ -2727,17 +2713,17 @@ mod tests {
                         CborValue::Text("type".into()),
                         CborValue::Text("did:web".into()),
                     ),
-                    (
-                        CborValue::Text("value".into()),
-                        CborValue::Text("x".into()),
-                    ),
+                    (CborValue::Text("value".into()), CborValue::Text("x".into())),
                 ]),
             ),
             (
                 CborValue::Text("issued".into()),
                 CborValue::Integer(1.into()),
             ),
-            (CborValue::Text("components".into()), CborValue::Array(vec![])),
+            (
+                CborValue::Text("components".into()),
+                CborValue::Array(vec![]),
+            ),
         ]);
         let mut buf = Vec::new();
         ciborium::ser::into_writer(&value, &mut buf).unwrap();
@@ -2877,10 +2863,7 @@ mod tests {
         m.delegation_constraints.insert(
             wasi_http_iface(),
             vec![
-                Constraint::ListStringValue(
-                    "authority".into(),
-                    vec!["a.example.com".into()],
-                ),
+                Constraint::ListStringValue("authority".into(), vec!["a.example.com".into()]),
                 Constraint::IntegerValue("max-request-body-bytes".into(), 65_536),
                 Constraint::BytesValue("token".into(), vec![0xde, 0xad, 0xbe, 0xef]),
             ],
@@ -2894,7 +2877,10 @@ mod tests {
         // the constraint Vec would spuriously fail. Compare the *set*
         // of constraints per interface instead, plus the canonical byte
         // and cookie-id invariants.
-        assert_eq!(m.delegation_constraints.len(), round.delegation_constraints.len());
+        assert_eq!(
+            m.delegation_constraints.len(),
+            round.delegation_constraints.len()
+        );
         for (iface, expected) in &m.delegation_constraints {
             let actual = round
                 .delegation_constraints
@@ -2946,8 +2932,7 @@ mod tests {
         // key at all — matching the omit-empty convention every other
         // optional map on `Manifest` follows.
         let bytes = minimal_manifest().write().unwrap();
-        let value: CborValue =
-            ciborium::de::from_reader(bytes.as_slice()).unwrap();
+        let value: CborValue = ciborium::de::from_reader(bytes.as_slice()).unwrap();
         let entries = match value {
             CborValue::Map(e) => e,
             _ => panic!("manifest not a map"),
@@ -2966,11 +2951,10 @@ mod tests {
         // delegation-constraints array, and confirm parse rejects it
         // with UnknownConstraintKind.
         let mut m = minimal_manifest();
-        m.delegation_constraints
-            .insert(wasi_fs_iface(), vec![Constraint::StringValue(
-                "root".into(),
-                "/allowed".into(),
-            )]);
+        m.delegation_constraints.insert(
+            wasi_fs_iface(),
+            vec![Constraint::StringValue("root".into(), "/allowed".into())],
+        );
         // Re-emit and then rewrite the constraint kind text.
         let mut value = m.to_cbor().unwrap();
         let entries = match &mut value {
@@ -3003,11 +2987,10 @@ mod tests {
         // Splice a non-canonical interface-id key into the constraint
         // map — parse must reject with InvalidInterfaceId.
         let mut m = minimal_manifest();
-        m.delegation_constraints
-            .insert(wasi_fs_iface(), vec![Constraint::StringValue(
-                "root".into(),
-                "/x".into(),
-            )]);
+        m.delegation_constraints.insert(
+            wasi_fs_iface(),
+            vec![Constraint::StringValue("root".into(), "/x".into())],
+        );
         let mut value = m.to_cbor().unwrap();
         let entries = match &mut value {
             CborValue::Map(e) => e,
@@ -3018,8 +3001,7 @@ mod tests {
                 if let CborValue::Map(iface_entries) = v {
                     // Replace the interface-id key with a malformed value.
                     let (_, val) = iface_entries.remove(0);
-                    iface_entries
-                        .push((CborValue::Text("not-a-canonical-id".into()), val));
+                    iface_entries.push((CborValue::Text("not-a-canonical-id".into()), val));
                 }
             }
         }
@@ -3140,7 +3122,11 @@ mod tests {
         let back = round.static_grants.as_ref().unwrap();
         assert_eq!(orig.len(), back.len());
         for iface in orig.keys() {
-            assert!(back.contains_key(iface), "interface preserved: {}", iface.canonical());
+            assert!(
+                back.contains_key(iface),
+                "interface preserved: {}",
+                iface.canonical()
+            );
         }
     }
 
@@ -3241,10 +3227,7 @@ mod tests {
                     // Same key `"root"` — encode must reject even though
                     // the value kind differs, matching the FC-0011
                     // (kind, key) uniqueness rule.
-                    Constraint::ListStringValue(
-                        "root".into(),
-                        vec!["/b".into()],
-                    ),
+                    Constraint::ListStringValue("root".into(), vec!["/b".into()]),
                 ],
                 resource: None,
                 expires_at: None,
@@ -3334,8 +3317,7 @@ mod tests {
                     for (_, grant_val) in iface_entries.iter_mut() {
                         if let CborValue::Map(field_entries) = grant_val {
                             // Splice an unknown key.
-                            field_entries
-                                .push((text("mystery-field"), CborValue::Bool(true)));
+                            field_entries.push((text("mystery-field"), CborValue::Bool(true)));
                         }
                     }
                 }
@@ -3402,8 +3384,13 @@ mod tests {
         let bytes = m.write().unwrap();
         let m2 = Manifest::parse_canonical(&bytes).unwrap();
         // Feed the same shape as computed.
-        let computed: Vec<(InterfaceId, StaticGrant)> =
-            m2.static_grants.as_ref().unwrap().clone().into_iter().collect();
+        let computed: Vec<(InterfaceId, StaticGrant)> = m2
+            .static_grants
+            .as_ref()
+            .unwrap()
+            .clone()
+            .into_iter()
+            .collect();
         assert!(m2.verify_static_grants_match(computed).is_ok());
     }
 
@@ -3416,7 +3403,9 @@ mod tests {
         m.static_grants = Some(declared);
         // Empty computed -> the fs interface declared but not
         // produced.
-        let err = m.verify_static_grants_match(std::iter::empty()).unwrap_err();
+        let err = m
+            .verify_static_grants_match(std::iter::empty())
+            .unwrap_err();
         assert!(matches!(err, ManifestError::StaticGrantsMismatch(_)));
         assert!(format!("{err}").contains("wasi:filesystem/types"));
         assert!(format!("{err}").contains("declared"));

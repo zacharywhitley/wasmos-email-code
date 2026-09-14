@@ -103,16 +103,14 @@ fn sigstore_signed_envelope_verifies_under_did_key_trust_list_with_full_evidence
     assert_eq!(signer.cert_chain().len(), 2);
     assert!(signer.rekor_proof().is_some());
     let ephemeral_pubkey = signer.verifying_key().to_bytes();
-    let signer_principal =
-        <SigstoreSigner as fc_issuer::Signer>::signer_principal(&signer);
+    let signer_principal = <SigstoreSigner as fc_issuer::Signer>::signer_principal(&signer);
     assert!(
         signer_principal.is_did_key(),
         "default principal should be did:key, got {signer_principal:?}"
     );
 
     // --- Issue the envelope ----------------------------------------
-    let envelope = fc_issuer::issue(&manifest, &BTreeMap::new(), &signer)
-        .expect("issue");
+    let envelope = fc_issuer::issue(&manifest, &BTreeMap::new(), &signer).expect("issue");
 
     // --- Verify under a Shape-1 trust list -------------------------
     let verifier = Verifier::builder()
@@ -158,8 +156,8 @@ fn sigstore_signed_envelope_verifies_under_did_key_trust_list_with_full_evidence
         .iter()
         .find(|e| e.kind == EVIDENCE_KIND_X5CHAIN)
         .expect("x5chain present");
-    let x5_val: ciborium::value::Value = ciborium::de::from_reader(x5.data.as_slice())
-        .expect("decode x5chain");
+    let x5_val: ciborium::value::Value =
+        ciborium::de::from_reader(x5.data.as_slice()).expect("decode x5chain");
     let arr = match x5_val {
         ciborium::value::Value::Array(a) => a,
         other => panic!("expected array, got {other:?}"),
@@ -190,9 +188,7 @@ fn sigstore_signed_envelope_verifies_under_did_key_trust_list_with_full_evidence
     };
     let log_id = map
         .iter()
-        .find(
-            |(k, _)| matches!(k, ciborium::value::Value::Text(t) if t == "logID"),
-        )
+        .find(|(k, _)| matches!(k, ciborium::value::Value::Text(t) if t == "logID"))
         .map(|(_, v)| v);
     assert_eq!(
         log_id,
@@ -235,8 +231,7 @@ fn no_rekor_client_still_produces_verifiable_envelope_with_only_x5chain() {
 
     assert!(signer.rekor_proof().is_none());
 
-    let envelope = fc_issuer::issue(&manifest, &BTreeMap::new(), &signer)
-        .expect("issue");
+    let envelope = fc_issuer::issue(&manifest, &BTreeMap::new(), &signer).expect("issue");
     let verifier = Verifier::builder()
         .trusted_signer_key(
             <SigstoreSigner as fc_issuer::Signer>::signer_principal(&signer),

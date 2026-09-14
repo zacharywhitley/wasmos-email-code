@@ -58,9 +58,7 @@ use fc_broker_http::{
     OUTGOING_HANDLER_RESOURCE, WASI_HTTP_TYPES,
 };
 use fc_broker_registry::{Broker, BrokerRegistry, RegistryError};
-use fc_manifest::{
-    ComponentRole, Manifest, Principal, MANIFEST_VERSION,
-};
+use fc_manifest::{ComponentRole, Manifest, Principal, MANIFEST_VERSION};
 use fc_runtime_wasmtime::WasmtimeExecutor;
 use fc_signer_software::Ed25519Signer;
 use fc_testing::{build_signed_envelope, ManifestBuilder, StubSigner};
@@ -168,8 +166,7 @@ fn make_attenuation_broker() -> Arc<AttenuationBroker> {
     let child_signer_principal = Principal::did_web("child.signer.example.com");
     let parent_signer =
         Ed25519Signer::from_seed(PARENT_SIGNER_SEED, parent_signer_principal.clone());
-    let child_signer =
-        Ed25519Signer::from_seed(CHILD_SIGNER_SEED, child_signer_principal.clone());
+    let child_signer = Ed25519Signer::from_seed(CHILD_SIGNER_SEED, child_signer_principal.clone());
 
     // Mint a parent envelope carrying a well-formed grant surface so a
     // future `attenuate` call would have something to narrow. Nothing
@@ -186,19 +183,17 @@ fn make_attenuation_broker() -> Arc<AttenuationBroker> {
         )],
         expires_at: Some(YEAR_2100),
     };
-    let parent_manifest = ManifestBuilder::new(Principal::did_web(
-        "parent.issuer.example.com",
-    ))
-    .issued(0)
-    .expires(YEAR_2100)
-    .embed(
-        "scope",
-        ComponentRole::Verify,
-        b"parent-scope-marker".to_vec(),
-    )
-    .verify_order(vec!["scope".into()])
-    .metadata(GRANT_METADATA_KEY, parent_grant.to_metadata())
-    .build();
+    let parent_manifest = ManifestBuilder::new(Principal::did_web("parent.issuer.example.com"))
+        .issued(0)
+        .expires(YEAR_2100)
+        .embed(
+            "scope",
+            ComponentRole::Verify,
+            b"parent-scope-marker".to_vec(),
+        )
+        .verify_order(vec!["scope".into()])
+        .metadata(GRANT_METADATA_KEY, parent_grant.to_metadata())
+        .build();
     let mut bag: BTreeMap<[u8; 32], Vec<u8>> = BTreeMap::new();
     bag.insert(
         component_id(b"parent-scope-marker"),
@@ -235,7 +230,10 @@ fn wasmtime_executor_threads_broker_registry_into_store_host_state() {
     // for the wrong reason.
     assert_eq!(iface_fs().canonical(), WASI_FILESYSTEM_TYPES);
     assert_eq!(iface_http().canonical(), WASI_HTTP_TYPES);
-    assert_eq!(iface_attenuation().canonical(), ATTENUATION_BROKER_INTERFACE);
+    assert_eq!(
+        iface_attenuation().canonical(),
+        ATTENUATION_BROKER_INTERFACE
+    );
 
     let (fs, _tempdir) = make_fs_broker();
     let http = make_http_broker();
@@ -513,9 +511,7 @@ fn execute_emits_fc_registry_line_with_sorted_interfaces() {
     let http = make_http_broker();
 
     let mut registry = BrokerRegistry::new();
-    registry
-        .register(fs.clone())
-        .expect("register fs broker");
+    registry.register(fs.clone()).expect("register fs broker");
     registry
         .register(http.clone())
         .expect("register http broker");

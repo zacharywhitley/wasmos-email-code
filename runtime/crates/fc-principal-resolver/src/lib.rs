@@ -251,10 +251,7 @@ impl PrincipalResolverRegistry {
     /// resolver must drop and rebuild the registry.
     ///
     /// [`scheme`]: PrincipalResolver::scheme
-    pub fn register(
-        &mut self,
-        resolver: Arc<dyn PrincipalResolver>,
-    ) -> Result<(), RegistryError> {
+    pub fn register(&mut self, resolver: Arc<dyn PrincipalResolver>) -> Result<(), RegistryError> {
         let scheme = resolver.scheme().to_string();
         self.inner
             .register(scheme.clone(), resolver)
@@ -276,14 +273,13 @@ impl PrincipalResolverRegistry {
     /// The error's `known` field lists every scheme currently
     /// registered, sorted alphabetically, so diagnostics can render a
     /// useful "known schemes" hint without a second call.
-    pub fn get_or_error(
-        &self,
-        scheme: &str,
-    ) -> Result<Arc<dyn PrincipalResolver>, RegistryError> {
-        self.inner.get(scheme).ok_or_else(|| RegistryError::UnknownScheme {
-            requested: scheme.to_string(),
-            known: self.known_schemes(),
-        })
+    pub fn get_or_error(&self, scheme: &str) -> Result<Arc<dyn PrincipalResolver>, RegistryError> {
+        self.inner
+            .get(scheme)
+            .ok_or_else(|| RegistryError::UnknownScheme {
+                requested: scheme.to_string(),
+                known: self.known_schemes(),
+            })
     }
 
     /// Every scheme currently registered, sorted alphabetically.
@@ -324,8 +320,7 @@ impl std::fmt::Debug for PrincipalResolverRegistry {
 ///   [`ResolveError::NotFound`].
 /// - Any other transport error is treated as
 ///   [`ResolveError::NetworkError`].
-pub type HttpTransport =
-    Arc<dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync>;
+pub type HttpTransport = Arc<dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync>;
 
 // ---------------------------------------------------------------------------
 // DidWebResolver
@@ -393,9 +388,7 @@ impl PrincipalResolver for DidWebResolver {
                 )
             })?;
         let first = vm_array.first().ok_or_else(|| {
-            ResolveError::MalformedKey(
-                "did.json verificationMethod array is empty".to_string(),
-            )
+            ResolveError::MalformedKey("did.json verificationMethod array is empty".to_string())
         })?;
         let multibase = first
             .get("publicKeyMultibase")
@@ -478,8 +471,7 @@ impl PrincipalResolver for DidKeyResolver {
 // ---------------------------------------------------------------------------
 
 /// Bitcoin base58 alphabet (multibase `z` prefix, base58btc).
-const BASE58_ALPHABET: &[u8; 58] =
-    b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const BASE58_ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 
 /// Decode `input`, a `did:key` value or DID-document
 /// `publicKeyMultibase` string, into the raw 32-byte Ed25519 public
@@ -489,9 +481,9 @@ const BASE58_ALPHABET: &[u8; 58] =
 /// unknown codes and byte-level parse failures).
 fn decode_did_key_multibase(input: &str) -> Result<[u8; 32], ResolveError> {
     let mut chars = input.chars();
-    let first = chars.next().ok_or_else(|| {
-        ResolveError::MalformedKey("empty multibase string".to_string())
-    })?;
+    let first = chars
+        .next()
+        .ok_or_else(|| ResolveError::MalformedKey("empty multibase string".to_string()))?;
     if first != 'z' {
         return Err(ResolveError::MalformedKey(format!(
             "unsupported multibase prefix {first:?}; only 'z' (base58btc) is supported",
@@ -526,12 +518,10 @@ fn decode_did_key_multibase(input: &str) -> Result<[u8; 32], ResolveError> {
             Ok(out)
         }
         (0x80, 0x24) => Err(ResolveError::UnsupportedScheme(
-            "P-256 (multicodec 0x1200) requires curve decompression; deferred"
-                .to_string(),
+            "P-256 (multicodec 0x1200) requires curve decompression; deferred".to_string(),
         )),
         (0x81, 0x24) => Err(ResolveError::UnsupportedScheme(
-            "P-384 (multicodec 0x1201) requires curve decompression; deferred"
-                .to_string(),
+            "P-384 (multicodec 0x1201) requires curve decompression; deferred".to_string(),
         )),
         (b0, b1) => Err(ResolveError::MalformedKey(format!(
             "unrecognised multicodec varint {b0:#04x} {b1:#04x}",
@@ -604,8 +594,7 @@ mod tests {
     // Precomputed with the base58btc encoder using the Bitcoin
     // alphabet — matches the value the round-trip test below produces
     // when re-encoding the same 34-byte payload.
-    const DID_KEY_ED25519_ALL_ZEROS: &str =
-        "z6MkeTG3bFFSLYVU7VqhgZxqr6YzpaGrQtFMh1uvqGy1vDnP";
+    const DID_KEY_ED25519_ALL_ZEROS: &str = "z6MkeTG3bFFSLYVU7VqhgZxqr6YzpaGrQtFMh1uvqGy1vDnP";
 
     fn ed25519_pubkey(key: PublicKey) -> [u8; 32] {
         match key {
@@ -670,9 +659,7 @@ mod tests {
 
     // ── DidWebResolver ───────────────────────────────────────────
 
-    fn stub_transport(
-        response: Result<Vec<u8>, String>,
-    ) -> HttpTransport {
+    fn stub_transport(response: Result<Vec<u8>, String>) -> HttpTransport {
         Arc::new(move |_url: &str| response.clone())
     }
 
@@ -718,8 +705,7 @@ mod tests {
 
     #[test]
     fn did_web_resolver_maps_transport_error_to_network_error() {
-        let resolver =
-            DidWebResolver::new(stub_transport(Err("connection refused".into())));
+        let resolver = DidWebResolver::new(stub_transport(Err("connection refused".into())));
         let err = resolver.resolve("auth.example.com").unwrap_err();
         assert!(
             matches!(err, ResolveError::NetworkError(_)),
@@ -729,8 +715,7 @@ mod tests {
 
     #[test]
     fn did_web_resolver_rejects_json_without_verification_method() {
-        let resolver =
-            DidWebResolver::new(stub_transport(Ok(br#"{"foo": "bar"}"#.to_vec())));
+        let resolver = DidWebResolver::new(stub_transport(Ok(br#"{"foo": "bar"}"#.to_vec())));
         let err = resolver.resolve("auth.example.com").unwrap_err();
         assert!(
             matches!(err, ResolveError::MalformedKey(_)),
@@ -740,8 +725,7 @@ mod tests {
 
     #[test]
     fn did_web_resolver_rejects_non_json() {
-        let resolver =
-            DidWebResolver::new(stub_transport(Ok(b"not-json".to_vec())));
+        let resolver = DidWebResolver::new(stub_transport(Ok(b"not-json".to_vec())));
         let err = resolver.resolve("auth.example.com").unwrap_err();
         assert!(
             matches!(err, ResolveError::MalformedKey(_)),
@@ -761,10 +745,7 @@ mod tests {
         fn scheme(&self) -> &str {
             self.0
         }
-        fn resolve(
-            &self,
-            _value: &str,
-        ) -> Result<ResolvedPrincipal, ResolveError> {
+        fn resolve(&self, _value: &str) -> Result<ResolvedPrincipal, ResolveError> {
             Err(ResolveError::NotFound("stub".into()))
         }
     }

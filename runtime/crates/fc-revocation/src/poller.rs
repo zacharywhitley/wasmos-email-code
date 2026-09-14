@@ -54,13 +54,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
 use fc_manifest::Principal as ManifestPrincipal;
-use fc_signature::{
-    Principal as SigPrincipal, PublicKey, SignatureError, SignatureTable,
-};
+use fc_signature::{Principal as SigPrincipal, PublicKey, SignatureError, SignatureTable};
 
 use crate::{
-    InsertOutcome, Principal, RejectReason, RevocationCache, RevocationEnvelope,
-    RevocationSet,
+    InsertOutcome, Principal, RejectReason, RevocationCache, RevocationEnvelope, RevocationSet,
 };
 
 /// Maximum accepted `.fcrev` response body in bytes.
@@ -209,8 +206,8 @@ impl RevocationPoller {
         let body = self.fetch_body()?;
 
         // 2. Parse the `.fcrev` envelope framing.
-        let envelope = RevocationEnvelope::parse(&body)
-            .map_err(|e| PollError::Envelope(e.to_string()))?;
+        let envelope =
+            RevocationEnvelope::parse(&body).map_err(|e| PollError::Envelope(e.to_string()))?;
 
         // 3. Parse the COSE_Sign structure.
         let table = SignatureTable::parse(&envelope.cose_sign_bytes)
@@ -235,9 +232,7 @@ impl RevocationPoller {
             .iter()
             .find(|(p, _)| principals_equal(p, &signer_manifest))
             .map(|(_, k)| k)
-            .ok_or_else(|| {
-                PollError::UntrustedIssuer(render_principal(&signer_revocation))
-            })?;
+            .ok_or_else(|| PollError::UntrustedIssuer(render_principal(&signer_revocation)))?;
 
         // 6. Verify the signature.
         let aad = envelope.external_aad();
@@ -488,8 +483,8 @@ mod tests {
     use fc_signer_software::Ed25519Signer;
 
     use crate::{
-        external_aad, RevocationEntry, RevocationSet, COOKIE_ID_LEN,
-        ENVELOPE_VERSION_1, REVOCATION_SET_VERSION,
+        external_aad, RevocationEntry, RevocationSet, COOKIE_ID_LEN, ENVELOPE_VERSION_1,
+        REVOCATION_SET_VERSION,
     };
     use fc_signature::SIGNER_LABEL;
 
@@ -588,7 +583,10 @@ mod tests {
                     let _ = stream.shutdown(std::net::Shutdown::Write);
                 }
             });
-            Self { url, _handle: handle }
+            Self {
+                url,
+                _handle: handle,
+            }
         }
     }
 
@@ -689,7 +687,13 @@ mod tests {
 
         let outcome = poller.poll_once().expect("poll_once");
         assert!(
-            matches!(outcome, PollOutcome::Merged { epoch: 5, entries_added: 1 }),
+            matches!(
+                outcome,
+                PollOutcome::Merged {
+                    epoch: 5,
+                    entries_added: 1
+                }
+            ),
             "expected Merged {{ epoch: 5, entries_added: 1 }}, got {outcome:?}"
         );
 

@@ -10,20 +10,14 @@ use std::path::Path;
 
 use fc_artifact::Envelope;
 use fc_manifest::{ComponentRole, ComponentSource, Manifest, Principal};
-use fc_signature::{
-    Algorithm, Principal as SignerPrincipal, SignatureEntry, SignatureTable,
-};
+use fc_signature::{Algorithm, Principal as SignerPrincipal, SignatureEntry, SignatureTable};
 use serde::Serialize;
 
 use crate::{ExitCode, InspectArgs};
 
 /// Run `fc inspect`. Returns the exit code (0 on success; 64 on any
 /// framing / signature / manifest error).
-pub fn run(
-    args: &InspectArgs,
-    stdout: &mut dyn Write,
-    stderr: &mut dyn Write,
-) -> ExitCode {
+pub fn run(args: &InspectArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCode {
     match inspect_file(&args.artifact) {
         Ok(report) => {
             if args.json {
@@ -261,11 +255,7 @@ fn to_hex(bytes: &[u8]) -> String {
 fn write_human(w: &mut dyn Write, r: &Report) -> std::io::Result<()> {
     writeln!(w, "envelope-version : 0x{:02x}", r.envelope_version)?;
     writeln!(w, "cookie-id        : {}", r.cookie_id)?;
-    writeln!(
-        w,
-        "issuer           : {}:{}",
-        r.issuer.ty, r.issuer.value
-    )?;
+    writeln!(w, "issuer           : {}:{}", r.issuer.ty, r.issuer.value)?;
     writeln!(w, "issued           : {}", r.issued)?;
     if let Some(nb) = r.not_before {
         writeln!(w, "not-before       : {nb}")?;

@@ -144,7 +144,10 @@ fn inspect_human_output_names_cookie_id() {
         .success();
 
     let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
-    assert!(stdout.contains(&cookie_hex), "cookie-id in stdout: {stdout}");
+    assert!(
+        stdout.contains(&cookie_hex),
+        "cookie-id in stdout: {stdout}"
+    );
     assert!(stdout.contains("did:web:auth.example.com"));
 
     let _ = std::fs::remove_file(&artifact);

@@ -96,10 +96,7 @@ pub(crate) const STDIN_SENTINEL: &str = "-";
 /// Errors surface through [`ManifestReadError`], which each subcommand
 /// projects onto `ExitCode::Framing` (64) with a diagnostic prefixed by
 /// the subcommand name.
-pub(crate) fn read_manifest_bytes(
-    path: &Path,
-    cap: usize,
-) -> Result<Vec<u8>, ManifestReadError> {
+pub(crate) fn read_manifest_bytes(path: &Path, cap: usize) -> Result<Vec<u8>, ManifestReadError> {
     if path.as_os_str() == STDIN_SENTINEL {
         return read_stdin_capped(&mut std::io::stdin().lock(), cap);
     }
@@ -126,10 +123,7 @@ pub(crate) fn read_manifest_bytes(
 /// Split out from [`read_manifest_bytes`] so the unit tests can drive
 /// the cap logic against an in-memory `Cursor` without touching the
 /// process's real stdin.
-fn read_stdin_capped<R: Read>(
-    reader: &mut R,
-    limit: usize,
-) -> Result<Vec<u8>, ManifestReadError> {
+fn read_stdin_capped<R: Read>(reader: &mut R, limit: usize) -> Result<Vec<u8>, ManifestReadError> {
     // Read limit + 1 bytes so we can distinguish "exactly limit" (accept)
     // from "limit plus at least one more byte" (reject). `Read::take`
     // caps the underlying stream; the extra byte pushes past the cap
@@ -168,18 +162,14 @@ fn read_stdin_capped<R: Read>(
 /// off stdin, and refusing it up-front keeps the diagnostic close to
 /// the flag rather than deferring it to a later invocation that happens
 /// to use `-`.
-pub(crate) fn resolve_manifest_cap(
-    flag: Option<usize>,
-) -> Result<usize, ManifestCapError> {
+pub(crate) fn resolve_manifest_cap(flag: Option<usize>) -> Result<usize, ManifestCapError> {
     match flag {
         None => Ok(STDIN_MANIFEST_CAP),
         Some(0) => Err(ManifestCapError::Zero),
-        Some(value) if value > MANIFEST_CAP_MAX => {
-            Err(ManifestCapError::TooLarge {
-                value,
-                max: MANIFEST_CAP_MAX,
-            })
-        }
+        Some(value) if value > MANIFEST_CAP_MAX => Err(ManifestCapError::TooLarge {
+            value,
+            max: MANIFEST_CAP_MAX,
+        }),
         Some(value) => Ok(value),
     }
 }
@@ -237,8 +227,7 @@ fn read_signer_material(signer_arg: &str) -> Result<Vec<u8>, SignerLoadError> {
         && signer_arg.len() % 2 == 0
         && signer_arg.bytes().all(|b| b.is_ascii_hexdigit());
     if looks_like_hex && !Path::new(signer_arg).exists() {
-        return hex::decode(signer_arg)
-            .map_err(|e| SignerLoadError::Hex(e.to_string()));
+        return hex::decode(signer_arg).map_err(|e| SignerLoadError::Hex(e.to_string()));
     }
 
     let contents = std::fs::read(signer_arg).map_err(|e| SignerLoadError::Io {
@@ -251,8 +240,7 @@ fn read_signer_material(signer_arg: &str) -> Result<Vec<u8>, SignerLoadError> {
             && trimmed.len() % 2 == 0
             && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
         {
-            return hex::decode(trimmed)
-                .map_err(|e| SignerLoadError::Hex(e.to_string()));
+            return hex::decode(trimmed).map_err(|e| SignerLoadError::Hex(e.to_string()));
         }
     }
     Ok(contents)
@@ -312,9 +300,7 @@ pub(crate) fn load_ed25519_seed(
     Err(SignerLoadError::BadLength(contents.len()))
 }
 
-pub(crate) fn decode_hex_seed(
-    text: &str,
-) -> Result<[u8; ED25519_SEED_LEN], SignerLoadError> {
+pub(crate) fn decode_hex_seed(text: &str) -> Result<[u8; ED25519_SEED_LEN], SignerLoadError> {
     let raw = hex::decode(text).map_err(|e| SignerLoadError::Hex(e.to_string()))?;
     if raw.len() != ED25519_SEED_LEN {
         return Err(SignerLoadError::BadLength(raw.len()));
@@ -432,11 +418,9 @@ fn load_ps256_signer(
     use rsa::traits::PublicKeyParts;
 
     let bytes = read_signer_material(signer_arg)?;
-    let key = rsa::RsaPrivateKey::from_pkcs8_der(&bytes).map_err(|e| {
-        SignerLoadError::BadKey {
-            alg: SignerAlgorithm::Ps256,
-            detail: format!("PKCS#8 DER decode: {e}"),
-        }
+    let key = rsa::RsaPrivateKey::from_pkcs8_der(&bytes).map_err(|e| SignerLoadError::BadKey {
+        alg: SignerAlgorithm::Ps256,
+        detail: format!("PKCS#8 DER decode: {e}"),
     })?;
 
     let bits = key.n().bits();
@@ -529,9 +513,7 @@ pub(crate) enum ManifestCapError {
     /// `--manifest-cap 0` was supplied. Zero is not a useful cap:
     /// every stdin payload is at least one byte, so the reader would
     /// reject the pipeline before ever consulting the JSON parser.
-    #[error(
-        "--manifest-cap must be greater than 0 (a zero-byte cap refuses every stdin payload)"
-    )]
+    #[error("--manifest-cap must be greater than 0 (a zero-byte cap refuses every stdin payload)")]
     Zero,
     /// `--manifest-cap` exceeded [`MANIFEST_CAP_MAX`]. The ceiling is
     /// a guardrail against operator typos rather than a policy control
@@ -564,9 +546,7 @@ pub(crate) enum SignerLoadError {
     },
     #[error("hex decode: {0}")]
     Hex(String),
-    #[error(
-        "expected {ED25519_SEED_LEN} bytes of Ed25519 seed material, got {0}"
-    )]
+    #[error("expected {ED25519_SEED_LEN} bytes of Ed25519 seed material, got {0}")]
     BadLength(usize),
     #[error(
         "{alg} private key parse failed: {detail}",
@@ -692,7 +672,10 @@ mod tests {
         // count so an operator learns "how much room was I given"
         // and "how far past it did I get" from a single glance at
         // stderr.
-        let err = ManifestReadError::TooLarge { limit: 32, seen: 33 };
+        let err = ManifestReadError::TooLarge {
+            limit: 32,
+            seen: 33,
+        };
         let msg = err.to_string();
         assert!(msg.contains("32"), "expected limit in message, got: {msg}");
         assert!(msg.contains("33"), "expected seen in message, got: {msg}");
@@ -704,10 +687,7 @@ mod tests {
 
     #[test]
     fn resolve_manifest_cap_defaults_when_flag_omitted() {
-        assert_eq!(
-            resolve_manifest_cap(None).unwrap(),
-            STDIN_MANIFEST_CAP,
-        );
+        assert_eq!(resolve_manifest_cap(None).unwrap(), STDIN_MANIFEST_CAP,);
     }
 
     #[test]
@@ -753,7 +733,10 @@ mod tests {
         // Diagnostic should mention `stdin` so the operator learns
         // where the missing payload was supposed to come from.
         let msg = err.to_string();
-        assert!(msg.contains("stdin"), "expected stdin in message, got: {msg}");
+        assert!(
+            msg.contains("stdin"),
+            "expected stdin in message, got: {msg}"
+        );
     }
 
     #[test]
@@ -762,15 +745,11 @@ mod tests {
         // branch. Uses the process's temp dir so the test is
         // hermetic on any OS.
         let mut dir = std::env::temp_dir();
-        dir.push(format!(
-            "fc-cli-read-manifest-bytes-{}",
-            std::process::id(),
-        ));
+        dir.push(format!("fc-cli-read-manifest-bytes-{}", std::process::id(),));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("manifest.json");
         std::fs::write(&file, br#"{"issuer":"x"}"#).unwrap();
-        let bytes = read_manifest_bytes(&file, STDIN_MANIFEST_CAP)
-            .expect("disk read succeeds");
+        let bytes = read_manifest_bytes(&file, STDIN_MANIFEST_CAP).expect("disk read succeeds");
         assert_eq!(bytes, br#"{"issuer":"x"}"#.to_vec());
         let _ = std::fs::remove_file(&file);
         let _ = std::fs::remove_dir(&dir);

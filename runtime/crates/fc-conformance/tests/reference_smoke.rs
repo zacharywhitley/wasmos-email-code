@@ -120,10 +120,7 @@ fn mock_runtime_passes_the_smoke_fixture() {
         report.failed
     );
     assert!(
-        report
-            .passed
-            .iter()
-            .any(|name| name == "verify/allow"),
+        report.passed.iter().any(|name| name == "verify/allow"),
         "verify/allow missing from the passed list: {:?}",
         report.passed
     );

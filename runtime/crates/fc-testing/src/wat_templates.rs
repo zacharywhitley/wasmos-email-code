@@ -1039,7 +1039,7 @@ pub(crate) fn produce_ok_layout(attrs: &[(&str, AttributeValue)]) -> MemLayout {
     let ret = mem.alloc(20, 4);
     debug_assert_eq!(ret as usize, RETURN_AREA_BASE);
     mem.write_u8_at(ret, 0); // disc = ok
-    // ok payload: list<attribute> at offset ret + 4 (align 4).
+                             // ok payload: list<attribute> at offset ret + 4 (align 4).
     if attrs.is_empty() {
         mem.write_u32_at(ret + 4, 0);
         mem.write_u32_at(ret + 8, 0);
@@ -1474,10 +1474,7 @@ pub(crate) fn authorize_module_wat(layout: &MemLayout) -> String {
 /// at whatever address the bump `cabi_realloc` handed out. The guest
 /// then bulk-copies 32 bytes from `payload_ptr` to `cid_ptr` via
 /// `memory.copy`.
-pub(crate) fn authorize_module_wat_uses_cookie_id(
-    layout: &MemLayout,
-    cid_ptr: u32,
-) -> String {
+pub(crate) fn authorize_module_wat_uses_cookie_id(layout: &MemLayout, cid_ptr: u32) -> String {
     let data_literal = layout.wat_data_literal();
     format!(
         r#"

@@ -119,8 +119,7 @@ pub const SCHEME: &str = "pkcs11";
 /// long-running Sign RPCs and multi-issuer pipelines without forcing
 /// every embedder to also `Clone` their PKCS#11 session. The closure is
 /// invoked exactly once per [`fc_issuer::Signer::sign`] call.
-pub type SignFetcher =
-    Arc<dyn Fn(&SignRequest) -> Result<Vec<u8>, SignFetchError> + Send + Sync>;
+pub type SignFetcher = Arc<dyn Fn(&SignRequest) -> Result<Vec<u8>, SignFetchError> + Send + Sync>;
 
 /// The payload the embedder's [`SignFetcher`] closure sees on every
 /// [`fc_issuer::Signer::sign`] call.
@@ -476,15 +475,9 @@ mod tests {
             seen_for_closure.lock().unwrap().push(req.clone());
             match &canned {
                 Ok(bytes) => Ok(bytes.clone()),
-                Err(SignFetchError::NotFound(m)) => {
-                    Err(SignFetchError::NotFound(m.clone()))
-                }
-                Err(SignFetchError::TokenError(m)) => {
-                    Err(SignFetchError::TokenError(m.clone()))
-                }
-                Err(SignFetchError::Timeout(m)) => {
-                    Err(SignFetchError::Timeout(m.clone()))
-                }
+                Err(SignFetchError::NotFound(m)) => Err(SignFetchError::NotFound(m.clone())),
+                Err(SignFetchError::TokenError(m)) => Err(SignFetchError::TokenError(m.clone())),
+                Err(SignFetchError::Timeout(m)) => Err(SignFetchError::Timeout(m.clone())),
                 Err(SignFetchError::MalformedResponse(m)) => {
                     Err(SignFetchError::MalformedResponse(m.clone()))
                 }
@@ -606,11 +599,9 @@ mod tests {
             kid: b"kid-1".to_vec(),
             sign_fetcher: fetcher,
         };
-        let signer = Pkcs11Signer::from_pkcs11_uri_and_config(
-            "pkcs11:object=signer".to_string(),
-            config,
-        )
-        .expect("valid pkcs11 URI + matching algorithm");
+        let signer =
+            Pkcs11Signer::from_pkcs11_uri_and_config("pkcs11:object=signer".to_string(), config)
+                .expect("valid pkcs11 URI + matching algorithm");
         assert_eq!(signer.algorithm(), Algorithm::EdDSA);
         assert_eq!(signer.pkcs11_uri(), "pkcs11:object=signer");
         assert_eq!(signer.kid(), b"kid-1".to_vec());
@@ -649,11 +640,9 @@ mod tests {
             kid: Vec::new(),
             sign_fetcher: fetcher,
         };
-        let err = Pkcs11Signer::from_pkcs11_uri_and_config(
-            "https://example.com/key".to_string(),
-            config,
-        )
-        .expect_err("non-pkcs11 URI must be rejected");
+        let err =
+            Pkcs11Signer::from_pkcs11_uri_and_config("https://example.com/key".to_string(), config)
+                .expect_err("non-pkcs11 URI must be rejected");
         assert!(
             matches!(err, Pkcs11SignerError::Encoding(_)),
             "expected Encoding, got {err:?}"
@@ -672,11 +661,9 @@ mod tests {
             kid: Vec::new(),
             sign_fetcher: fetcher,
         };
-        let err = Pkcs11Signer::from_pkcs11_uri_and_config(
-            "pkcs11:object=signer".to_string(),
-            config,
-        )
-        .expect_err("algorithm/key mismatch must be rejected");
+        let err =
+            Pkcs11Signer::from_pkcs11_uri_and_config("pkcs11:object=signer".to_string(), config)
+                .expect_err("algorithm/key mismatch must be rejected");
         match err {
             Pkcs11SignerError::Encoding(msg) => {
                 assert!(
@@ -692,9 +679,8 @@ mod tests {
 
     #[test]
     fn not_found_maps_to_signer_backend_with_prefix() {
-        let (fetcher, _seen) = canned_fetcher(Err(SignFetchError::NotFound(
-            "no such object".to_string(),
-        )));
+        let (fetcher, _seen) =
+            canned_fetcher(Err(SignFetchError::NotFound("no such object".to_string())));
         let signer = Pkcs11Signer::new(
             Principal::did_web("signer.example.com"),
             Algorithm::EdDSA,
@@ -702,7 +688,9 @@ mod tests {
             TEST_URI.to_string(),
             fetcher,
         );
-        let err = signer.sign(b"anything").expect_err("fetcher signalled NotFound");
+        let err = signer
+            .sign(b"anything")
+            .expect_err("fetcher signalled NotFound");
         match err {
             SignerError::Backend(msg) => {
                 assert!(
@@ -729,7 +717,9 @@ mod tests {
             TEST_URI.to_string(),
             fetcher,
         );
-        let err = signer.sign(b"anything").expect_err("fetcher signalled TokenError");
+        let err = signer
+            .sign(b"anything")
+            .expect_err("fetcher signalled TokenError");
         match err {
             SignerError::Backend(msg) => {
                 assert!(
@@ -756,7 +746,9 @@ mod tests {
             TEST_URI.to_string(),
             fetcher,
         );
-        let err = signer.sign(b"anything").expect_err("fetcher signalled Timeout");
+        let err = signer
+            .sign(b"anything")
+            .expect_err("fetcher signalled Timeout");
         match err {
             SignerError::Backend(msg) => {
                 assert!(
@@ -773,10 +765,9 @@ mod tests {
 
     #[test]
     fn malformed_response_maps_to_signer_backend_with_prefix() {
-        let (fetcher, _seen) =
-            canned_fetcher(Err(SignFetchError::MalformedResponse(
-                "signature had DER wrapper, expected raw r||s".to_string(),
-            )));
+        let (fetcher, _seen) = canned_fetcher(Err(SignFetchError::MalformedResponse(
+            "signature had DER wrapper, expected raw r||s".to_string(),
+        )));
         let signer = Pkcs11Signer::new(
             Principal::did_web("signer.example.com"),
             Algorithm::EdDSA,
@@ -829,8 +820,7 @@ mod tests {
 
         // Parse the envelope + signature table.
         let env = Envelope::parse(&envelope_bytes).expect("envelope parses");
-        let table =
-            SignatureTable::parse(&env.cose_sign_bytes).expect("signature table parses");
+        let table = SignatureTable::parse(&env.cose_sign_bytes).expect("signature table parses");
         assert_eq!(table.entries.len(), 1, "single signer");
         let entry = &table.entries[0];
         assert_eq!(entry.algorithm, Algorithm::EdDSA);

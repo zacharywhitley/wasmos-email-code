@@ -18,9 +18,7 @@
 use std::collections::BTreeMap;
 
 use fc_context::AttributeValue;
-use fc_manifest::{
-    ComponentDecl, ComponentRole, ComponentSource, Principal,
-};
+use fc_manifest::{ComponentDecl, ComponentRole, ComponentSource, Principal};
 use fc_runtime_wasmtime::{WasmtimeExecutor, WasmtimeExecutorError};
 use fc_testing::{
     build_signed_envelope, DelegationResult, GuestPrincipal, InterfaceIdSpec, ManifestBuilder,
@@ -53,7 +51,10 @@ fn produce_guest_round_trips_attribute_list_through_execute_produce() {
     assert_eq!(attrs.len(), input.len(), "attribute count round-trips");
     for (i, (expected_key, expected_value)) in input.iter().enumerate() {
         assert_eq!(&attrs[i].key, expected_key, "attr {i} key round-trips");
-        assert_eq!(&attrs[i].value, expected_value, "attr {i} value round-trips");
+        assert_eq!(
+            &attrs[i].value, expected_value,
+            "attr {i} value round-trips"
+        );
     }
 }
 
@@ -173,8 +174,8 @@ fn authorize_ok_guest_round_trips_grant_through_execute_authorize() {
         constraints: Vec::new(),
         expires_at: Some(1_800_003_600),
     };
-    let bytes = Phase6GuestBuilder::authorize_ok(&[spec.clone()])
-        .expect("build authorize_ok guest");
+    let bytes =
+        Phase6GuestBuilder::authorize_ok(&[spec.clone()]).expect("build authorize_ok guest");
     let executor = WasmtimeExecutor::new().expect("engine");
     let out = executor
         .execute_authorize(&bytes)
@@ -229,14 +230,12 @@ fn authorize_ok_raw_guest_with_canonical_component_round_trips_through_execute_a
     let out = executor
         .execute_authorize(&bytes)
         .expect("execute_authorize succeeds — canonical 32-byte component passes the guard");
-    let grants = out.expect(
-        "guest opts into the authorize role, so execute_authorize returns Ok(Some(..))",
-    );
+    let grants =
+        out.expect("guest opts into the authorize role, so execute_authorize returns Ok(Some(..))");
 
     assert_eq!(grants.len(), 1, "guest emitted exactly one requested grant");
     assert_eq!(
-        grants[0].component,
-        [0xa5u8; 32],
+        grants[0].component, [0xa5u8; 32],
         "the guest's 32 caller-supplied bytes must round-trip verbatim",
     );
     assert_eq!(

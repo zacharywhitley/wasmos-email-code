@@ -83,15 +83,14 @@ mod trust_store;
 
 pub use error::ConformanceError;
 pub use expected::{
-    ExpectedAttribute, ExpectedConstraint, ExpectedDelegation, ExpectedError,
-    ExpectedExplanation, ExpectedGrant, ExpectedOutcome, ExpectedSignature,
-    ExpectedVerification,
+    ExpectedAttribute, ExpectedConstraint, ExpectedDelegation, ExpectedError, ExpectedExplanation,
+    ExpectedGrant, ExpectedOutcome, ExpectedSignature, ExpectedVerification,
 };
 pub use loader::{load_fixtures, Fixture};
 pub use observed::{
-    AttributeObservation, AttributeValueObservation, ConformanceOutcome,
-    ConstraintObservation, ConstraintValueObservation, DelegationObservation,
-    ExplanationObservation, GrantObservation, OutcomeKind, SignatureObservation,
+    AttributeObservation, AttributeValueObservation, ConformanceOutcome, ConstraintObservation,
+    ConstraintValueObservation, DelegationObservation, ExplanationObservation, GrantObservation,
+    OutcomeKind, SignatureObservation,
 };
 pub use runner::{run_suite, SuiteReport};
 pub use trust_store::{TrustStoreEntry, TrustStoreSnapshot};

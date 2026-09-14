@@ -310,10 +310,7 @@ impl RestrictedOutgoingHandler {
     /// `max-body-bytes` are all optional; a missing `path-prefix`
     /// defaults to `"/"`. Method names are uppercased so downstream
     /// comparisons can be a straight case-insensitive lookup.
-    pub fn materialise(
-        grant: &EffectiveGrant,
-        now: PosixTime,
-    ) -> Result<Self, HttpBrokerError> {
+    pub fn materialise(grant: &EffectiveGrant, now: PosixTime) -> Result<Self, HttpBrokerError> {
         // Interface check.
         let canonical_iface = grant.interface.canonical();
         if canonical_iface != WASI_HTTP_TYPES {
@@ -454,11 +451,7 @@ impl RestrictedOutgoingHandler {
         // 2. Method — case-insensitive comparison against the
         // uppercased allowlist.
         let method_upper = req.method.to_uppercase();
-        if !self
-            .methods
-            .iter()
-            .any(|allowed| allowed == &method_upper)
-        {
+        if !self.methods.iter().any(|allowed| allowed == &method_upper) {
             return Err(HttpBrokerError::MethodBlocked(req.method));
         }
 
@@ -680,7 +673,10 @@ mod tests {
         );
         grant.resource = Some("incoming-handler".into());
         let err = RestrictedOutgoingHandler::materialise(&grant, 0).unwrap_err();
-        assert!(matches!(err, HttpBrokerError::GrantMismatch(_)), "got {err:?}");
+        assert!(
+            matches!(err, HttpBrokerError::GrantMismatch(_)),
+            "got {err:?}"
+        );
     }
 
     #[test]
@@ -695,7 +691,10 @@ mod tests {
         );
         grant.resource = None;
         let err = RestrictedOutgoingHandler::materialise(&grant, 0).unwrap_err();
-        assert!(matches!(err, HttpBrokerError::GrantMismatch(_)), "got {err:?}");
+        assert!(
+            matches!(err, HttpBrokerError::GrantMismatch(_)),
+            "got {err:?}"
+        );
     }
 
     #[test]
@@ -730,7 +729,9 @@ mod tests {
         );
         let err = RestrictedOutgoingHandler::materialise(&grant, 0).unwrap_err();
         match err {
-            HttpBrokerError::GrantMismatch(msg) => assert!(msg.contains("eat-response"), "got {msg:?}"),
+            HttpBrokerError::GrantMismatch(msg) => {
+                assert!(msg.contains("eat-response"), "got {msg:?}")
+            }
             other => panic!("expected GrantMismatch, got {other:?}"),
         }
     }
@@ -941,7 +942,10 @@ mod tests {
         let err = handler
             .send_request(r, |_req| panic!("transport must not run"))
             .unwrap_err();
-        assert!(matches!(err, HttpBrokerError::AuthorityBlocked(_)), "got {err:?}");
+        assert!(
+            matches!(err, HttpBrokerError::AuthorityBlocked(_)),
+            "got {err:?}"
+        );
     }
 
     #[test]

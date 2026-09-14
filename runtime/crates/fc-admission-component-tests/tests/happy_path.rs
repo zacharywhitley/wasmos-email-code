@@ -38,7 +38,7 @@ fn allow_when_static_grants_declares_requested_cap() {
     );
     let cookie_bytes = build_signed_cookie(
         &signer,
-        1_700_000_000, // issued: well before ADMISSION_TIME
+        1_700_000_000,       // issued: well before ADMISSION_TIME
         Some(2_000_000_000), // expires: well after ADMISSION_TIME
         grants,
     );
@@ -96,12 +96,8 @@ fn deny_when_cookie_missing_static_grants() {
     // declaration correctly narrows to zero allowed caps and that
     // requesting anything gets an empty Allow list (semantic:
     // "declared as empty, requesting X is not in that empty set").
-    let cookie_bytes = build_signed_cookie(
-        &signer,
-        1_700_000_000,
-        Some(2_000_000_000),
-        BTreeMap::new(),
-    );
+    let cookie_bytes =
+        build_signed_cookie(&signer, 1_700_000_000, Some(2_000_000_000), BTreeMap::new());
     let cookie_hex = envelope_cookie_id_hex(&cookie_bytes);
     let digest = format!("sha256:{}", cookie_hex);
 
@@ -140,12 +136,8 @@ fn deny_when_cookie_missing_static_grants() {
 fn deny_when_admission_time_metadata_missing() {
     let harness = Harness::from_default_path();
     let signer = FixtureSigner::deterministic();
-    let cookie_bytes = build_signed_cookie(
-        &signer,
-        1_700_000_000,
-        Some(2_000_000_000),
-        BTreeMap::new(),
-    );
+    let cookie_bytes =
+        build_signed_cookie(&signer, 1_700_000_000, Some(2_000_000_000), BTreeMap::new());
     let cookie_hex = envelope_cookie_id_hex(&cookie_bytes);
     let digest = format!("sha256:{}", cookie_hex);
 
@@ -193,12 +185,7 @@ fn deny_when_policy_digest_not_pinned() {
             expires_at: None,
         },
     );
-    let cookie_bytes = build_signed_cookie(
-        &signer,
-        1_700_000_000,
-        Some(2_000_000_000),
-        grants,
-    );
+    let cookie_bytes = build_signed_cookie(&signer, 1_700_000_000, Some(2_000_000_000), grants);
     let cookie_hex = envelope_cookie_id_hex(&cookie_bytes);
     let digest = format!("sha256:{}", cookie_hex);
 
@@ -206,7 +193,9 @@ fn deny_when_policy_digest_not_pinned() {
     // cookie is trusted (signer is anchor) but not authorised.
     let cfg = TrustConfig {
         trusted_signers: vec![signer.as_trusted_signer()],
-        policy_digests: vec!["sha256:0000000000000000000000000000000000000000000000000000000000000000".into()],
+        policy_digests: vec![
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000".into(),
+        ],
         max_chain_depth: None,
         clock_skew_seconds: None,
     };

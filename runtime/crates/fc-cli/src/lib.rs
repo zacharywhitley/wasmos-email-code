@@ -259,10 +259,7 @@ pub struct VerifyArgs {
 /// `--output` flags are unrequired (clap's `subcommand_negates_reqs`)
 /// and the subcommand's own flags drive the run.
 #[derive(Debug, Parser)]
-#[command(
-    subcommand_negates_reqs = true,
-    args_conflicts_with_subcommands = true,
-)]
+#[command(subcommand_negates_reqs = true, args_conflicts_with_subcommands = true)]
 pub struct IssueArgs {
     /// Optional subcommand. When present, the flags below are unused
     /// and the subcommand's own arguments drive the signing path.
@@ -716,11 +713,7 @@ pub fn run_from_env() -> ExitCode {
 /// `stdout` and `stderr` are threaded through explicitly so the
 /// integration tests can capture output in-process without spawning a
 /// subprocess (though the top-level tests still use `assert_cmd`).
-pub fn run(
-    cli: Cli,
-    stdout: &mut dyn std::io::Write,
-    stderr: &mut dyn std::io::Write,
-) -> ExitCode {
+pub fn run(cli: Cli, stdout: &mut dyn std::io::Write, stderr: &mut dyn std::io::Write) -> ExitCode {
     match cli.command {
         Command::Verify(args) => verify::run(&args, stdout, stderr),
         Command::Inspect(args) => inspect::run(&args, stdout, stderr),
@@ -732,9 +725,7 @@ pub fn run(
             audit::run_summarise(&args, stdout, stderr)
         }
         Command::Issue(args) => match args.subcommand {
-            Some(IssueSubcommand::Policy(policy)) => {
-                issue_policy::run(&policy, stdout, stderr)
-            }
+            Some(IssueSubcommand::Policy(policy)) => issue_policy::run(&policy, stdout, stderr),
             None => issue::run(&args, stdout, stderr),
         },
         Command::Delegate(args) => delegate::run(&args, stdout, stderr),

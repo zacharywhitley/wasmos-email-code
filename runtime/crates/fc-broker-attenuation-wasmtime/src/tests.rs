@@ -28,10 +28,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use fc_broker::{Constraint, InterfaceId};
 use fc_broker_attenuation::{
     AttenuationBroker, GrantSpec, ScopeHint, GRANT_METADATA_KEY, OPERATIONS_KEY, ROOT_KEY,
 };
-use fc_broker::{Constraint, InterfaceId};
 use fc_manifest::{ComponentRole, Manifest, MetadataValue, Principal};
 use fc_signature::SignatureTable;
 use fc_signer_software::Ed25519Signer;
@@ -96,8 +96,7 @@ fn make_host() -> (AttenuationBrokerHost, [u8; 32], Vec<u8>) {
         .build()
         .expect("verifier build");
 
-    let child_signer =
-        Ed25519Signer::from_seed(CHILD_SIGNER_SEED, child_signer_principal.clone());
+    let child_signer = Ed25519Signer::from_seed(CHILD_SIGNER_SEED, child_signer_principal.clone());
     let broker = AttenuationBroker::new(
         verifier,
         Box::new(child_signer),
@@ -429,8 +428,8 @@ fn run_guest(bytes: &[u8], host: AttenuationBrokerHost) -> i32 {
     let mut linker: Linker<AttenuationBrokerHost> = Linker::new(&engine);
     add_to_linker(&mut linker).expect("attach attenuation");
     let mut store = Store::new(&engine, host);
-    let guest = AttenuationBrokerGuest::instantiate(&mut store, &component, &linker)
-        .expect("instantiate");
+    let guest =
+        AttenuationBrokerGuest::instantiate(&mut store, &component, &linker).expect("instantiate");
     guest.call_run(&mut store).expect("call run")
 }
 
@@ -473,10 +472,7 @@ fn guest_attenuates_parent_narrowly() {
     // declaration: in-graph=0, same-host=1, cross-host=2, offline=3).
     let bytes = attenuate_only_guest(&parent_id, &constraints, 1);
     let ret = run_guest(&bytes, host);
-    assert_eq!(
-        ret, 0,
-        "narrow-then-attenuate should return result::ok (0)",
-    );
+    assert_eq!(ret, 0, "narrow-then-attenuate should return result::ok (0)",);
 }
 
 #[test]
@@ -502,7 +498,10 @@ fn guest_unregistered_parent_returns_parent_not_permitted() {
     let constraints: Vec<GuestConstraint> = Vec::new();
     let bytes = attenuate_only_guest(&fake_id, &constraints, 1);
     let ret = run_guest(&bytes, host);
-    assert_eq!(ret, 1, "unknown parent must surface as parent-not-permitted");
+    assert_eq!(
+        ret, 1,
+        "unknown parent must surface as parent-not-permitted"
+    );
 }
 
 // Keep the MetadataValue import consumed even if we do not directly

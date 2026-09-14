@@ -124,11 +124,7 @@ impl Drop for PolicyGuard {
 ///    `policy.rego`.
 ///
 /// Returns the absolute path the wasm was written to.
-pub fn compile(
-    policy_src: &str,
-    bridge_crate_path: &Path,
-    output_path: &Path,
-) -> Result<PathBuf> {
+pub fn compile(policy_src: &str, bridge_crate_path: &Path, output_path: &Path) -> Result<PathBuf> {
     // ─── 1. Validate before touching the filesystem ────────────────
     validate_policy(policy_src)?;
 
@@ -184,9 +180,8 @@ pub fn compile(
     }
     if let Some(parent) = output_path.parent() {
         if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).with_context(|| {
-                format!("create output directory {}", parent.display())
-            })?;
+            fs::create_dir_all(parent)
+                .with_context(|| format!("create output directory {}", parent.display()))?;
         }
     }
     fs::copy(&produced, output_path).with_context(|| {
@@ -258,8 +253,7 @@ mod tests {
 
         {
             let _guard = PolicyGuard::snapshot(path.clone()).expect("snapshot");
-            fs::write(&path, b"package fc\ndefault allow := false\n")
-                .expect("overwrite");
+            fs::write(&path, b"package fc\ndefault allow := false\n").expect("overwrite");
         }
         // Guard has dropped — original bytes should be back.
         let restored = fs::read(&path).expect("read restored");
