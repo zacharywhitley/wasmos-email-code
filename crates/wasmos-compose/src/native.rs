@@ -623,59 +623,24 @@ pub fn compose_native_v2(
     //     type spaces) stay in `check_unsatisfied_imports`'s
     //     slice-2b bail territory below until pass-4 grows to cover
     //     them.
-    // Slice 7 eligibility: non-root components CAN have unsatisfied
-    // imports as long as every such import's name AND kind match a
-    // root open import — those non-root imports get wired to the
-    // wrapper's outer-import indices at instantiation time, reusing
-    // root's declared types.  No cross-source type-space merging
-    // (which is genuinely the deep hard case — different components
-    // may declare structurally-equivalent-but-nominally-different
-    // types for the same interface).  A first cut that unlocks
-    // plans where non-root providers' opens are a NAME-SUBSET of
-    // root's opens.  Broader coverage is a follow-on slice.
+    // Slice 8 eligibility: non-root components CAN have unsatisfied
+    // imports with ANY names.  For each such open import:
+    //   * If its name matches a root open import → wire to the
+    //     wrapper's outer-import via slice-7 dedupe (reuse root's
+    //     canonical type declaration).
+    //   * Otherwise (a NEW name not in root's opens) → the
+    //     wrapper's emit path lifts this component's type + import
+    //     declaration onto the outer wrapper with a per-source
+    //     `type_offset` so its internal outer-type references stay
+    //     consistent across the concatenated type layer.
     //
-    // Note: slice 4's `providers_fully_plugged` is retained via
-    // this looser check — a provider whose imports are ALL plugged
-    // trivially satisfies "opens match root's opens" (empty set
-    // matches anything).
-    let root_opens: HashSet<String> = package_kinds
-        .get(root_id)
-        .map(|kinds| {
-            let plugged_on_root: HashSet<String> = plan
-                .bindings
-                .iter()
-                .filter(|b| b.consumer_id.as_deref().unwrap_or(root_id) == root_id)
-                .map(|b| b.rename.clone().unwrap_or_else(|| b.import_name.clone()))
-                .collect();
-            kinds
-                .imports
-                .keys()
-                .filter(|name| !plugged_on_root.contains(*name))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
-    let providers_opens_align_with_root = plan.components.iter().all(|spec| {
-        if spec.id == root_id {
-            return true;
-        }
-        let Some(kinds) = package_kinds.get(&spec.id) else {
-            return true;
-        };
-        if kinds.imports.is_empty() {
-            return true;
-        }
-        let covered: HashSet<String> = plan
-            .bindings
-            .iter()
-            .filter(|b| b.consumer_id.as_deref() == Some(&spec.id))
-            .map(|b| b.rename.clone().unwrap_or_else(|| b.import_name.clone()))
-            .collect();
-        kinds
-            .imports
-            .keys()
-            .all(|name| covered.contains(name) || root_opens.contains(name))
-    });
+    // Collision rule: at most ONE component in the plan may declare
+    // a given new-name import.  First-declared wins in
+    // `plan.components` order; conflicts fall to slice-2b bail.
+    // Practical impact for cognition plans: most cross-consumer
+    // open imports are single-source (e.g., only model-store
+    // imports wasi:http/types@0.2.3), so first-declared-wins covers
+    // real production shapes without needing structural merge.
     let explicit_exports_on_root = plan
         .explicit_exports
         .iter()
@@ -683,9 +648,37 @@ pub fn compose_native_v2(
     let all_needed_are_root_or_provider = needed
         .iter()
         .all(|id| id == root_id || plan.bindings.iter().any(|b| &b.provider_id == id));
-    let pass4_eligible = providers_opens_align_with_root
-        && explicit_exports_on_root
-        && all_needed_are_root_or_provider;
+    // Pass-4 filters plugged imports out of the reencoded outer-import
+    // section.  If a source has top-level alias-export sections
+    // referencing instances by index, those refs get orphaned when
+    // upstream imports drop — bail such sources to wac-graph.
+    //
+    // Cheap parse-only check on each participating component.  Root
+    // is checked whenever the plan has ANY root-plugged imports;
+    // non-root are checked whenever they have bindings-as-consumer
+    // (their own plugs would filter their imports).
+    let alias_export_would_orphan_refs = plan.components.iter().any(|spec| {
+        let is_root = spec.id == root_id;
+        let has_plugs = if is_root {
+            plan.bindings
+                .iter()
+                .any(|b| b.consumer_id.as_deref().unwrap_or(root_id) == root_id)
+        } else {
+            plan.bindings
+                .iter()
+                .any(|b| b.consumer_id.as_deref() == Some(&spec.id))
+        };
+        if !has_plugs {
+            return false;
+        }
+        let Some(bytes) = blob_bytes.get(&spec.id) else {
+            return false;
+        };
+        source_has_top_level_instance_export_alias(bytes)
+    });
+    let pass4_eligible = explicit_exports_on_root
+        && all_needed_are_root_or_provider
+        && !alias_export_would_orphan_refs;
     if pass4_eligible {
         // Plugged import names — root imports covered by a binding
         // (after `rename` resolution).  The reencoder filter drops
@@ -980,6 +973,42 @@ fn source_has_top_level_type_import_or_alias(source: &[u8]) -> bool {
     false
 }
 
+/// Does the source component declare any TOP-LEVEL alias-export
+/// sections referencing an INSTANCE by index?  If yes, dropping a
+/// top-level import via the pass-4 filter would shift the wrapper's
+/// instance-index space and break the alias references — the
+/// resulting bytes fail wasmparser validation.  Pass-4 bails on
+/// such sources when it would otherwise filter imports.
+///
+/// Depth-tracked: only inspects the OUTER component's top level; a
+/// subcomponent's own aliases are internal and don't concern us.
+fn source_has_top_level_instance_export_alias(source: &[u8]) -> bool {
+    let parser = wasmparser::Parser::new(0);
+    let mut depth: i32 = 0;
+    for payload in parser.parse_all(source) {
+        let Ok(payload) = payload else {
+            return false;
+        };
+        match payload {
+            wasmparser::Payload::ComponentSection { .. }
+            | wasmparser::Payload::ModuleSection { .. } => depth += 1,
+            wasmparser::Payload::End(_) => depth -= 1,
+            wasmparser::Payload::ComponentAliasSection(reader) if depth == 0 => {
+                for alias in reader {
+                    let Ok(alias) = alias else {
+                        return false;
+                    };
+                    if matches!(alias, wasmparser::ComponentAlias::InstanceExport { .. }) {
+                        return true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Result of reencoding the source's top-level type/import/alias
 /// layer onto an outer wrapper component.
 ///
@@ -1044,12 +1073,7 @@ fn reencode_top_level_types_and_imports<F>(
 where
     F: Fn(&str) -> bool,
 {
-    use wasm_encoder::reencode::component_utils::parse_component_type_section;
-    use wasm_encoder::reencode::{ReencodeComponent, RoundtripReencoder};
-
-    let mut reencoder = RoundtripReencoder;
-    let mut imports_out: Vec<(String, ComponentExportKind, u32)> = Vec::new();
-    let mut counts = KindCounters {
+    let zero = KindCounters {
         module: 0,
         func: 0,
         value: 0,
@@ -1057,6 +1081,92 @@ where
         component: 0,
         instance: 0,
     };
+    reencode_top_level_types_and_imports_with_offset(
+        source,
+        include_import,
+        out,
+        &zero,
+        zero.clone(),
+    )
+}
+
+/// A `ReencodeComponent` impl that shifts each component-level
+/// kind space by a fixed offset — the primitive slice 8 uses to
+/// concatenate multiple sources' top-level type/import/alias
+/// layers onto the same wrapper without their internal outer-alias
+/// references pointing at wrong positions in the merged spaces.
+///
+/// A source's `alias export N "..."` references INSTANCE index N in
+/// the source's own instance space (its own imports); after
+/// concatenation, N must shift by the wrapper's running instance
+/// count.  Similarly for type / func / component / module refs
+/// inside reencoded type bodies.
+struct OffsetTypeReencoder {
+    type_offset: u32,
+    instance_offset: u32,
+    func_offset: u32,
+    component_offset: u32,
+    module_offset: u32,
+    value_offset: u32,
+}
+
+impl wasm_encoder::reencode::Reencode for OffsetTypeReencoder {
+    type Error = std::convert::Infallible;
+}
+
+impl wasm_encoder::reencode::ReencodeComponent for OffsetTypeReencoder {
+    fn component_type_index(&mut self, ty: u32) -> u32 {
+        ty + self.type_offset
+    }
+    fn component_instance_index(&mut self, ty: u32) -> u32 {
+        ty + self.instance_offset
+    }
+    fn component_func_index(&mut self, ty: u32) -> u32 {
+        ty + self.func_offset
+    }
+    fn component_index(&mut self, ty: u32) -> u32 {
+        ty + self.component_offset
+    }
+    fn module_index(&mut self, ty: u32) -> u32 {
+        ty + self.module_offset
+    }
+    fn component_value_index(&mut self, ty: u32) -> u32 {
+        ty + self.value_offset
+    }
+}
+
+/// Same as `reencode_top_level_types_and_imports` but with a
+/// `type_offset` applied to every component type-space reference
+/// the reencoder emits.  Slice 8 stacks sources' type layers on
+/// top of each other, each with a running `type_offset` == total
+/// prior types emitted.
+fn reencode_top_level_types_and_imports_with_offset<F>(
+    source: &[u8],
+    include_import: F,
+    out: &mut Component,
+    offsets: &KindCounters,
+    initial_counts: KindCounters,
+) -> Result<ReencodedLayerSummary, Error>
+where
+    F: Fn(&str) -> bool,
+{
+    use wasm_encoder::reencode::component_utils::parse_component_type_section;
+    use wasm_encoder::reencode::ReencodeComponent;
+
+    let mut reencoder = OffsetTypeReencoder {
+        type_offset: offsets.type_,
+        instance_offset: offsets.instance,
+        func_offset: offsets.func,
+        component_offset: offsets.component,
+        module_offset: offsets.module,
+        value_offset: offsets.value,
+    };
+    let mut imports_out: Vec<(String, ComponentExportKind, u32)> = Vec::new();
+    // Counter running under this call's emissions.  Seeded with the
+    // caller-supplied `initial_counts` so slice-8's stacked sources
+    // produce GLOBAL outer-kind indices for each of their imports
+    // (each source starts where the previous one left off).
+    let mut counts = initial_counts;
 
     // Stop reencoding once we hit a section that doesn't belong to
     // the outer-world declaration layer.  Real cognition-scale
@@ -1356,21 +1466,79 @@ fn emit_outer_import_wrapper_component(
 
     let mut out = Component::new();
 
-    // 1. Reencode the source's top-level type / import / alias
-    //    layer onto the outer wrapper in source order. Preserves
-    //    the alias-produced type indices that nested outer-alias
+    // 1. Reencode the ROOT's top-level type / import / alias layer
+    //    onto the outer wrapper in source order.  Preserves the
+    //    alias-produced type indices that nested outer-alias
     //    references inside reencoded type bodies depend on.
-    let summary = reencode_top_level_types_and_imports(
+    let root_summary = reencode_top_level_types_and_imports(
         root_bytes,
         |name| !plugged_on_root.contains(name),
         &mut out,
     )?;
 
-    // 2. Kind counters — outer imports + reencoded aliases consumed
-    //    kind indices during the reencode; start our own bookkeeping
-    //    from those tallies so subcomponent-embed / instantiation /
-    //    alias emit into the right index positions.
-    let mut kind_counters = summary.outer_kind_counts.clone();
+    // 2. Slice 8 — for each non-root component whose open imports
+    //    include NAMES not yet emitted at the outer world, reencode
+    //    its type / import / alias layer with a per-source
+    //    `type_offset` so its internal outer-type references stay
+    //    consistent when concatenated onto the wrapper's type space.
+    //    First-declared-wins on name collisions across non-root
+    //    sources.
+    let mut kind_counters = root_summary.outer_kind_counts.clone();
+    let mut outer_import_by_name: HashMap<String, (ComponentExportKind, u32)> = root_summary
+        .imports
+        .iter()
+        .map(|(name, kind, idx)| (name.clone(), (*kind, *idx)))
+        .collect();
+    for spec in &plan.components {
+        if spec.id == root_id {
+            continue;
+        }
+        let Some(kinds) = package_kinds.get(&spec.id) else {
+            continue;
+        };
+        if kinds.imports.is_empty() {
+            continue;
+        }
+        let covered_on_this: HashSet<String> = plan
+            .bindings
+            .iter()
+            .filter(|b| b.consumer_id.as_deref() == Some(&spec.id))
+            .map(|b| b.rename.clone().unwrap_or_else(|| b.import_name.clone()))
+            .collect();
+        // Names to lift from this source: open on this component AND
+        // not already emitted at the wrapper's outer world.
+        let mut lift_names: HashSet<String> = HashSet::new();
+        for name in kinds.imports.keys() {
+            if covered_on_this.contains(name) {
+                continue;
+            }
+            if outer_import_by_name.contains_key(name) {
+                continue;
+            }
+            lift_names.insert(name.clone());
+        }
+        if lift_names.is_empty() {
+            continue;
+        }
+        let source_bytes = blob_bytes.get(&spec.id).ok_or_else(|| {
+            Error::new(
+                ErrorCode::EmitCompositionFailed,
+                format!("slice 8: missing bytes for component {:?}", spec.id),
+            )
+        })?;
+        let offsets = kind_counters.clone();
+        let summary = reencode_top_level_types_and_imports_with_offset(
+            source_bytes,
+            |name| lift_names.contains(name),
+            &mut out,
+            &offsets,
+            kind_counters.clone(),
+        )?;
+        kind_counters = summary.outer_kind_counts;
+        for (name, kind, idx) in &summary.imports {
+            outer_import_by_name.insert(name.clone(), (*kind, *idx));
+        }
+    }
 
     // 3. Embed each participating component as a subcomponent.
     //    Providers first (in plan-declaration order, deduplicated),
@@ -1426,11 +1594,6 @@ fn emit_outer_import_wrapper_component(
     //    Providers with no imports and no bindings-as-consumer see
     //    an empty arg set and instantiate cleanly (slice-1/2/3
     //    behavior preserved).
-    let outer_import_by_name: HashMap<String, (ComponentExportKind, u32)> = summary
-        .imports
-        .iter()
-        .map(|(name, kind, idx)| (name.clone(), (*kind, *idx)))
-        .collect();
     let sorted_providers = toposort_providers(&provider_order, &plan.bindings)?;
     let mut provider_instance_idx: HashMap<String, u32> = HashMap::new();
     for provider_id in &sorted_providers {
@@ -1565,15 +1728,16 @@ fn emit_outer_import_wrapper_component(
         binding_alias.insert(arg_name, (kind, alias_idx));
     }
 
-    // 6. Build root instantiation args. Outer imports come first
-    //    (each carries its pre-computed outer-kind index from
-    //    the reencoded layer), then plugged bindings (each maps to
-    //    an aliased provider export).
-    let mut args: Vec<(String, ComponentExportKind, u32)> = summary
-        .imports
-        .iter()
-        .cloned()
-        .collect();
+    // 6. Build root instantiation args.  Root's imports are a mix
+    //    of open (lifted to the outer world via
+    //    `outer_import_by_name`) and plugged (aliased provider
+    //    exports via `binding_alias`).  Walk the root's declared
+    //    imports in source order so the arg list is deterministic
+    //    and matches the subcomponent's expected import ordering.
+    let mut args: Vec<(String, ComponentExportKind, u32)> = Vec::new();
+    for (name, kind, idx) in &root_summary.imports {
+        args.push((name.clone(), *kind, *idx));
+    }
     for b in &plan.bindings {
         if b.consumer_id.as_deref().unwrap_or(root_id) != root_id {
             continue;
@@ -1880,12 +2044,23 @@ fn read_package_kinds(bytes: &[u8]) -> Result<PackageKinds, Error> {
     use wasmparser::{Parser, Payload};
     let mut kinds = PackageKinds::default();
     let parser = Parser::new(0);
+    // Track nesting depth: `parse_all` emits payloads from every
+    // nested component / core module too, so we must ignore
+    // nested-scope imports and exports.  Only depth==0 payloads
+    // describe the SOURCE's own outer world.
+    let mut depth: i32 = 0;
     for payload in parser.parse_all(bytes) {
         let payload = payload.map_err(|e| {
             Error::new(ErrorCode::EmitCompositionFailed, format!("wasmparser: {e}"))
         })?;
         match payload {
-            Payload::ComponentExportSection(reader) => {
+            Payload::ComponentSection { .. } | Payload::ModuleSection { .. } => {
+                depth += 1;
+            }
+            Payload::End(_) => {
+                depth -= 1;
+            }
+            Payload::ComponentExportSection(reader) if depth == 0 => {
                 for export in reader {
                     let export = export.map_err(|e| {
                         Error::new(
@@ -1898,7 +2073,7 @@ fn read_package_kinds(bytes: &[u8]) -> Result<PackageKinds, Error> {
                         .insert(export.name.name.to_string(), map_export_kind(export.kind));
                 }
             }
-            Payload::ComponentImportSection(reader) => {
+            Payload::ComponentImportSection(reader) if depth == 0 => {
                 for import in reader {
                     let import = import.map_err(|e| {
                         Error::new(
@@ -2566,20 +2741,15 @@ mod tests {
     }
 
     #[test]
-    fn slice2b_v2_signals_marker_on_unsatisfied_outer_imports() {
-        // Slice-2b bail gate: v2 must return the same "slice 2b"
-        // marker v1 returns for plan shapes pass-4 slice-1 does NOT
-        // yet cover (multi-consumer / bindings-with-open-imports),
-        // so `compose()`'s `native_can_fallback` router still
-        // forwards those to wac-graph. Pass-4 slice-1 handles the
-        // narrower single-root-no-bindings case directly; see the
-        // sibling `pass4_v2_lifts_single_root_outer_imports` test.
-        //
-        // This plan has two participating components — the root plus
-        // a leaf reached via one binding — where the leaf carries an
-        // outer import no binding covers. Pass-4 slice-1's
-        // eligibility gate (bindings.is_empty() && needed.len() == 1)
-        // rejects it, so the slice-2b marker still fires.
+    fn pass4_v2_slice8_lifts_non_root_provider_opens() {
+        // Slice 8: a non-root provider with an outer import no
+        // binding covers gets its top-level type + import layer
+        // reencoded onto the wrapper via
+        // `reencode_top_level_types_and_imports_with_offset`.
+        // The provider's `outer:iface/thing@0.1.0` lifts to the
+        // outer world alongside any root opens.  This used to hit
+        // the slice-2b marker and route to wac-graph — slice 8
+        // handles it directly.
         let root_src = r#"
 (component
   (import "leaf-out" (instance $t))
@@ -2588,6 +2758,9 @@ mod tests {
         let leaf_src = r#"
 (component
   (import "outer:iface/thing@0.1.0" (instance $t))
+  (component $sub)
+  (instance $i (instantiate $sub))
+  (export "leaf-out" (instance $i))
 )
 "#;
         let root_bytes = wat::parse_str(root_src).expect("valid root wat");
@@ -2629,19 +2802,37 @@ mod tests {
         let mut blobs = HashMap::<Vec<u8>, Vec<u8>>::new();
         blobs.insert(root_digest, root_bytes);
         blobs.insert(leaf_digest, leaf_bytes);
-        let err = compose_native_v2(&plan, &blobs)
-            .expect_err("v2 must refuse this multi-consumer plan (pass-4 slice-1 doesn't cover it)");
-        assert_eq!(err.code, ErrorCode::EmitCompositionFailed);
+        let result = compose_native_v2(&plan, &blobs).expect("v2 pass-4 slice-8 must compose");
+        let mut validator =
+            wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::default());
+        validator
+            .validate_all(&result.bytes)
+            .expect("pass-4 slice-8 output must pass full wasmparser validation");
+
+        // Wrapper's outer world must advertise the lifted non-root
+        // open import.
+        let mut saw_lifted_import = false;
+        let mut depth: i32 = 0;
+        let parser = wasmparser::Parser::new(0);
+        for payload in parser.parse_all(&result.bytes) {
+            let payload = payload.unwrap();
+            match payload {
+                wasmparser::Payload::ComponentSection { .. }
+                | wasmparser::Payload::ModuleSection { .. } => depth += 1,
+                wasmparser::Payload::End(_) => depth -= 1,
+                wasmparser::Payload::ComponentImportSection(reader) if depth == 0 => {
+                    for import in reader {
+                        if import.unwrap().name.name == "outer:iface/thing@0.1.0" {
+                            saw_lifted_import = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         assert!(
-            err.message.contains("slice 2b"),
-            "v2 error must carry the 'slice 2b' marker so compose()'s \
-             fallback gate routes to wac-graph (got: {msg:?})",
-            msg = err.message,
-        );
-        assert!(
-            err.message.contains("outer:iface/thing"),
-            "v2 error must name the unsatisfied import (got: {msg:?})",
-            msg = err.message,
+            saw_lifted_import,
+            "wrapper must advertise the non-root provider's lifted open import"
         );
     }
 
