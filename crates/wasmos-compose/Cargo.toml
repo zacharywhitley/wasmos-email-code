@@ -2,7 +2,7 @@
 name = "wasmos-compose"
 version = "0.1.0"
 edition = "2021"
-description = "Rust implementation of the sys:compose/emit interface (ADR-0030). Owns the plan-v1 codec, emit-key derivation, and the static-linkage composer. Consumes wac-graph as a library."
+description = "Rust implementation of the sys:compose/emit interface (ADR-0030). Owns the plan-v1 codec, emit-key derivation, and the static-linkage composer via wasm-encoder."
 license = "MIT OR Apache-2.0"
 
 [lib]
@@ -20,15 +20,14 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 thiserror = { workspace = true }
-# Composition engine — currently `wac-graph` is the mechanical
-# composer, but the `native` module is a wasm-encoder-based
-# replacement being built in slices (see src/native.rs). Once
-# `native` reaches parity + handles the resource-identity case
-# wac-graph can't, `wac-graph` + `wac-types` are dropped.
-wac-graph = "0.10"
-wac-types = "0.10"
-# Native composer substrate — used by `native` module to build
-# composed components without wac-graph. Version aligned with the
+# Native composer substrate — the `native` module builds
+# composed components entirely through `wasm-encoder`.
+# wac-graph + wac-types RETIRED 2026-09-14 after slice-10 landed
+# cross-source alias remap and cognition-model-component-no-http
+# unblocked the last wac-graph consumer (image-classify-litert).
+# See `boring_engine_api_direction.md` for the retirement arc.
+#
+# Version aligned with the
 # workspace's wasmparser 0.253 so the `reencode` module's
 # component_utils::parse_component_*_section signatures take
 # the same wasmparser reader types the rest of this crate uses

@@ -44,9 +44,6 @@ use std::fmt::Write as _;
 use std::hash::BuildHasher;
 
 use sha2::{Digest as _, Sha256};
-use wac_graph::{CompositionGraph, EncodeOptions, NodeId, PackageId};
-use wac_types::Package;
-
 use crate::emit_key::derive_emit_key;
 use crate::error::{Error, ErrorCode};
 use crate::plan::{LinkageMode, PlanV1};
@@ -168,228 +165,34 @@ pub fn compose(plan: &PlanV1, blobs: &dyn BlobProvider) -> Result<CompositionRes
         Err(e) => return Err(e),
     }
 
-    // Slice 4 — try the wasm-encoder-based v1 composer next.  Same
-    // fallback discipline as v2: gap markers route on to wac-graph,
-    // other errors surface directly.
+    // Slice-4 retirement: v1 (`compose_native`) is now the last
+    // fallback.  Wac-graph has been retired from wasmos-compose
+    // (2026-09-14, after slice-10's cross-source alias remap +
+    // cognition-model-component-no-http unblocked the last known
+    // wac-graph consumer, image-classify-litert).  A v1 error
+    // surfaces directly — no more fallbacks exist.
     let native_opts = crate::native::NativeCompositionOptions {
         always_synthesize_adapter: false,
-        fallback_to_wac_graph: true,
+        fallback_to_wac_graph: false,
     };
     match crate::native::compose_native(plan, blobs, &native_opts) {
         Ok(result) => {
             if std::env::var_os("WASMOS_COMPOSE_TRACE").is_some() {
                 eprintln!("wasmos-compose: v1 composed plan {:?}", plan.root);
             }
-            return Ok(result);
+            Ok(result)
         }
-        Err(e) if native_can_fallback(&e) => {
+        Err(e) => {
             if std::env::var_os("WASMOS_COMPOSE_TRACE").is_some() {
                 eprintln!(
-                    "wasmos-compose: v1 gap for plan {:?} — {}",
+                    "wasmos-compose: v1 error for plan {:?} — {}",
                     plan.root,
                     e.message.lines().next().unwrap_or("")
                 );
-                eprintln!("wasmos-compose: falling through to wac-graph");
             }
+            Err(e)
         }
-        Err(e) => return Err(e),
     }
-
-    // Fetch + verify every component's bytes up-front. Fail-fast
-    // on missing / mis-hashed blobs before touching wac-graph.
-    let mut blob_bytes: HashMap<&str, Vec<u8>> = HashMap::new();
-    for spec in &plan.components {
-        let bytes = blobs.get(&spec.digest).ok_or_else(|| {
-            Error::new(
-                ErrorCode::EmitMissingBlob,
-                format!(
-                    "blob for component {:?} (digest {}) not provided",
-                    spec.id,
-                    hex_short(&spec.digest),
-                ),
-            )
-        })?;
-        verify_digest(&bytes, &spec.digest).map_err(|got| {
-            Error::new(
-                ErrorCode::EmitInvalidDigest,
-                format!(
-                    "component {:?}: bytes hash to {} but plan declared {}",
-                    spec.id,
-                    hex_short(&got),
-                    hex_short(&spec.digest),
-                ),
-            )
-        })?;
-        blob_bytes.insert(spec.id.as_str(), bytes);
-    }
-
-    let mut graph = CompositionGraph::new();
-
-    // Register each component as a package. wac-graph indexes
-    // packages by (name, version) — we use the plan's component-id
-    // as the name and leave version None. Duplicate ids are
-    // impossible here because validate() rejected them.
-    let mut packages: HashMap<&str, PackageId> = HashMap::new();
-    for spec in &plan.components {
-        let bytes = &blob_bytes[spec.id.as_str()];
-        let package = Package::from_bytes(&spec.id, None, bytes.clone(), graph.types_mut())
-            .map_err(|e| {
-                Error::new(
-                    ErrorCode::EmitCompositionFailed,
-                    format!("component {:?}: {e}", spec.id),
-                )
-            })?;
-        let id = graph.register_package(package).map_err(|e| {
-            Error::new(
-                ErrorCode::EmitCompositionFailed,
-                format!("register_package({:?}): {e}", spec.id),
-            )
-        })?;
-        packages.insert(spec.id.as_str(), id);
-    }
-
-    // Instantiate every component that participates in the graph:
-    // the root (always), every consumer, every provider, and every
-    // explicit-export source. Others (components declared but not
-    // referenced) are silently unused — wac-graph drops them at
-    // encode time.
-    let mut needed: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    needed.insert(plan.root.as_str());
-    for b in &plan.bindings {
-        needed.insert(b.consumer_id.as_deref().unwrap_or(plan.root.as_str()));
-        needed.insert(b.provider_id.as_str());
-    }
-    for e in &plan.explicit_exports {
-        needed.insert(e.source_instance.as_str());
-    }
-    let mut instances: HashMap<&str, NodeId> = HashMap::new();
-    for id in &needed {
-        let pkg = packages[*id];
-        let node = graph.instantiate(pkg);
-        graph.set_node_name(node, id.to_string());
-        instances.insert(id, node);
-    }
-
-    // Wire bindings: alias each provider's export, set as the
-    // argument on the consumer's import.
-    for binding in &plan.bindings {
-        let consumer = binding.consumer_id.as_deref().unwrap_or(plan.root.as_str());
-        let provider = binding.provider_id.as_str();
-        let consumer_node = instances[consumer];
-        let provider_node = instances[provider];
-        let alias = graph
-            .alias_instance_export(provider_node, &binding.export_name)
-            .map_err(|e| {
-                Error::new(
-                    ErrorCode::EmitCompositionFailed,
-                    format!(
-                        "alias {:?}::{:?}: {e}",
-                        binding.provider_id, binding.export_name,
-                    ),
-                )
-            })?;
-        // The `rename` field, when present, is the name the
-        // consumer's import goes by — the wiring point. When
-        // absent, the plug's export_name doubles as the socket's
-        // import_name in the plan.wit contract.
-        let arg_name = binding.rename.as_deref().unwrap_or(&binding.import_name);
-        graph
-            .set_instantiation_argument(consumer_node, arg_name, alias)
-            .map_err(|e| {
-                Error::new(
-                    ErrorCode::EmitCompositionFailed,
-                    format!(
-                        "set_instantiation_argument on {consumer:?} for import {arg_name:?}: {e}",
-                    ),
-                )
-            })?;
-    }
-
-    // Explicit exports — alias + export at the outer world.
-    for exp in &plan.explicit_exports {
-        let source = instances[exp.source_instance.as_str()];
-        let alias = graph
-            .alias_instance_export(source, &exp.interface_name)
-            .map_err(|e| {
-                Error::new(
-                    ErrorCode::EmitCompositionFailed,
-                    format!(
-                        "alias {:?}::{:?} for explicit-export: {e}",
-                        exp.source_instance, exp.interface_name,
-                    ),
-                )
-            })?;
-        graph.export(alias, &exp.interface_name).map_err(|e| {
-            Error::new(
-                ErrorCode::EmitCompositionFailed,
-                format!(
-                    "explicit-export {:?}::{:?}: {e}",
-                    exp.source_instance, exp.interface_name,
-                ),
-            )
-        })?;
-    }
-
-    // Auto-surface the root's exports at the outer world so the
-    // composed component is callable. Only interfaces that appear
-    // as exports on the root package are lifted — the plan
-    // doesn't yet distinguish "root export" from "internal".
-    let root_pkg = packages[plan.root.as_str()];
-    let root_exports: Vec<String> = {
-        // Package `.ty()` returns a world id; the world's
-        // exports are keyed by interface name.
-        let world = &graph.types()[graph
-            .packages()
-            .find(|p| p.name() == plan.root.as_str() && p.version().is_none())
-            .expect("root package registered")
-            .ty()];
-        // `type World { exports: IndexMap<String, ItemKind>, ... }`
-        // — we take the keys and hand them back as owned strings.
-        world.exports.keys().cloned().collect()
-    };
-    let _ = root_pkg; // packages[..].0 already consumed via find; keep binding for clarity.
-    let root_node = instances[plan.root.as_str()];
-    for name in root_exports {
-        let alias = graph.alias_instance_export(root_node, &name).map_err(|e| {
-            Error::new(
-                ErrorCode::EmitCompositionFailed,
-                format!("alias root export {name:?}: {e}"),
-            )
-        })?;
-        // `export` refuses duplicates — silently ignore that error
-        // since an explicit-export on the root is redundant, not
-        // fatal.
-        let _ = graph.export(alias, &name);
-    }
-
-    let bytes = graph.encode(EncodeOptions::default()).map_err(|e| {
-        // wac-graph's EncodeError::ValidationFailure wraps a
-        // wasmparser::BinaryReaderError as `#[source]`; the
-        // top-level Display just says "encoding produced a
-        // component that failed validation" without pointing
-        // at WHICH import/export/type failed. Walk the source
-        // chain so the operator sees the underlying diagnostic.
-        let mut msg = format!("wac-graph encode: {e}");
-        let mut src: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(&e);
-        while let Some(s) = src {
-            msg.push_str(&format!(" — {s}"));
-            src = s.source();
-        }
-        Error::new(ErrorCode::EmitLinkError, msg)
-    })?;
-
-    let mut hasher = Sha256::new();
-    hasher.update(&bytes);
-    let digest = hasher.finalize().to_vec();
-    let size = bytes.len() as u64;
-    let emit_key = derive_emit_key(plan)?;
-
-    Ok(CompositionResult {
-        digest,
-        size,
-        emit_key,
-        bytes,
-    })
 }
 
 /// Slice-4 migration seam — does the native-composer error signal
