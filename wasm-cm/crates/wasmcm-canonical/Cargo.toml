@@ -1,0 +1,15 @@
+[package]
+name = "wasmcm-canonical"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Canonical ABI runtime — lift/lower interpreter (reference path)."
+
+[dependencies]
+thiserror = { workspace = true }
+wasmcm-ir = { workspace = true }
+
+[lints]
+workspace = true

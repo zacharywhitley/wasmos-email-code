@@ -1,0 +1,22 @@
+[package]
+name = "m12c-async-lift-fixture"
+version = "0.0.1"
+edition = "2024"
+license = "Apache-2.0"
+description = "Rust guest fixture for the M12c call-export async-lift test. Exports two `async func`s that call `task.return` from their lift body — the minimum surface that pins wit-bindgen 0.60's async-lift wire (three-word return, callback state machine) end-to-end. See docs/m12c-call-export-async-lift.md and tests/fixtures/17-async-lift-scalar/."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Matches adapter-wasm-cm exactly. 0.60 + async-spawn is the minimum
+# wit-bindgen that emits the async-lift + callback shape our fixture
+# needs; wit-bindgen-rt 0.44 provides the async_support runtime the
+# generated code links against.
+wit-bindgen    = { version = "0.60", features = ["async-spawn"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags", "async"] }
+
+[package.metadata.wasmcm-fixture]
+# Signals to `just build-async-lift-fixture` where the produced
+# componentized artifact should land. Not read by cargo.
+target-fixture = "17-async-lift-scalar"

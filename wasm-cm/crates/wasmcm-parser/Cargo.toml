@@ -1,0 +1,34 @@
+[package]
+name = "wasmcm-parser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Component binary decoder. Uses wasmparser as a parse-event source and translates into wasmcm-ir."
+
+[dependencies]
+# Enable the `features` sub-feature so we can drive
+# `wasmparser::WasmFeatures` at runtime (per M1 design snippet).
+wasmparser = { workspace = true, features = ["features"] }
+thiserror = { workspace = true }
+wasmcm-loc = { workspace = true }
+wasmcm-ir = { workspace = true }
+# wasmos ADR-0026 F.6 (2026-08-10): Component's `synthetic_type_store`
+# field is `Arc<spin::Mutex<Vec<TypeDef>>>`; the parser constructs it
+# empty at finish() and clone_shallow() shares the Arc.
+spin = { workspace = true }
+
+[features]
+default = []
+# Bisection-only compat: build against wasmparser <= 0.252, which lacks
+# the P3 additions the current translation layer targets. Enabling this
+# feature drops the version_suffix / external_id name attributes and
+# rejects the P3 thread canon variants + CM_CANON_NAMES flag that only
+# exist on 0.253+. Used to walk the wasmparser bisection past the
+# 0.253 buildable-window floor. See
+# docs/wasmparser-p3-wasm32-bisection.md.
+wp-le-252 = []
+
+[lints]
+workspace = true

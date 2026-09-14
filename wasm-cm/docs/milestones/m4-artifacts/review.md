@@ -1,0 +1,45 @@
+Now I have full context. Let me produce the review findings.
+
+## Adversarial review of M4 landed code
+
+The workspace compiles clean, clippy pedantic is clean, and all 290+ tests pass. However, my read of the code surfaces a set of concrete concerns — some serious, several defensive/spec-drift, and one large scope issue.
+
+### The elephant in the room
+
+**1. `crates/wasmcm-runtime/src/lib.rs:477-561` — "Phase 3 (runtime aggregate exports)" was NOT actually landed.** `call_scalar_export` still short-circuits on any non-scalar param (lines 491-497) or non-scalar result (lines 498-506) with `RuntimeError::Unsupported(... scalar-only at M3)`. None of the M4 aggregate helpers in `wasmcm-canonical` (`load_string`, `store_string`, `load_list`, `load_record`, `load_variant`, ...) are ever invoked from the runtime. The runtime never constructs a `CanonOpts`, never resolves the guest's `memory`/`realloc`/`post-return` opts, never wires them into the canonical helpers. The doc comment above `Runtime` still says "Milestone 3 scope: scalar-only." **Failure mode:** every fixture 03-string-in through 11-two-modules that has an aggregate signature still cannot round-trip through the runtime; the entirety of the aggregate work in the canonical crate is unreachable at the outermost API.
+
+### M3 findings claimed intersecting with M4
+
+**2. `crates/wasmcm-runtime/src/lib.rs:297` — P0 #7 (canon opts discarded) is NOT resolved.** `let Canon::Lift { core_func, opts: _, ty } = canon` still throws away `opts`. Nothing consults `CanonOpts` anywhere in the runtime. **Failure mode:** even if aggregate integration were added, `memory` / `realloc` / `string-encoding` / `post-return` would still be unavailable, so no aggregate could actually be lifted or lowered.
+
+**3. `crates/wasmcm-runtime/src/lib.rs:302-315` — P1 #11 (`export.ty` cross-check) is NOT resolved.** `try_bind_export` reads the canon lift's `ty` but never compares it to `export.ty` (the declared component-level externtype). **Failure mode:** a component whose export declares `func(u32,u32)->u32` but whose canon lift resolves to `func(f32)->f32` binds silently; the mismatch surfaces as an opaque wasmtime type-mismatch inside `HostEngine::call`.
+
+**4. `crates/wasmcm-runtime/src/lib.rs:185-198, 493, 503, 511, 676-686` — every diagnostic still names "M3".** The runtime code was never edited for M4; error strings, feature labels, and the module-level doc comment all claim M3 scope. Cosmetic but a strong signal Phase 3 wasn't touched.
+
+**5. Prior M3 findings #4 / #5 / #6 / #8 / #9 all still stand** — the core_instances indexing bug (line 385), duplicate-name overwrite in the export map (line 250), missing `MAX_FLAT_PARAMS` check in `call_scalar_export`, `RuntimeInstance` handle leaks (no `Drop`), and silent-skip-on-non-Canon-origin all remain unchanged in the M4-tagged code.
+
+### Canonical-crate correctness bugs
+
+**6. `crates/wasmcm-canonical/src/flat.rs:485-494` and `525-540` — `flat_lift_flags` / `flat_lower_flags` overshift a `u128` for flags with > 128 labels.** `bits |= u128::from(raw) << (32 * i)` and `(bits >> (32 * i))` compute `32 * i` up to `32 * (num_i32_flags(N) - 1)`. For `N = 129` this reaches `128`, and Rust's shift operator panics in debug (`u128 << 128` is UB per bit-width) and wraps modulo 128 in release, producing corrupted bit patterns. The u128 accumulator is also structurally insufficient for `N > 128` even ignoring the shift. **Failure mode:** any flat-mode flags with ≥ 129 labels either panics on lift/lower, or (release build) silently returns wrong flag sets — MAX_FLAT_PARAMS = 16 slots allows up to 512 flags before spilling, so the bug is reachable well inside spec-legal signatures.
+
+**7. `crates/wasmcm-canonical/src/mem.rs:693-704` — `store_variant` comment claims a zero-fill of the payload region but no zero-fill code exists.** The block reads "Zero the payload region ... doing so keeps the wire deterministic across repeated writes into the same region, which matches the parity-oracle expectation," then only calls `store_payload` for the currently-selected case. Trailing bytes in the union-layout payload region retain whatever was there before. **Failure mode:** repeated `store_variant` calls into the same buffer with cases whose payloads have differing sizes leave stale bytes past the current payload — a byte-exact wire diff against wasmtime (or any reader that reads the whole reserved region) surfaces non-deterministic content and disagrees with the comment's claim.
+
+**8. `crates/wasmcm-canonical/src/mem.rs:857-879` — `load_string` never enforces `ptr` alignment.** Per CanonicalABI.md §Loading (`load_string_from_range`) a load traps if `ptr != align_to(ptr, encoding_alignment)` (2 for utf-16, 1 for utf-8/latin-1). Our code just reads. **Failure mode:** a misaligned string pointer that wasmtime would trap on succeeds here, letting a malformed component slip through — reduces parity with the oracle and hides guest bugs.
+
+**9. `crates/wasmcm-canonical/src/mem.rs:1131-1172` — `load_list` cannot enforce ptr alignment because it does not accept `elem_align`.** Only `elem_size` is threaded through. Spec §Loading (`load_list_from_range`) requires `ptr != align_to(ptr, alignment(elem_type))` to trap. **Failure mode:** same class as #8 — a misaligned list pointer that the oracle would trap on is accepted here, and any subsequent scalar/aggregate load out of the payload silently uses the wrong bytes.
+
+**10. `crates/wasmcm-canonical/src/mem.rs:938-950` — `encoding_align` returns `1` for the latin-1 branch of `latin1+utf16`.** Per `store_string_to_latin1_or_utf16` in the spec, the initial realloc is `alignment=2` unconditionally so the payload can be re-tagged/re-allocated as UTF-16 without moving unaligned. **Failure mode:** wasmtime's canonical store places latin-1 payloads at 2-byte-aligned addresses; ours may hand back an odd address for realloc's callback. A memory-diff parity test surfaces divergence, and a subsequent implementation of the "grow to utf-16 on demand" path would break.
+
+**11. `crates/wasmcm-canonical/src/flat.rs:239-274` — `flat_lower` silently returns `Vec::new()` for every aggregate arm (`Str`, `List`, `Record`, `Tuple`, `Flags`, `Enum`, `Variant`, `Option`, `Result`).** No error, no panic. The comment says "unreachable in the M3 scalar-only call path" but M4 explicitly extends the value enum with those arms and there is no assertion at the boundary. **Failure mode:** a caller that mistakenly passes a `ComponentValue::Record(...)` to `flat_lower` receives an empty flat slot list and no error; downstream a scalar signature that expected N slots gets 0, surfacing as a confusing arity or type mismatch far from the actual bug.
+
+**12. `crates/wasmcm-canonical/src/mem.rs:857-879` — `load_string` doesn't bound the tagged code-units word against `CANON_ABI_MAX_STRING_BYTES` (2³¹−1) at load time.** `store_string` enforces this ceiling (lines 1043-1047, 1056-1060, 1079-1083); `load_string` accepts up to `u32::MAX` bytes for utf-8. **Failure mode:** a wire word set to `0xFFFFFFFF` for utf-8 encoding is accepted; if `mem` happens to be that large the load succeeds with a giant string wasmtime would have trapped on.
+
+**13. `crates/wasmcm-canonical/src/layout.rs:167-174` — `align_up` overflow is still unguarded (regressed M3 finding #1).** `(offset + align - 1) & !(align - 1)` uses non-checked arithmetic; only a `debug_assert` on the alignment. `align_up(u32::MAX, 4)` panics in debug and wraps to `0` in release. Now used inside `load_record`, `load_tuple`, `load_variant` cursor advances (`mem.rs:234, 310, 700`) as well as the pure layout math, so a hostile input placing an aggregate near the top of a 4-GiB linear memory can trigger it.
+
+### Differential-harness gap
+
+**14. `tests/differential/src/oracle.rs:33-59` + `tests/differential/src/lib.rs:405-455` — the parity harness is still scalar-only.** `ScalarValue`'s twelve arms mirror only the scalar primitives; there is no `AggregateValue` / `WitValue` extension for record/tuple/list/string/variant/option/result/flags/enum. `M3_SCALAR_EXECUTION_FIXTURES` still lists only 01-scalar and 02-multi-param. `scalar_component_value_to_scalar_value` (`lib.rs:563-583`) explicitly `panic!`s on any non-scalar `ComponentValue` — the code that would surface an aggregate at parity is a hard abort, not a comparison. **Failure mode:** lens #10 (faithful round-trip through `wasmtime::component::Val`) is entirely unexercised in the harness; any layout / string-encoding / variant-join bug in the canonical crate cannot be caught by the sweep as it stands.
+
+### Missing runtime plumbing (not called out separately above but consequential)
+
+**15. Nowhere in the workspace is `post_return` invoked.** `CanonOpts::post_return` is defined and typed, but neither `wasmcm-runtime` nor any test constructs one, threads one in, or calls it. Even the scalar path doesn't invoke it. Post-return semantics (lens #5) are literally unimplemented — the field is decorative.

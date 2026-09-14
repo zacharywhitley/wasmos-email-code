@@ -1,0 +1,358 @@
+// This file extends the `wasmos:host@0.1.0` package (declared in
+// `embedder.wit`) with the `transport` interface. WIT allows a single
+// package's items to be split across files in the same directory —
+// only one file may carry the `package` declaration.
+//
+// See `embedder.wit` for the package-level docs. Overview of this
+// interface:
+//
+// - `interface transport` is the CM-native expression of the
+//   runtime-guest's core-engine primitive surface. Each function
+//   corresponds semantically to an underlying core-Wasm engine
+//   operation (Endive on JVM, wasmtime on Rust CLI, wasm-tools/V8 on
+//   Node). ADR-010 Phase 2A landed the CM-native shape: `list<u8>`
+//   and `string` in-args, `result<T, error>` returns, opaque `u64`
+//   handle typedefs. The old pointer-shape signatures are gone —
+//   the runtime-guest imports these via `wit_bindgen::generate!`
+//   directly, no env_adapter bridging.
+//
+// - ADR-006 / ADR-008 north-star: with Phase 2A shipped the raw
+//   `env.host_*` C-ABI extern block in `host_imports.rs` is retired;
+//   every embedder consumes this interface via generated bindings.
+//
+// # Status — ADR-010 Phase 2A landed
+//
+// Phase 1 (`dad3c5b`): 7 memory-safe primitives were already
+// CM-native (scalar in, scalar out) and got real host bodies.
+//
+// Phase 2A (this landing): the remaining 40 memory-touching
+// primitives are reshaped from `u32 ptr` / `out-err-ptr` scaffolding
+// to `list<u8>` / `string` in-args and `result<T, error>` returns.
+// The `wasmcm-host-call` inverse-direction primitive is retired in
+// favour of `wasmos:host/embedder-callbacks.host-call` (already
+// CM-native). Handles stay as opaque `u64` typedefs this pass —
+// Phase 2 follow-up may promote to WIT resources.
+//
+// Phase 2B / 2C (sibling agents): implement real host bodies on
+// the Rust / JVM lanes against these signatures.
+//
+// # Naming convention
+//
+// WIT kebab-case names map back to the C-ABI snake_case identifiers
+// via the standard Canonical ABI translation (`host-compile` ↔
+// `host_compile`). Signatures use WIT's fixed-width integers with the
+// same wire encoding the ABI section in `docs/engine-onboarding.md`
+// documents.
+
+interface transport {
+    // -----------------------------------------------------------------
+    // Handle typedefs.
+    //
+    // Every handle stays as an opaque `u64` this pass — the runtime
+    // encodes `(generation << 32) | slot`. Phase 2 follow-up may
+    // promote these to WIT `resource` types; the wire compatible
+    // choice today is a typedef.
+    // -----------------------------------------------------------------
+
+    type module-handle = u64;
+    type instance-handle = u64;
+    type func-handle = u64;
+    type memory-handle = u64;
+    type table-handle = u64;
+    type global-handle = u64;
+
+    // -----------------------------------------------------------------
+    // Error surface.
+    //
+    // Every fallible primitive returns `result<T, error>`. The `tag`
+    // field mirrors the raw-wire `HOST_ERR_*` numbering documented on
+    // `wasmcm_host_api::Error`; `message` carries a UTF-8 diagnostic
+    // (may be empty); `trap-subtag` is only meaningful when
+    // `tag == 6` (HOST_ERR_TRAP) and mirrors `HOST_TRAP_*`.
+    // -----------------------------------------------------------------
+
+    record error {
+        tag: u32,
+        message: string,
+        trap-subtag: u32,
+    }
+
+    // -----------------------------------------------------------------
+    // Engine capabilities.
+    // -----------------------------------------------------------------
+
+    // Bitmask of features the underlying core-wasm engine supports.
+    // Bit 0 = multi-value, bit 1 = reference-types, bit 2 = bulk-memory.
+    // See `docs/engine-onboarding.md` §Capabilities for the full table.
+    //
+    // Memory-safe — no args, scalar out.
+    host-engine-capabilities: func() -> u64;
+
+    // -----------------------------------------------------------------
+    // Modules.
+    // -----------------------------------------------------------------
+
+    // Compile a core-wasm binary into a module handle. The bytes are
+    // marshalled via the Canonical ABI's `cabi_realloc` into
+    // host-owned memory — no host-side caller-memory access required.
+    host-compile: func(bytes: list<u8>) -> result<module-handle, error>;
+
+    // -----------------------------------------------------------------
+    // Instances.
+    // -----------------------------------------------------------------
+
+    // Instantiate with no imports (fast path — imports frame absent).
+    host-instantiate: func(
+        module-handle: module-handle,
+    ) -> result<instance-handle, error>;
+
+    // Instantiate with imports. `imports-frame` is the runtime-side
+    // encoded imports frame (see the wire layout on
+    // `wasmcm_host_api::HostEngine::instantiate`). The wire encoding
+    // moved from raw pointer scaffolding to a self-contained
+    // `list<u8>` — host reads the frame directly from the marshalled
+    // slice.
+    host-instantiate-with-imports: func(
+        module-handle: module-handle,
+        imports-frame: list<u8>,
+    ) -> result<instance-handle, error>;
+
+    host-instance-export-func: func(
+        instance-handle: instance-handle,
+        name: string,
+    ) -> result<func-handle, error>;
+
+    host-instance-export-memory: func(
+        instance-handle: instance-handle,
+        name: string,
+    ) -> result<memory-handle, error>;
+
+    host-instance-export-table: func(
+        instance-handle: instance-handle,
+        name: string,
+    ) -> result<table-handle, error>;
+
+    host-instance-export-global: func(
+        instance-handle: instance-handle,
+        name: string,
+    ) -> result<global-handle, error>;
+
+    // -----------------------------------------------------------------
+    // Functions.
+    // -----------------------------------------------------------------
+
+    // Encode the func-type as
+    // `u32 params_len | u32 results_len | u8[params_len] | u8[results_len]`
+    // and return as bytes. Empty on missing / stale handle (matches
+    // the raw-wire `host_func_type_size == 0` sentinel).
+    host-func-type-of: func(func-handle: func-handle) -> list<u8>;
+
+    // Memory-safe — pure scalar in, scalar out. Retained for
+    // wire-compatibility with the raw-extern lane; callers may prefer
+    // `host-func-type-of` and take its length.
+    host-func-type-size: func(func-handle: func-handle) -> u32;
+
+    // Invoke a core func. Args are the encoded value frame
+    // (`u32 count | { u32 tag, u32 pad, u64 lo, u64 hi } * count`);
+    // results are returned in the same layout.
+    host-call: func(
+        func-handle: func-handle,
+        args-frame: list<u8>,
+    ) -> result<list<u8>, error>;
+
+    // Ask the host to synthesise a core-engine func handle backed by
+    // the guest closure with id `callback-id`. `ty` is the encoded
+    // func-type (`host-func-type-of` layout).
+    //
+    // Sync callback semantics — the host expects the callback body to
+    // return a concrete value synchronously. Suitable for canon-resource
+    // trampolines (`canon resource.new` / `.drop` / `.rep`) and any
+    // other mint whose body never awaits a suspending host-call.
+    host-create-host-func: func(
+        callback-id: u64,
+        ty: list<u8>,
+    ) -> result<func-handle, error>;
+
+    // Suspending-callback variant of `host-create-host-func`. Same
+    // wire, same guest-side callback registration path — but the host
+    // is asked to route dispatches through a suspender-carrying entry
+    // (e.g. `WebAssembly.promising` on JSPI-capable hosts) so a wasm
+    // frame reaching the callback body can yield across an eventual
+    // host-call. Hosts without a native suspend mechanism (wasmtime,
+    // Endive/JVM, WAMR core) may satisfy this identically to the
+    // sync variant — the promise-wrapping is a no-op there because
+    // the wasm frame doesn't yield in the first place.
+    //
+    // Used by the runtime's `mint_host_callback_handle_with_local` /
+    // `_memfull` / `_async` synthesisers when the trampoline body
+    // will reach `host-call` (`wasmos:host/transport::host-call`) or
+    // any other suspending downstream. The wall-27b design tension
+    // is what motivates the split — see cognition's
+    // `docs/wall-27-investigation.md`.
+    host-create-host-func-suspending: func(
+        callback-id: u64,
+        ty: list<u8>,
+    ) -> result<func-handle, error>;
+
+    // -----------------------------------------------------------------
+    // Memory.
+    // -----------------------------------------------------------------
+
+    // Encode the memory-type as
+    // `u64 min | u64 max | u8 has_max | u8 shared | u8 is64 | 5 pad`
+    // (24 bytes, matches the raw-wire out-buf layout for zero
+    // downstream decoder churn).
+    host-memory-type-of: func(memory-handle: memory-handle) -> list<u8>;
+
+    // Memory-safe — pure scalar in, scalar out.
+    host-memory-size-pages: func(memory-handle: memory-handle) -> u64;
+
+    host-memory-grow: func(
+        memory-handle: memory-handle,
+        delta-pages: u64,
+    ) -> result<u64, error>;
+
+    // Read `length` bytes from `memory-handle` at `offset`. Host
+    // returns the bytes via Canonical ABI marshalling — no dest-ptr.
+    host-memory-read: func(
+        memory-handle: memory-handle,
+        offset: u64,
+        length: u64,
+    ) -> result<list<u8>, error>;
+
+    // Write bytes to `memory-handle` at `offset`. Host receives them
+    // via Canonical ABI marshalling — no src-ptr.
+    host-memory-write: func(
+        memory-handle: memory-handle,
+        offset: u64,
+        src: list<u8>,
+    ) -> result<_, error>;
+
+    host-memory-read-u8: func(memory-handle: memory-handle, offset: u64) -> result<u32, error>;
+    host-memory-read-u16: func(memory-handle: memory-handle, offset: u64) -> result<u32, error>;
+    host-memory-read-u32: func(memory-handle: memory-handle, offset: u64) -> result<u32, error>;
+    host-memory-read-u64: func(memory-handle: memory-handle, offset: u64) -> result<u64, error>;
+    host-memory-read-f32: func(memory-handle: memory-handle, offset: u64) -> result<f32, error>;
+    host-memory-read-f64: func(memory-handle: memory-handle, offset: u64) -> result<f64, error>;
+
+    host-memory-write-u8:  func(memory-handle: memory-handle, offset: u64, v: u32) -> result<_, error>;
+    host-memory-write-u16: func(memory-handle: memory-handle, offset: u64, v: u32) -> result<_, error>;
+    host-memory-write-u32: func(memory-handle: memory-handle, offset: u64, v: u32) -> result<_, error>;
+    host-memory-write-u64: func(memory-handle: memory-handle, offset: u64, v: u64) -> result<_, error>;
+    host-memory-write-f32: func(memory-handle: memory-handle, offset: u64, v: f32) -> result<_, error>;
+    host-memory-write-f64: func(memory-handle: memory-handle, offset: u64, v: f64) -> result<_, error>;
+
+    // -----------------------------------------------------------------
+    // Tables.
+    // -----------------------------------------------------------------
+
+    // Encode the table-type as
+    // `u8 element | u8 has_max | 2 pad | u32 min | u32 max` (12 bytes,
+    // matches the raw-wire out-buf layout).
+    host-table-type-of: func(table-handle: table-handle) -> list<u8>;
+
+    // Memory-safe — pure scalar in, scalar out.
+    host-table-size: func(table-handle: table-handle) -> u32;
+
+    host-table-grow: func(
+        table-handle: table-handle,
+        delta: u32,
+        init-tag: u32,
+        init-payload-lo: u64,
+        init-payload-hi: u64,
+    ) -> result<u32, error>;
+
+    // Return the value encoded as a value-frame entry
+    // (`u32 tag | u32 pad | u64 lo | u64 hi`, 24 bytes).
+    host-table-get: func(
+        table-handle: table-handle,
+        index: u32,
+    ) -> result<list<u8>, error>;
+
+    host-table-set: func(
+        table-handle: table-handle,
+        index: u32,
+        val-tag: u32,
+        val-payload-lo: u64,
+        val-payload-hi: u64,
+    ) -> result<_, error>;
+
+    // -----------------------------------------------------------------
+    // Globals.
+    // -----------------------------------------------------------------
+
+    // Memory-safe — pure scalar in, scalar out.
+    host-global-type-of: func(global-handle: global-handle) -> u64;
+
+    // Return the value encoded as a value-frame entry
+    // (`u32 tag | u32 pad | u64 lo | u64 hi`, 24 bytes).
+    host-global-get: func(global-handle: global-handle) -> list<u8>;
+
+    host-global-set: func(
+        global-handle: global-handle,
+        val-tag: u32,
+        val-payload-lo: u64,
+        val-payload-hi: u64,
+    ) -> result<_, error>;
+
+    // -----------------------------------------------------------------
+    // Resource release.
+    // -----------------------------------------------------------------
+
+    host-release-module:   func(module-handle: module-handle)     -> result<_, error>;
+    host-release-instance: func(instance-handle: instance-handle) -> result<_, error>;
+    host-release-func:     func(func-handle: func-handle)         -> result<_, error>;
+    host-release-memory:   func(memory-handle: memory-handle)     -> result<_, error>;
+    host-release-table:    func(table-handle: table-handle)       -> result<_, error>;
+    host-release-global:   func(global-handle: global-handle)     -> result<_, error>;
+
+    // -----------------------------------------------------------------
+    // Module introspection.
+    // -----------------------------------------------------------------
+
+    // Memory-safe — pure scalar in, scalar out.
+    host-module-imports-count: func(module-handle: module-handle) -> u32;
+
+    // Memory-safe — pure scalar in, scalar out.
+    host-module-exports-count: func(module-handle: module-handle) -> u32;
+
+    // Encoded descriptor row. Wire layout unchanged from the raw
+    // extern (see `docs/engine-onboarding.md` §Wall 9 / the docs on
+    // `wasmcm_runtime_guest::host_imports` for the layout). Empty
+    // list on missing / stale handle or out-of-range index.
+    host-module-import-at: func(module-handle: module-handle, index: u32) -> list<u8>;
+    host-module-export-at: func(module-handle: module-handle, index: u32) -> list<u8>;
+
+    // -----------------------------------------------------------------
+    // ADR-010 Phase 2A retirement: `wasmcm-host-call` is gone.
+    //
+    // Its callback-driven inverse direction is served by the CM-native
+    // `wasmos:host/embedder-callbacks.host-call` — already declared
+    // with `list<u8>` args and `result<list<u8>, string>` return.
+    // -----------------------------------------------------------------
+}
+
+// -----------------------------------------------------------------------
+// Combined world consumed by the runtime-guest.
+//
+// The `embedder` world in embedder.wit exports `embedder-api` and
+// imports `embedder-callbacks`. This world extends it with the
+// `transport` import — the shape wit-bindgen sees when generating
+// runtime-guest bindings post-ADR-010 Phase 2A. `embedder.wit`
+// stays frozen (post-Task-43 unhoist); the combined world lives
+// here alongside the interface it adds.
+// -----------------------------------------------------------------------
+
+world runtime-guest {
+    export embedder-api;
+    import embedder-callbacks;
+    import transport;
+}
+
+world transport-only {
+    // Marker world for consumers that want the transport interface
+    // standalone (e.g. WIT-only tooling, docs generation). Not used
+    // by wit-bindgen after ADR-010 Phase 2A — the combined
+    // `runtime-guest` world is the guest's binding surface.
+    import transport;
+}

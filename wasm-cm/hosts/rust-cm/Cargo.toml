@@ -1,0 +1,58 @@
+[package]
+name = "wasmcm-cm-host-rust"
+version = "0.0.1"
+edition = "2021"
+license = "Apache-2.0"
+description = "wit-bindgen-driven Rust host implementation of wasmcm:host/core-engine — install as a wasmtime::component::Linker satisfier so adapter-wasm-cm (and other consumers) can compose against wasmcm:host/core-engine at the WIT level"
+
+[lib]
+name = "wasmcm_cm_host"
+
+[dependencies]
+wasmtime = { version = "48.0.0", default-features = false, features = ["cranelift", "runtime", "std", "gc", "gc-drc", "component-model"] }
+wasmcm-host-rust = { path = "../rust" }
+anyhow = "1"
+# CallbackRegistry on CmHostedLinker uses `ArcSwap` so the hot
+# per-call lookup path is lock-free — reads take an atomic load
+# instead of a spin.  Register (rare, at instantiate time) is a
+# clone-modify-swap on the underlying `HashMap` via `rcu`.
+arc-swap = "1"
+# The dispatcher shim closures still reuse `spin::Mutex` for
+# per-crossing scratch buffers (see `raw_extern_dispatcher` /
+# `wit_dispatcher` in `cm_hosted_linker.rs`), so the dep stays.
+spin = { workspace = true }
+# wasmos ADR-0026 §F.6e step 5 (2026-08-12): the F.4b arm needs to
+# introspect a component's declared imports before wiring an
+# imports-frame row (the runtime's strict silent-typo guard
+# rejects extra names). wasmparser is already a transitive dep
+# via wasmtime; pin explicitly to match the workspace root.
+wasmparser = "0.253"
+
+[dev-dependencies]
+wat = "1"
+# Sandwich test's EmbedderCallbacks.read_random impl. Test uses a fixed
+# seed so runs stay deterministic — see hosts/rust-cm/tests/sandwich.rs.
+rand = "0.8"
+# dispatcher_frame_conformance regenerates fixtures into a tempdir to
+# diff against the checked-in golden vectors.
+tempfile = "3"
+# ADR-017 rec #5 followup — measures wasmtime-native callback overhead
+# on Rust to inform the path (b) viability decision. See
+# `benches/host_callback_shim.rs`.
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "host_callback_shim"
+harness = false
+
+[[bench]]
+name = "callback_registry_lookup"
+harness = false
+
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+doc_markdown = "allow"

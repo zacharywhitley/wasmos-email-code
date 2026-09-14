@@ -1,0 +1,27 @@
+[package]
+name = "wasmcm-host-wasmtime-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "ADR-014 wasmtime-native provider — thin ComponentRuntime wrapper delegating to wasmtime::component::* for a runtime that implements the Component Model natively. Owns Engine + Store + Linker + Component storage; composes over hosts/rust-cm (wit-bindgen linker-installer utility)."
+
+# ADR-014 §Two Wasmtime providers: this crate is the *native* Wasmtime
+# provider. Wasmtime owns Component Model semantics; WasmCM does not.
+# Enabling `component-model` is the whole point of the crate — this is
+# what distinguishes the native path from `hosts/wasmtime-core` which
+# deliberately keeps `component-model` OFF.
+[dependencies]
+wasmtime = { version = "48.0.0", default-features = false, features = ["cranelift", "runtime", "std", "gc", "gc-drc", "component-model"] }
+wasmcm-runtime-api = { workspace = true }
+# The existing wit-bindgen linker-installer utility. Not required for
+# the trait skeleton but composed by higher-level flows that want the
+# wasmcm:host/core-engine WIT interface added to the same Linker the
+# native provider uses.
+wasmcm-cm-host-rust = { path = "../rust-cm", version = "0.0.1" }
+anyhow = "1"
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

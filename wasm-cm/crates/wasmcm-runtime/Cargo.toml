@@ -1,0 +1,120 @@
+[package]
+name = "wasmcm-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Top-level runtime: instantiation planner, execution driver, dispatcher glue."
+
+[dependencies]
+thiserror = { workspace = true }
+# Task-67: we walk the raw core-module import section ourselves — via
+# the same wasmparser the component parser uses — so ext-import binding
+# does not depend on the underlying [`wasmcm_host_api::HostEngine`]
+# reporting the module's declared imports (some hosts implement
+# `module_imports` as an under-descriptive stub; the runtime must not
+# silently ship an empty ExternImport slice when that happens).
+wasmparser = { workspace = true }
+wasmcm-ir = { workspace = true }
+wasmcm-canonical = { workspace = true }
+wasmcm-host-api = { workspace = true }
+wasmcm-runtime-api = { workspace = true }
+wasmcm-resources = { workspace = true }
+# ADR-014: promoted from dev-dep so `ComponentRuntime::compile` on
+# `Runtime<E>` can parse component blobs without pushing the
+# parse-decision into every caller. Was dev-only when `provider.rs`
+# only surfaced Phase-2 stubs.
+wasmcm-parser = { workspace = true }
+# `spin::Mutex` — no_std `Send + Sync` interior mutability behind
+# `Arc<...>` for the resource-canon trampolines synthesised in
+# `synthesize_canon_lower_func`. See the workspace dep comment in the
+# root Cargo.toml for the design rationale.
+spin = { workspace = true }
+# M10 R1: wire the generated-adapter path. Path dep (not surfaced as a
+# workspace dep) because the wiring is internal to the runtime — no
+# other crate needs to name `wasmcm-adapter-gen` yet.
+wasmcm-adapter-gen = { path = "../wasmcm-adapter-gen", version = "0.0.1" }
+# M12e-beta.1: native fiber engine for the `waitable-set.wait` /
+# opts.callback / task.yield scheduler.  Gated on `scheduler-fiber`
+# so `wasm32-unknown-unknown` runtime-guest builds — which have no
+# native stack-switch primitive to call into — keep the alpha
+# trapping `waitable-set.wait` behaviour without pulling the crate
+# into their build graph.  Design rationale in
+# `docs/m12e-scheduler-design.md` §3 (Option A).
+corosensei = { version = "0.2", default-features = false, features = ["default-stack", "unwind"], optional = true }
+
+[features]
+# M12e-beta.1: opt-in fiber-backed scheduler. Off by default so a
+# vanilla `cargo build -p wasmcm-runtime` on `wasm32-unknown-unknown`
+# (runtime-guest) does not try to pull corosensei — the crate has no
+# wasm32-unknown-unknown backend.  Native embedders enable this via
+# `--features scheduler-fiber`.  When the feature is off, the
+# waitable-set.wait / opts.callback / task.yield primitives keep the
+# M12e-alpha trapping behaviour with a diagnostic pointing at the
+# feature flag.
+default = ["scheduler-fiber"]
+scheduler-fiber = ["dep:corosensei"]
+
+# Optional diagnostic feature — when enabled, the marshal walker's
+# `RefVisited` recursion-guard produces a verbose error message that
+# includes the full visited-set path and the shape of the resolved
+# TypeDef at the collision site. Meant strictly for investigating
+# cross-scope `Alias::InstanceExport` false-positive cycles (see the
+# doc-comment on `RefVisited` in `marshal.rs`); off by default so the
+# hot path pays nothing.
+#
+# Enable with `cargo build --features runtime-guest-diag-recursion`
+# on the runtime-guest cdylib to see which projection is colliding.
+runtime-guest-diag-recursion = []
+
+[dev-dependencies]
+# `wasmcm-parser` was promoted to a real dep so `ComponentRuntime::compile`
+# on `Runtime<E>` can decode component blobs. Kept here as a redundant
+# dev-dep line would be a mistake — the workspace already exposes it.
+wasmcm-adapter-wasmtime-core = { path = "../../adapters/wasmtime-core", version = "0.0.1" }
+# M4-carryover gap tests exercise the mock adapter's create_host_func
+# implementation and instantiate-with-args wiring through hand-built
+# ModuleDescriptors — cheaper than shipping wasm-tools-encoded fixtures.
+wasmcm-adapter-mock = { path = "../../adapters/mock", version = "0.0.1" }
+# ADR-015 INV-5 test — the reentrancy-invariants test file drives
+# `wasmcm_runtime_guest::runtime_state::with_state` directly on the
+# native target to observe the RefCell double-borrow trap.
+wasmcm-runtime-guest = { path = "../wasmcm-runtime-guest", version = "0.0.1" }
+# M6 tests pattern-match on `ResourceError::StaleHandle` — pull the
+# crate in as a dev-dep so the test file can name the arm without
+# leaking it through the runtime crate's non-dev API.
+wasmcm-resources = { workspace = true }
+# M10 R1 follow-through: criterion for statistical bench harness.
+# Kept feature-minimal (no plotting, no html_reports) so the dep
+# footprint stays small.
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+wat = "1"
+
+[lints]
+workspace = true
+
+# M10 R1 benches. `harness = false` on the two legacy per-shape
+# benches so they can drive their own timing loops without criterion's
+# libtest shim. Run with:
+#     cargo bench -p wasmcm-runtime --bench scalar_add_generated
+#     cargo bench -p wasmcm-runtime --bench aggregate_record_generated
+[[bench]]
+name = "scalar_add_generated"
+harness = false
+path = "benches/scalar_add_generated.rs"
+
+[[bench]]
+name = "aggregate_record_generated"
+harness = false
+path = "benches/aggregate_record_generated.rs"
+
+# M10 R1 follow-through: criterion-based dispatch bench. Compares the
+# interpreter path against the generated-adapter path across a scalar,
+# an aggregate, and a memory-mode signature. The memory-mode signature
+# MUST fall through to the interpreter (verified by a regression
+# assertion inside the bench file).
+[[bench]]
+name = "adapter_dispatch"
+harness = false
+path = "benches/adapter_dispatch.rs"

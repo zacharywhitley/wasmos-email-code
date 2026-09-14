@@ -1,0 +1,64 @@
+[package]
+name = "wasmcm-cm-host-wamr"
+version = "0.0.1"
+edition = "2021"
+license = "Apache-2.0"
+description = "Native HostEngine impl over WAMR — WAMR runs the runtime-guest as ordinary core wasm; portable CM semantics live in wasmcm-runtime (ADR-014)."
+
+[lib]
+name = "wasmcm_cm_host_wamr"
+
+[features]
+# Default: skeleton only. WAMR-touching bodies compile to
+# `Error::UnsupportedFeature`; the crate builds anywhere with a plain
+# Rust toolchain (no cmake, no WAMR C sources). Mirrors
+# `wasmos/crates/host-wamr` — see ADR-013 Enforcement point 2 (still in
+# effect after ADR-014 supersedes only Blocker-3).
+default = []
+# Turn on the real WAMR bodies. Pulls wamr-rust-sdk from GitHub; the
+# SDK vendors WAMR's C sources and builds them via cmake in its
+# build.rs (requires cmake + a C toolchain).
+wamr = ["dep:wamr-rust-sdk", "dep:wamr-sys"]
+
+[dependencies]
+# The whole boundary this crate implements — the ADR-014 `HostEngine`
+# trait. No wasmtime, no wit-bindgen shim; the CM composition lives in
+# `wasmcm-runtime` running over any `HostEngine` (this one included).
+wasmcm-host-api = { workspace = true }
+# ADR-014 Phase 5 integration — the `ComponentRuntime` boundary the
+# `WamrPortableRuntime` wrapper below satisfies.  Provider-selection
+# layer (`wasmcm-selector`) picks this crate's `WamrPortableRuntime`
+# via its own `wamr-portable` feature.
+wasmcm-runtime-api = { workspace = true }
+# `WamrPortableRuntime` composes `Runtime<WamrEngine>` (portable-CM
+# semantics live in `wasmcm-runtime`) with this crate's `WamrEngine`
+# HostEngine impl.  `default-features = false` matches the workspace
+# dep declaration so the guest `wasm32-unknown-unknown` build never
+# pulls the corosensei scheduler.
+wasmcm-runtime = { workspace = true }
+thiserror.workspace = true
+# ADR-016 proxy injector — split into a thin standalone crate at
+# `crates/wasmcm-wamr-proxy` so consumer build scripts can use it
+# without pulling wamr-sys / cmake.  We re-export `inject_wamr_proxies`
+# + `InjectError` from lib.rs so existing consumers keep the
+# `wasmcm_cm_host_wamr::` path.
+wasmcm-wamr-proxy = { workspace = true }
+# Aligned with `wasmos/crates/host-wamr` — same git rev on both SDK
+# crates so they reference the SAME vendored WAMR C sources.
+wamr-rust-sdk = { git = "https://github.com/bytecodealliance/wamr-rust-sdk", tag = "v1.1.0", optional = true }
+wamr-sys      = { git = "https://github.com/bytecodealliance/wamr-rust-sdk", tag = "v1.1.0", optional = true }
+
+[dev-dependencies]
+wat = "1"
+
+[lints.rust]
+# ADR-013 Blocker 1 forces us to touch `wamr-sys` extern "C" bindings
+# for the SDK surface that hasn't been wrapped upstream yet
+# (get_memory / addr_app_to_native / enlarge_memory / …). Every unsafe
+# block is annotated with `// SAFETY:` per the workspace lint policy.
+unsafe_code = "allow"
+missing_docs = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+doc_markdown = "allow"

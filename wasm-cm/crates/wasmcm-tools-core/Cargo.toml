@@ -1,0 +1,27 @@
+[package]
+name = "wasmcm-tools-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Library extraction of wasmcm-cli's `inspect --wit --format=json` and `wit-to-json` subcommands, shared by the native CLI and the `wasmcm-tools-guest` Component Model component."
+
+[dependencies]
+thiserror = { workspace = true }
+wasmcm-ir = { workspace = true }
+wasmcm-parser = { workspace = true }
+# `wasmcm-validator` is a plain std crate but its transitive
+# `wasmparser` dep already compiles for `wasm32-unknown-unknown` (the
+# workspace pin sets `default-features = false`). Verified via
+# `cargo check -p wasmcm-validator --target wasm32-unknown-unknown`.
+wasmcm-validator = { workspace = true }
+# `wit-parser` gets pulled into wasm32-unknown-unknown builds via the
+# guest crate; it links against std but the bits we call (Resolve /
+# push_str / select_world / entry_json helpers) are pure computation
+# on in-memory strings and IDs, so they compile and run on wasm.
+wit-parser = "0.254"
+serde_json = "1"
+
+[lints]
+workspace = true

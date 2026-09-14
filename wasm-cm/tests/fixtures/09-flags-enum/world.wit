@@ -1,0 +1,12 @@
+// 09-flags-enum — a flags type and an enum type used side by side.
+// Exercises: flags packing (N bits packed LSB-first into ceil(N/8)
+// bytes, but a single i32 in flat form when N <= 32); enum
+// discriminant width (smallest i-type fitting all cases).
+package local:demo;
+
+world w {
+  flags perm { read, write, exec }
+  enum color { red, green, blue }
+  export set-perm: func(p: perm);
+  export set-color: func(c: color);
+}

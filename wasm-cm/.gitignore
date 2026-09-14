@@ -1,0 +1,30 @@
+/target
+# Nested target/ dirs — Endive's Maven build, per-crate target/ if the
+# workspace is broken up later. Matches at any depth.
+**/target/
+**/*.rs.bk
+Cargo.lock.bak
+
+# External Component Model corpora fetched by `just fetch-corpus`.
+# Large + derived — reproducible from upstream, not committed.
+/tests/corpus/
+/target/corpus/
+
+# Built Component Model artifacts (e.g. wasmcm_tools.component.wasm).
+# Reproducible from source via `just build-tools-component` /
+# `cargo build -p wasmcm-tools-guest --target wasm32-unknown-unknown --release`
+# + `wasm-tools component new`; not committed.
+/dist/
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Claude Code session state
+.claude/
+.git-worktrees/

@@ -1,0 +1,28 @@
+[package]
+name = "wasmcm-validator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Component Model validation. Runs wasmparser::Validator in lockstep and lifts its output into WasmCM diagnostics."
+
+[dependencies]
+# `features = ["features"]` re-enables wasmparser's `WasmFeatures`
+# bitflags representation — required to configure the validator with
+# specific proposals on/off. Without it `WasmFeatures` is a ZST with no
+# associated constants. All other wasmparser features are inherited from
+# the workspace pin.
+wasmparser = { workspace = true, features = ["features"] }
+thiserror = { workspace = true }
+wasmcm-loc = { workspace = true }
+
+[features]
+default = []
+# Bisection-only compat: build against wasmparser <= 0.252, which lacks
+# `BinaryReaderError::missing_wasm_feature()` (added in 0.253). See
+# docs/wasmparser-p3-wasm32-bisection.md.
+wp-le-252 = []
+
+[lints]
+workspace = true

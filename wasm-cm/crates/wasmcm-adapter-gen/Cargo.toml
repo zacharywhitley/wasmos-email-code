@@ -1,0 +1,24 @@
+[package]
+name = "wasmcm-adapter-gen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Milestone 10 POC — generated core-Wasm adapters for canon lift/lower."
+
+[dependencies]
+thiserror = { workspace = true }
+wasm-encoder = { version = "0.252", default-features = false }
+wasmcm-canonical = { workspace = true }
+wasmcm-ir = { workspace = true }
+
+[dev-dependencies]
+wasmparser = { workspace = true }
+# End-to-end execution tests instantiate the generated adapter through
+# wasmtime's core-Wasm surface (no component-model feature) — the same
+# adapter integration path the runtime crate will exercise.
+wasmtime = { version = "48.0.0", default-features = false, features = ["cranelift", "runtime", "std"] }
+
+[lints]
+workspace = true

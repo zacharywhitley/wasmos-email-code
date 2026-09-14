@@ -1,0 +1,33 @@
+[package]
+name = "wasmcm-host-wasmtime-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "ADR-014 wasmtime-core provider — WasmCM's portable Component Model runtime over wasmtime treated as a Core Wasm engine. Composes wasmcm-adapter-wasmtime-core (HostEngine) with wasmcm-runtime (Runtime<E>) under a single ComponentRuntime implementation."
+
+# ADR-014 §Two Wasmtime providers: this crate is the *portable* Wasmtime
+# provider. Wasmtime is treated as a Core-only engine; the Component
+# Model boundary belongs to WasmCM. Enabling `component-model` here
+# would put WasmCM's runtime-guest back inside a native CM boundary —
+# the anti-pattern this ADR exists to reject.
+#
+# `default-features = false` is explicit so a future workspace-level
+# feature bleed on `wasmtime`'s `component-model` would still be
+# excluded from this crate.
+[dependencies]
+wasmtime = { version = "48.0.0", default-features = false, features = ["cranelift", "runtime", "std", "gc", "gc-drc"] }
+wasmcm-host-api = { workspace = true }
+wasmcm-runtime-api = { workspace = true }
+wasmcm-runtime = { workspace = true, features = [] }
+wasmcm-adapter-wasmtime-core = { path = "../../adapters/wasmtime-core", version = "0.0.1" }
+# The raw-core `env.host_*` primitive installer for wasmcm_runtime_guest.wasm
+# lives in hosts/rust. Per ADR-014 Phase 3 that crate is the substrate; this
+# crate composes it with `Runtime<WasmtimeCoreEngine>` under one
+# `ComponentRuntime` roof.
+wasmcm-host-rust = { path = "../rust", version = "0.0.1" }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

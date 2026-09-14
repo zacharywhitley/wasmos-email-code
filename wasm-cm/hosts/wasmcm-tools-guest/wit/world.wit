@@ -1,0 +1,29 @@
+// wit-bindgen consumes this local copy of wit/wasmos-tools/introspection.wit.
+// The canonical source is at repo-root wit/wasmos-tools/introspection.wit;
+// this file is a byte-identical mirror kept next to the crate so
+// wit-bindgen's default `wit/` search path succeeds without a build
+// script. If you edit one, sync the other — the `check-wit-mirror`
+// justfile recipe verifies they agree in CI.
+//
+// Package coords: wasmos:tools@0.1.0
+// World:          tools (exports introspection)
+
+package wasmos:tools@0.1.0;
+
+interface introspection {
+    inspect-component: func(bytes: list<u8>) -> result<string, string>;
+
+    wit-source-to-json: func(source: string) -> result<string, string>;
+
+    validate-component: func(bytes: list<u8>) -> result<_, string>;
+
+    validate-against: func(bytes: list<u8>, wit-source: string) -> result<_, string>;
+
+    inspect-component-summary: func(bytes: list<u8>) -> result<string, string>;
+
+    inspect-component-text: func(bytes: list<u8>) -> result<string, string>;
+}
+
+world tools {
+    export introspection;
+}

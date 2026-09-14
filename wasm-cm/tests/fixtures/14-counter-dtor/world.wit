@@ -1,0 +1,14 @@
+// 14-counter-dtor — resource with an explicit destructor.
+//
+// Extends the 12-counter fixture with a `(dtor F)` on the
+// resource type. Used by M6 cross-component tests to prove
+// automatic dtor invocation on `RuntimeInstance::drop_resource`.
+package local:demo;
+
+world w {
+  resource counter {
+    constructor(initial: u32);
+    increment: func();
+    value: func() -> u32;
+  }
+}

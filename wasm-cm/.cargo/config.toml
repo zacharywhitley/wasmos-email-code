@@ -1,0 +1,36 @@
+# Workspace-wide Cargo config.
+#
+# ------------------------------------------------------------------------
+# WAMR-sys / vendored WAMR C sources build shim
+# ------------------------------------------------------------------------
+#
+# The pinned `wamr-sys` v1.0.0 (via `wamr-rust-sdk` git rev
+# d8e1219…) vendors WAMR's C source tree whose root `CMakeLists.txt`
+# declares `cmake_minimum_required(VERSION 3.0)`. CMake 4.x
+# (shipped in Xcode 16 / recent Homebrew) removed compatibility for
+# any minimum below 3.5 and refuses to configure with:
+#
+#     CMake Error at CMakeLists.txt:4 (cmake_minimum_required):
+#       Compatibility with CMake < 3.5 has been removed from CMake.
+#       [...]
+#       Or, add -DCMAKE_POLICY_VERSION_MINIMUM=3.5 to try
+#       configuring anyway.
+#
+# The exact workaround CMake itself suggests is honored via the
+# `CMAKE_POLICY_VERSION_MINIMUM` env var (CMake 3.24+) — the
+# `cmake` build-time helper crate forwards this to the cmake
+# invocation unchanged, so setting it here lets the pinned
+# wamr-sys configure cleanly against CMake 4.x without touching
+# the upstream vendored source.
+#
+# Scope note: the env var only affects `cmake` process invocations;
+# no other crate in this workspace shells out to cmake. It is safe
+# to set unconditionally.
+#
+# Follow-up: once wamr-sys picks up a WAMR revision whose
+# `cmake_minimum_required` is ≥ 3.5 the env can be dropped from
+# this file. See
+# `hosts/wamr-cm/src/ffi.rs::upstream_status` for the tracking table
+# of remaining wamr-sys pin-bump follow-ups.
+[env]
+CMAKE_POLICY_VERSION_MINIMUM = "3.5"

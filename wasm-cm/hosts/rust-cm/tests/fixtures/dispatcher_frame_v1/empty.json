@@ -1,0 +1,11 @@
+{
+  "name": "empty",
+  "description": "empty value sequence — frame is 0 bytes, align 1",
+  "types": [],
+  "values": [],
+  "layout": {
+    "offsets": [],
+    "size": 0,
+    "align": 1
+  }
+}

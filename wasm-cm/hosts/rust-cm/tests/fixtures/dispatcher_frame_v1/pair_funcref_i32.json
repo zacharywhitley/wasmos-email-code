@@ -1,0 +1,11 @@
+{
+  "name": "pair_funcref_i32",
+  "description": "(funcref, i32) — 8 null bytes + 4 bytes = 16, align 8",
+  "types": ["funcref","i32"],
+  "values": [{"tag":"funcref","val":null},{"tag":"i32","val":305419896}],
+  "layout": {
+    "offsets": [0,8],
+    "size": 16,
+    "align": 8
+  }
+}

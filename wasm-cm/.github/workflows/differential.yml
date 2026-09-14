@@ -1,0 +1,136 @@
+# ADR-014 Phase 6.8.d — three-way differential-parity CI.
+#
+# Runs the `wasmcm-differential` crate on every push + PR. The crate
+# defaults to the `wasmos-backed` feature (Phase 6.8.c), so the
+# three-way sweep in `tests/three_way_sweep.rs` runs automatically
+# and any provider divergence (wasmtime-native oracle vs
+# wasmcm-portable vs wasmos-backed) fails the build.
+#
+# Deliberately narrow. This workflow doesn't attempt to be a full
+# workspace CI setup — it's the CI companion for the Phase 6.8
+# runtime-abstraction landing. A broader workspace CI can layer on
+# top later; this one guards specifically the cross-provider parity
+# invariant.
+#
+# Uses path deps to the sibling wasmos repo, so the CI runner has
+# to check out both. That coupling exists only until wasmos
+# publishes to crates.io (ADR-0029 §7 exit criterion), after which
+# the path dep in `tests/differential/Cargo.toml` flips to `version
+# = "0.x"` and the checkout-two-repos dance goes away.
+#
+# Follows the private-repo minute-burn gate pattern used across the
+# tegmentum org (see wasmos's .github/workflows/ci.yml): while the
+# repo is private, `github.event.repository.private == true` and
+# every job below skips BEFORE a runner is provisioned. When the
+# repo flips public, jobs run against the free public-repo minute
+# allowance.
+
+name: differential
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  # Cancel-in-progress on ref push so a rapid-fire push sequence
+  # doesn't leave stale differential runs hogging queue slots.
+  group: differential-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: 3
+  # ADR-0029 differential is intentionally strict: any provider
+  # divergence fails the sweep. Compilation warnings should NOT
+  # sink the run though — the differential crate itself is clean
+  # but wasmcm-runtime carries a pre-existing warning backlog
+  # (missing-docs on internal table types). Restore `-D warnings`
+  # once that backlog closes.
+  RUSTFLAGS: ""
+
+jobs:
+  three-way-sweep:
+    name: three-way parity sweep
+    if: ${{ github.event.repository.private != true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout wasm-cm
+        uses: actions/checkout@v4
+        with:
+          path: wasm-cm
+
+      - name: Checkout sibling wasmos (matching branch, if it exists)
+        # tests/differential/Cargo.toml pulls wasmos-runtime-api +
+        # wasmos-runtime-wasmtime-v48 via `path = "../../wasmos/..."`.
+        # The two repos MUST be siblings on the runner FS the same
+        # way they are in a developer checkout.
+        #
+        # Prefer a same-named branch on wasmos (the cross-repo
+        # landing convention — e.g. `phase-6-8-b-session-3` on
+        # both). `continue-on-error` handles the case where the
+        # sibling branch was never pushed; the main fallback below
+        # covers that.
+        id: checkout-sibling-branch
+        uses: actions/checkout@v4
+        with:
+          repository: tegmentum/wasmos
+          path: wasmos
+          ref: ${{ github.head_ref || github.ref_name }}
+        continue-on-error: true
+
+      - name: Fall back to wasmos main if sibling branch absent
+        # If the sibling checkout above failed (branch doesn't
+        # exist on wasmos), redo it against main so the build has
+        # something to compile against.
+        if: steps.checkout-sibling-branch.outcome == 'failure'
+        uses: actions/checkout@v4
+        with:
+          repository: tegmentum/wasmos
+          path: wasmos
+          ref: main
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: wasm-cm
+
+      - name: cargo build (differential, default features)
+        working-directory: wasm-cm
+        run: cargo build -p wasmcm-differential
+
+      - name: cargo test (differential — includes three-way sweep)
+        working-directory: wasm-cm
+        run: cargo test -p wasmcm-differential -- --nocapture
+
+      - name: Reject if wasmos-backed feature accidentally off
+        # Belt + suspenders — the sweep only exists behind the
+        # feature. If someone flips it off in a Cargo.toml edit and
+        # forgets to also drop the sweep from the sources, the
+        # test file goes silent instead of failing. This step
+        # explicitly re-runs the sweep binary and greps the
+        # summary line for the expected FullAgreed count. Tuning:
+        # bump the minimum agreed count when M4_EXECUTION_FIXTURES
+        # grows.
+        working-directory: wasm-cm
+        run: |
+          set -euo pipefail
+          out=$(cargo test -p wasmcm-differential --test three_way_sweep -- --nocapture 2>&1)
+          echo "$out"
+          agreed_line=$(echo "$out" | grep 'full three-way agreed' | head -1 || true)
+          if [ -z "$agreed_line" ]; then
+            echo "::error::three-way sweep summary line missing — was the wasmos-backed feature disabled?" >&2
+            exit 1
+          fi
+          # Extract the count (the number after the colon) and gate
+          # on ≥3 — matches the guardrail already inside the sweep
+          # test itself.
+          count=$(echo "$agreed_line" | sed -E 's/.*: ([0-9]+).*/\1/')
+          if [ "$count" -lt 3 ]; then
+            echo "::error::three-way full-agreed count = $count (expected ≥3)" >&2
+            exit 1
+          fi
+          echo "three-way full-agreed count: $count"

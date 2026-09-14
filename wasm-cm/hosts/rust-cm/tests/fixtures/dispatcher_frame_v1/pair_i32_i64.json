@@ -1,0 +1,11 @@
+{
+  "name": "pair_i32_i64",
+  "description": "(i32, i64) — 4 bytes + 4 pad + 8 bytes = 16 bytes, align 8",
+  "types": ["i32","i64"],
+  "values": [{"tag":"i32","val":16909060},{"tag":"i64","val_str":"1234605616436508552"}],
+  "layout": {
+    "offsets": [0,8],
+    "size": 16,
+    "align": 8
+  }
+}

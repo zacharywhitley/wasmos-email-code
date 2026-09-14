@@ -1,0 +1,40 @@
+[package]
+name = "wasmcm-host-wasmos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "ADR-014 wasmos-backed provider — ComponentRuntime impl delegating to wasmos-runtime-api's runtime-independent Runtime trait. Third provider alongside wasmtime-native + wasmcm-portable per ADR-014's provider taxonomy. Insulates wasm-cm consumers from direct wasmtime coupling; a future WAMR / browser wasmos adapter that grows the primitive backs this provider unchanged."
+
+# Phase 6.8 D1 (per docs/design/runtime-abstraction/phase-6-8-wasm-cm-recon.md
+# in the wasmos repo). Session 1 (this landing): the basic ComponentRuntime
+# impl backed by wasmos_runtime_api::Runtime — compile/instantiate/get_export/call
+# plumbing. Sessions 2-4 land the CM host-imports translation, differential
+# oracle, and CI integration.
+
+[dependencies]
+wasmcm-runtime-api = { workspace = true }
+# ADR-0029 wasmos-runtime-api — the runtime-independent execution
+# contract. Path dep to the local wasmos checkout. When wasmos
+# publishes to crates.io (ADR-0029 §7 exit criterion), this becomes
+# `version = "0.1"` and the divergent-rev hazard the wasmos ADR
+# calls out in `state-of-the-abstraction.md` "The three coordination
+# breaks" disappears.
+wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+tokio = { version = "1", features = ["rt", "rt-multi-thread"] }
+thiserror = { workspace = true }
+# Session 2b: `HostCallbackAdapter` impls wasmos's async
+# `HostCall` trait; `#[async_trait]` gives the sugar for the
+# `async fn call(&self, ...)` method the trait requires.
+async-trait = "0.1"
+
+[dev-dependencies]
+# Real wasmtime adapter for the end-to-end integration tests. Same
+# path-dep rationale as wasmos-runtime-api above.
+wasmos-runtime-wasmtime-v48 = { path = "../../../wasmos/runtime/wasmtime/v48" }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
+wat = "1"
+
+[lints]
+workspace = true

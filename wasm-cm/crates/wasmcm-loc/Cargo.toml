@@ -1,0 +1,11 @@
+[package]
+name = "wasmcm-loc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Shared span / location / source-reference types for wasmcm-parser and wasmcm-validator diagnostics."
+
+[lints]
+workspace = true

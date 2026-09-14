@@ -1,0 +1,31 @@
+[package]
+name = "wasmcm-adapter-wasmtime-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Wasmtime-backed adapter that implements wasmcm:host/core-engine using only the core Module/Instance/Store API (no Component Model)."
+
+# Wasmtime pinned to 46.0.1 (latest 46.x line — task specified 46.x; 46.0.2
+# is not on crates.io as of writing). Feature set is deliberately narrow:
+#
+# - `cranelift`  — JIT compilation of core modules.
+# - `runtime`    — Store / Instance execution surface.
+# - `std`        — required by wasmtime itself.
+# - `gc`         — pulled in because reference-types (funcref/externref) are
+#                  part of the WIT value surface; the wasmcm-host-api `Value`
+#                  enum has FuncRef / ExternRef arms and wasmtime 46 exposes
+#                  the `ExternRef` variant on `Val` only when `gc` is on.
+#
+# `component-model` is intentionally OFF. Per plan §22 and ADR-002, the whole
+# point of this adapter is to prove WasmCM works against a mature core-Wasm
+# engine independently of any engine's native Component Model implementation.
+# If a future refactor turns this on, the boundary has been violated.
+[dependencies]
+wasmtime = { version = "48.0.0", default-features = false, features = ["cranelift", "runtime", "std", "gc", "gc-drc"] }
+wasmcm-host-api = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

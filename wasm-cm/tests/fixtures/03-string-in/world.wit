@@ -1,0 +1,11 @@
+// 03-string-in — component exports a single string-consuming function.
+// Kept as `export` (not `import`) so the fixture is a self-contained
+// component with no unresolved externs; the design doc's abbreviated
+// example uses `import`, but that requires a cyclic memory/realloc
+// dance that is orthogonal to what we are actually testing here
+// (string flat-lowering across the canon lift boundary).
+package local:demo;
+
+world w {
+  export log: func(msg: string);
+}

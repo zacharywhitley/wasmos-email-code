@@ -1,0 +1,18 @@
+[package]
+name = "wasmcm-value-codec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Self-describing wire codec for ComponentValue argument / result frames. Extracted from wasmcm-runtime-guest so native embedders (adapter-wasmtime, compose-dynlink-adapter, other wasmos runtime guests) can lift/lower structured values through the wasmos:runtime v-canonical channel using the same wire format as the guest runtime consumes at export dispatch time."
+
+[dependencies]
+# ComponentValue + ResourceHandle come from wasmcm-canonical — same
+# types wasmcm-runtime-guest sees at dispatch, so wire round-tripping
+# preserves identity across encode-in-native + decode-in-guest (and
+# vice-versa).
+wasmcm-canonical = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,74 @@
+[package]
+name = "wasmcm-selector"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "ADR-014 Phase 5 provider-selection layer — resolves a `native | portable | auto` request against the set of feature-gated ComponentRuntime providers and returns a describe()-observable SelectionResult."
+
+# ADR-014 §9 Runtime Selection + §16 Design Principles ("Provider
+# choice remains observable"). The selector links only the providers
+# the caller opts into via features — a consumer building for a
+# Portable-only embedder never pulls in wasmtime-native, and vice
+# versa.
+#
+# Design note: the `SelectionResult` returned by `select()` is an
+# enum, not a `Box<dyn ComponentRuntime<...>>`. `ComponentRuntime` has
+# associated types (`ComponentHandle`, `InstanceHandle`, `FuncHandle`,
+# `Error`) that are not object-safe by default — a `Box<dyn>` path
+# would require an intermediate `AnyComponentRuntime` wrapper trait
+# with type-erased (`Any` / `TypeId`) handles. The enum keeps handle
+# types concrete per provider, matches the finite provider set
+# ADR-014 §Two Wasmtime providers describes, and defers the type-erased
+# route to a later phase if consumers demand full trait-object
+# dispatch. See src/lib.rs `SelectionResult` for the rationale in code.
+[dependencies]
+wasmcm-runtime-api = { workspace = true }
+
+# Optional, feature-gated providers. Enabling one wires the matching
+# `SelectionResult` variant and lets `select()` return it.
+#
+# The `wasmtime-core` provider (ADR-014 Phase 3, hosts/wasmtime-core)
+# is the Portable-CM Wasmtime entry.
+wasmcm-host-wasmtime-core = { path = "../../hosts/wasmtime-core", version = "0.0.1", optional = true }
+
+# The ADR-014 Phase-4 Native Wasmtime provider crate
+# (`hosts/wasmtime-native/`). Optional, gated by the
+# `wasmtime-native` feature below.
+wasmcm-host-wasmtime-native = { path = "../../hosts/wasmtime-native", version = "0.0.1", optional = true }
+
+# The ADR-014 WAMR portable provider crate (`hosts/wamr-cm/`) —
+# `WamrPortableRuntime` wraps `Runtime<WamrEngine>` behind the
+# `ComponentRuntime` trait. The concrete HostEngine method surface is
+# feature-gated inside `hosts/wamr-cm` on `wamr` (which pulls the
+# real WAMR C sources); the wrapper compiles either way, so this
+# selector feature does NOT forward to WAMR's `wamr` feature —
+# consumers who need the real HostEngine turn it on separately
+# (see `hosts/wamr-cm/README.md`).
+wasmcm-cm-host-wamr = { path = "../../hosts/wamr-cm", version = "0.0.1", optional = true }
+
+[features]
+default = []
+
+# Enable the Portable Wasmtime-Core provider variant. Pulls in
+# `wasmcm-host-wasmtime-core` (which is the composed HostedLinker +
+# Runtime<WasmtimeCoreEngine> from ADR-014 Phase 3).
+wasmtime-core = ["dep:wasmcm-host-wasmtime-core"]
+
+# Enable the Native Wasmtime provider variant. Pulls in
+# `wasmcm-host-wasmtime-native` (the ADR-014 Phase-4 thin
+# wasmtime::component::* delegating provider).
+wasmtime-native = ["dep:wasmcm-host-wasmtime-native"]
+
+# Enable the Portable WAMR provider variant. Pulls in
+# `wasmcm-cm-host-wamr` (which exposes `WamrPortableRuntime`
+# wrapping `Runtime<WamrEngine>`). The wrapper compiles even with
+# default WAMR features (no WAMR C sources); every HostEngine method
+# returns `UnsupportedFeature` in that case, so `select().call()`
+# surfaces a clean diagnostic. Consumers who need real WAMR execution
+# additionally enable `wamr` on `wasmcm-cm-host-wamr`.
+wamr-portable = ["dep:wasmcm-cm-host-wamr"]
+
+[lints]
+workspace = true

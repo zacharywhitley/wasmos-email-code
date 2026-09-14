@@ -1,0 +1,11 @@
+{
+  "name": "single_f64_nan",
+  "description": "single f64 = quiet-NaN 0x7ff8_0000_0000_0000 → NaN bits preserved",
+  "types": ["f64"],
+  "values": [{"tag":"f64","bits_str":"9221120237041090560"}],
+  "layout": {
+    "offsets": [0],
+    "size": 8,
+    "align": 8
+  }
+}

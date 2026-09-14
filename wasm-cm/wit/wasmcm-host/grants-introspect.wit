@@ -1,0 +1,107 @@
+// wasmcm:host/grants-introspect — v0.1.0
+//
+// ADR-0026 (wasmos) §Rollout F.6e — workload-visible grants
+// introspection from inside a WasmCm sandbox.
+//
+// # Status: SCAFFOLD (2026-08-09)
+//
+// The interface shape below is locked, but no runtime path currently
+// serves it to a hosted workload. F.6a (2026-08-09) stored the
+// per-instance grants on the runtime-guest's
+// `RuntimeState::instance_grants`; F.6d (2026-08-09) exposes a
+// host-side readback via `wasmcm_read_grants_v1` +
+// `RuntimeGuest::read_grants`. What remains is the workload-side
+// dispatch: a wasm component instantiated via
+// `wasmcm_instantiate_with_grants_v1` that imports this interface
+// should have `list-grants()` / `has-grant()` resolve against its
+// own grants table.
+//
+// # Blockers on the two viable wire paths
+//
+// **Path 1 — runtime-guest built-in.** Bake this interface into
+// `wasmcm-runtime-guest` as an interface the runtime resolves
+// internally (rather than routing to host callbacks). Blocked on:
+// the runtime-guest currently has no facility for "runtime resolves
+// this import against runtime-internal Rust code" — every hosted
+// workload import goes through the host-callback dispatch chain.
+// Adding an internal-resolution path is a runtime-side architecture
+// change, out of scope for a self-contained slice.
+//
+// **Path 2 — host-provider callback via
+// `wasmcm_instantiate_with_imports_v2`.** Wasmos registers a host
+// provider for this interface + threads it through the imports
+// frame. Blocked on canon-lower synthesis: per the docstring on
+// `wasmcm_instantiate_with_imports_v2` (§Remaining gaps in
+// `exports.rs`), `mint_host_callback_handle` refuses non-scalar
+// params/returns — no `string` params, no `list<record>` returns.
+// Both `list-grants() -> list<grant>` and `has-grant(name: string)`
+// hit this. Closing the gap is the "handle-/aggregate-typed
+// canon-lower signatures" milestone (§Remaining gaps point 3).
+//
+// # Alternative shape considered + rejected: scalar-only poll/copy
+//
+//     count-grants() -> u32
+//     grant-name-len(idx: u32) -> u32
+//     grant-name(idx: u32, out-ptr: u32, out-len: u32) -> u32
+//     ...
+//
+// Sidesteps canon-lower blockers because every argument and result
+// is `u32`. Rejected because the ergonomics regress hard — a
+// three-grant enumeration takes 10+ round-trips + guest memory
+// arithmetic on every call. Not worth the migration cost when
+// canon-lower support unblocks the natural shape.
+//
+// # Trust model
+//
+// Same as `wasmos:host/grants-introspect` (native lane, ADR-0026
+// F.6c). Host is the single source of truth; the workload cannot
+// forge or mutate its grants list from within the sandbox.
+//
+// # Semantics
+//
+// - `list-grants()` returns every grant the router permitted for
+//   THIS instance at instantiate time, in the same order the
+//   caller's `caps: [...]` list resolved. Empty for pre-F.6a /
+//   no-caps instances.
+// - `has-grant(name)` returns true iff `name` appears in the
+//   grants list — string equality on the router-resolved
+//   cap-string. A guest that wants prefix-scoped queries walks
+//   `list-grants()` and does its own matching.
+// - `body` is embedder-defined opaque bytes. The wasmos runtime
+//   uses a JSON `{cap_string, scope, grant_id, principal}`
+//   payload; guests SHOULD treat body as opaque and consume
+//   fields they know how to decode.
+//
+// # Package naming rationale
+//
+// Named `wasmcm:host/*` (not `wasmos:host/*`) because when this
+// wire path unblocks, it belongs in the runtime-guest — a
+// wasm-cm-native interface every wasmcm embedder can use, not a
+// wasmos-specific one. Wasmos's native-lane sibling at
+// `wasmos:host/grants-introspect@0.1.0` (see wasmos
+// wit/deps/wasmos-host/grants-introspect.wit) has an identical
+// shape so a workload that composes against either package sees
+// the same surface.
+
+package wasmcm:host@0.1.0;
+
+interface grants-introspect {
+    /// One capability grant the router resolved for this instance
+    /// at instantiate time.
+    record grant {
+        /// ADR-0012 cap-string the router resolved to.
+        name: string,
+        /// Router-emitted opaque body. Embedder-defined encoding;
+        /// see the interface docs for the wasmos-runtime shape.
+        body: list<u8>,
+    }
+
+    /// Enumerate every grant the authority permitted for this
+    /// instance. See interface-level docs for ordering + empty
+    /// semantics.
+    list-grants: func() -> list<grant>;
+
+    /// String-equality predicate on grant names. Returns true iff
+    /// `name` appears in the grants list.
+    has-grant: func(name: string) -> bool;
+}

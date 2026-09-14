@@ -1,0 +1,116 @@
+[package]
+name = "wasmcm-differential"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Differential-testing harness. Compares wasmcm parse/validate against wasmparser (as a stand-in oracle) and, in later milestones, against Wasmtime Component execution."
+
+# Wasmtime here is a SECOND, independently-featured use of the 47.0.2 pin the
+# workspace already builds against for `adapters/wasmtime-core`. That adapter
+# deliberately excludes `component-model` per ADR-002; this crate turns it back
+# ON because the differential oracle for M3+ execution parity MUST talk to
+# wasmtime's native Component API. The two feature-sets compile independently
+# and never share a linker instance — the boundary is preserved by staying in
+# this test-only crate.
+[dependencies]
+wasmparser = { workspace = true }
+wasmcm-parser = { workspace = true }
+wasmcm-validator = { workspace = true }
+# M3 execution-parity harness depends on the portable runtime + canonical
+# ABI value type + the wasmtime-core adapter that drives them. Kept in
+# `[dependencies]` (not `[dev-dependencies]`) so `pub fn execute_parity`
+# is available to anything that consumes this crate as a library.
+wasmcm-runtime = { workspace = true }
+wasmcm-canonical = { workspace = true }
+wasmcm-host-api = { workspace = true }
+# M10 adapter-gen — used by the fixture-driven adapter differential
+# test that compares a generated canon-lift adapter's behaviour
+# against wasmtime's native Component API on the same fixture. The
+# adapter-gen test builds a FuncType from IR primitives, hence the
+# transitive wasmcm-ir dep here.
+wasmcm-adapter-gen = { workspace = true }
+wasmcm-ir = { workspace = true }
+wasmcm-adapter-wasmtime-core = { path = "../../adapters/wasmtime-core", version = "0.0.1" }
+wasmtime = { version = "48.0.0", default-features = false, features = ["cranelift", "runtime", "std", "component-model", "gc", "gc-drc"] }
+# WAST-directive parser used by the M12 sweep tests. `wast` is the same
+# crate wasmtime/wasm-tools use to parse their own .wast fixtures; we
+# pin `254` to line up with the workspace `wasmparser = "0.254"`.
+# Component-model directives require the default feature set.
+wast = "254"
+thiserror = { workspace = true }
+
+# ADR-014 Phase 6 — provider-differential harness. The `ComponentRuntime`
+# trait skeleton itself is unconditional (used to shape `harness.rs`);
+# each concrete provider is behind a feature so a caller can build the
+# harness against just the providers their target supports.
+#
+# - `wasmtime-core` : hosts/wasmtime-core (ADR-014 Phase 3, Portable-CM)
+# - `wasmtime-native`: hosts/wasmtime-native (ADR-014 Phase 4, Native-CM)
+# - `mock`         : adapters/mock via `Runtime<MockEngine>` (a
+#                    `ComponentRuntime` impl arrives on `Runtime<E>` via
+#                    `wasmcm-runtime::provider`).
+# - `wamr`         : hosts/wamr-cm `WamrPortableRuntime` — the ADR-014
+#                    Portable WAMR provider (Runtime<WamrEngine>
+#                    wrapped as ComponentRuntime).  Default-features
+#                    only — the real WAMR C sources still gate on
+#                    the sibling `wamr` feature on `hosts/wamr-cm`,
+#                    left OFF here so the differential harness builds
+#                    without cmake and every HostEngine call surfaces
+#                    UnsupportedFeature (`compile()` → Unsupported,
+#                    `describe()` remains real).
+wasmcm-runtime-api = { workspace = true }
+wasmcm-host-wasmtime-core = { path = "../../hosts/wasmtime-core", version = "0.0.1", optional = true }
+wasmcm-host-wasmtime-native = { path = "../../hosts/wasmtime-native", version = "0.0.1", optional = true }
+wasmcm-adapter-mock = { path = "../../adapters/mock", version = "0.0.1", optional = true }
+wasmcm-cm-host-wamr = { path = "../../hosts/wamr-cm", version = "0.0.1", optional = true }
+# Phase 6.8.c — ADR-014 wasmos-backed provider from `hosts/wasmos`.
+# Delegates to `wasmos_runtime_api::Runtime`; the concrete backing
+# runtime (wasmtime v48, WAMR, or a future browser adapter) is
+# selected at construction time. The differential path here uses
+# `wasmos-runtime-wasmtime-v48` so the wasmos-backed oracle
+# executes real components against real wasmtime, giving a live
+# three-way parity check between:
+#   - wasmtime-native (bindgen! path, oracle)
+#   - wasmcm-portable (parser + wasmcm-runtime + wasmtime-core)
+#   - wasmos-backed (wasmcm-host-wasmos over wasmos-runtime-*)
+wasmcm-host-wasmos = { path = "../../hosts/wasmos", version = "0.0.1", optional = true }
+wasmos-runtime-api = { path = "../../../wasmos/runtime/api", optional = true }
+wasmos-runtime-wasmtime-v48 = { path = "../../../wasmos/runtime/wasmtime/v48", optional = true }
+
+[features]
+default = ["wasmos-backed"]
+
+# The Phase-3 Portable-CM Wasmtime provider (Wasmtime treated as a Core
+# Wasm engine; WasmCM owns CM semantics).
+wasmtime-core = ["dep:wasmcm-host-wasmtime-core"]
+
+# The Phase-4 Native-CM Wasmtime provider (Wasmtime owns CM semantics).
+wasmtime-native = ["dep:wasmcm-host-wasmtime-native"]
+
+# The `Runtime<MockEngine>` provider — deterministic test double.
+mock = ["dep:wasmcm-adapter-mock"]
+
+# The ADR-014 Portable WAMR provider (`hosts/wamr-cm`'s
+# `WamrPortableRuntime`).  Compiles even without WAMR C sources — the
+# `hosts/wamr-cm` `wamr` feature (which pulls the C sources) is NOT
+# forwarded from here; the harness exercises the trait shape +
+# describe() end-to-end and gets Unsupported diagnostics on the
+# operational methods, which is the intended default posture per
+# ADR-014 (real WAMR execution is enabled separately by the consumer).
+wamr = ["dep:wasmcm-cm-host-wamr"]
+
+# Phase 6.8.c — the wasmos-backed provider running components via
+# wasmos-runtime-wasmtime-v48. On by default so `execute_parity_
+# three_way` is a live differential every run of this crate; a
+# consumer that specifically doesn't want the wasmos path can
+# `--no-default-features` and rebuild.
+wasmos-backed = [
+    "dep:wasmcm-host-wasmos",
+    "dep:wasmos-runtime-api",
+    "dep:wasmos-runtime-wasmtime-v48",
+]
+
+[lints]
+workspace = true

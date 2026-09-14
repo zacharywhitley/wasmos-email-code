@@ -1,0 +1,22 @@
+[package]
+name = "wasmcm-ir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "WasmCM Component IR — stable execution IR consumed by the runtime."
+
+# wasmos ADR-0026 F.6 marshal-fix (2026-08-10): Component carries a
+# `synthetic_type_store: Arc<spin::Mutex<Vec<TypeDef>>>` — shared via
+# Arc, mutable through the Mutex, so `&Component` resolvers can mint
+# synthetic outer TypeIdx entries without needing `&mut Component`
+# (which is unreachable through the Arc<Component> handles the
+# runtime holds).  spin is the same primitive `wasmcm-runtime` uses
+# elsewhere; adding one dep here keeps the primitive consistent
+# across crates.
+[dependencies]
+spin = { workspace = true }
+
+[lints]
+workspace = true

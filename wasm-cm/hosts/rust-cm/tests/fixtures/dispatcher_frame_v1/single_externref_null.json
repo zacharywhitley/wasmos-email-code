@@ -1,0 +1,11 @@
+{
+  "name": "single_externref_null",
+  "description": "single externref = null → 8 zero bytes (MVP null-ref)",
+  "types": ["externref"],
+  "values": [{"tag":"externref","val":null}],
+  "layout": {
+    "offsets": [0],
+    "size": 8,
+    "align": 8
+  }
+}

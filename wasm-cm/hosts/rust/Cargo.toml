@@ -1,0 +1,20 @@
+[package]
+name = "wasmcm-host-rust"
+version = "0.0.1"
+edition = "2021"
+license = "Apache-2.0"
+description = "Rust implementation of wasmcm:host/core-engine — install as wasmtime Linker imports so wasmcm-runtime-guest can execute Component Model binaries on any wasmtime host"
+
+[lib]
+name = "wasmcm_host"
+
+[dependencies]
+wasmtime = { version = "48.0.0", default-features = false, features = ["cranelift", "runtime", "std", "gc", "gc-drc"] }
+
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+doc_markdown = "allow"

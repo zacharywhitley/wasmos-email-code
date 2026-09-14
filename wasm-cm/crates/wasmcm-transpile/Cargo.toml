@@ -1,0 +1,42 @@
+[package]
+name = "wasmcm-transpile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Package a Component Model binary into a single self-contained core wasm that bundles the wasmcm runtime-guest and the component bytes; imports only wasmcm:host/core-engine."
+
+[[bin]]
+name = "wasmcm-transpile"
+path = "src/main.rs"
+
+[dependencies]
+wasmcm-parser = { workspace = true }
+wasmparser = { workspace = true }
+
+[dev-dependencies]
+wasmtime = { version = "48.0.0", default-features = false, features = ["cranelift", "runtime", "std", "gc", "gc-drc"] }
+
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Byte-level wasm encoding involves lots of casting and sign
+# manipulation that clippy pedantic flags but that is inherent to
+# working with wasm binary format.
+cast_sign_loss = "allow"
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_lossless = "allow"
+too_many_lines = "allow"
+match_same_arms = "allow"
+needless_pass_by_value = "allow"
+unnecessary_wraps = "allow"
+doc_markdown = "allow"
+struct_excessive_bools = "allow"
+too_many_arguments = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"

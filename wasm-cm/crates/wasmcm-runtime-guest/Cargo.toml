@@ -1,0 +1,105 @@
+[package]
+name = "wasmcm-runtime-guest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Guest-side WasmCM runtime: cdylib compiled to wasm32-unknown-unknown and driven by a host loader over the wasmcm:host/core-engine WIT."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasmcm-host-api  = { workspace = true }
+wasmcm-canonical = { workspace = true }
+# Codec extracted here 2026-09-06 so native embedders (adapter-wasmtime,
+# compose-dynlink-adapter) can round-trip the same wire format. The
+# `pub use wasmcm_value_codec as codec;` in lib.rs keeps
+# `wasmcm_runtime_guest::codec::*` resolving unchanged for existing
+# consumers.
+wasmcm-value-codec = { workspace = true }
+wasmcm-ir        = { workspace = true }
+wasmcm-parser    = { workspace = true }
+wasmcm-validator = { workspace = true }
+# wasmcm-runtime default-features stay OFF here (they're off at the
+# workspace level too — see the note in the root Cargo.toml).  The
+# runtime crate's default set enables `scheduler-fiber` (corosensei)
+# which has no `wasm32-unknown-unknown` backend.  See
+# `docs/m12e-scheduler-design.md` §3 Option A — runtime-guest keeps
+# the M12e-alpha trapping waitable-set.wait behaviour; the fiber
+# engine is a native-embedder-only capability.
+wasmcm-runtime   = { workspace = true }
+wasmcm-resources = { workspace = true }
+# Per-instance introspection exports (`wasmcm_instance_introspect` /
+# `wasmcm_instance_verify_world`) delegate their bodies to
+# `wasmcm-tools-core` so the guest, the native CLI, and the sibling
+# `wasmcm-tools-guest` component all render byte-identical output
+# from a single walker.
+wasmcm-tools-core = { workspace = true }
+# `wasmcm_instance_verify_world` parses the caller's expected WIT
+# text via `Resolve::push_str` before handing the resulting
+# `(&Resolve, WorldId)` pair to `tools_core::validate_against::compare_world`.
+wit-parser = "0.254"
+# SHA-256 for the pre-compiled-module registry (see
+# `precompiled_registry.rs`). no_std-compatible; the Cargo dep set
+# below turns off `std` explicitly for wasm32-unknown-unknown.
+sha2 = { version = "0.10", default-features = false }
+# `spin::Mutex` for the pre-compiled-module registry global. Already
+# a workspace dep (see the note in the root Cargo.toml on
+# CanonResourceRegistry). Pulled in here directly so this crate
+# does not implicitly rely on the runtime crate's default features.
+spin = { workspace = true }
+# ADR-008 §Decision — wit-bindgen guest-role scaffold that exports
+# the `wasmos:host/embedder@0.1.0` WIT world alongside the raw C-ABI
+# externs. The scaffold's resource method bodies delegate to the same
+# `RuntimeState` code the raw externs already call — one implementation,
+# two wire shapes. Pinned to 0.36 to match the version wasi-rs
+# uses for its wasi-p2-*-cm componentization crates.
+wit-bindgen = "0.36"
+
+# ADR-017 TRAMPOLINE-INLINE (path (b) landing 2026-08-18): the
+# host-callback fast path is now the WIT-typed `host-call-v2` dual
+# under `wasmos:host/embedder-callbacks`, not the raw `env.*` seam
+# the original ADR proposed. wit-bindgen consumers auto-wire the
+# binding; non-wit-bindgen consumers see a first-class WIT import.
+#
+# **Default ON** since 2026-08-18 per the 2026-08-15 structural
+# review rec #5, corrected recommendation in ADR-017 §"Update
+# 2026-08-18 — proxy measurement". The failure mode benefit
+# (loud-fail-at-instantiation vs silent-stub trap in the WIT-wire
+# fallback path) reaches embedders by default without the
+# adopter-ergonomics gap the raw-extern flip attempt hit.
+#
+# Consumers who measure the ~20-30 % per-crossing regression as
+# material to their workload can opt out with
+# `default-features = false`; the runtime-guest falls back to the
+# legacy `host-call` (v1) wire under
+# `#[cfg(not(feature = "trampoline-inline"))]`, preserving the
+# raw-extern-free componentize path for JSPI adopters who need
+# the perf claim ADR-017 §1.4 quotes.
+[features]
+default = ["trampoline-inline"]
+trampoline-inline = []
+
+# The workspace-level lints deny `unsafe_code`. This crate exists to
+# translate C ABI extern imports into HostEngine calls and to publish
+# C ABI extern exports for the dispatcher-frame v1 wire format —
+# unavoidable `unsafe` at the boundary. Override at the crate level.
+[lints.rust]
+unsafe_code = "allow"
+missing_docs = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+doc_markdown = "allow"
+# The guest never has a hosted panic strategy; abort on any panic.
+# Naming the fields on wasmcm_alloc/dispatch feels over-specified given
+# they are C ABI shims.
+missing_safety_doc = "allow"
+missing_errors_doc = "allow"
+
+# Release-profile tuning for the wasm blob (LTO, opt-level "z",
+# panic=abort, symbol strip) lives on the workspace root, not here — a
+# non-root Cargo.toml's profile block is ignored with a warning. See
+# the crate README for the recommended out-of-workspace build recipe.

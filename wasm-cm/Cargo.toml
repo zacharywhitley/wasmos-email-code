@@ -1,0 +1,148 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/wasmcm-loc",
+    "crates/wasmcm-parser",
+    "crates/wasmcm-validator",
+    "crates/wasmcm-ir",
+    "crates/wasmcm-linker",
+    "crates/wasmcm-canonical",
+    "crates/wasmcm-value-codec",
+    "crates/wasmcm-adapter-gen",
+    "crates/wasmcm-resources",
+    "crates/wasmcm-runtime",
+    "crates/wasmcm-runtime-guest",
+    "crates/wasmcm-host-api",
+    "crates/wasmcm-runtime-api",
+    "crates/wasmcm-selector",
+    "crates/wasmcm-cli",
+    "crates/wasmcm-decompose",
+    "crates/wasmcm-tools-core",
+    "crates/wasmcm-transpile",
+    "crates/wasmcm-wamr-proxy",
+    "crates/m12c-async-lift-fixture",
+    "crates/bench-provider-guest",
+    "hosts/rust",
+    "hosts/rust-cm",
+    "hosts/wamr-cm",
+    "hosts/wasmcm-tools-guest",
+    "hosts/wasmos",
+    "hosts/wasmos-cm",
+    "hosts/wasmtime-core",
+    "hosts/wasmtime-native",
+    "adapters/mock",
+    "adapters/wasmtime-core",
+    "tests/differential",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/tegmentum/wasm-cm"
+authors = ["Tegmentum"]
+
+# Shared dependencies. Pinned to the versions the M1 design was written
+# against; see docs/toolchain.md for the story on why these numbers.
+[workspace.dependencies]
+wasmparser = { version = "0.254", default-features = false, features = ["validate", "component-model", "hash-collections"] }
+thiserror = "2"
+miette = { version = "7", features = ["fancy"] }
+# `spin` supplies a `no_std`-friendly `Mutex<T>` (default: TicketMutex over
+# AtomicU64) that gives us `Send + Sync` interior mutability without pulling
+# in `std`. Runtime holds an `Arc<Mutex<CanonResourceRegistry>>` so the
+# `'static + Send + Sync`-bound HostFuncCallback closures synthesised by
+# `RuntimeInstance::synthesize_canon_lower_func` for
+# `Canon::ResourceNew/Drop/Rep` can reach the resource tables that
+# `RuntimeInstance` also owns.
+spin = { version = "0.9", default-features = false, features = ["mutex", "spin_mutex"] }
+
+wasmcm-loc       = { path = "crates/wasmcm-loc",       version = "0.0.1" }
+wasmcm-ir        = { path = "crates/wasmcm-ir",        version = "0.0.1" }
+wasmcm-parser    = { path = "crates/wasmcm-parser",    version = "0.0.1" }
+wasmcm-validator = { path = "crates/wasmcm-validator", version = "0.0.1" }
+wasmcm-linker    = { path = "crates/wasmcm-linker",    version = "0.0.1" }
+wasmcm-canonical = { path = "crates/wasmcm-canonical", version = "0.0.1" }
+wasmcm-value-codec = { path = "crates/wasmcm-value-codec", version = "0.0.1" }
+wasmcm-adapter-gen = { path = "crates/wasmcm-adapter-gen", version = "0.0.1" }
+# ADR-016 proxy injector split out of hosts/wamr-cm so consumer
+# build.rs scripts can use it without pulling wamr-sys / cmake /
+# WAMR C sources.  hosts/wamr-cm re-exports the injector for
+# runtime-side use — most direct consumers should depend on the
+# thin crate.
+wasmcm-wamr-proxy = { path = "crates/wasmcm-wamr-proxy", version = "0.0.1" }
+wasmcm-resources = { path = "crates/wasmcm-resources", version = "0.0.1" }
+# `default-features = false` at the workspace level so the M12e-beta.1
+# `scheduler-fiber` default does NOT flow to every workspace dependent
+# — corosensei has no `wasm32-unknown-unknown` backend, and Cargo's
+# workspace-wide feature unification would otherwise pull the fiber
+# code into every wasm32 build target.  Native embedders that want
+# the fiber engine opt in per-crate; direct `cargo test -p
+# wasmcm-runtime` still uses the crate's own defaults (which include
+# `scheduler-fiber`), so the beta.1 integration tests run.
+wasmcm-runtime   = { path = "crates/wasmcm-runtime",   version = "0.0.1", default-features = false }
+wasmcm-host-api  = { path = "crates/wasmcm-host-api",  version = "0.0.1" }
+wasmcm-runtime-api = { path = "crates/wasmcm-runtime-api", version = "0.0.1" }
+wasmcm-tools-core = { path = "crates/wasmcm-tools-core", version = "0.0.1" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# "WasmCM" is a product name, not a code identifier.
+doc_markdown = "allow"
+
+# ---------------------------------------------------------------------------
+# Size-tuned release profile (M11 blob-shrink initiative).
+#
+# The `wasmcm-runtime-guest` and `wasmcm-tools-guest` cdylibs ship in every
+# embedder (JVM Endive, Rust CM, Node, browser). Their raw + componentized
+# sizes are user-visible: they pay the load cost at every embedder startup.
+#
+# `opt-level = "z"`   — optimize for size, not speed. Guest is I/O-bound at
+#                       the host-call boundary; loop micro-perf is dwarfed.
+# `lto = "fat"`       — cross-crate dead-code elimination; huge wins because
+#                       the guest pulls transitive libraries (wit-parser,
+#                       wasmparser) that only use a small slice.
+# `codegen-units = 1` — required for LTO to see the whole program.
+# `panic = "abort"`   — no unwinding machinery in the guest.
+# `strip = "symbols"` — belt-and-suspenders alongside wasm-opt --strip-debug.
+#
+# All numbers are guest wasm sizes; native builds pay compile-time only.
+# The determinism receipt in
+# `crates/wasmcm-runtime-guest/tests/componentize.rs` still holds: two clean
+# rebuilds produce byte-identical output.
+# ---------------------------------------------------------------------------
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+# ---------------------------------------------------------------------------
+# Local patch: wit-bindgen-rt 0.44 with the JSPI callback re-entry fix
+# (backport of the same fix landed on wit-bindgen main).
+#
+# `async_support::callback` in stock 0.44 nulls its context-local `FutureState`
+# pointer for the duration of the callback body. Under `WebAssembly.Suspending`
+# / `WebAssembly.promising` (JSPI), the body can suspend and the same callback
+# can be re-entered by a fresh JS activation delivering another progress
+# event for the same task — that re-entry then reads context = null and
+# trips `assert!(!state.is_null())`. The patched branch keeps `FutureState`
+# visible during the body, so re-entry reads a live pointer.
+#
+# Root cause + full chain: see the wall-27 investigation notes in the
+# sibling cognition repo (`docs/wall-27-investigation.md`), the
+# `hosts/rust-cm/tests/counter_browser_repro.rs` reproducer, and the
+# upstream backport branch pushed to `tegmentum/wit-bindgen`.
+#
+# Git-branch form so fresh clones build without needing a sibling
+# checkout. Local-path form (commented below) is preserved for offline
+# development — swap them if you have `../wit-bindgen-rt-0.44-jspi/`
+# checked out and want to iterate on the patch without pushing.
+[patch.crates-io]
+wit-bindgen-rt = { git = "https://github.com/tegmentum/wit-bindgen", tag = "v0.1.0-jspi.1" }
+# wit-bindgen-rt = { path = "../wit-bindgen-rt-0.44-jspi/crates/guest-rust/rt" }

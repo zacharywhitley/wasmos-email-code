@@ -1,0 +1,167 @@
+// wasmcm:host-adr014/component-runtime — v0.2.0 (ADR-014 formalization)
+//
+// Component-Model-level provider interface. This file is the WIT
+// companion to the Rust `wasmcm_runtime_api::ComponentRuntime` trait in
+// `crates/wasmcm-runtime-api/src/lib.rs`.
+//
+// # Rust as the load-bearing shape
+//
+// The Rust `ComponentValue` type carries recursive aggregate arms
+// (`v-list(list<value>)`, `v-record(list<(string, value)>)`, etc.) via
+// `Box<ComponentValue>`. WIT does not permit direct self-recursion on a
+// `variant` (even through `list<T>`), so this file cannot literally
+// mirror those arms in WIT's grammar. To keep the WIT parseable while
+// preserving the "same tags, same arm order, same field names" property
+// the ADR calls out, the aggregate arms carry an OPAQUE encoded payload
+// (`list<u8>`) tagged with the same variant labels as the Rust arms.
+// Encoders are expected to serialize a canonical-ABI-compatible
+// representation into that payload — the Rust side owns the reference
+// encoder.
+//
+// # Version history
+//
+// 0.2.0 — ADR-014 formalization (2026-07-27).
+//         `value` grows from the pre-ADR-014 7-arm portable shape to
+//         the 23-arm variant set aligned with
+//         `wasmcm_runtime_api::ComponentValue`. `invoke` is renamed
+//         `call` and split — `get-export` returns a `func-handle`
+//         resource callable via `call`.
+// 0.1.0 — sibling interface first drafted per the design proposal in
+//         `docs/component-runtime-interface.md`. Kept intact under
+//         `hosts/rust-cm/wit/` for the wit-bindgen path that ships
+//         with the pre-ADR-014 rust-cm crate; the top-level
+//         `wit/core-engine.wit` also stays at @0.1.0. This new package
+//         lives under its own name (`wasmcm:host-adr014`) so both
+//         versions coexist without a wit-parser package-version collision.
+
+package wasmcm:host-adr014@0.2.0;
+
+/// Shared value + capability + error types. `value` is the 23-arm
+/// variant that mirrors `wasmcm_runtime_api::ComponentValue`.
+interface types {
+    /// Twenty-three arms, one per Rust `ComponentValue` variant, in the
+    /// same declaration order. Scalar arms carry the wire scalar directly;
+    /// aggregate arms carry an opaque `list<u8>` payload (see the
+    /// module-level note on WIT self-recursion).
+    variant value {
+        v-bool(bool),
+        v-s8(s8),
+        v-u8(u8),
+        v-s16(s16),
+        v-u16(u16),
+        v-s32(s32),
+        v-u32(u32),
+        v-s64(s64),
+        v-u64(u64),
+        v-f32(f32),
+        v-f64(f64),
+        v-char(char),
+        v-string(string),
+        v-list(list<u8>),
+        v-record(list<u8>),
+        v-tuple(list<u8>),
+        v-variant(list<u8>),
+        v-enum(enum-value),
+        v-option(list<u8>),
+        v-result(list<u8>),
+        v-flags(list<string>),
+        v-own(u32),
+        v-borrow(u32),
+    }
+
+    /// Selected case of a `v-enum`. `case` is the label; `case-index`
+    /// is the zero-based discriminant within the enum's case list.
+    /// Both are carried so a lift/lower path does not need to consult
+    /// the WIT type to recover the discriminant. Same field order as
+    /// `wasmcm_runtime_api::ComponentValue::Enum`.
+    record enum-value {
+        %case: string,
+        case-index: u32,
+    }
+
+    /// Portable capability grant. `name` is a well-known label
+    /// ("wasi:filesystem", "wasi:network", etc.); `scope` narrows the
+    /// grant. Interpretation is host-side.
+    record capability {
+        name: string,
+        scope: option<string>,
+    }
+
+    /// Categorized failure returned across the interface. `category`
+    /// is a short machine-readable tag ("parse", "unlink", "unsupported",
+    /// "invalid-handle", "runtime", ...); `message` is a human-readable
+    /// diagnostic. Aligns with `tegmentum:common/errors.error` used
+    /// elsewhere in the tegmentum stack; kept inline here so this
+    /// package stays self-contained.
+    record error {
+        category: string,
+        message: string,
+    }
+}
+
+/// The ADR-014 provider interface — WIT peer of the Rust trait
+/// `wasmcm_runtime_api::ComponentRuntime`. Method arity and argument
+/// order match the trait method-for-method:
+///
+/// | Rust trait method                      | WIT function       |
+/// |----------------------------------------|--------------------|
+/// | `compile(&self, bytes)`                | `compile`          |
+/// | `instantiate(&mut self, c, imports)`   | `instantiate`      |
+/// | `get_export(&self, i, name)`           | `get-export`       |
+/// | `call(&mut self, f, args)`             | `call`             |
+/// | (introspection helpers, not on trait)  | `*-export-names`   |
+interface component-runtime {
+    use types.{value, capability, error};
+
+    resource component;
+    resource instance;
+    // `func-handle` rather than `func`: WIT reserves the `func` keyword
+    // for the function-type / function-declaration grammar.
+    resource func-handle;
+
+    /// Compile a component-encoded blob into an opaque `component`
+    /// handle. Symmetric with the Rust trait's `compile`.
+    compile: func(bytes: list<u8>) -> result<component, error>;
+
+    /// Instantiate a compiled component. `caps` is the portable
+    /// capability grant list — same shape a portable consumer passes
+    /// to the wasmcm runtime. The host is responsible for translating
+    /// each capability name into a linker-satisfying satisfier
+    /// (parallels the Rust `wasmcm_runtime_api::ImportBag`).
+    instantiate: func(
+        c: borrow<component>,
+        caps: list<capability>,
+    ) -> result<instance, error>;
+
+    /// Look up an exported function by WIT-level name. Mirrors the
+    /// Rust trait's `get_export`. Returns an opaque `func-handle`
+    /// callable via `call`.
+    get-export: func(
+        i: borrow<instance>,
+        %name: string,
+    ) -> result<func-handle, error>;
+
+    /// Invoke a resolved export. Mirrors the Rust trait's `call`. Args
+    /// and results are the same 23-arm `value` variant in both
+    /// directions.
+    call: func(
+        f: borrow<func-handle>,
+        args: list<value>,
+    ) -> result<list<value>, error>;
+
+    /// Component-level export names — the top-level exports the
+    /// component declares. Available before instantiation.
+    component-export-names: func(c: borrow<component>) -> list<string>;
+
+    /// Instance-level export names — populated after instantiation.
+    instance-export-names: func(i: borrow<instance>) -> list<string>;
+}
+
+/// World a host implements to satisfy the CM-level provider interface.
+/// Callers that also want the raw-core substrate compose this world
+/// with `wasmcm:host@0.1.0`'s `core-engine` in their own build graph —
+/// the two interfaces have deliberately independent packages here so a
+/// provider can implement Layer 2 without dragging Layer 1 in.
+world wasmcm-host-cm {
+    import component-runtime;
+}

@@ -1,0 +1,23 @@
+[package]
+name = "wasmcm-runtime-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Public ComponentRuntime trait — the consumer-facing wasmcm provider boundary defined by ADR-014. Peer of wasmcm-host-api (Core HAL)."
+
+[dependencies]
+thiserror = { workspace = true }
+
+[features]
+default = []
+# Enable the `SatisfyingSource::WasmtimeInstance` variant on `ImportBag`
+# for hosts/wasmtime-native. Kept behind a feature so the default
+# portable crate stays lean (no wasmtime dep pulled through — the
+# variant carries only an opaque `InstanceRef(u32)` that the native
+# provider interprets against its own instance storage).
+wasmtime-native = []
+
+[lints]
+workspace = true

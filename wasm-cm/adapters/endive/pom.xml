@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>run.tegmentum.wasmcm</groupId>
+    <artifactId>wasmcm-endive-adapter</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+    <packaging>jar</packaging>
+
+    <name>WasmCM :: Endive Adapter</name>
+    <description>
+        Java implementation of the wasmcm:host/core-engine@0.1.0 interface on top of
+        Endive (JVM-native WebAssembly runtime). This module is intentionally
+        standalone: it is not part of the wasm-cm Cargo workspace and does not
+        share a Maven parent with Endive itself.
+    </description>
+
+    <properties>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <maven.compiler.source>11</maven.compiler.source>
+        <maven.compiler.target>11</maven.compiler.target>
+
+        <endive.version>1.0.1</endive.version>
+        <junit.version>5.10.2</junit.version>
+        <!--
+            jackson-databind is the JSON codec for WitIntrospector, which
+            parses the wasmcm CLI's JSON manifest (inspect wit format=json).
+            2.17.x is the current LTS line and JDK-11-compatible.
+        -->
+        <jackson.version>2.17.2</jackson.version>
+    </properties>
+
+    <dependencies>
+        <!--
+             Endive runtime and its wasm/compiler siblings. All published to Maven
+             Central under groupId "run.endive". The Phase 0 spike confirmed
+             version 1.0.1 satisfies every primitive in wasmcm:host/core-engine.
+        -->
+        <dependency>
+            <groupId>run.endive</groupId>
+            <artifactId>runtime</artifactId>
+            <version>${endive.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>run.endive</groupId>
+            <artifactId>wasm</artifactId>
+            <version>${endive.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>run.endive</groupId>
+            <artifactId>compiler</artifactId>
+            <version>${endive.version}</version>
+            <optional>true</optional>
+        </dependency>
+
+        <!--
+            Jackson databind: lightweight JSON codec used by
+            WitIntrospector to parse the wasmcm CLI's JSON manifest
+            into a WorldManifest DTO. The adapter itself has no other
+            JSON needs; keeping this to a single artifact avoids
+            pulling in the full Jackson stack.
+        -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+            <version>${jackson.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter-api</artifactId>
+            <version>${junit.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter-engine</artifactId>
+            <version>${junit.version}</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.13.0</version>
+                <configuration>
+                    <release>11</release>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.2.5</version>
+            </plugin>
+        </plugins>
+    </build>
+</project>
