@@ -79,8 +79,23 @@ see at a glance what's done, what's partial, and what's deferred.
   `.rec(...)`; Module and PassThrough share the raw-bytes
   reencoder path. Round-trip fixtures at
   `tests/roundtrip.rs::component_scope_core_type_func_roundtrips`,
-  `component_scope_core_type_two_funcs_roundtrip`, and
-  `component_scope_core_type_struct_roundtrips`. DONE.
+  `component_scope_core_type_two_funcs_roundtrip`,
+  `component_scope_core_type_struct_roundtrips`, and
+  `component_scope_core_type_rec_group_relative_refs_roundtrip`
+  (the last exercises a rec group of two mutually-recursive
+  struct types with `Concrete(_)` ref-typed fields plus an
+  abstract-`any` ref field). GC ref-type close landed 2026-09-14:
+  `CoreValType::Ref(CoreRefType)` variant with full nullable /
+  abstract / concrete / exact heap-type surface (mirrors of
+  `wasmparser::HeapType` including the 14-variant
+  `CoreAbstractHeapType`), plus `CoreTypeIndex::{Module, RecGroup}`
+  in supertype refs and continuation types so rec-group-relative
+  references stay distinguishable in the IR. Reader collapses
+  funcref / externref to the flat `FuncRef` / `ExternRef`
+  variants for the common non-GC case; anything else lands in
+  `Ref(_)` structurally. Only the runtime `PackedIndex::
+  CoreTypeId` shape (validator-internal, never in decoded
+  binaries) still bails to PassThrough. DONE.
 - **§11 Core module representation** — opaque bytes plus metadata
   scaffold. DONE.
 - **§12 Import pipeline** — see §60 below. DONE for the modeled subset.

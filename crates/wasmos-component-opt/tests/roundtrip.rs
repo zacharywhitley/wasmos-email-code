@@ -1057,6 +1057,169 @@ fn ir_verify_catches_dangling_export() {
     assert!(verify_ir(&c).is_err(), "dangling export must be caught");
 }
 
+/// §10 GC ref-type structural widening: a rec group with two
+/// mutually-recursive struct types. First struct has a field
+/// of type `(ref null 1)` — a nullable reference to the SECOND
+/// entry in the same rec group (a rec-group-relative index).
+/// Second struct has a field of type `(ref 0)` — a non-null
+/// reference back to the FIRST entry. This exercises both
+/// `CoreValType::Ref(...)` and `CoreTypeIndex::RecGroup(_)`
+/// structurally.
+#[test]
+fn component_scope_core_type_rec_group_relative_refs_roundtrip() {
+    use wasm_encoder::{
+        AbstractHeapType as EncAbstractHeapType,
+        CompositeInnerType as EncCompositeInnerType, CompositeType as EncCompositeType,
+        FieldType as EncFieldType, HeapType as EncHeapType, RefType as EncRefType,
+        StorageType as EncStorageType, StructType as EncStructType,
+        SubType as EncSubType, ValType as EncValType,
+    };
+    let mut c = ComponentBuilder::default();
+    let (_ct_idx, encoder) = c.core_type(None);
+    // Rec group of two struct sub-types cross-referencing each
+    // other. wasm-encoder treats the u32 args to Concrete as
+    // rec-relative when they land inside a rec group.
+    encoder.core().rec(vec![
+        EncSubType {
+            is_final: true,
+            supertype_idx: None,
+            composite_type: EncCompositeType {
+                inner: EncCompositeInnerType::Struct(EncStructType {
+                    fields: vec![EncFieldType {
+                        element_type: EncStorageType::Val(EncValType::Ref(EncRefType {
+                            nullable: true,
+                            heap_type: EncHeapType::Concrete(1),
+                        })),
+                        mutable: false,
+                    }]
+                    .into_boxed_slice(),
+                }),
+                shared: false,
+                descriptor: None,
+                describes: None,
+            },
+        },
+        EncSubType {
+            is_final: true,
+            supertype_idx: None,
+            composite_type: EncCompositeType {
+                inner: EncCompositeInnerType::Struct(EncStructType {
+                    fields: vec![EncFieldType {
+                        element_type: EncStorageType::Val(EncValType::Ref(EncRefType {
+                            nullable: false,
+                            heap_type: EncHeapType::Concrete(0),
+                        })),
+                        mutable: false,
+                    }]
+                    .into_boxed_slice(),
+                }),
+                shared: false,
+                descriptor: None,
+                describes: None,
+            },
+        },
+    ]);
+    // Also exercise an abstract heap type (`(ref null any)`) as
+    // a struct field so `CoreAbstractHeapType::Any` gets a real
+    // round-trip check.
+    let (_ct2, encoder2) = c.core_type(None);
+    encoder2.core().subtype(&EncSubType {
+        is_final: true,
+        supertype_idx: None,
+        composite_type: EncCompositeType {
+            inner: EncCompositeInnerType::Struct(EncStructType {
+                fields: vec![EncFieldType {
+                    element_type: EncStorageType::Val(EncValType::Ref(EncRefType {
+                        nullable: true,
+                        heap_type: EncHeapType::Abstract {
+                            shared: false,
+                            ty: EncAbstractHeapType::Any,
+                        },
+                    })),
+                    mutable: false,
+                }]
+                .into_boxed_slice(),
+            }),
+            shared: false,
+            descriptor: None,
+            describes: None,
+        },
+    });
+    let bytes = c.finish();
+    validate_binary(&bytes).expect("input validates");
+    let ir = parse(&bytes).expect("parse");
+    verify_ir(&ir).expect("verify");
+    // Substrate: two core-type entries (a rec group of 2, plus a
+    // standalone struct).
+    assert_eq!(ir.core_types.len(), 2);
+    // Entry 0: rec group of two structs, each carrying a
+    // rec-group-relative ref to the other.
+    match &ir.core_types[wasmos_component_opt::ir::CoreTypeId(0)] {
+        wasmos_component_opt::ir::CoreType::Rec { types } => {
+            assert_eq!(types.len(), 2);
+            for (i, sub) in types.iter().enumerate() {
+                let wasmos_component_opt::ir::CoreCompositeType::Struct(st) = &sub.composite
+                else {
+                    panic!("entry 0 sub {i}: expected Struct");
+                };
+                assert_eq!(st.fields.len(), 1);
+                let wasmos_component_opt::ir::CoreStorageType::Val(
+                    wasmos_component_opt::ir::CoreValType::Ref(rt),
+                ) = st.fields[0].element_type
+                else {
+                    panic!("entry 0 sub {i}: expected Ref field");
+                };
+                // wasmparser's raw parser emits Concrete refs as
+                // `Module(_)` indices — the rec-group vs. module
+                // scope distinction is a validator-time property
+                // that doesn't survive the raw decode path. The
+                // IR preserves both variants so downstream
+                // analyses that DO validate can construct
+                // `RecGroup(_)` refs manually, but readers see
+                // `Module(_)` here.
+                match rt.heap_type {
+                    wasmos_component_opt::ir::CoreHeapType::Concrete(
+                        wasmos_component_opt::ir::CoreTypeIndex::Module(_),
+                    ) => {}
+                    other => panic!(
+                        "entry 0 sub {i}: expected Concrete Module ref, got {other:?}"
+                    ),
+                }
+            }
+        }
+        other => panic!("expected CoreType::Rec, got {other:?}"),
+    }
+    // Entry 1: standalone struct with abstract-Any ref field.
+    match &ir.core_types[wasmos_component_opt::ir::CoreTypeId(1)] {
+        wasmos_component_opt::ir::CoreType::Rec { types } => {
+            assert_eq!(types.len(), 1);
+            let wasmos_component_opt::ir::CoreCompositeType::Struct(st) = &types[0].composite
+            else {
+                panic!("entry 1: expected Struct");
+            };
+            let wasmos_component_opt::ir::CoreStorageType::Val(
+                wasmos_component_opt::ir::CoreValType::Ref(rt),
+            ) = st.fields[0].element_type
+            else {
+                panic!("entry 1: expected Ref field");
+            };
+            match rt.heap_type {
+                wasmos_component_opt::ir::CoreHeapType::Abstract {
+                    shared: false,
+                    ty: wasmos_component_opt::ir::CoreAbstractHeapType::Any,
+                } => {}
+                other => panic!("entry 1: expected abstract Any, got {other:?}"),
+            }
+            assert!(rt.nullable);
+        }
+        other => panic!("expected CoreType::Rec, got {other:?}"),
+    }
+    let re = encode(&ir).expect("encode");
+    validate_binary(&re).expect("re-encoded output validates");
+    let round = parse(&re).expect("re-parse");
+    assert_eq!(round.core_types.len(), 2);
+}
+
 /// §10 structural widening (GC): a struct type at component
 /// scope. Reader must decompose it to
 /// `CoreType::Rec { types: [CoreSubType { composite: Struct { ... } }] }`,

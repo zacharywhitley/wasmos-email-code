@@ -2172,7 +2172,10 @@ fn resolve_extern_kind_to_item_ref(
 }
 
 /// Translate a wasmparser core `ValType` onto our IR's `CoreValType`.
-/// Component resource `rep` fields use the core value-type space.
+/// Component resource `rep` fields use the core value-type space
+/// with a hard restriction to funcref / externref per the Component
+/// Model spec — other GC ref shapes aren't legal `rep` types. Bails
+/// on anything else.
 fn translate_core_val_type(v: WpValType) -> Result<CoreValType> {
     Ok(match v {
         WpValType::I32 => CoreValType::I32,
@@ -2193,6 +2196,100 @@ fn translate_core_val_type(v: WpValType) -> Result<CoreValType> {
             }
         }
     })
+}
+
+/// GC-aware ValType translator used inside core-type structural
+/// decomposition. Accepts the full RefType shape: nullable /
+/// non-nullable, abstract / concrete / exact heap types, shared
+/// composites, rec-group-relative indices. Returns `None` for
+/// shapes we still can't structurally represent (there aren't
+/// any today — every `wasmparser::HeapType` maps cleanly).
+///
+/// Prefer `translate_core_val_type` for contexts that spec-
+/// restrict to funcref/externref (resource `rep` fields).
+fn translate_core_val_type_full(v: WpValType) -> Option<CoreValType> {
+    match v {
+        WpValType::I32 => Some(CoreValType::I32),
+        WpValType::I64 => Some(CoreValType::I64),
+        WpValType::F32 => Some(CoreValType::F32),
+        WpValType::F64 => Some(CoreValType::F64),
+        WpValType::V128 => Some(CoreValType::V128),
+        WpValType::Ref(r) => {
+            // Fast-path collapse for the two common non-GC shapes.
+            if r.is_func_ref() {
+                return Some(CoreValType::FuncRef);
+            }
+            if r.is_extern_ref() {
+                return Some(CoreValType::ExternRef);
+            }
+            let heap = translate_heap_type(r.heap_type())?;
+            Some(CoreValType::Ref(crate::ir::CoreRefType {
+                nullable: r.is_nullable(),
+                heap_type: heap,
+            }))
+        }
+    }
+}
+
+fn translate_heap_type(h: wasmparser::HeapType) -> Option<crate::ir::CoreHeapType> {
+    use wasmparser::HeapType as WpHeapType;
+    match h {
+        WpHeapType::Abstract { shared, ty } => Some(crate::ir::CoreHeapType::Abstract {
+            shared,
+            ty: translate_abstract_heap_type(ty),
+        }),
+        WpHeapType::Concrete(unpacked) => {
+            let idx = translate_unpacked_index(unpacked)?;
+            Some(crate::ir::CoreHeapType::Concrete(idx))
+        }
+        WpHeapType::Exact(unpacked) => {
+            let idx = translate_unpacked_index(unpacked)?;
+            Some(crate::ir::CoreHeapType::Exact(idx))
+        }
+    }
+}
+
+fn translate_abstract_heap_type(
+    ah: wasmparser::AbstractHeapType,
+) -> crate::ir::CoreAbstractHeapType {
+    use wasmparser::AbstractHeapType as WpAht;
+    match ah {
+        WpAht::Func => crate::ir::CoreAbstractHeapType::Func,
+        WpAht::Extern => crate::ir::CoreAbstractHeapType::Extern,
+        WpAht::Any => crate::ir::CoreAbstractHeapType::Any,
+        WpAht::None => crate::ir::CoreAbstractHeapType::None,
+        WpAht::NoExtern => crate::ir::CoreAbstractHeapType::NoExtern,
+        WpAht::NoFunc => crate::ir::CoreAbstractHeapType::NoFunc,
+        WpAht::Eq => crate::ir::CoreAbstractHeapType::Eq,
+        WpAht::Struct => crate::ir::CoreAbstractHeapType::Struct,
+        WpAht::Array => crate::ir::CoreAbstractHeapType::Array,
+        WpAht::I31 => crate::ir::CoreAbstractHeapType::I31,
+        WpAht::Exn => crate::ir::CoreAbstractHeapType::Exn,
+        WpAht::NoExn => crate::ir::CoreAbstractHeapType::NoExn,
+        WpAht::Cont => crate::ir::CoreAbstractHeapType::Cont,
+        WpAht::NoCont => crate::ir::CoreAbstractHeapType::NoCont,
+    }
+}
+
+fn translate_unpacked_index(
+    ui: wasmparser::UnpackedIndex,
+) -> Option<crate::ir::CoreTypeIndex> {
+    if let Some(m) = ui.as_module_index() {
+        return Some(crate::ir::CoreTypeIndex::Module(m));
+    }
+    if let Some(r) = ui.as_rec_group_index() {
+        return Some(crate::ir::CoreTypeIndex::RecGroup(r));
+    }
+    // Runtime CoreTypeId shape — internal to wasmparser's
+    // validator and never appears in decoded binaries. If we
+    // ever see it, bail cleanly.
+    None
+}
+
+fn translate_packed_index(
+    pi: wasmparser::PackedIndex,
+) -> Option<crate::ir::CoreTypeIndex> {
+    translate_unpacked_index(pi.unpack())
 }
 
 /// Attempt to decompose a wasmparser component-scope core-type
@@ -2230,12 +2327,12 @@ fn try_decompose_core_type(
                         let params: Vec<CoreValType> = ft
                             .params()
                             .iter()
-                            .map(|v| translate_core_val_type(*v).ok())
+                            .map(|v| translate_core_val_type_full(*v))
                             .collect::<Option<_>>()?;
                         let results: Vec<CoreValType> = ft
                             .results()
                             .iter()
-                            .map(|v| translate_core_val_type(*v).ok())
+                            .map(|v| translate_core_val_type_full(*v))
                             .collect::<Option<_>>()?;
                         crate::ir::CoreCompositeType::Func(crate::ir::CoreFuncSig {
                             params,
@@ -2258,20 +2355,18 @@ fn try_decompose_core_type(
                     }
                     CompositeInnerType::Cont(ct) => {
                         // Continuation types reference a func-type
-                        // by index. `PackedIndex::as_module_index`
-                        // returns None if the reference is into the
-                        // current rec group by rec-index instead of
-                        // module index — bail cleanly to
-                        // PassThrough in that (rare, GC-only) case.
-                        let module_idx = ct.0.as_module_index()?;
-                        crate::ir::CoreCompositeType::Cont(module_idx)
+                        // by index. Preserve module-scope vs.
+                        // rec-group-relative distinction via
+                        // `CoreTypeIndex`.
+                        let idx = translate_packed_index(ct.0)?;
+                        crate::ir::CoreCompositeType::Cont(idx)
                     }
                 };
-                // Supertype refs also come as `PackedIndex`; bail
-                // if they can't be resolved as module indices
-                // (rec-group-relative refs stay in PassThrough).
+                // Supertype refs also come as `PackedIndex`;
+                // preserve module-scope vs. rec-group-relative
+                // through `CoreTypeIndex`.
                 let supertype_idx = match sub.supertype_idx {
-                    Some(pi) => Some(pi.as_module_index()?),
+                    Some(pi) => Some(translate_packed_index(pi)?),
                     None => None,
                 };
                 ir_subs.push(crate::ir::CoreSubType {
@@ -2323,9 +2418,9 @@ fn translate_field_type(
     let element = match ft.element_type {
         WpStorageType::I8 => crate::ir::CoreStorageType::I8,
         WpStorageType::I16 => crate::ir::CoreStorageType::I16,
-        WpStorageType::Val(v) => crate::ir::CoreStorageType::Val(
-            translate_core_val_type(v).ok()?,
-        ),
+        WpStorageType::Val(v) => {
+            crate::ir::CoreStorageType::Val(translate_core_val_type_full(v)?)
+        }
     };
     Some(crate::ir::CoreFieldType {
         element_type: element,

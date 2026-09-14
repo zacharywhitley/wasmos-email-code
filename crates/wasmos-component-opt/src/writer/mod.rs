@@ -1642,18 +1642,29 @@ fn build_encoder_sub_type(sub: &crate::ir::CoreSubType) -> wasm_encoder::SubType
             EncCompositeInnerType::Array(wasm_encoder::ArrayType(build_encoder_field_type(field)))
         }
         crate::ir::CoreCompositeType::Cont(idx) => {
-            EncCompositeInnerType::Cont(wasm_encoder::ContType(*idx))
+            EncCompositeInnerType::Cont(wasm_encoder::ContType(core_type_index_to_u32(*idx)))
         }
     };
     EncSubType {
         is_final: sub.is_final,
-        supertype_idx: sub.supertype_idx,
+        supertype_idx: sub.supertype_idx.map(core_type_index_to_u32),
         composite_type: EncCompositeType {
             inner,
             shared: sub.shared,
             descriptor: None,
             describes: None,
         },
+    }
+}
+
+/// The binary encoding for module-scope and rec-group-relative
+/// core-type indices is the same u32 slot; the distinction is
+/// context-determined by the surrounding rec group. Extract the
+/// raw index for `wasm_encoder` consumption.
+fn core_type_index_to_u32(idx: crate::ir::CoreTypeIndex) -> u32 {
+    match idx {
+        crate::ir::CoreTypeIndex::Module(m) => m,
+        crate::ir::CoreTypeIndex::RecGroup(r) => r,
     }
 }
 
@@ -2768,6 +2779,52 @@ fn translate_core_val_type_writer(t: CoreValType) -> wasm_encoder::ValType {
         CoreValType::V128 => EncValType::V128,
         CoreValType::FuncRef => EncValType::FUNCREF,
         CoreValType::ExternRef => EncValType::EXTERNREF,
+        CoreValType::Ref(r) => EncValType::Ref(build_encoder_ref_type(r)),
+    }
+}
+
+fn build_encoder_ref_type(r: crate::ir::CoreRefType) -> wasm_encoder::RefType {
+    wasm_encoder::RefType {
+        nullable: r.nullable,
+        heap_type: build_encoder_heap_type(r.heap_type),
+    }
+}
+
+fn build_encoder_heap_type(h: crate::ir::CoreHeapType) -> wasm_encoder::HeapType {
+    match h {
+        crate::ir::CoreHeapType::Abstract { shared, ty } => wasm_encoder::HeapType::Abstract {
+            shared,
+            ty: build_encoder_abstract_heap_type(ty),
+        },
+        crate::ir::CoreHeapType::Concrete(idx) => {
+            wasm_encoder::HeapType::Concrete(core_type_index_to_u32(idx))
+        }
+        crate::ir::CoreHeapType::Exact(idx) => {
+            wasm_encoder::HeapType::Exact(core_type_index_to_u32(idx))
+        }
+    }
+}
+
+fn build_encoder_abstract_heap_type(
+    ah: crate::ir::CoreAbstractHeapType,
+) -> wasm_encoder::AbstractHeapType {
+    use crate::ir::CoreAbstractHeapType as Ir;
+    use wasm_encoder::AbstractHeapType as Enc;
+    match ah {
+        Ir::Func => Enc::Func,
+        Ir::Extern => Enc::Extern,
+        Ir::Any => Enc::Any,
+        Ir::None => Enc::None,
+        Ir::NoExtern => Enc::NoExtern,
+        Ir::NoFunc => Enc::NoFunc,
+        Ir::Eq => Enc::Eq,
+        Ir::Struct => Enc::Struct,
+        Ir::Array => Enc::Array,
+        Ir::I31 => Enc::I31,
+        Ir::Exn => Enc::Exn,
+        Ir::NoExn => Enc::NoExn,
+        Ir::Cont => Enc::Cont,
+        Ir::NoCont => Enc::NoCont,
     }
 }
 
@@ -2849,17 +2906,7 @@ fn emit_canonical_op(
     let opts = |o: &[CanonicalOption]| {
         translate_canonical_options(o, core_func_idx, core_memory_idx)
     };
-    let core_val = |cv: CoreValType| -> EncValType {
-        match cv {
-            CoreValType::I32 => EncValType::I32,
-            CoreValType::I64 => EncValType::I64,
-            CoreValType::F32 => EncValType::F32,
-            CoreValType::F64 => EncValType::F64,
-            CoreValType::V128 => EncValType::V128,
-            CoreValType::FuncRef => EncValType::FUNCREF,
-            CoreValType::ExternRef => EncValType::EXTERNREF,
-        }
-    };
+    let core_val = |cv: CoreValType| -> EncValType { translate_core_val_type_writer(cv) };
 
     Ok(match op {
         O::ThreadSpawnRef(t) => b.thread_spawn_ref(ty(t)?),

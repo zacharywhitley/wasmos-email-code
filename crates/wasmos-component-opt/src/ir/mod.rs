@@ -400,11 +400,12 @@ pub enum CoreType {
 pub struct CoreSubType {
     /// True iff the sub-type is final (has no subtypes).
     pub is_final: bool,
-    /// Index of the supertype in the same core-type index space,
-    /// or `None` for no supertype. Stored as a raw binary index
-    /// because GC supertype references have to stay stable across
-    /// core_types-arena compaction (which DCE doesn't do today).
-    pub supertype_idx: Option<u32>,
+    /// Reference to the supertype, or `None` for no supertype.
+    /// Stored as a `CoreTypeIndex` because GC supertypes can be
+    /// either module-scope or rec-group-relative (the latter when
+    /// the supertype lives in the same `(rec ...)` block as this
+    /// sub-type).
+    pub supertype_idx: Option<CoreTypeIndex>,
     /// Whether the composite is shared (shared-everything-threads
     /// proposal).
     pub shared: bool,
@@ -422,9 +423,11 @@ pub enum CoreCompositeType {
     Struct(CoreStructType),
     /// A GC array type.
     Array(CoreFieldType),
-    /// A continuation type referencing a function-type index in the
-    /// core-type index space by raw binary index.
-    Cont(u32),
+    /// A continuation type referencing a function-type by index.
+    /// Either module-scope or rec-group-relative (the latter for
+    /// continuations that refer to funcs in the same `(rec ...)`
+    /// block).
+    Cont(CoreTypeIndex),
 }
 
 /// Core function signature — params + results, no rec-group / GC
@@ -466,8 +469,83 @@ pub enum CoreValType {
     F32,
     F64,
     V128,
+    /// The non-GC `funcref` type — kept as a flat variant because
+    /// it's the most common ref shape (Wasm 1.0 tables, canonical
+    /// resource `rep`). Semantically equivalent to
+    /// `Ref(CoreRefType { nullable: true, heap_type: Abstract
+    /// { shared: false, ty: Func } })`.
     FuncRef,
+    /// The non-GC `externref` type — same kept-flat rationale
+    /// as `FuncRef`.
     ExternRef,
+    /// Any other GC ref shape: nullable / non-nullable, abstract
+    /// (any / eq / struct / array / i31 / exn / cont / their
+    /// bottom / typed variants) or concrete (type-indexed) or
+    /// exact. Introduced by the GC / stack-switching / shared-
+    /// everything-threads / exception-handling proposals.
+    Ref(CoreRefType),
+}
+
+/// GC / function-references ref-type shape. Mirrors
+/// `wasmparser::RefType` and `wasm_encoder::RefType`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoreRefType {
+    pub nullable: bool,
+    pub heap_type: CoreHeapType,
+}
+
+/// Heap type — the referent side of a ref-type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CoreHeapType {
+    /// An abstract heap type — one of the built-in top / bottom
+    /// / abstract kinds. `shared` gates the shared-everything-
+    /// threads proposal.
+    Abstract {
+        shared: bool,
+        ty: CoreAbstractHeapType,
+    },
+    /// A concrete user-defined type at the given index in the
+    /// core-type index space. Introduced by the function-
+    /// references proposal.
+    Concrete(CoreTypeIndex),
+    /// An exact type — matches only the exact type, not subtypes.
+    /// Introduced by the GC-exact-types extension.
+    Exact(CoreTypeIndex),
+}
+
+/// Abstract heap kinds. Fieldless mirror of wasmparser's
+/// `AbstractHeapType`. Every variant is Copy so `CoreHeapType`
+/// stays Copy and `CoreValType::Ref(_)` can stay Copy too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CoreAbstractHeapType {
+    Func,
+    Extern,
+    Any,
+    None,
+    NoExtern,
+    NoFunc,
+    Eq,
+    Struct,
+    Array,
+    I31,
+    Exn,
+    NoExn,
+    Cont,
+    NoCont,
+}
+
+/// A core-type index reference. `Module` references entries in
+/// the surrounding module / component's core-type index space;
+/// `RecGroup` references entries in the same rec group (a GC
+/// feature — types in a `(rec ...)` block can reference each
+/// other by rec-relative index). Kept distinct in the IR because
+/// the two spaces have different lifetimes: module indices survive
+/// arbitrary reordering of unrelated types, rec-group indices
+/// break if the containing rec group is split or reordered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CoreTypeIndex {
+    Module(u32),
+    RecGroup(u32),
 }
 
 // ============================================================================
