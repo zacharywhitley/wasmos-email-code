@@ -567,32 +567,49 @@ pub fn compose_native_v2(
         return Err(Error::new(ErrorCode::EmitCompositionFailed, msg));
     }
 
-    // 5b. Pass-4 slice-1 outer-import lift.
+    // 5b. Pass-4 slices 1-2 outer-import lift + root explicit-exports.
     //
-    //     For the narrowest shape where the whole plan is a
-    //     single-component wrapper (no bindings, no explicit_exports,
-    //     the root is the only participating component), lift every
-    //     source import to the composed component's outer world via
-    //     `reencode_top_level_types_and_imports` + forward each into
-    //     the subcomponent instantiation. Retires the wac-graph
-    //     fallback for this class of plan.
+    //     Handles plan shapes where the ONLY participating component
+    //     is the root, with no bindings.  Explicit_exports pointing
+    //     at the root are allowed; the wrapper surfaces each named
+    //     export at its outer world alongside the lifted imports.
     //
     //     Broader cases (multi-consumer / some-plugged-some-open /
     //     resource-crossing) stay in `check_unsatisfied_imports`'s
     //     slice-2b bail territory below until pass-4 grows to cover
     //     them.
     let pass4_eligible = plan.bindings.is_empty()
-        && plan.explicit_exports.is_empty()
         && needed.len() == 1
-        && needed.contains(root_id);
+        && needed.contains(root_id)
+        && plan
+            .explicit_exports
+            .iter()
+            .all(|e| e.source_instance == root_id);
     if pass4_eligible {
         let root_bytes = &blob_bytes[root_id];
         let reencoded = reencode_top_level_types_and_imports(root_bytes)?;
-        if !reencoded.import_order.is_empty() {
-            return emit_outer_import_wrapper_component(root_bytes, reencoded, plan);
+        // Emit-path selection:
+        //   * If the root has imports OR explicit_exports, we take the
+        //     pass-4 wrapper path (single-root-wrapper).
+        //   * Otherwise (no imports, no explicit_exports), fall
+        //     through to the standard v2 emit path — the wrapper
+        //     with no outer imports would be identical to what the
+        //     standard path emits and skipping it keeps the two paths
+        //     from silently diverging on the empty-root case.
+        let root_kinds = package_kinds.get(root_id).ok_or_else(|| {
+            Error::new(
+                ErrorCode::EmitCompositionFailed,
+                "root component missing from package_kinds (invariant)",
+            )
+        })?;
+        if !reencoded.import_order.is_empty() || !plan.explicit_exports.is_empty() {
+            return emit_outer_import_wrapper_component(
+                root_bytes,
+                reencoded,
+                plan,
+                root_kinds,
+            );
         }
-        // Root has no imports — falls through to the standard v2
-        // emit path below (produces a wrapper with no outer imports).
     }
 
     // 5c. Slice-2b outer-import synthesis check — same rule set as
@@ -949,18 +966,22 @@ fn map_external_kind(ty: wasmparser::ComponentTypeRef) -> ComponentExportKind {
 }
 
 /// Emit an outer-wrapper composed component that lifts every source
-/// import to the outer world.
+/// import to the outer world and (optionally) surfaces the root's
+/// named exports at that outer world.
 ///
-/// Pass-4 slice-1 (single-consumer no-bindings): the source's
+/// Pass-4 slices 1-2 (single-consumer no-bindings): the source's
 /// type + import sections are reencoded onto the wrapper, the
-/// source itself is embedded as a subcomponent, and the wrapper
-/// instantiates it with one instantiation arg per outer import.
-/// The plan MUST have no bindings and no explicit_exports; the
-/// caller enforces that (`compose_native_v2` gates on it).
+/// source itself is embedded as a subcomponent, the wrapper
+/// instantiates it with one instantiation arg per outer import,
+/// and any `explicit_exports` naming the root are aliased +
+/// surfaced at the outer world.  The plan MUST have no bindings
+/// and every `explicit_exports.source_instance` MUST be the root;
+/// the caller enforces that (`compose_native_v2` gates on it).
 fn emit_outer_import_wrapper_component(
     source_bytes: &[u8],
     reencoded: ReencodedTopLevel,
     plan: &PlanV1,
+    root_kinds: &PackageKinds,
 ) -> Result<CompositionResult, Error> {
     let mut out = Component::new();
 
@@ -999,12 +1020,51 @@ fn emit_outer_import_wrapper_component(
         let idx = kind_counters.bump(*kind);
         args.push((name.clone(), *kind, idx));
     }
+    let root_instance_idx = kind_counters.bump(ComponentExportKind::Instance);
     let mut instances = ComponentInstanceSection::new();
     instances.instantiate(
         /* component index */ 0,
         args.iter().map(|(n, k, i)| (n.as_str(), *k, *i)),
     );
     out.section(&instances);
+
+    // 4. Explicit-exports (pass-4 slice-2): for each declared
+    //    export, alias the root instance's export and surface it
+    //    at the outer world.  wac-graph does this automatically
+    //    for root exports; the plan-v1 `explicit_exports` list is
+    //    the caller's explicit control over which exports get
+    //    surfaced (the plan spec omits the "surface every root
+    //    export" default that wac-graph mirrors).
+    //
+    //    Skipped when `plan.explicit_exports` is empty — the
+    //    wrapper then advertises only the lifted imports at its
+    //    outer world, matching pass-4 slice-1 exactly.
+    for exp in &plan.explicit_exports {
+        let kind = root_kinds
+            .exports
+            .get(&exp.interface_name)
+            .copied()
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorCode::EmitCompositionFailed,
+                    format!(
+                        "explicit-export {:?}: root does not export {:?}",
+                        exp.interface_name, exp.interface_name,
+                    ),
+                )
+            })?;
+        let mut aliases = ComponentAliasSection::new();
+        aliases.alias(Alias::InstanceExport {
+            instance: root_instance_idx,
+            kind,
+            name: &exp.interface_name,
+        });
+        out.section(&aliases);
+        let alias_idx = kind_counters.bump(kind);
+        let mut exports = ComponentExportSection::new();
+        exports.export(&exp.interface_name, kind, alias_idx, None);
+        out.section(&exports);
+    }
 
     let bytes = out.finish();
     let mut hasher = Sha256::new();
@@ -2022,6 +2082,82 @@ mod tests {
             "v2 error must name the unsatisfied import (got: {msg:?})",
             msg = err.message,
         );
+    }
+
+    #[test]
+    fn pass4_v2_slice2_lifts_imports_and_surfaces_explicit_export() {
+        // Pass-4 slice-2: a single-root plan with BOTH unsatisfied
+        // outer imports AND an explicit_export naming the root's
+        // own export must compose via v2 directly — no wac-graph
+        // fallback.  The wrapper must (a) validate under wasmparser,
+        // (b) advertise the lifted import at its outer world, and
+        // (c) advertise the named export at its outer world too.
+        let src = r#"
+(component
+  (import "outer:iface/thing@0.1.0" (instance $t))
+  (export "reexport" (instance $t))
+)
+"#;
+        let src_bytes = wat::parse_str(src).expect("valid wat");
+        let src_digest = sha256(&src_bytes);
+        let plan = PlanV1 {
+            version: "1".into(),
+            root: "root".into(),
+            components: vec![ComponentSpec {
+                id: "root".into(),
+                digest: src_digest.clone(),
+                source: None,
+            }],
+            bindings: vec![],
+            secrets: vec![],
+            policy: Policy {
+                determinism: DeterminismMode::Audit,
+                capabilities: vec![],
+                tenant: None,
+                limits: ResourceLimits::default(),
+            },
+            linkage: LinkageMode::Static,
+            explicit_exports: vec![crate::plan::ExplicitExport {
+                source_instance: "root".into(),
+                interface_name: "reexport".into(),
+            }],
+        };
+        let mut blobs = HashMap::<Vec<u8>, Vec<u8>>::new();
+        blobs.insert(src_digest, src_bytes);
+        let result = compose_native_v2(&plan, &blobs).expect("v2 pass-4 slice-2 must compose");
+        // Full component validation.
+        let mut validator =
+            wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::default());
+        validator
+            .validate_all(&result.bytes)
+            .expect("pass-4 slice-2 output must pass full wasmparser validation");
+
+        // Verify both the lifted import AND the surfaced export
+        // appear at the outer world.
+        let mut saw_import = false;
+        let mut saw_export = false;
+        let parser = wasmparser::Parser::new(0);
+        for payload in parser.parse_all(&result.bytes) {
+            match payload.unwrap() {
+                wasmparser::Payload::ComponentImportSection(reader) => {
+                    for import in reader {
+                        if import.unwrap().name.name == "outer:iface/thing@0.1.0" {
+                            saw_import = true;
+                        }
+                    }
+                }
+                wasmparser::Payload::ComponentExportSection(reader) => {
+                    for export in reader {
+                        if export.unwrap().name.name == "reexport" {
+                            saw_export = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_import, "wrapper must advertise the lifted outer import");
+        assert!(saw_export, "wrapper must advertise the surfaced export");
     }
 
     #[test]
