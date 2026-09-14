@@ -52,7 +52,7 @@ tokio = { workspace = true, features = ["time", "rt", "rt-multi-thread", "sync",
 # workspace root's own `[dependencies]` entry for the crate; the
 # repo doesn't use `[workspace.dependencies]` for path deps so
 # each crate names its own relative path.
-wasm-continuity-kv-backend = { path = "../../../wasm-continuity/crates/wasm-continuity-kv-backend" }
+wasm-continuity-kv-backend = { path = "../../wasm-continuity/crates/wasm-continuity-kv-backend" }
 # Slice S3 cron parsing. `cron` builds on `chrono`; we only pull
 # `chrono` because `cron::Schedule::after`/`upcoming` want a
 # `DateTime<Utc>` anchor. Both stay dev-adjacent (no other crate
@@ -86,7 +86,7 @@ tokio = { workspace = true, features = ["time", "rt", "rt-multi-thread", "sync",
 # Slice S3 restart-replay test uses the KV backend directly to
 # drop + reopen a KvStore over the same underlying state. Pulls in
 # the same crate the production path uses (path above).
-wasm-continuity-kv-backend = { path = "../../../wasm-continuity/crates/wasm-continuity-kv-backend" }
+wasm-continuity-kv-backend = { path = "../../wasm-continuity/crates/wasm-continuity-kv-backend" }
 # S7 Rec-3: ADR-0012 grammar guardrail for `required_capability`
 # strings this crate's `SchedulerProcedureProvider` publishes. See
 # `every_required_capability_matches_adr_0012_grammar` in

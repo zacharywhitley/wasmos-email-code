@@ -10,10 +10,10 @@ crate-type = ["rlib"]
 
 [dependencies]
 wasmos-capability = { workspace = true }
-wasm-continuity = { path = "../../../wasm-continuity/crates/wasm-continuity" }
-wasm-continuity-driver = { path = "../../../wasm-continuity/crates/wasm-continuity-driver" }
-wasm-continuity-kv = { path = "../../../wasm-continuity/crates/wasm-continuity-kv" }
-wasm-continuity-fencing = { path = "../../../wasm-continuity/crates/wasm-continuity-fencing" }
+wasm-continuity = { path = "../../wasm-continuity/crates/wasm-continuity" }
+wasm-continuity-driver = { path = "../../wasm-continuity/crates/wasm-continuity-driver" }
+wasm-continuity-kv = { path = "../../wasm-continuity/crates/wasm-continuity-kv" }
+wasm-continuity-fencing = { path = "../../wasm-continuity/crates/wasm-continuity-fencing" }
 
 [lints]
 workspace = true

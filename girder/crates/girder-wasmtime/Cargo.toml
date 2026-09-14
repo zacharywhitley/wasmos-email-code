@@ -25,7 +25,7 @@ tokio = { workspace = true }
 # T1 (spike S5 / DESIGN v0.9 §11): the tvm-wasm memory substrate, wired into
 # the actor linker via `add_shared_to_linker`. Path dep on the sibling repo —
 # upgrade-cadence coupling is accepted (both deep infra, same wasmtime pin).
-tvm-wasmtime = { path = "../../../tvm-wasm/crates/tvm-wasmtime" }
+tvm-wasmtime = { path = "../../../../tvm-wasm/crates/tvm-wasmtime" }
 
 # ADR-0029 Phase 6.9.d Session 3 + 6 — wasmos-native install path for
 # both raw-tvm actor variants. Path deps mirror the existing tvm-wasmtime
@@ -36,8 +36,8 @@ tvm-wasmtime = { path = "../../../tvm-wasm/crates/tvm-wasmtime" }
 # `AsMut<TvmHost>`) install through the same wasmos bridge as the
 # shared variant. No raw-tvm call site in this crate still touches the
 # wit-bindgen `add_raw_imports`/`add_raw_shared` entry points.
-wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
-wasmos-runtime-wasmtime-v48 = { path = "../../../wasmos/runtime/wasmtime/v48" }
+wasmos-runtime-api = { path = "../../../runtime/api" }
+wasmos-runtime-wasmtime-v48 = { path = "../../../runtime/wasmtime/v48" }
 
 # ADR-0029 Phase 6.5.e Session 2 (2026-09-02) — wasmos-native
 # install path for the `girder:actor/host@0.1.0` interface uses

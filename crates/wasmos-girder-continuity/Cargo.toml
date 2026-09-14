@@ -16,13 +16,13 @@ wasmos-capability = { workspace = true }
 # Continuity semantic model + the placement surface the wrapper
 # implements. Same cross-repo `../wasm-continuity/...` shape
 # wasmos-continuity-provider uses.
-wasm-continuity = { path = "../../../wasm-continuity/crates/wasm-continuity" }
-wasm-continuity-placement = { path = "../../../wasm-continuity/crates/wasm-continuity-placement" }
+wasm-continuity = { path = "../../wasm-continuity/crates/wasm-continuity" }
+wasm-continuity-placement = { path = "../../wasm-continuity/crates/wasm-continuity-placement" }
 
 # Girder runtime — the source of `NodeId`, `MembershipEvent`, and
 # `Runtime::monitor_membership`. Cross-repo path dep to the sibling
 # girder workspace.
-girder-runtime = { path = "../../../girder/crates/girder-runtime" }
+girder-runtime = { path = "../../girder/crates/girder-runtime" }
 
 # Tokio: `Runtime::monitor_membership` yields a `broadcast::Receiver`
 # which we consume in a background task to maintain a snapshot. Only
@@ -38,7 +38,7 @@ tokio = { workspace = true, features = ["rt", "sync", "macros"] }
 # fully-qualified string and delegate lifecycle wiring to whoever
 # actually consumes the ProviderRegistry row — so we do not list it as
 # a Cargo dep for now. Add
-#   wasm-continuity-girder = { path = "../../../wasm-continuity/crates/wasm-continuity-girder" }
+#   wasm-continuity-girder = { path = "../../wasm-continuity/crates/wasm-continuity-girder" }
 # once that crate's manifest lands, if this crate ever needs a symbol
 # from it.
 

@@ -17,7 +17,7 @@ girder-wasmtime = { workspace = true }
 # ADR-0029 Phase 6.5.e Session D (2026-09-02) — direct dep so
 # run_incarnation / supervise signatures can name
 # `wasmos_runtime_api::CompiledComponent`.
-wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+wasmos-runtime-api = { path = "../../../runtime/api" }
 girder-transport = { workspace = true }
 wasmtime = { workspace = true }
 tokio = { workspace = true }

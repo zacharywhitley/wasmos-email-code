@@ -29,7 +29,7 @@ world = "actor-with-counter"
 # `wit/deps/girder-actor/actor.wit` copy in the target dir exists for
 # tooling that DOES follow the convention (wasm-tools, wit-bindgen-cli).
 [package.metadata.component.target.dependencies]
-"girder:actor" = { path = "../../../../girder/wit/actor.wit" }
+"girder:actor" = { path = "../../../girder/wit/actor.wit" }
 
 [package.metadata.component.dependencies]
 

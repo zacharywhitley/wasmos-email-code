@@ -52,9 +52,9 @@ wasmos-chronos = { path = "../wasmos-chronos" }
 # wasm-continuity substrates — sibling repository at
 # `~/git/wasm-continuity`, path-dep'd the same way
 # `wasmos-continuity-provider` already reaches into it.
-wasm-continuity = { path = "../../../wasm-continuity/crates/wasm-continuity" }
-wasm-continuity-driver = { path = "../../../wasm-continuity/crates/wasm-continuity-driver" }
-wasm-continuity-fencing = { path = "../../../wasm-continuity/crates/wasm-continuity-fencing" }
+wasm-continuity = { path = "../../wasm-continuity/crates/wasm-continuity" }
+wasm-continuity-driver = { path = "../../wasm-continuity/crates/wasm-continuity-driver" }
+wasm-continuity-fencing = { path = "../../wasm-continuity/crates/wasm-continuity-fencing" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

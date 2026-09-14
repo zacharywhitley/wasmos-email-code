@@ -60,5 +60,5 @@ lto = "thin"
 # tvm-wasmtime's git dep). Redirect the git deps to the sibling
 # checkouts girder already pins locally.
 [patch."https://github.com/tegmentum/wasmos.git"]
-wasmos-runtime-api = { path = "../wasmos/runtime/api" }
-wasmos-runtime-wasmtime-v48 = { path = "../wasmos/runtime/wasmtime/v48" }
+wasmos-runtime-api = { path = "../runtime/api" }
+wasmos-runtime-wasmtime-v48 = { path = "../runtime/wasmtime/v48" }

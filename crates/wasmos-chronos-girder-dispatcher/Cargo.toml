@@ -56,8 +56,8 @@ wasmos-sql-types = { path = "../wasmos-sql-types" }
 # `../../../sqlink/sqlite-wasm/core`). Pulls in Wasmtime 47.x +
 # Tokio + Cranelift transitively — the reason this crate is an
 # isolated workspace root.
-girder-runtime = { path = "../../../girder/crates/girder-runtime" }
-girder-core = { path = "../../../girder/crates/girder-core" }
+girder-runtime = { path = "../../girder/crates/girder-runtime" }
+girder-core = { path = "../../girder/crates/girder-core" }
 
 # Async bridge — girder's `Runtime::call` is async; the Chronos
 # trait method is sync. We use `Handle::try_current` +

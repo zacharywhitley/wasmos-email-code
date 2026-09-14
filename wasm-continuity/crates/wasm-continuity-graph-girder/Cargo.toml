@@ -21,8 +21,8 @@ wasm-continuity-girder = { path = "../wasm-continuity-girder" }
 # Re-exports ResumePolicy for the graph-preemption coordinator so callers
 # don't need to add a direct dependency on it to name the dispatch policy.
 wasm-continuity-preemption-wasmtime = { path = "../wasm-continuity-preemption-wasmtime" }
-girder-runtime = { path = "../../../../girder/crates/girder-runtime" }
-girder-core = { path = "../../../../girder/crates/girder-core" }
+girder-runtime = { path = "../../../girder/crates/girder-runtime" }
+girder-core = { path = "../../../girder/crates/girder-core" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

@@ -43,9 +43,22 @@ exclude = [
     # runtime/wasmtime/v48 were retargeted from "../../../wasmos/…"
     # to "../../../…" on import (one fewer ../ now that
     # wasm-continuity is nested under wasmos, not a sibling of it).
-    # Girder-side path deps stay unchanged — girder is still a
-    # sibling repo at ~/git/girder/.
+    # Girder path deps are back to 3-level "../../../girder/…" now
+    # that girder is also nested inside wasmos.
     "wasm-continuity",
+    # Nested workspace — girder/ has its own [workspace] block
+    # (crates/girder-*, plus web/ pieces). Outward path deps into
+    # wasmos's runtime/api and runtime/wasmtime/v48 were retargeted
+    # from "../../../wasmos/…" to "../../../…" (one fewer ../, same
+    # as wasm-cm and wasm-continuity). The outward path dep into
+    # ~/git/tvm-wasm/ was retargeted from "../../../tvm-wasm/…" to
+    # "../../../../tvm-wasm/…" (one MORE ../, same as wasm-continuity's
+    # girder deps used to be before girder itself came in-tree). Root
+    # [patch."https://github.com/tegmentum/wasmos.git"] block
+    # retargeted from "../wasmos/…" to "../…" — kept for downstream
+    # consumers that might pull girder as a git dep with a wasmos git
+    # dep transitively.
+    "girder",
     # Isolated workspace root — the wasmos-audit-provider crate is a
     # wasm32-wasip2 cdylib built with `cargo build --target wasm32-wasip2`
     # (not `cargo build --workspace`). Its own [workspace] block plus
@@ -861,11 +874,11 @@ futures = { workspace = true }
 # `wasm-continuity-driver`, `wasm-continuity-fencing`,
 # `wasm-continuity-kv`). Same `../<sibling>/...` shape the wasm-cm
 # path deps above use.
-wasm-continuity = { path = "../wasm-continuity/crates/wasm-continuity" }
-wasm-continuity-driver = { path = "../wasm-continuity/crates/wasm-continuity-driver" }
-wasm-continuity-fencing = { path = "../wasm-continuity/crates/wasm-continuity-fencing" }
-wasm-continuity-kv = { path = "../wasm-continuity/crates/wasm-continuity-kv" }
-wasm-continuity-kv-backend = { path = "../wasm-continuity/crates/wasm-continuity-kv-backend" }
+wasm-continuity = { path = "wasm-continuity/crates/wasm-continuity" }
+wasm-continuity-driver = { path = "wasm-continuity/crates/wasm-continuity-driver" }
+wasm-continuity-fencing = { path = "wasm-continuity/crates/wasm-continuity-fencing" }
+wasm-continuity-kv = { path = "wasm-continuity/crates/wasm-continuity-kv" }
+wasm-continuity-kv-backend = { path = "wasm-continuity/crates/wasm-continuity-kv-backend" }
 # UUID construction for the WIT `workload-id` <-> Rust `WorkloadId`
 # round-trip in `continuity.rs`. Matches wasm-continuity's own pin so
 # a single Uuid type flows through the boundary.
@@ -929,7 +942,7 @@ tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time
 # the cross-runtime handoff. Uses `HttpServer::serve_one` to accept the
 # envelope a Node source subprocess POSTs at /handoff. Test-only, so
 # kept in `dev-dependencies`.
-wasm-continuity-transport-http = { path = "../wasm-continuity/crates/wasm-continuity-transport-http" }
+wasm-continuity-transport-http = { path = "wasm-continuity/crates/wasm-continuity-transport-http" }
 # Tiny hyper server used by `tests/e2e_wasmos_host.rs` to serve a canned
 # response on 127.0.0.1 — keeps the wasmos:host/http test offline and
 # deterministic. `tests/e2e_wasmos_host_streaming.rs` reuses the same
