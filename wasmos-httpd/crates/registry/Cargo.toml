@@ -1,0 +1,10 @@
+[package]
+name = "wasmos-registry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Milestone 4 — in-process service registry that models the future WasmOS service registry. Services register themselves under a name; other components look them up. Ships as a mock, but the trait shape is what the eventual runtime-backed registry will implement."
+
+[dependencies]
+serde_json = "1"

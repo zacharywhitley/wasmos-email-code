@@ -1,0 +1,13 @@
+{
+  "name": "wasmos-httpd-browser",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Browser Service Worker adapter for wasi:http/proxy components. Loads the axum component (wasmos-app-axum.wasm) via wit-js-bindgen with --auto-alias-wasi. No jco, no wasmtime.",
+  "scripts": {
+    "gen-bindings": "wasm-tools component wit ../target/wasm32-wasip2/release/wasmos-app-axum.wasm > /tmp/axum-world.wit && wit-js-bindgen /tmp/axum-world.wit --world root --auto-alias-wasi --out bindings-axum",
+    "unbundle": "wasm-tools component unbundle --module-dir modules-axum --output /tmp/axum-shell.wasm ../target/wasm32-wasip2/release/wasmos-app-axum.wasm && mv modules-axum/unbundled-module0.wasm modules-axum/main.wasm",
+    "test": "node --test test/*.mjs",
+    "serve": "python3 -m http.server 8770 --directory ."
+  }
+}

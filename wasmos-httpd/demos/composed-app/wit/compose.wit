@@ -1,0 +1,59 @@
+// WIT worlds for the composed-app demo.
+//
+// The router imports THREE custom-named handler interfaces (one per
+// leaf app) and re-exports the standard `wasi:http/incoming-handler`
+// so the composed artifact is itself a valid `wasi:http/proxy`
+// component.
+//
+// This is the same WIT-collision workaround the wac-compose demo
+// documents: two `wasi:http/incoming-handler@0.2.12` imports in one
+// router world collide because WIT identifies interfaces by their
+// full package path. Distinct custom-named handler interfaces
+// side-step the collision on the router side.
+//
+// The three real apps under `crates/app-{static,axum,proxy}` export
+// `wasi:http/incoming-handler` — NOT these custom interfaces.
+// Historically that mismatch forced a per-leaf adapter cdylib to
+// bridge the interface-identity gap before `wasmos compose` could
+// wire the plugs. That layer is gone: compose-core's `binding.rename`
+// primitive (docs/upstream/compose-core-changes.md) lets the plan
+// wire each leaf's stock export directly into a custom-named handler
+// import, with `wac_types::SubtypeChecker` enforcing structural
+// compatibility.
+
+package wasmos:composed-app@0.1.0;
+
+/// Handler interface for the static-file leaf. Same function shape as
+/// `wasi:http/incoming-handler.handle`; distinct package path so it
+/// can coexist alongside the other two handler imports.
+interface static-handler {
+  use wasi:http/types@0.2.12.{incoming-request, response-outparam};
+  handle: func(request: incoming-request, response-out: response-outparam);
+}
+
+/// Handler interface for the axum-based API leaf.
+interface axum-handler {
+  use wasi:http/types@0.2.12.{incoming-request, response-outparam};
+  handle: func(request: incoming-request, response-out: response-outparam);
+}
+
+/// Handler interface for the reverse-proxy leaf.
+interface proxy-handler {
+  use wasi:http/types@0.2.12.{incoming-request, response-outparam};
+  handle: func(request: incoming-request, response-out: response-outparam);
+}
+
+/// Router world. Imports the three custom handlers (each wired to a
+/// leaf app by `wasmos compose` via a `binding.rename` target) and
+/// inherits the full `wasi:http/proxy` world's import/export surface
+/// via `include`. Dispatch rule (evaluated in order):
+///   `/static` or `/static/*` → static-handler leaf
+///   `/hello`, /health, …     → axum-handler leaf
+///   `/proxy`  or `/proxy/*`  → proxy-handler leaf
+///   anything else            → 404
+world router {
+  include wasi:http/proxy@0.2.12;
+  import static-handler;
+  import axum-handler;
+  import proxy-handler;
+}

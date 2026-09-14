@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  build-and-test:
+    name: build / test / clippy / wasm32-wasip2
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable (with wasm32-wasip2)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+          targets: wasm32-wasip2
+
+      - name: Cache cargo registry, index, and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: cargo build --workspace
+        run: cargo build --workspace --locked
+
+      - name: cargo test --workspace
+        # The WASI-component-dependent integration tests and the Node.js
+        # browser tests are intentionally excluded — they need built
+        # component artifacts and orchestration that CI does not run.
+        run: cargo test --workspace --locked
+
+      - name: cargo clippy --workspace -- -D warnings
+        run: cargo clippy --workspace --locked --all-targets -- -D warnings
+
+      - name: cargo build --release -p wasmos-app-axum --target wasm32-wasip2
+        # Proves the wasi:http/proxy application component still compiles
+        # against the pinned wstd-axum + wasi bindings on every change.
+        run: cargo build --release --locked -p wasmos-app-axum --target wasm32-wasip2

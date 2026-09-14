@@ -1,0 +1,69 @@
+// Custom WIT worlds and interfaces for the WAC composition demo.
+//
+// The composition problem: two identical `wasi:http/proxy` components
+// cannot be composed by a naive router in WAC because WIT interfaces
+// are identified by their full package path. A router world cannot
+// import `wasi:http/incoming-handler` twice — the second import would
+// collide with the first. That is the round-5 investigation's flagged
+// limitation of WAC as a multi-component composition mechanism.
+//
+// This file works around it by declaring TWO distinctly-named
+// interfaces (`greeter-handler` and `status-handler`) with the exact
+// same function shape as `wasi:http/incoming-handler`. Leaves export
+// one custom interface each; the router imports both under distinct
+// names, and re-exports `wasi:http/incoming-handler` so the composed
+// artifact is a real `wasi:http/proxy` component the host can run
+// unchanged. See README.md for the trade-off analysis.
+
+package wasmos:compose@0.1.0;
+
+/// Handler interface for the greeter leaf. Same function signature as
+/// `wasi:http/incoming-handler.handle` — different package path so it
+/// can coexist with the status-handler import in the router world.
+interface greeter-handler {
+  use wasi:http/types@0.2.12.{incoming-request, response-outparam};
+  handle: func(request: incoming-request, response-out: response-outparam);
+}
+
+/// Handler interface for the status leaf. Structurally identical to
+/// greeter-handler; the distinct name is the whole point.
+interface status-handler {
+  use wasi:http/types@0.2.12.{incoming-request, response-outparam};
+  handle: func(request: incoming-request, response-out: response-outparam);
+}
+
+/// Leaf 1 world — exports `greeter-handler`, responds with a fixed
+/// greeting on every request.
+world greeter-leaf {
+  import wasi:http/types@0.2.12;
+  import wasi:io/streams@0.2.12;
+  import wasi:io/error@0.2.12;
+  import wasi:io/poll@0.2.12;
+  export greeter-handler;
+}
+
+/// Leaf 2 world — exports `status-handler`, responds "ok" on every
+/// request.
+world status-leaf {
+  import wasi:http/types@0.2.12;
+  import wasi:io/streams@0.2.12;
+  import wasi:io/error@0.2.12;
+  import wasi:io/poll@0.2.12;
+  export status-handler;
+}
+
+/// Router world. Imports both custom handler interfaces (each will be
+/// wired to a leaf by WAC) and exports the standard
+/// `wasi:http/incoming-handler`. Path-prefix dispatch happens in the
+/// router's `handle` implementation: `/greeter/*` → greeter,
+/// `/status*` → status, everything else → 404.
+///
+/// Includes `wasi:http/proxy` so the composed artifact inherits the
+/// full proxy world's import surface (outgoing-handler, clocks,
+/// random, cli::std{in,out,err}, …) — a `wasi:http` host wires them
+/// even if the guest never touches them.
+world router {
+  include wasi:http/proxy@0.2.12;
+  import greeter-handler;
+  import status-handler;
+}

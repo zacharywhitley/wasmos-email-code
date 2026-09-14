@@ -1,0 +1,38 @@
+# Standalone router crate for the composed-app demo.
+#
+# The `[workspace]` table below makes this crate its OWN workspace
+# root so cargo does not attempt to attach it to the enclosing
+# `wasmos-httpd` workspace. The task explicitly forbids modifying the
+# root workspace Cargo.toml; declaring an empty workspace here is the
+# canonical Cargo escape hatch for a nested crate that must not be a
+# workspace member.
+[workspace]
+
+[package]
+name = "composed-app-router"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Router leaf for the composed-app demo. Imports three custom handler interfaces (static-handler, axum-handler, proxy-handler); exports wasi:http/incoming-handler; dispatches by URL-path prefix."
+
+[lib]
+name = "composed_app_router"
+path = "src/lib.rs"
+# cdylib for wasm32-wasip2 produces a real Component with the
+# `router` world declared in `../wit/compose.wit`, not a wasi:cli
+# command-line binary.
+crate-type = ["cdylib"]
+
+[dependencies]
+# Version pinned to match the wac-compose demo so both routers see
+# the same wit-bindgen bindings — reduces the surface area for
+# generated-code drift while comparing the two composition paths.
+wit-bindgen = { version = "0.57", default-features = false, features = ["macros"] }
+wasip2 = "1.0"
+
+[profile.release]
+# Aggressive size wins on the composed artifact.
+codegen-units = 1
+opt-level = "s"
+strip = true
+lto = true

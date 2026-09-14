@@ -1,0 +1,38 @@
+// WAC composition script.
+//
+// `wac compose --dep wasmos:greeter=... --dep wasmos:status=... --dep
+// wasmos:router=... compose.wac -o composed.wasm` reads this file,
+// resolves each `package` reference against the --dep map (paths to
+// the pre-built .wasm leaves/router), and emits a single .wasm whose
+// world is `wasi:http/proxy`.
+//
+// The wiring: each leaf's custom-handler export is fed into the
+// router's matching custom-handler import. The `...` spread pulls
+// through the remaining imports (wasi:http/types, wasi:io/streams, …)
+// so they become imports of the composed component, satisfied by the
+// wasmos http-proxy host at runtime.
+
+package wasmos:composed@0.1.0;
+
+// Instantiate each leaf. `{ ... }` says "match all imports from the
+// enclosing environment". The greeter leaf's only imports are wasi:*,
+// which the WAC compiler will surface as imports of the composed
+// artifact — no wiring needed here.
+let greeter = new wasmos:greeter { ... };
+let status  = new wasmos:status  { ... };
+
+// Instantiate the router. Explicitly plug each leaf's custom
+// interface export into the matching router import. The `...` at the
+// end says "any remaining router imports come from the enclosing
+// environment" — that's how wasi:http/types et al. get satisfied.
+let composed = new wasmos:router {
+  greeter-handler: greeter.greeter-handler,
+  status-handler:  status.status-handler,
+  ...
+};
+
+// Re-export the composed instance's wasi:http/incoming-handler as the
+// composed component's `wasi:http/incoming-handler`. Together with
+// the wasi:* imports carried through by `...`, this makes the output
+// a valid wasi:http/proxy component.
+export composed...;

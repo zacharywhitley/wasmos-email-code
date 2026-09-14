@@ -1,0 +1,45 @@
+# demos/mixed-http-ws — one process serving BOTH a wasi:http/proxy
+# component and a wasmos:http-duplex/server component, dispatched by
+# `wasmos http serve --routes`.
+#
+# Round-16: `kind = "proxy" | "duplex"` on both `[[component]]` and
+# `[[route]]` selects between the hyper-hosted request/response path
+# (case-1, per-request fresh Store) and the raw-TCP handoff path
+# (case-2b, guest owns the HTTP protocol engine, WebSocket-capable).
+#
+# Paths are relative to this routes.toml — resolved against
+# `../../target/wasm32-wasip2/release/` where `cargo build --release
+# --target wasm32-wasip2` lands its output.
+
+# TOML gotcha (also flagged in the README): `default = "..."` must
+# appear ABOVE any `[[route]]` block or it silently binds to the last
+# route. We route everything unmatched here to the axum proxy app.
+default = "api"
+
+# The wasi:http/proxy component (routes: /, /hello, /health, /counter,
+# /echo, /whoami, /hello/{name}). Kept as the default target so `/hello`,
+# `/health`, etc. go through the proxy path — proves the proxy dispatch
+# shape is unchanged when `kind` is omitted or explicitly `"proxy"`.
+[[component]]
+name = "api"
+path = "../../target/wasm32-wasip2/release/wasmos-app-axum.wasm"
+kind = "proxy"
+
+# The wasmos:http-duplex/server component that serves `/ws` as a
+# WebSocket echo. Same spike-case2b binary the `serve-duplex`
+# subcommand runs — dispatched here through the --routes accept loop
+# with the WS-upgrade sniff in `serve.rs` doing the raw-TCP handoff.
+# See `docs/design/ws-case1.md` for the design.
+[[component]]
+name = "ws-echo"
+path = "../../target/wasm32-wasip2/release/wasmos_spike_case2b.wasm"
+kind = "duplex"
+
+# `/ws` → duplex dispatch. A WebSocket upgrade here triggers the
+# raw-TCP handoff to the duplex guest; a plain GET without the
+# upgrade headers gets 426 Upgrade Required per RFC 6455 §4.4.
+[[route]]
+match = "prefix"
+prefix = "/ws"
+target = "ws-echo"
+kind = "duplex"

@@ -1,0 +1,13 @@
+// Upstream wasi:keyvalue package declaration + minimal imports world.
+// Round 12 shipped only `store`; round 13 adds `atomics` (increment)
+// and `batch` (get-many / set-many / delete-many). `watcher` is still
+// deferred — nothing in the CLI or the demo needs push notifications
+// on key changes yet, and the interface requires a stream shape that
+// would double the bindgen surface.
+package wasi:keyvalue@0.2.0-draft;
+
+world imports {
+    import store;
+    import atomics;
+    import batch;
+}

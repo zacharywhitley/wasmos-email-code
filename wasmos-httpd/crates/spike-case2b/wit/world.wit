@@ -1,0 +1,34 @@
+// Bespoke world for case-2b: host owns TCP transport, guest runs the
+// HTTP/1 engine.
+//
+// Where case-2a bakes a `wasi:sockets` listener inside the guest and
+// hosts entirely in-Wasm, case-2b splits the plane: the WasmOS host
+// terminates TCP and hands each accepted socket to the component as a
+// pair of raw `wasi:io/streams` handles. The guest runs hyper over
+// those streams, i.e. the HTTP protocol engine lives in the component
+// while the transport lifecycle is host-scheduled.
+//
+// One export — `serve(input, output) -> result<_, string>` — takes the
+// two stream halves by value (drops both on return, closing the wasi:io
+// resources; the host retains ownership of the underlying TcpStream and
+// closes it after `serve` returns).
+package wasmos:http-duplex@0.1.0;
+
+world server {
+  // wstd::runtime::block_on inside the guest polls pollables via
+  // wasi:io/poll and uses subscribe_duration(0) as a "ready now"
+  // sentinel from wasi:clocks/monotonic-clock; the WasiIo adapter
+  // walks wasi:io/streams read/write/subscribe/check-write, and
+  // stream errors surface wasi:io/error resources.
+  import wasi:io/error@0.2.12;
+  import wasi:io/poll@0.2.12;
+  import wasi:io/streams@0.2.12;
+  import wasi:clocks/monotonic-clock@0.2.12;
+
+  use wasi:io/streams@0.2.12.{input-stream, output-stream};
+
+  /// Drive one HTTP/1 connection to completion over the given stream
+  /// pair. Returns Ok(()) when the connection closes cleanly, or an
+  /// Err(message) that the host logs.
+  export serve: func(input: input-stream, output: output-stream) -> result<_, string>;
+}

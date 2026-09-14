@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>wasmos-httpd — Service Worker demo (axum lane)</title>
+<style>
+  body { font: 14px/1.4 system-ui; max-width: 60ch; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.1rem; }
+  button { font: inherit; padding: .3rem .7rem; margin-right: .3rem; }
+  pre { background: #f4f4f4; padding: .6rem; overflow-x: auto; }
+  .status { color: #666; }
+  .status.ok { color: #0a7; }
+  .status.err { color: #b33; }
+</style>
+
+<h1>wasmos-httpd — Service Worker demo</h1>
+
+<p>The Service Worker at <code>/src/sw.js</code> boots the
+<code>wasmos-app-axum</code> component (an axum Router compiled to
+WebAssembly via wstd-axum) and intercepts every fetch under
+<code>/api/…</code>. The routes below hit that path — the response comes
+back from the WASM component running in your browser, not from the
+static file server.</p>
+
+<p class="status" id="status">…</p>
+
+<div id="routes"></div>
+<pre id="out"></pre>
+
+<script type="module" src="./src/main.js"></script>

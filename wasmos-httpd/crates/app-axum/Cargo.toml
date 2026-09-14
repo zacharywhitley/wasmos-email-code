@@ -1,0 +1,18 @@
+[package]
+name = "wasmos-app-axum"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Primary WasmOS application-programming model — an axum Router compiled as a wasi:http/proxy component via wstd-axum. Runs anywhere a wasi:http host exists (wasmtime serve, Cloudflare, a browser Service Worker with a wasi:http shim)."
+
+[[bin]]
+name = "wasmos-app-axum"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["query", "json", "matched-path"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wstd = "0.6"
+wstd-axum = "0.6"

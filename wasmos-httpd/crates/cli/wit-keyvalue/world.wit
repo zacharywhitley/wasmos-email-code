@@ -1,0 +1,9 @@
+// Wrapper world for wasmtime's `bindgen!` macro — matches the shape
+// wasmtime-wasi-keyvalue's own crate uses so the macro can resolve
+// the `wasi:keyvalue/imports` world through a bindings shell. The
+// only interfaces our host actually implements live in `deps/keyvalue/`.
+package wasmos:cli-kv;
+
+world bindings {
+    include wasi:keyvalue/imports@0.2.0-draft;
+}

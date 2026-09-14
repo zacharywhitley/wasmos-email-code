@@ -1,0 +1,29 @@
+[package]
+name = "wasmos-spike-hyper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Case-2 feasibility spike: does hyper's HTTP/1 machinery compile to wasm32-wasip2 and speak over a hyper::rt::Read+Write adapter that a wasi:io/streams driver can satisfy? Not intended for production; exists to answer that yes/no question in one build."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# hyper 1 with only http1 + server, default-features disabled to keep
+# tokio-family baggage out.
+hyper = { version = "1.11", default-features = false, features = ["http1", "server"] }
+http = "1"
+http-body-util = "0.1"
+pin-project-lite = "0.2"
+
+[dev-dependencies]
+# Test-only: drive the serve_connection future in tests + provide
+# `tokio::io::duplex` to stand in for a `wasi:io/streams`-shaped pipe.
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "io-util"] }
+# Reference adapter — the canonical way tokio types get mapped to
+# hyper::rt::Read/Write. Used to A/B our own hand-rolled adapter.
+hyper-util = { version = "0.1", features = ["tokio"] }
+
+[features]
+default = []
