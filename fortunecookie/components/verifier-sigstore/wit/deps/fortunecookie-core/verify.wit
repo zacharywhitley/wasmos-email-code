@@ -1,10 +1,1 @@
-package fortunecookie:core@0.1.0;
-
-/// A constraint component exports `verify`. A `deny` short-circuits the
-/// authorization graph (FC-0005 § Aggregation).
-interface verify {
-    use types.{decision};
-    use context.{ctx};
-
-    verify: func(c: borrow<ctx>) -> decision;
-}
+../../../../../wit/core/verify.wit

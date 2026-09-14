@@ -1,17 +1,1 @@
-package wasi:random@0.2.0;
-
-/// Minimal vendored copy of wasi:random@0.2.0's `random` interface.
-/// Sufficient for guests that only need `get-random-u64` /
-/// `get-random-bytes` — the full package also has `insecure` and
-/// `insecure-seed` interfaces which we don't ship here.
-///
-/// This is the interface a WASI-consuming nested guest imports to
-/// prove the cap-gated import path works end-to-end. The host side
-/// (@tegmentum/wasi-polyfill's `randomPlugin`) already implements it.
-interface random {
-    /// Return `len` cryptographically-secure random bytes.
-    get-random-bytes: func(len: u64) -> list<u8>;
-
-    /// Return a single random u64.
-    get-random-u64: func() -> u64;
-}
+../../../../../wit/deps/wasi-random/random.wit
