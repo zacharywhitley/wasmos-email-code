@@ -996,11 +996,28 @@ where
         instance: 0,
     };
 
+    // Stop reencoding once we hit a section that doesn't belong to
+    // the outer-world declaration layer.  Real cognition-scale
+    // sources interleave core instances, canonical lifts, and
+    // internal resource declarations into their top-level after
+    // the last import — those reference source-internal state
+    // (core funcs, subcomponent instances) that the pass-4 outer
+    // wrapper doesn't emit, so lifting them onto the wrapper
+    // would produce dangling references.  Stopping at the first
+    // "body" section keeps the wrapper's outer world limited to
+    // what actually declares imports.
     let parser = wasmparser::Parser::new(0);
+    let mut done_with_outer_world = false;
     for payload in parser.parse_all(source) {
         let payload = payload.map_err(|e| {
             Error::new(ErrorCode::EmitCompositionFailed, format!("wasmparser: {e}"))
         })?;
+        if done_with_outer_world {
+            match payload {
+                wasmparser::Payload::End(_) => break,
+                _ => continue,
+            }
+        }
         match payload {
             wasmparser::Payload::ComponentTypeSection(reader) => {
                 let count = reader.count() as u32;
@@ -1090,11 +1107,23 @@ where
                     out.section(&aliases);
                 }
             }
-            // The outer wrapper only replays the source's outermost
-            // type / import / alias layer.  Everything else (inner
-            // components, canonical lifts, exports, instantiations)
-            // belongs to the subcomponent body, which we embed raw.
-            _ => {}
+            // Metadata + framing payloads are skipped without ending
+            // the outer-world layer.
+            wasmparser::Payload::Version { .. }
+            | wasmparser::Payload::End(_)
+            | wasmparser::Payload::CustomSection(_) => {}
+            // Any other payload — a core-instance section, a
+            // ComponentSection embed, a canonical lift/lower, an
+            // export section, etc. — marks the end of the source's
+            // outer-world declaration layer.  Everything past this
+            // point references source-internal state (core funcs,
+            // subcomponent instances) that the pass-4 outer wrapper
+            // doesn't emit, so subsequent type / import / alias
+            // sections would produce dangling references in the
+            // wrapper.  Stop replaying.
+            _ => {
+                done_with_outer_world = true;
+            }
         }
     }
 
@@ -2898,10 +2927,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "slice-5 real-component wall: cognition-scale sources declare \
-                top-level alias sections that reference core/outer items the \
-                pass-4 wrapper doesn't yet emit; run with \
-                WASMOS_COMPOSE_SLICE5_FIXTURE=<path> to reproduce the trap"]
     fn pass4_v2_slice5_probe_real_cognition_model_component() {
         // Real-component slice-5 probe against
         // `cognition_model_component.wasm` from cognition's
@@ -2916,23 +2941,16 @@ mod tests {
         // Set the env var to a path to run the probe; empty runs
         // are no-ops.
         //
-        // Current status (2026-09-14): The alias-preservation fix
-        // in `reencode_top_level_types_and_imports` gets past the
-        // "type index out of bounds" trap the memo's original
-        // scoping mentioned.  The remaining wall is more subtle:
-        // real cognition-scale sources have top-level aliases that
-        // reference CORE items (funcs, instances) defined later in
-        // the source's own body — those references can't be
-        // preserved onto a pass-4 outer wrapper that hasn't yet
-        // emitted the source's later sections.  The `InstanceExport`
-        // alias filter here skips the CoreInstanceExport /
-        // outer-alias cases, but sources that mix core-ref aliases
-        // into the outer type/import/alias layer still hit
-        // "unknown core function 0" during wasmparser validation.
-        // Full slice-5 needs a proper TypeAggregator-style rewrite
-        // that either (a) synthesizes an adapter component or
-        // (b) walks the whole source structure to disentangle
-        // outer-world declarations from body-scoped state.
+        // Current status (2026-09-14): PASSES.  The
+        // outer-world-layer stop condition in
+        // `reencode_top_level_types_and_imports` limits the reencoded
+        // top-level content to the source's true outer-world
+        // declarations, cleanly excluding source-internal state
+        // (core instances, resource types with destructors that
+        // reference source-local core funcs, etc.).  The wac-fork
+        // memo's TypeAggregator scope wasn't needed for this
+        // component — just discipline about which top-level payloads
+        // count as "outer world".
         let path = match std::env::var("WASMOS_COMPOSE_SLICE5_FIXTURE") {
             Ok(p) => p,
             Err(_) => return,
