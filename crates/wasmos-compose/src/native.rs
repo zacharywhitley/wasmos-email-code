@@ -2542,6 +2542,16 @@ fn emit_outer_import_wrapper_component(
 
     let bytes = out.finish();
 
+    // Diagnostic hook: when `WASMOS_COMPOSE_DUMP_PASS4` names a
+    // path, write the pass-4 wrapper bytes there BEFORE
+    // validation. Lets a developer inspect the invalid output
+    // when validation rejects the composition. Failures to
+    // write are silently ignored — dev aid, not a production
+    // feature.
+    if let Ok(path) = std::env::var("WASMOS_COMPOSE_DUMP_PASS4") {
+        let _ = std::fs::write(&path, &bytes);
+    }
+
     // Sanity guard: wasmparser-validate the pass-4 wrapper bytes
     // before returning them.  The pass-4 wrapper reencodes each
     // participating source's top-level type/import layer onto the
@@ -2555,6 +2565,23 @@ fn emit_outer_import_wrapper_component(
     // `EmitCompositionFailed` error the caller sees immediately.
     // The eventual real fix for that shape is adapter synthesis
     // (per wac-fork's `docs/adapter-synthesis.md`).
+    //
+    // Known-bug sub-case (2026-09-14, kanidm-wasm slice-2b
+    // reproducer): the pass-4 wrapper emits a component-level
+    // `alias export N "context"` inside the reencoded top-level
+    // type section BEFORE the source's `context`-owning instance
+    // is imported at the wrapper — the alias references an
+    // instance-index that isn't yet in scope. Symptom:
+    // "unknown instance N: instance index out of bounds".
+    // Root cause is in the slice-10 canonical_aliases emission
+    // sequence — the alias is being written into the type-space
+    // reencoder's output stream before the instance imports it
+    // depends on are lifted. Fixture reproducer at
+    // `tests/fixtures/kanidm-wasm-slice2b/` + gated integration
+    // test at `crates/wasmos-compose/tests/kanidm_wasm_slice2b_
+    // repro.rs`. Dump the pre-validation bytes with
+    // `WASMOS_COMPOSE_DUMP_PASS4=/tmp/pass4.wasm` to inspect
+    // exactly which alias-emit fires early.
     if let Err(e) = wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
         .validate_all(&bytes)
     {
