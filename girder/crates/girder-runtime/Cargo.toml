@@ -1,0 +1,34 @@
+# girder-runtime: scheduler, hybrid actor loop, two-lane mailbox, supervisor,
+# capability manager (Unmanaged/Managed), distributed router (DESIGN.md §16).
+[package]
+name = "girder-runtime"
+description = "Girder runtime: scheduler, mailbox, supervisor, capabilities, distributed router."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+girder-core = { workspace = true }
+girder-wasmtime = { workspace = true }
+# ADR-0029 Phase 6.5.e Session D (2026-09-02) — direct dep so
+# run_incarnation / supervise signatures can name
+# `wasmos_runtime_api::CompiledComponent`.
+wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+girder-transport = { workspace = true }
+wasmtime = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+# S9: serde mirror of `girder-core::MonitorEvent` for the `@evt` wire frame.
+# `girder-core` stays dependency-free (the runtime converts core↔wire — the
+# documented C1 seam); postcard is reached via `girder-transport`'s codec.
+serde = { workspace = true }
+
+[features]
+# Off by default — forwards to girder-transport's QUIC (spike S7, phase 3).
+# The default runtime build is unchanged (loopback + TCP).
+default = []
+quic = ["girder-transport/quic"]

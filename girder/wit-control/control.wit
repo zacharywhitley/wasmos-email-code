@@ -1,0 +1,77 @@
+// Girder control-plane contract — S12 (docs/S12-control-plane-as-wasm-actor.md).
+//
+// The supervision *policy* as a wasm component the native supervisor consults,
+// which may also *drive* the host (#2b). The COLD control plane (S12 D2):
+// `on-child-exit` fires once per child failure, so the host↔wasm boundary cost
+// lands where it is cheap; the hot data path (routing, scheduling) never
+// crosses it. The host pass-through it drives is `girder:host` (deps/host).
+package girder:control@0.1.0;
+
+interface types {
+  // Mirror of girder-core `FailureClass` (§8.4), flattened for WIT. The detail
+  // string (trap / resource message) is dropped on purpose: policy branches on
+  // the *class*, not the message.
+  enum failure-class {
+    trap,
+    resource-exhausted,
+    deadline-exceeded,
+    supervisor-killed,
+  }
+
+  // What the supervisor will do with the failed child. The host *executes*
+  // this; the control-actor only chooses it.
+  enum decision {
+    restart,
+    escalate,
+  }
+
+  // The supervision event handed to the control-actor on each child failure.
+  record child-exit {
+    // Registry name of the failed child (§5.2) — lets a policy branch per
+    // child as well as per class.
+    name: string,
+    // How the incarnation died (§8.4).
+    failure: failure-class,
+    // Host-maintained restart count for this child, this failure included
+    // (the host owns the bookkeeping; the policy applies the rule to it).
+    restarts: u32,
+  }
+}
+
+// The control-actor lifecycle interface — a policy the native supervisor
+// consults, which may also *drive* the host. Packaged as an interface (as
+// with `girder:actor/turn` and `girder:actor/loop-lifecycle` in wit/actor.wit)
+// so `cargo component build` does not lower the world-level `use types.{...}`
+// into standalone component-level extern-type imports that some runtimes do
+// not yet wire — see the comment on `turn` in wit/actor.wit for the full
+// rationale.
+interface control-lifecycle {
+  use types.{child-exit, decision};
+
+  // Optional policy configuration at instantiation (UTF-8 `key=value;...`,
+  // e.g. `limit=2;group=a,b,c`). Empty / unrecognised args = the defaults.
+  init: func(args: list<u8>) -> result<_, string>;
+
+  // Decide what to do about a failed child (the rule lives here; the host
+  // carries it out). May also call `girder:host/ctl` to drive sibling actions
+  // (#2b one-for-all) before returning.
+  on-child-exit: func(exit: child-exit) -> decision;
+
+  // Proactive sweep (#2f): the host calls this every `set-timer` interval. The
+  // control-actor may call `girder:host/ctl` (is-up / restart / stop) to do
+  // scheduled supervision — a rolling restart, a health sweep — independent of
+  // any failure. No-op if the policy set no timer.
+  tick: func();
+}
+
+// The control-actor world: a policy component the native supervisor consults,
+// which may also *drive* the host. It is itself a wasm component — "the
+// supervisor is a process" (S12 D4) — but the root is bootstrapped natively
+// (the host is a microkernel). v1: single-node, control-plane-only.
+world control {
+  // #2b: the control-actor drives supervision mechanism through this import
+  // (e.g. one-for-all: restart a failed child's siblings).
+  import girder:host/ctl@0.1.0;
+
+  export control-lifecycle;
+}

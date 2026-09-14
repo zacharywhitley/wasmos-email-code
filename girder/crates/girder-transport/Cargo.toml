@@ -1,0 +1,44 @@
+# girder-transport: C1 distributed transport (§12.2 / spikes S4/S7). Leaf
+# crate — serde + postcard + tokio by default; `girder-core` stays
+# dependency-free because `WireMsg` is transport-local (the runtime
+# converts). Phase 3 (spike S7) adds QUIC behind the OFF-BY-DEFAULT `quic`
+# feature: the default build is unchanged (serde+postcard+tokio);
+# quinn/rustls/rcgen compile only with `--features quic`. The §11-shaped,
+# additive, opt-in amendment of the leaf-crate discipline — minimal-by-default,
+# justified per surface.
+[package]
+name = "girder-transport"
+description = "Girder distributed transport: loopback + TCP, opt-in QUIC."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+postcard = { workspace = true }
+# `net` + `io-util`: phase-2 TCP transport (`TcpStream`/`TcpListener`,
+# `AsyncReadExt`/`AsyncWriteExt`). Cargo unions features across the workspace;
+# scoping the addition here keeps it visible to this crate's purpose.
+tokio = { workspace = true, features = ["net", "io-util"] }
+
+# --- Phase 3 / spike S7: QUIC. Off by default — these compile ONLY with
+#     `--features quic`. quinn is tokio-native; rustls is pure-Rust crypto
+#     (ring) so the A1 CI runner needs no C toolchain; rcgen mints the
+#     ephemeral self-signed cert (S7 D3 — substrate, not auth). ---
+quinn = { version = "0.11", optional = true, default-features = false, features = [
+    "runtime-tokio",
+    "rustls-ring",
+] }
+rustls = { version = "0.23", optional = true, default-features = false, features = [
+    "ring",
+] }
+rcgen = { version = "0.13", optional = true }
+
+[features]
+# Default stays empty — the leaf-crate dep-minimal common path is unchanged.
+default = []
+quic = ["dep:quinn", "dep:rustls", "dep:rcgen"]

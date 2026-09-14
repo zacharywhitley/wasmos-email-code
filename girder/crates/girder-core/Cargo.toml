@@ -1,0 +1,16 @@
+# girder-core: foundational types shared by all crates (DESIGN.md §16).
+# Dependency-free and wasm32-portable by design — the vocabulary
+# (`ActorRef`, `IncarnationId`, `Message`, `FailureClass`, `MonitorEvent`)
+# has no external coupling.
+[package]
+name = "girder-core"
+description = "Foundational types for Girder — a multicore execution substrate for WebAssembly."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]

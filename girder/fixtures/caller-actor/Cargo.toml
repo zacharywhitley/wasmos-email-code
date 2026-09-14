@@ -1,0 +1,23 @@
+# M4 fixture: a COMPONENT turn-actor that performs a guest-initiated host
+# `call` to a target named in its payload. Exercises §9 capability
+# enforcement. Identical binary works in both Unmanaged and Managed modes
+# (S2 MVP form: same guest contract; host enforces).
+[package]
+name = "caller-actor"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.component]
+package = "girder:caller-actor"
+
+[package.metadata.component.target]
+path = "../../wit/actor.wit"
+world = "turn-actor"
+
+[package.metadata.component.dependencies]

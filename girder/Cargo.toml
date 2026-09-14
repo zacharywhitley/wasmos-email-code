@@ -1,0 +1,64 @@
+# Girder workspace. See README.md, DESIGN.md §16 (crate layout) and IMPLEMENTATION.md.
+[workspace]
+resolver = "2"
+members = [
+    "crates/girder-core",
+    "crates/girder-wasmtime",
+    "crates/girder-runtime",
+    "crates/girder-cli",
+    "crates/girder-transport",
+]
+# Guest fixtures target wasm and use cargo-component; kept out of the host
+# workspace so `cargo build --workspace` never builds them with the host
+# toolchain.
+exclude = ["fixtures"]
+
+[workspace.package]
+version = "0.5.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/tegmentum/girder"
+homepage = "https://github.com/tegmentum/girder"
+authors = ["Tegmentum"]
+rust-version = "1.80"
+
+# §10.1 dependency pins. `wasmtime` major/minor pinned, patch-flexible (§10.1).
+[workspace.dependencies]
+wasmtime = { version = "48.0.0", default-features = false, features = [
+    "component-model",
+    "async",
+    "pooling-allocator",
+    "cranelift",
+    # M3/SIR (§13.3): `threads` enables shared-memory *type* support (used for
+    # shared **immutable** memory only — no atomics, no wasi-threads, §2.3);
+    # `wat` lets the hand-written core-module SIR fixture load as .wat.
+    "threads",
+    "wat",
+] }
+# WASI 0.2 for the opt-in `ExecMode::TurnWasi` actor flavor (heavyweight
+# wasi-sdk guests that need wasi:random/wasi:clocks). Only this flavor's
+# linker exposes it; the sandboxed WasiCtx grants no preopens/env.
+wasmtime-wasi = { version = "48.0.0" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tracing = "0.1"
+# C1 distributed transport (§12.2 / spike S4): leaf crate, serde + postcard
+# only. `girder-core` stays dependency-free (WireMsg is transport-local).
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", features = ["use-std"] }
+girder-core = { path = "crates/girder-core" }
+girder-wasmtime = { path = "crates/girder-wasmtime" }
+girder-runtime = { path = "crates/girder-runtime" }
+girder-transport = { path = "crates/girder-transport" }
+
+[profile.release]
+lto = "thin"
+
+# ADR-0029 D2 Session 15b — tvm-wasmtime (a path dep here) declares
+# its wasmos deps as git+rev so external git consumers work. That
+# gives two copies of wasmos-runtime-api when built from this
+# workspace (one via girder's own path dep + one via
+# tvm-wasmtime's git dep). Redirect the git deps to the sibling
+# checkouts girder already pins locally.
+[patch."https://github.com/tegmentum/wasmos.git"]
+wasmos-runtime-api = { path = "../wasmos/runtime/api" }
+wasmos-runtime-wasmtime-v48 = { path = "../wasmos/runtime/wasmtime/v48" }

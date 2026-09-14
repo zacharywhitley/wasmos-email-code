@@ -1,0 +1,40 @@
+// Girder host pass-through — S12 #2b. The capability surface the native runtime
+// exposes so a wasm control-actor can *drive* supervision mechanism (not merely
+// advise). The orchestrator's compose:host idea, applied to girder: the
+// control-actor imports `girder:host/ctl`; the native host implements it on top
+// of its registry primitives (`restart_actor` / `stop_actor`).
+package girder:host@0.1.0;
+
+interface ctl {
+  // Restart a named actor — cycle its incarnation (a deliberate restart, not a
+  // fault: no backoff, no restart-limit charge). No-op if the actor is not
+  // currently registered.
+  restart: func(name: string);
+
+  // Stop a named actor — terminal `SupervisorKilled`, never restarted. No-op
+  // if absent.
+  stop: func(name: string);
+
+  // Runtime-info (D3): is `name` currently registered with a live incarnation?
+  // Lets a policy branch on the live topology (e.g. don't restart into a
+  // broken dependency graph). Read-only.
+  is-up: func(name: string) -> bool;
+
+  // Proactive control (D3, #2f): request the host to call the control-actor's
+  // `tick` export every `interval-ms` milliseconds. Called during `init` to set
+  // the policy's cadence; the host owns the actual timer. This is what turns
+  // the control plane from purely *reactive* (on-child-exit) into *proactive*
+  // (scheduled sweeps / rolling restarts). `0` = no timer.
+  set-timer: func(interval-ms: u32);
+
+  // Deliver a fire-and-forget message to a named actor (D3, #2g) — the control
+  // plane *notifying* an actor (e.g. "your dependency is down"). No reply
+  // (correlation-free); a full mailbox or absent actor is silently dropped.
+  deliver: func(to: string, message-type: string, payload: list<u8>);
+
+  // Spawn a NEW actor `name` from an operator-registered `template` (D3, #2g) —
+  // the control plane *creating* an actor (e.g. a standby). The template is a
+  // host-side `SpawnSpec` blueprint, so the full spec need not cross WIT.
+  // No-op if the template is unknown.
+  instantiate: func(template: string, name: string);
+}

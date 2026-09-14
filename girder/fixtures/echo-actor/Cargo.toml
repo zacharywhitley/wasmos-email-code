@@ -1,0 +1,22 @@
+# M0 guest fixture. Standalone (excluded from the host workspace) so it can be
+# built with cargo-component for wasm without the host toolchain.
+[package]
+name = "echo-actor"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.component]
+package = "girder:echo-actor"
+
+# Target the shared S0 contract, world `turn-actor` (DESIGN.md §5.4).
+[package.metadata.component.target]
+path = "../../wit/actor.wit"
+world = "turn-actor"
+
+[package.metadata.component.dependencies]

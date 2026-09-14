@@ -1,0 +1,127 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  build-test-gate:
+    runs-on: ubuntu-latest
+    # All script steps run inside the `girder` checkout; the sibling
+    # `tvm-wasm` checkout below makes the `tvm-wasmtime` path dependency
+    # (`../../../tvm-wasm/...`, T1 / spike S5) resolvable on a fresh runner —
+    # without this the job fails at cargo-metadata, before any gate.
+    defaults:
+      run:
+        working-directory: girder
+    steps:
+      - name: Checkout girder
+        uses: actions/checkout@v4
+        with:
+          path: girder
+
+      # The path dep points at a sibling `tvm-wasm/`. tvm-wasm is a PRIVATE
+      # repo, so the default GITHUB_TOKEN cannot read it — the OPERATOR must
+      # add a read-only token/deploy-key for `tegmentum/tvm-wasm` as the
+      # `TVM_WASM_PAT` secret (fine-grained PAT, Contents: read, or a deploy
+      # key). This is an operator prerequisite, layered on top of the
+      # pre-existing org-billing block (see IMPLEMENTATION.md A1). Without
+      # the secret this step fails with a clear auth error, not a confusing
+      # path error.
+      #
+      # Skipped under `act` (https://github.com/nektos/act) — local runs
+      # bind-mount the developer's local sibling checkout via
+      # `scripts/ci-act.sh`, so no PAT and no clone are needed.
+      - name: Checkout tvm-wasm (sibling — for the path dependency)
+        if: ${{ !env.ACT }}
+        uses: actions/checkout@v4
+        with:
+          repository: tegmentum/tvm-wasm
+          ref: main
+          token: ${{ secrets.TVM_WASM_PAT }}
+          path: tvm-wasm
+
+      # Under `act`, the sibling tvm-wasm checkout is bind-mounted by
+      # `scripts/ci-act.sh` at `/tvm-wasm-local` inside the container; this
+      # step materializes it at the path the workflow expects
+      # ($GITHUB_WORKSPACE/tvm-wasm) so the `tvm-wasmtime` path dep
+      # resolves identically to the real-runner layout.
+      - name: Stage tvm-wasm from local bind mount (act only)
+        if: ${{ env.ACT }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          if [ ! -d /tvm-wasm-local/crates/tvm-wasmtime ]; then
+            echo "ERROR: expected bind-mount /tvm-wasm-local from scripts/ci-act.sh" >&2
+            exit 1
+          fi
+          ln -sfn /tvm-wasm-local tvm-wasm
+          ls -l tvm-wasm/crates/tvm-wasmtime/Cargo.toml
+
+      - name: Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown, wasm32-wasip2
+
+      # Caches the (large) wasmtime/cranelift build between runs. Scoped to
+      # the girder workspace (the sibling tvm-wasm is a path dep of it).
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: girder
+
+      # `--all` recurses into the tvm-wasm path dep; tvm-wasm is kept
+      # rustfmt-clean in its own repo so this mirrors scripts/ci-local.sh.
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (warnings = errors)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Install cargo-component
+        run: cargo install cargo-component --locked
+
+      # Guest fixtures are standalone (excluded from the host workspace) and
+      # target wasm32-unknown-unknown so they import no wasi:* (DESIGN.md §11).
+      # Built BEFORE the test suite — the integration tests use them. List
+      # MUST match scripts/ci-local.sh (the .wat SIR/raw-tvm fixtures need
+      # no build).
+      - name: Build fixtures
+        run: |
+          for f in echo-actor compute-actor faulty-actor reduce-actor caller-actor caps-actor loop-echo tvm-actor control-actor; do
+            cargo component build \
+              --manifest-path "fixtures/$f/Cargo.toml" \
+              --target wasm32-unknown-unknown
+          done
+
+      # Authoritative correctness gate: the integration suite asserts every
+      # §18 behaviour deterministically (crates/girder-runtime/tests) plus
+      # the girder-wasmtime unit tests (incl. the S6-C engine-config probes).
+      - name: Test suite
+        run: cargo test --workspace
+
+      # C1 phase 3 / spike S7: QUIC is off by default so the gate above
+      # proves the leaf-crate default path is unchanged. This leg proves
+      # the opt-in QUIC path (quinn/rustls/rcgen + QuicEnd + PeerLink::Quic
+      # + c1_two_nodes_request_reply_over_quic). Pure-Rust crypto (ring) —
+      # no C toolchain needed on the runner (S7 D1). Scoped to the two
+      # crates that define the `quic` feature.
+      - name: QUIC leg (spike S7 — off-by-default feature)
+        run: |
+          cargo clippy -p girder-transport -p girder-runtime --all-targets --features quic -- -D warnings
+          cargo test -p girder-transport -p girder-runtime --features quic
+
+      # Examples are the human-readable demos / perf numbers. They also
+      # self-assert (panic/expect → non-zero exit) so this is defence in
+      # depth; the test suite above is the gate.
+      - name: Demos
+        run: |
+          set -euo pipefail
+          cargo run -q -p girder-cli
+          for ex in parallel_mapreduce fairness supervision sir_zerocopy tvm_zerocopy managed_caps full_caps scale; do
+            cargo run -q -p girder-runtime --example "$ex"
+          done

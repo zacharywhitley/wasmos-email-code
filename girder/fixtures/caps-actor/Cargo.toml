@@ -1,0 +1,22 @@
+# Full Managed model fixture (§9.2/§9.3). A component turn-actor that drives
+# the capability host imports (my-caps / call-cap / delegate / revoke) from a
+# small text command in its payload. Built for wasm32-unknown-unknown.
+[package]
+name = "caps-actor"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.component]
+package = "girder:caps-actor"
+
+[package.metadata.component.target]
+path = "../../wit/actor.wit"
+world = "turn-actor"
+
+[package.metadata.component.dependencies]

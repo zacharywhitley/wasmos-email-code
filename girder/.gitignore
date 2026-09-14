@@ -1,0 +1,10 @@
+/target
+# Guest fixture build artifacts. Each fixture is its own cargo-component
+# package (excluded from the host workspace, see Cargo.toml `exclude`) so
+# `cargo component build` writes to `fixtures/<f>/target/`. These got
+# committed historically; D1 cleans that up — every build touched ~30
+# files and polluted git status/diffs with megabytes of binary churn.
+fixtures/*/target/
+# `act` secrets file — real values stay local; `.secrets.example` is the
+# committed template. See .actrc and scripts/ci-act.sh.
+/.secrets

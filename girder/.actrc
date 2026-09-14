@@ -1,0 +1,28 @@
+# Default config for nektos/act (local GitHub Actions runner).
+# Used to run CI locally while the repo is private; flip removable
+# once the repo goes public and GitHub-hosted runners are available.
+#
+# Pattern mirrors the in-org `~/git/sqlite-wasm/.actrc` — same image
+# tag, arm64-native, no docker-in-docker socket mount.
+#
+# The medium "catthehacker" image ships rustup, node, and the
+# common runner tooling — large enough to be useful, smaller than
+# the full GitHub-runner replica.
+-P ubuntu-latest=catthehacker/ubuntu:act-latest
+
+# Host is Apple Silicon; run the container natively so cargo builds
+# don't hit qemu-amd64 translation overhead (10-20x slowdown on the
+# wasmtime/cranelift compile). Drop this (or set linux/amd64) if you
+# need exact parity with GitHub's amd64 hosted runners.
+--container-architecture linux/arm64
+
+# Don't mount the host docker socket into the job container. The
+# workflow has no docker-in-docker steps, and mounting fails on
+# colima sockets (virtiofs cannot pass unix sockets through).
+--container-daemon-socket -
+
+# Secrets file (gitignored — see .gitignore). The TVM_WASM_PAT secret
+# the real GitHub runner needs is read from here when set; the
+# workflow's cross-repo tvm-wasm checkout is `if: ${{ !env.ACT }}` so
+# local act runs don't actually need it.
+--secret-file .secrets

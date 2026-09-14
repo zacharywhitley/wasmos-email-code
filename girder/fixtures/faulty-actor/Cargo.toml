@@ -1,0 +1,22 @@
+# M2 fixture: a turn-actor that deliberately traps on demand, to exercise
+# the failure taxonomy + ONE_FOR_ONE supervisor. Standalone; built with
+# cargo-component for wasm32-unknown-unknown (no wasi:* imports, §11).
+[package]
+name = "faulty-actor"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.component]
+package = "girder:faulty-actor"
+
+[package.metadata.component.target]
+path = "../../wit/actor.wit"
+world = "turn-actor"
+
+[package.metadata.component.dependencies]

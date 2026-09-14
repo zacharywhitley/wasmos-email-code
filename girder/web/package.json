@@ -1,0 +1,20 @@
+{
+  "name": "@girder/web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Girder browser backend (S13 #2) — actor components run in the browser over @tegmentum/wasmos-browser's runtime-guest driver + wit-js-bindgen's typed facades. See docs/S13-girder-in-the-browser.md.",
+  "scripts": {
+    "dev": "vite",
+    "test:e2e": "playwright test",
+    "build:fixture": "bash scripts/build-fixture.sh",
+    "codegen": "cargo run --release --manifest-path=../../wit-js-bindgen/Cargo.toml -- ../wit/actor.wit --world turn-actor --role runtime-guest --out ./src/gen && cargo run --release --manifest-path=../../wit-js-bindgen/Cargo.toml -- ../wit/actor.wit --world loop-actor --role runtime-guest --out ./src/gen && cargo run --release --manifest-path=../../wit-js-bindgen/Cargo.toml -- ../wit-control/control.wit --world control --role runtime-guest --out ./src/gen"
+  },
+  "dependencies": {
+    "@tegmentum/wasmos-browser": "file:../../wit-js-bindgen/examples/wasmos-browser"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.57.0",
+    "vite": "^5.4.0"
+  }
+}

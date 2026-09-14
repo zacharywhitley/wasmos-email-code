@@ -1,0 +1,23 @@
+# S13 #2 (increment 2) guest fixture. A turn-actor that *calls* girder:actor/host
+# (self-ref, log, send) — unlike echo-actor, which never touches the host. Built
+# with cargo-component for wasm; excluded from the host workspace.
+[package]
+name = "greet-actor"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.component]
+package = "girder:greet-actor"
+
+# Target the shared S0 contract, world `turn-actor` (DESIGN.md §5.4).
+[package.metadata.component.target]
+path = "../../wit/actor.wit"
+world = "turn-actor"
+
+[package.metadata.component.dependencies]

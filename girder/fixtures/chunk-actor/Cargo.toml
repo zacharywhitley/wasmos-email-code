@@ -1,0 +1,23 @@
+# S13 #2 (Tier A) guest fixture. A turn-actor that yields between chunks of work
+# by calling the reserved host target "@yield" — the reduction-boundary hook the
+# runtime intercepts for fairness + mid-turn kill in a SHARED context (no Web
+# Worker). Stands in for automatic instrumentation (a binaryen back-edge pass).
+[package]
+name = "chunk-actor"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.component]
+package = "girder:chunk-actor"
+
+[package.metadata.component.target]
+path = "../../wit/actor.wit"
+world = "turn-actor"
+
+[package.metadata.component.dependencies]
