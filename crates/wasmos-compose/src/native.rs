@@ -635,15 +635,14 @@ pub fn compose_native_v2(
             .filter(|b| b.consumer_id.as_deref().unwrap_or(root_id) == root_id)
             .map(|b| b.rename.clone().unwrap_or_else(|| b.import_name.clone()))
             .collect();
-        let root_bytes = &blob_bytes[root_id];
-        let reencoded = reencode_top_level_types_and_imports(root_bytes, |name| {
-            !plugged_on_root.contains(name)
-        })?;
         // Emit-path selection: fall through to standard v2 only for
         // the truly empty case (no imports, no bindings, no exports),
         // so the two paths don't silently diverge on plans that add
-        // nothing beyond the root itself.
-        if !reencoded.import_order.is_empty()
+        // nothing beyond the root itself.  For non-empty plans we
+        // build the outer wrapper here.
+        let root_bytes = &blob_bytes[root_id];
+        let root_source_has_top_level_items = source_has_top_level_type_import_or_alias(root_bytes);
+        if root_source_has_top_level_items
             || !plan.explicit_exports.is_empty()
             || !plan.bindings.is_empty()
         {
@@ -651,7 +650,7 @@ pub fn compose_native_v2(
                 plan,
                 &blob_bytes,
                 &package_kinds,
-                reencoded,
+                &plugged_on_root,
             );
         }
     }
@@ -896,45 +895,90 @@ fn unreferenced_provider_err(id: &str) -> Error {
     )
 }
 
-/// Reencoded top-level types + imports from a source component,
-/// plus the ordered import metadata callers need to build
-/// instantiation args that forward outer imports to a subcomponent.
-///
-/// Pass-4 building block. `import_order` is in wasmparser walk
-/// order — the same order the reencoded `ComponentImportSection`
-/// emits entries — so per-kind index counting on the caller side
-/// stays deterministic.
-struct ReencodedTopLevel {
-    /// Reencoded `ComponentTypeSection`. `None` when the source had
-    /// no type section.
-    types: Option<ComponentTypeSection>,
-    /// Reencoded `ComponentImportSection`. `None` when the source
-    /// had no import section.
-    imports: Option<ComponentImportSection>,
-    /// `(import_name, kind)` in source-declaration order. Empty
-    /// when the source has no imports.
-    import_order: Vec<(String, ComponentExportKind)>,
+/// Cheap parse-only check: does the source component declare any
+/// top-level type / import / alias sections?  Used by pass-4's
+/// emit-path selection to skip the wrapper entirely when the plan
+/// adds no bindings or explicit_exports AND the source has nothing
+/// at the outer world to lift — in that empty case the standard v2
+/// emit path produces an equivalent output and the two paths stay
+/// aligned.
+fn source_has_top_level_type_import_or_alias(source: &[u8]) -> bool {
+    let parser = wasmparser::Parser::new(0);
+    for payload in parser.parse_all(source) {
+        let Ok(payload) = payload else {
+            return false;
+        };
+        match payload {
+            wasmparser::Payload::ComponentTypeSection(_)
+            | wasmparser::Payload::ComponentImportSection(_)
+            | wasmparser::Payload::ComponentAliasSection(_) => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
-/// Walk a source component's top-level `ComponentTypeSection` +
-/// `ComponentImportSection` through a `RoundtripReencoder`, capturing
-/// the reencoded sections plus the ordered import metadata.
+/// Result of reencoding the source's top-level type/import/alias
+/// layer onto an outer wrapper component.
 ///
-/// Pass-4 primitive: callers embed the returned sections onto an
-/// outer wrapper component + build instantiation args from
-/// `import_order` to forward each outer import into a subcomponent.
+/// Pass-4 building block. `import_order` records the ordered
+/// (import_name, kind) pairs the caller uses to build instantiation
+/// args; `outer_kind_counts` reports how many items each kind space
+/// gained from the reencoded layer, so the caller can seed its own
+/// `KindCounters` before emitting the subcomponent + instantiation.
+struct ReencodedLayerSummary {
+    /// `(import_name, kind, outer_kind_index)` for each import that
+    /// survived the filter, in source-declaration order.
+    /// `outer_kind_index` is the kind-space index the import
+    /// occupies in the OUTER WRAPPER at the moment the reencoded
+    /// section was emitted — the caller uses this directly as the
+    /// instantiation-arg index, no separate per-kind counter needed.
+    imports: Vec<(String, ComponentExportKind, u32)>,
+    /// Kind-space growth from the reencoded layer.  Set on the
+    /// outer wrapper's `KindCounters` before it starts emitting
+    /// subcomponent embeds / instantiations / aliases.
+    outer_kind_counts: KindCounters,
+}
+
+/// Walk a source component's top-level type / import / alias layer
+/// via `RoundtripReencoder`, emitting each section onto `out` IN
+/// SOURCE ORDER so alias-produced type indices line up with the
+/// nested outer-alias references inside reencoded type bodies.
+///
+/// The source's shape (for a typical wasi-heavy component):
+///
+/// ```text
+/// Type 0 = pollable-instance
+/// Import 0 = wasi:io/poll (references type 0)
+/// Type 1 = error-instance
+/// Import 1 = wasi:io/error (references type 1)
+/// Alias export 1 "error" -> type 2   (aliased FROM the import)
+/// Alias export 0 "pollable" -> type 3
+/// Type 4 = streams-instance (references types 2 and 3 via
+///          nested `alias outer 1 2` / `alias outer 1 3`)
+/// Import 2 = wasi:io/streams (references type 4)
+/// ```
+///
+/// Types 2 and 3 above are produced by alias sections, NOT by
+/// component-type sections.  Skipping alias sections in the
+/// reencode would leave the outer wrapper's type table with gaps,
+/// and the nested outer-alias references inside type 4 would point
+/// at wrong indices — wasmparser rejects the output with "type
+/// index out of bounds" (slice-5 probe with cognition_model_component
+/// hit exactly this).
 ///
 /// `include_import` filters which imports get re-emitted onto the
-/// outer world. Types are always emitted verbatim (unused types are
-/// permitted by the wasm spec, so dropping a plugged import's type
-/// reference doesn't require type-graph reachability analysis).
-/// Slice 1/2 callers pass `|_| true`; slice 3 (some-plugged-
-/// some-open) passes a closure that returns `false` for names
-/// covered by a binding.
+/// outer world. Types + aliases are always emitted verbatim (their
+/// contribution to the outer wrapper's kind spaces is required for
+/// downstream index bookkeeping regardless of filtering; unused
+/// types are permitted by the wasm spec).  Slice 1/2 callers pass
+/// `|_| true`; slice 3 passes a closure that returns `false` for
+/// binding-plugged names.
 fn reencode_top_level_types_and_imports<F>(
     source: &[u8],
     include_import: F,
-) -> Result<ReencodedTopLevel, Error>
+    out: &mut Component,
+) -> Result<ReencodedLayerSummary, Error>
 where
     F: Fn(&str) -> bool,
 {
@@ -942,11 +986,15 @@ where
     use wasm_encoder::reencode::{ReencodeComponent, RoundtripReencoder};
 
     let mut reencoder = RoundtripReencoder;
-    let mut types = ComponentTypeSection::new();
-    let mut imports = ComponentImportSection::new();
-    let mut import_order: Vec<(String, ComponentExportKind)> = Vec::new();
-    let mut saw_types = false;
-    let mut saw_imports = false;
+    let mut imports_out: Vec<(String, ComponentExportKind, u32)> = Vec::new();
+    let mut counts = KindCounters {
+        module: 0,
+        func: 0,
+        value: 0,
+        type_: 0,
+        component: 0,
+        instance: 0,
+    };
 
     let parser = wasmparser::Parser::new(0);
     for payload in parser.parse_all(source) {
@@ -955,19 +1003,19 @@ where
         })?;
         match payload {
             wasmparser::Payload::ComponentTypeSection(reader) => {
-                saw_types = true;
+                let count = reader.count() as u32;
+                let mut types = ComponentTypeSection::new();
                 parse_component_type_section(&mut reencoder, &mut types, reader).map_err(|e| {
                     Error::new(
                         ErrorCode::EmitCompositionFailed,
                         format!("reencode types: {e}"),
                     )
                 })?;
+                out.section(&types);
+                counts.type_ += count;
             }
             wasmparser::Payload::ComponentImportSection(reader) => {
-                // Walk one-by-one so we can filter (slice-3 needs to
-                // skip plugged imports).  Mirrors the wasm-encoder
-                // internal `parse_component_import_section` loop
-                // shape, but with our filter interposed.
+                let mut imports = ComponentImportSection::new();
                 let mut emitted_any = false;
                 for import in reader {
                     let import = import.map_err(|e| {
@@ -987,22 +1035,110 @@ where
                         )
                     })?;
                     imports.import(import.name, type_ref);
-                    import_order.push((
-                        import.name.name.to_string(),
-                        map_external_kind(import.ty),
-                    ));
+                    let kind = map_external_kind(import.ty);
+                    let outer_idx = counts.bump(kind);
+                    imports_out.push((import.name.name.to_string(), kind, outer_idx));
                 }
-                saw_imports |= emitted_any;
+                if emitted_any {
+                    out.section(&imports);
+                }
             }
+            wasmparser::Payload::ComponentAliasSection(reader) => {
+                // Only reencode aliases that produce type/instance/
+                // func items via `Alias::InstanceExport` — those
+                // pull items from a component-level imported
+                // instance and are safe to hoist into the outer
+                // wrapper's own outer world.
+                //
+                // Skip `Alias::CoreInstanceExport` (references a
+                // core instance the outer wrapper doesn't have) and
+                // `Alias::Outer` (references the source's own
+                // parent, which shifts semantics under the wrapper).
+                // Sources that mix those with type-carrying aliases
+                // in a single section stay on the slice-2b bail
+                // path — full outer/core alias remapping is
+                // slice-5-plus TypeAggregator territory.
+                let mut aliases = ComponentAliasSection::new();
+                let mut emitted_any = false;
+                for alias in reader {
+                    let alias = alias.map_err(|e| {
+                        Error::new(
+                            ErrorCode::EmitCompositionFailed,
+                            format!("wasmparser alias: {e}"),
+                        )
+                    })?;
+                    match alias {
+                        wasmparser::ComponentAlias::InstanceExport { .. } => {}
+                        _ => continue,
+                    }
+                    let kind = map_alias_kind(&alias);
+                    let encoded_alias = wasm_encoder::reencode::component_utils::component_alias(
+                        &mut reencoder,
+                        alias,
+                    )
+                    .map_err(|e| {
+                        Error::new(
+                            ErrorCode::EmitCompositionFailed,
+                            format!("reencode alias: {e}"),
+                        )
+                    })?;
+                    aliases.alias(encoded_alias);
+                    counts.bump(kind);
+                    emitted_any = true;
+                }
+                if emitted_any {
+                    out.section(&aliases);
+                }
+            }
+            // The outer wrapper only replays the source's outermost
+            // type / import / alias layer.  Everything else (inner
+            // components, canonical lifts, exports, instantiations)
+            // belongs to the subcomponent body, which we embed raw.
             _ => {}
         }
     }
 
-    Ok(ReencodedTopLevel {
-        types: saw_types.then_some(types),
-        imports: saw_imports.then_some(imports),
-        import_order,
+    Ok(ReencodedLayerSummary {
+        imports: imports_out,
+        outer_kind_counts: counts,
     })
+}
+
+/// Map a wasmparser component alias to the kind space its emission
+/// bumps in the enclosing component. Instance-export aliases produce
+/// an item of the export's kind; outer aliases produce an item of
+/// the requested outer kind; core-instance-export aliases produce
+/// core-module-index items (mapped to Module here since our
+/// index-space bookkeeping only tracks the six top-level kinds).
+fn map_alias_kind(alias: &wasmparser::ComponentAlias<'_>) -> ComponentExportKind {
+    use wasmparser::{ComponentAlias, ComponentOuterAliasKind};
+    match alias {
+        ComponentAlias::InstanceExport { kind, .. } => map_external_kind_from_export(*kind),
+        ComponentAlias::CoreInstanceExport { .. } => ComponentExportKind::Module,
+        ComponentAlias::Outer { kind, .. } => match kind {
+            ComponentOuterAliasKind::CoreModule => ComponentExportKind::Module,
+            ComponentOuterAliasKind::CoreType => ComponentExportKind::Type,
+            ComponentOuterAliasKind::Type => ComponentExportKind::Type,
+            ComponentOuterAliasKind::Component => ComponentExportKind::Component,
+        },
+    }
+}
+
+/// Map a wasmparser `ComponentExternalKind` (used by aliases and
+/// exports) to the wasm-encoder `ComponentExportKind`.  Same shape
+/// as `map_external_kind` but takes the `ComponentExternalKind`
+/// enum directly (aliases carry it plain, imports wrap in
+/// `ComponentTypeRef`).
+fn map_external_kind_from_export(kind: wasmparser::ComponentExternalKind) -> ComponentExportKind {
+    use wasmparser::ComponentExternalKind as W;
+    match kind {
+        W::Module => ComponentExportKind::Module,
+        W::Func => ComponentExportKind::Func,
+        W::Value => ComponentExportKind::Value,
+        W::Type => ComponentExportKind::Type,
+        W::Instance => ComponentExportKind::Instance,
+        W::Component => ComponentExportKind::Component,
+    }
 }
 
 /// Map a wasmparser `ComponentTypeRef` (the type-ref-shaped kind
@@ -1117,7 +1253,7 @@ fn emit_outer_import_wrapper_component(
     plan: &PlanV1,
     blob_bytes: &HashMap<String, Vec<u8>>,
     package_kinds: &HashMap<String, PackageKinds>,
-    reencoded: ReencodedTopLevel,
+    plugged_on_root: &HashSet<String>,
 ) -> Result<CompositionResult, Error> {
     let root_id = plan.root.as_str();
     let root_bytes = blob_bytes
@@ -1129,30 +1265,21 @@ fn emit_outer_import_wrapper_component(
 
     let mut out = Component::new();
 
-    // 1. Outer world types + imports — reencoded from source with
-    //    plugged names filtered out. Section order matters: types
-    //    come first, imports reference them.
-    if let Some(types) = reencoded.types {
-        out.section(&types);
-    }
-    if let Some(imports) = reencoded.imports {
-        out.section(&imports);
-    }
+    // 1. Reencode the source's top-level type / import / alias
+    //    layer onto the outer wrapper in source order. Preserves
+    //    the alias-produced type indices that nested outer-alias
+    //    references inside reencoded type bodies depend on.
+    let summary = reencode_top_level_types_and_imports(
+        root_bytes,
+        |name| !plugged_on_root.contains(name),
+        &mut out,
+    )?;
 
-    // 2. Kind counters — outer imports consume kind indices first,
-    //    then subcomponent-embed + instantiation + alias output
-    //    each advance the appropriate kind.
-    let mut kind_counters = KindCounters {
-        module: 0,
-        func: 0,
-        value: 0,
-        type_: 0,
-        component: 0,
-        instance: 0,
-    };
-    for (_, kind) in &reencoded.import_order {
-        kind_counters.bump(*kind);
-    }
+    // 2. Kind counters — outer imports + reencoded aliases consumed
+    //    kind indices during the reencode; start our own bookkeeping
+    //    from those tallies so subcomponent-embed / instantiation /
+    //    alias emit into the right index positions.
+    let mut kind_counters = summary.outer_kind_counts.clone();
 
     // 3. Embed each participating component as a subcomponent.
     //    Providers first (in plan-declaration order, deduplicated),
@@ -1307,22 +1434,15 @@ fn emit_outer_import_wrapper_component(
         binding_alias.insert(arg_name, (kind, alias_idx));
     }
 
-    // 6. Build root instantiation args. Outer imports first (their
-    //    kinds' indices count from 0 to N), then plugged bindings
-    //    (each maps to an aliased provider export).
-    let mut outer_counters = KindCounters {
-        module: 0,
-        func: 0,
-        value: 0,
-        type_: 0,
-        component: 0,
-        instance: 0,
-    };
-    let mut args: Vec<(String, ComponentExportKind, u32)> = Vec::new();
-    for (name, kind) in &reencoded.import_order {
-        let idx = outer_counters.bump(*kind);
-        args.push((name.clone(), *kind, idx));
-    }
+    // 6. Build root instantiation args. Outer imports come first
+    //    (each carries its pre-computed outer-kind index from
+    //    the reencoded layer), then plugged bindings (each maps to
+    //    an aliased provider export).
+    let mut args: Vec<(String, ComponentExportKind, u32)> = summary
+        .imports
+        .iter()
+        .cloned()
+        .collect();
     for b in &plan.bindings {
         if b.consumer_id.as_deref().unwrap_or(root_id) != root_id {
             continue;
@@ -2699,6 +2819,183 @@ mod tests {
             !saw_provided_outer,
             "wrapper must NOT advertise the plugged import at its outer world",
         );
+    }
+
+    #[test]
+    fn pass4_v2_slice5_probe_resource_crossing() {
+        // Slice-5 probe: does the outer-import lift work when the
+        // imported instance contains a RESOURCE type?  The wac-fork
+        // memo (see boring_engine_api_direction memory) predicts
+        // this hits the "resource types are not the same" wasmparser
+        // trap because the outer wrapper's reencoded resource types
+        // get a different nominal identity than the subcomponent's
+        // inner resource types.  If this probe passes, slice-5 is
+        // already covered by slice-1's machinery.  If it fails, the
+        // error message tells us what shape slice-5 has to solve.
+        let src = r#"
+(component
+  (import "wasi:io/streams@0.2.3" (instance $s
+    (export "input-stream" (type (sub resource)))
+  ))
+)
+"#;
+        let src_bytes = wat::parse_str(src).expect("valid wat");
+        let src_digest = sha256(&src_bytes);
+        let plan = PlanV1 {
+            version: "1".into(),
+            root: "root".into(),
+            components: vec![ComponentSpec {
+                id: "root".into(),
+                digest: src_digest.clone(),
+                source: None,
+            }],
+            bindings: vec![],
+            secrets: vec![],
+            policy: Policy {
+                determinism: DeterminismMode::Audit,
+                capabilities: vec![],
+                tenant: None,
+                limits: ResourceLimits::default(),
+            },
+            linkage: LinkageMode::Static,
+            explicit_exports: vec![],
+        };
+        let mut blobs = HashMap::<Vec<u8>, Vec<u8>>::new();
+        blobs.insert(src_digest, src_bytes);
+        let result = compose_native_v2(&plan, &blobs);
+        match result {
+            Ok(r) => {
+                // Compose succeeded — but does it validate?
+                let mut validator = wasmparser::Validator::new_with_features(
+                    wasmparser::WasmFeatures::default(),
+                );
+                let validated = validator.validate_all(&r.bytes);
+                match validated {
+                    Ok(_) => {
+                        // Slice 5 is a no-op — slice 1 already covers
+                        // resource-crossing.  Great.
+                        eprintln!(
+                            "slice-5 probe: resource-crossing composes AND validates \
+                             — slice-1's machinery covers it, no further work needed"
+                        );
+                    }
+                    Err(e) => {
+                        panic!(
+                            "slice-5 probe: resource-crossing composes but FAILS \
+                             wasmparser validation: {e}"
+                        );
+                    }
+                }
+            }
+            Err(e) => {
+                panic!(
+                    "slice-5 probe: resource-crossing composition ERRORED (not the \
+                     wasmparser-validation failure predicted by the memo): {}",
+                    e.message
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "slice-5 real-component wall: cognition-scale sources declare \
+                top-level alias sections that reference core/outer items the \
+                pass-4 wrapper doesn't yet emit; run with \
+                WASMOS_COMPOSE_SLICE5_FIXTURE=<path> to reproduce the trap"]
+    fn pass4_v2_slice5_probe_real_cognition_model_component() {
+        // Real-component slice-5 probe against
+        // `cognition_model_component.wasm` from cognition's
+        // image-classify-litert plan-composition set. This
+        // component imports `wasi:http/types@0.2.3` which uses
+        // `wasi:io/streams.input-stream` transitively — the exact
+        // resource-crossing shape the wac-fork memo predicted
+        // slice-5 would need TypeAggregator work for.
+        //
+        // Env-gated on `WASMOS_COMPOSE_SLICE5_FIXTURE` so the
+        // crate's normal test run doesn't take a hard fixture dep.
+        // Set the env var to a path to run the probe; empty runs
+        // are no-ops.
+        //
+        // Current status (2026-09-14): The alias-preservation fix
+        // in `reencode_top_level_types_and_imports` gets past the
+        // "type index out of bounds" trap the memo's original
+        // scoping mentioned.  The remaining wall is more subtle:
+        // real cognition-scale sources have top-level aliases that
+        // reference CORE items (funcs, instances) defined later in
+        // the source's own body — those references can't be
+        // preserved onto a pass-4 outer wrapper that hasn't yet
+        // emitted the source's later sections.  The `InstanceExport`
+        // alias filter here skips the CoreInstanceExport /
+        // outer-alias cases, but sources that mix core-ref aliases
+        // into the outer type/import/alias layer still hit
+        // "unknown core function 0" during wasmparser validation.
+        // Full slice-5 needs a proper TypeAggregator-style rewrite
+        // that either (a) synthesizes an adapter component or
+        // (b) walks the whole source structure to disentangle
+        // outer-world declarations from body-scoped state.
+        let path = match std::env::var("WASMOS_COMPOSE_SLICE5_FIXTURE") {
+            Ok(p) => p,
+            Err(_) => return,
+        };
+        let src_bytes = std::fs::read(&path).expect("fixture readable");
+        eprintln!("slice-5 probe: source size = {} bytes", src_bytes.len());
+        let src_digest = sha256(&src_bytes);
+        let plan = PlanV1 {
+            version: "1".into(),
+            root: "root".into(),
+            components: vec![ComponentSpec {
+                id: "root".into(),
+                digest: src_digest.clone(),
+                source: None,
+            }],
+            bindings: vec![],
+            secrets: vec![],
+            policy: Policy {
+                determinism: DeterminismMode::Audit,
+                capabilities: vec![],
+                tenant: None,
+                limits: ResourceLimits::default(),
+            },
+            linkage: LinkageMode::Static,
+            explicit_exports: vec![],
+        };
+        let mut blobs = HashMap::<Vec<u8>, Vec<u8>>::new();
+        blobs.insert(src_digest, src_bytes);
+        let result = compose_native_v2(&plan, &blobs);
+        match result {
+            Ok(r) => {
+                let mut validator = wasmparser::Validator::new_with_features(
+                    wasmparser::WasmFeatures::default(),
+                );
+                match validator.validate_all(&r.bytes) {
+                    Ok(_) => {
+                        eprintln!(
+                            "slice-5 real-component probe: COMPOSES + VALIDATES \
+                             ({} outer bytes) — resource-crossing IS handled by \
+                             slice-1's machinery for this component",
+                            r.bytes.len()
+                        );
+                    }
+                    Err(e) => {
+                        let _ = std::fs::write("/tmp/slice5_wrapper.wasm", &r.bytes);
+                        panic!(
+                            "slice-5 real-component probe: composes but FAILS \
+                             wasmparser validation — this is the shape slice-5 \
+                             must solve: {e}\n\
+                             (dumped composed bytes to /tmp/slice5_wrapper.wasm \
+                             for inspection with wasm-tools)"
+                        );
+                    }
+                }
+            }
+            Err(e) => {
+                panic!(
+                    "slice-5 real-component probe: composition ERRORED before \
+                     wasmparser could see the output: {}",
+                    e.message
+                );
+            }
+        }
     }
 
     #[test]
