@@ -46,6 +46,15 @@ exclude = [
     # Girder path deps are back to 3-level "../../../girder/…" now
     # that girder is also nested inside wasmos.
     "wasm-continuity",
+    # Nested workspace — browser-wit/ has its own [workspace] block
+    # (one member: browser-webgpu-host). Primarily a WIT-contract
+    # repository — the .wit files at browser-wit/{fetch,fetch-async,
+    # websocket-async,webgpu,console,crypto,fs,filesystem,common,
+    # web-stream,process}.wit are the source of truth that adapter-
+    # wasm-cm/wit/deps/browser-*, wasmos-host-js's fetch-async-wire.ts,
+    # and similar copies currently duplicate. Same isolation rationale
+    # as the other nested workspaces above.
+    "browser-wit",
     # Standalone crate (not a workspace) — wit-js-bindgen/ contains
     # a bare `[package]` Cargo.toml (no `[workspace]`), so wasmos's
     # top-level walk doesn't scan into it anyway. Listed here for
