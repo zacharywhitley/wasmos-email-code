@@ -1056,3 +1056,46 @@ fn ir_verify_catches_dangling_export() {
     });
     assert!(verify_ir(&c).is_err(), "dangling export must be caught");
 }
+
+/// §10 reader-side close: a component with a component-scope
+/// core-type section (a func type declared at component scope,
+/// which populates the component's binary core-type index space).
+/// Reader must decompose it to `CoreType::Func`, the writer must
+/// re-emit it in-place, and re-parsing must observe the same
+/// structural entry.
+#[test]
+fn component_scope_core_type_func_roundtrips() {
+    use wasm_encoder::{CoreTypeEncoder, ValType as EncValType};
+
+    let mut c = ComponentBuilder::default();
+    let (_ct_idx, encoder) = c.core_type(None);
+    let core_encoder: CoreTypeEncoder<'_> = encoder.core();
+    core_encoder.func_type(&wasm_encoder::FuncType::new(
+        [EncValType::I32, EncValType::I32],
+        [EncValType::I32],
+    ));
+    let bytes = c.finish();
+    validate_binary(&bytes).expect("input validates");
+
+    let ir = parse(&bytes).expect("parse");
+    verify_ir(&ir).expect("verify");
+
+    // Substrate assertion: reader unbailed and populated the arena.
+    assert_eq!(ir.core_types.len(), 1);
+    match &ir.core_types[wasmos_component_opt::ir::CoreTypeId(0)] {
+        wasmos_component_opt::ir::CoreType::Func { params, results } => {
+            assert_eq!(params.len(), 2);
+            assert_eq!(results.len(), 1);
+        }
+        other => panic!(
+            "expected structural CoreType::Func, got {other:?}"
+        ),
+    }
+
+    let re = encode(&ir).expect("encode");
+    validate_binary(&re).expect("re-encoded output validates");
+    // Re-parse the output and confirm the core-type section is
+    // still there.
+    let round = parse(&re).expect("re-parse");
+    assert_eq!(round.core_types.len(), 1);
+}

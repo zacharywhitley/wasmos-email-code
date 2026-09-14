@@ -27,7 +27,8 @@ use crate::ir::{
     ComponentFunc, ComponentFuncId, ComponentInstance as IrComponentInstance,
     ComponentInstanceItem, ComponentInstanceItemRef, ComponentType, ComponentTypeId,
     ComponentTypeRef, ComponentValType, CoreExportItem, CoreExternKind, CoreFunc, CoreFuncId,
-    CoreInstance, CoreInstanceId, CoreModuleId, CoreValType, DefinedType, ImportId, InstanceId,
+    CoreInstance, CoreInstanceId, CoreModuleId, CoreType, CoreTypeId, CoreValType, DefinedType,
+    ImportId, InstanceId,
     NestedComponentId, PassThroughKind, PassThroughType, PrimitiveValType, ResourceType,
     TypeBounds,
 };
@@ -247,6 +248,32 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
             }
         }
     }
+
+    // Component-scope core types (§10) — canonical Memory/CoreType
+    // options resolve through the produced binary indices. Fixed-
+    // order writer only fires when `section_order` is empty; the
+    // section-ordered path emits these via `SectionItem::CoreType`.
+    let mut core_type_idx: HashMap<CoreTypeId, u32> = HashMap::new();
+    for (id, ty) in c.core_types.iter() {
+        match ty {
+            CoreType::Func { params, results } => {
+                let enc_params: Vec<wasm_encoder::ValType> =
+                    params.iter().map(|v| translate_core_val_type_writer(*v)).collect();
+                let enc_results: Vec<wasm_encoder::ValType> =
+                    results.iter().map(|v| translate_core_val_type_writer(*v)).collect();
+                let (idx, encoder) = b.core_type(None);
+                encoder
+                    .core()
+                    .func_type(&wasm_encoder::FuncType::new(enc_params, enc_results));
+                core_type_idx.insert(id, idx);
+            }
+            CoreType::PassThrough { encoded } => {
+                let idx = emit_pass_through_core_type(&mut b, encoded)?;
+                core_type_idx.insert(id, idx);
+            }
+        }
+    }
+    let _ = &core_type_idx;
 
     // Imports next: they produce entries in various index spaces.
     // Pre-populate `component_func_idx` for any ComponentFunc::Import
@@ -732,6 +759,7 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
     let mut instance_idx: HashMap<InstanceId, u32> = HashMap::new();
     let mut value_idx: HashMap<crate::ir::ValueId, u32> = HashMap::new();
     let mut core_memory_idx: HashMap<crate::ir::AliasId, u32> = HashMap::new();
+    let mut core_type_idx: HashMap<CoreTypeId, u32> = HashMap::new();
     let mut import_produced_func_idx: HashMap<ImportId, u32> = HashMap::new();
 
     for item in &c.section_order {
@@ -1219,14 +1247,24 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                 });
             }
             SectionItem::CoreType(id) => {
-                // §10 core-type reader-path close is deferred: the
-                // reader still bails on `Payload::ComponentCoreTypeSection`,
-                // so this arm is unreachable via the standard read path.
-                // Emitting a stub with the arena entry keeps the match
-                // exhaustive and future-proofs the writer.
-                let Some(_ty) = c.core_types.get(id) else { continue };
-                // TODO(§10): emit through wasm-encoder's core-type
-                // API once the reader lands the section.
+                let Some(ty) = c.core_types.get(id) else { continue };
+                match ty {
+                    CoreType::Func { params, results } => {
+                        let enc_params: Vec<wasm_encoder::ValType> =
+                            params.iter().map(|v| translate_core_val_type_writer(*v)).collect();
+                        let enc_results: Vec<wasm_encoder::ValType> =
+                            results.iter().map(|v| translate_core_val_type_writer(*v)).collect();
+                        let (idx, encoder) = b.core_type(None);
+                        encoder
+                            .core()
+                            .func_type(&wasm_encoder::FuncType::new(enc_params, enc_results));
+                        core_type_idx.insert(id, idx);
+                    }
+                    CoreType::PassThrough { encoded } => {
+                        let idx = emit_pass_through_core_type(&mut b, encoded)?;
+                        core_type_idx.insert(id, idx);
+                    }
+                }
             }
             SectionItem::ComponentStart(id) => {
                 // §60 extension writer: gated on upstream wasm-
@@ -1569,6 +1607,45 @@ fn resolve_instance_item(
         ),
     };
     Ok((item.name.clone(), kind, idx))
+}
+
+/// Reconstruct a pass-through component-scope core-type entry back
+/// into the output component. Prepends a `count=1` LEB, feeds
+/// through wasmparser as a single-entry section, and re-emits via
+/// wasm-encoder's `RoundtripReencoder::parse_component_core_type`.
+/// Used for shapes the structural `CoreType::Func` variant doesn't
+/// cover (rec groups with GC types, sub/supertype chains, core
+/// module types).
+fn emit_pass_through_core_type(
+    b: &mut wasm_encoder::ComponentBuilder,
+    encoded: &[u8],
+) -> Result<u32> {
+    use wasm_encoder::reencode::{RoundtripReencoder, ReencodeComponent};
+    use wasmparser::{BinaryReader, CoreTypeSectionReader};
+
+    let mut synth = Vec::with_capacity(encoded.len() + 1);
+    synth.push(0x01);
+    synth.extend_from_slice(encoded);
+    let reader = CoreTypeSectionReader::new(BinaryReader::new(&synth, 0))
+        .map_err(|e| anyhow::anyhow!("re-reading pass-through core-type entry: {e}"))?;
+    let mut iter = reader.into_iter();
+    let wp_ty = iter
+        .next()
+        .context("pass-through core-type entry produced no items on re-read")?
+        .map_err(|e| anyhow::anyhow!("re-reading core-type entry: {e}"))?;
+    if iter.next().is_some() {
+        bail!("pass-through core-type entry produced more than one item on re-read");
+    }
+
+    let (idx, encoder) = b.core_type(None);
+    let mut reencoder = RoundtripReencoder;
+    <RoundtripReencoder as ReencodeComponent>::parse_component_core_type(
+        &mut reencoder,
+        encoder,
+        wp_ty,
+    )
+    .map_err(|e| anyhow::anyhow!("reencode core-type entry: {e:?}"))?;
+    Ok(idx)
 }
 
 /// Reconstruct a pass-through component-instance entry back into the

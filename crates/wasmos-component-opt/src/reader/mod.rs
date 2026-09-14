@@ -27,7 +27,7 @@ use crate::ir::{
     ComponentExportTarget, ComponentExternKind, ComponentFunc, ComponentFuncId, ComponentFuncParam,
     ComponentFuncType, ComponentType, ComponentTypeId, ComponentTypeRef, ComponentValType,
     CoreExportItem, CoreExternKind, CoreFunc, CoreFuncId, CoreInstance, CoreInstanceId,
-    CoreInstantiateArg, CoreModule, CoreModuleId, CoreTypeId, CoreValType, DefinedType, Export,
+    CoreInstantiateArg, CoreModule, CoreModuleId, CoreType, CoreTypeId, CoreValType, DefinedType, Export,
     ExportId, Import, InstanceDecl, InstanceExportDecl, InstanceType, OuterAliasKind,
     PrimitiveValType, RecordField, ResourceType, SectionItem, TypeBounds, VariantCase,
 };
@@ -908,8 +908,42 @@ fn translate_root_payload(
             }
         }
 
-        Payload::CoreTypeSection(_) => {
-            bail!("core-type sections in components are not yet supported by the reader")
+        Payload::CoreTypeSection(rdr) => {
+            // §10 reader-side close: component-scope core-type
+            // sections populate the component's binary core-type
+            // index space. Try to structurally decompose each
+            // entry into `CoreType::Func { params, results }`;
+            // fall back to `CoreType::PassThrough { encoded }`
+            // for shapes the structural variant doesn't yet
+            // cover (rec groups with GC types, sub/supertype
+            // chains, core module types). PassThrough captures
+            // the exact byte range of the entry, so the writer
+            // round-trips verbatim via wasm-encoder's
+            // reencoder utility.
+            let section_end = rdr.range().end;
+            let mut entries: Vec<(usize, wasmparser::CoreType<'_>)> = Vec::new();
+            for entry in rdr.into_iter_with_offsets() {
+                let (offset, ct) = entry
+                    .context("failed to decode component-scope core type entry")?;
+                entries.push((offset, ct));
+            }
+            for i in 0..entries.len() {
+                let (offset, wp_ct) = &entries[i];
+                let end = if i + 1 < entries.len() {
+                    entries[i + 1].0
+                } else {
+                    section_end
+                };
+                let ir_ct = match try_decompose_core_type(wp_ct) {
+                    Some(s) => s,
+                    None => CoreType::PassThrough {
+                        encoded: bytes[*offset..end].to_vec(),
+                    },
+                };
+                let id = c.core_types.push(ir_ct);
+                ctx.core_types.push(id);
+                c.section_order.push(SectionItem::CoreType(id));
+            }
         }
         Payload::ComponentInstanceSection(rdr) => {
             // Attempt structural decomposition: `FromExports` with
@@ -2158,6 +2192,61 @@ fn translate_core_val_type(v: WpValType) -> Result<CoreValType> {
             }
         }
     })
+}
+
+/// Attempt to decompose a wasmparser component-scope core-type
+/// entry into a structural `CoreType::Func` variant. Returns
+/// `None` for shapes we don't (yet) classify — the caller falls
+/// back to `PassThrough` in that case so the raw bytes survive
+/// round-trip verbatim.
+///
+/// Handled today:
+///   * `CoreType::Rec` carrying a single implicit sub-type whose
+///     inner composite is a plain (non-shared, non-continuation,
+///     non-final-with-supertype) func type with scalar params
+///     and results.
+///
+/// Deferred (falls through to `PassThrough`):
+///   * Explicit rec groups (`(rec ...)` with more than one entry).
+///   * Sub-types with supertype indices or `is_final = false`.
+///   * Shared composite types.
+///   * Composite kinds other than `Func` (`Array`, `Struct`, `Cont`).
+///   * `CoreType::Module` (core module type declarations).
+///   * Ref-typed params or results (funcref / externref land in
+///     the structural `CoreValType` but not every ref shape does).
+fn try_decompose_core_type(wp: &wasmparser::CoreType<'_>) -> Option<CoreType> {
+    use wasmparser::{CompositeInnerType, CoreType as WpCoreType};
+    match wp {
+        WpCoreType::Rec(rec) if !rec.is_explicit_rec_group() => {
+            let mut iter = rec.types();
+            let sub = iter.next()?;
+            if iter.next().is_some() {
+                return None;
+            }
+            if !sub.is_final || sub.supertype_idx.is_some() {
+                return None;
+            }
+            let composite = &sub.composite_type;
+            if composite.shared {
+                return None;
+            }
+            let CompositeInnerType::Func(ft) = &composite.inner else {
+                return None;
+            };
+            let params: Vec<CoreValType> = ft
+                .params()
+                .iter()
+                .map(|v| translate_core_val_type(*v).ok())
+                .collect::<Option<_>>()?;
+            let results: Vec<CoreValType> = ft
+                .results()
+                .iter()
+                .map(|v| translate_core_val_type(*v).ok())
+                .collect::<Option<_>>()?;
+            Some(CoreType::Func { params, results })
+        }
+        WpCoreType::Rec(_) | WpCoreType::Module(_) => None,
+    }
 }
 
 /// Translate every wasmparser `CanonicalFunction` variant we
