@@ -53,6 +53,13 @@ exclude = [
     # tests/fixtures/e2e-{node,browser}-to-wasmtime/package.json via
     # `file:../../../wasmos-host-js`.
     "wasmos-host-js",
+    # Nested workspace — wasi-fs-overlay/ has its own [workspace]
+    # block (5 members: adapter-base, adapter-overlay, overlay,
+    # verify, verify-composed). Copy-on-write wasi:filesystem
+    # decorator (union mount) — reads fall through overlay → base,
+    # writes land in overlay, deletions use whiteout markers.
+    # Base + overlay are separate imports for wac-plug composition.
+    "wasi-fs-overlay",
     # Not a Rust workspace — browser-webgpu-js/ is a JS/TS project
     # (package.json, src/, test/, examples/, README.md). Reference
     # JavaScript implementer for browser:webgpu@0.4.0 (WIT surface
