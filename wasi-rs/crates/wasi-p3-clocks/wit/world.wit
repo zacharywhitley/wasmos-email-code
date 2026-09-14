@@ -14,5 +14,5 @@
 package tegmentum:wasi-p3-clocks;
 
 world adapter {
-    import wasmos:runtime/timers@0.2.0;
+    import wasmos:runtime/timers@0.3.0;
 }

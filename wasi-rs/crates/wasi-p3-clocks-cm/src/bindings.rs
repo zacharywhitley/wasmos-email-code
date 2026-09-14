@@ -161,6 +161,11 @@ pub mod wasip2 {
                 /// Anything the adapter cannot classify; guest treats as a
                 /// generic failure.
                 Internal(_rt::String),
+                /// The non-blocking operation is not ready yet. Callers should
+                /// poll (`net-poll` etc.) and retry. Only surfaces from ops
+                /// that are specified as non-blocking; blocking ops (fs-*,
+                /// stdio-*, dns-*) never return this arm.
+                WouldBlock,
             }
             impl ::core::fmt::Debug for HostError {
                 fn fmt(
@@ -182,6 +187,9 @@ pub mod wasip2 {
                         }
                         HostError::Internal(e) => {
                             f.debug_tuple("HostError::Internal").field(e).finish()
+                        }
+                        HostError::WouldBlock => {
+                            f.debug_tuple("HostError::WouldBlock").finish()
                         }
                     }
                 }
@@ -234,6 +242,42 @@ pub mod wasip2 {
                         .field("kind", &self.kind)
                         .field("size-bytes", &self.size_bytes)
                         .field("mtime-ns", &self.mtime_ns)
+                        .finish()
+                }
+            }
+            /// -----------------------------------------------------------------
+            /// Sockets — address introspection.
+            ///
+            /// net-endpoint is the first WIT record surfacing here; codegen
+            /// handles the four `local-addr` / `remote-addr` variants with a
+            /// bespoke `compile_net_endpoint_return` slot that writes a fixed
+            /// 32-byte payload:
+            ///     u32 family | u32 port | u32 addr_len | 16-byte addr
+            ///     u32 scope_id | u32 flow_info
+            /// The 16-byte addr field is sized for IPv6; IPv4 uses the first
+            /// 4 bytes and reports addr_len=4.  Scope-id / flow-info default
+            /// to 0 on IPv4 and on backends that don't surface them.
+            /// -----------------------------------------------------------------
+            /// The endpoint the socket is bound / connected to locally.
+            #[derive(Clone)]
+            pub struct NetEndpoint {
+                pub family: u32,
+                pub port: u32,
+                pub addr: _rt::Vec<u8>,
+                pub scope_id: u32,
+                pub flow_info: u32,
+            }
+            impl ::core::fmt::Debug for NetEndpoint {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("NetEndpoint")
+                        .field("family", &self.family)
+                        .field("port", &self.port)
+                        .field("addr", &self.addr)
+                        .field("scope-id", &self.scope_id)
+                        .field("flow-info", &self.flow_info)
                         .finish()
                 }
             }
@@ -510,7 +554,7 @@ pub mod wasip2 {
             /// Cryptographic-strength bytes only. wasi:random/insecure and
             /// wasi:random/insecure-seed derive from this in-Wasm via a PRNG.
             /// -----------------------------------------------------------------
-            pub fn random_get_bytes(len: u32) -> _rt::Vec<u8> {
+            pub fn random_get_bytes(len: u64) -> _rt::Vec<u8> {
                 unsafe {
                     #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
                     #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
@@ -528,13 +572,13 @@ pub mod wasip2 {
                     #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
                     unsafe extern "C" {
                         #[link_name = "random-get-bytes"]
-                        fn wit_import1(_: i32, _: *mut u8);
+                        fn wit_import1(_: i64, _: *mut u8);
                     }
                     #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
+                    unsafe extern "C" fn wit_import1(_: i64, _: *mut u8) {
                         unreachable!()
                     }
-                    unsafe { wit_import1(_rt::as_i32(&len), ptr0) };
+                    unsafe { wit_import1(_rt::as_i64(&len), ptr0) };
                     let l2 = *ptr0.add(0).cast::<*mut u8>();
                     let l3 = *ptr0
                         .add(::core::mem::size_of::<*const u8>())
@@ -621,8 +665,7 @@ pub mod wasip2 {
                                         };
                                         HostError::Io(e13)
                                     }
-                                    n => {
-                                        debug_assert_eq!(n, 4, "invalid enum discriminant");
+                                    4 => {
                                         let e13 = {
                                             let l10 = *ptr0
                                                 .add(2 * ::core::mem::size_of::<*const u8>())
@@ -639,6 +682,10 @@ pub mod wasip2 {
                                             _rt::string_lift(bytes12)
                                         };
                                         HostError::Internal(e13)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
                                     }
                                 };
                                 v13
@@ -718,8 +765,7 @@ pub mod wasip2 {
                                         };
                                         HostError::Io(e12)
                                     }
-                                    n => {
-                                        debug_assert_eq!(n, 4, "invalid enum discriminant");
+                                    4 => {
                                         let e12 = {
                                             let l9 = *ptr1
                                                 .add(2 * ::core::mem::size_of::<*const u8>())
@@ -736,6 +782,10 @@ pub mod wasip2 {
                                             _rt::string_lift(bytes11)
                                         };
                                         HostError::Internal(e12)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
                                     }
                                 };
                                 v12
@@ -815,8 +865,7 @@ pub mod wasip2 {
                                         };
                                         HostError::Io(e12)
                                     }
-                                    n => {
-                                        debug_assert_eq!(n, 4, "invalid enum discriminant");
+                                    4 => {
                                         let e12 = {
                                             let l9 = *ptr1
                                                 .add(2 * ::core::mem::size_of::<*const u8>())
@@ -833,6 +882,10 @@ pub mod wasip2 {
                                             _rt::string_lift(bytes11)
                                         };
                                         HostError::Internal(e12)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
                                     }
                                 };
                                 v12
@@ -944,8 +997,7 @@ pub mod wasip2 {
                                         };
                                         HostError::Io(e12)
                                     }
-                                    n => {
-                                        debug_assert_eq!(n, 4, "invalid enum discriminant");
+                                    4 => {
                                         let e12 = {
                                             let l9 = *ptr1
                                                 .add(2 * ::core::mem::size_of::<*const u8>())
@@ -962,6 +1014,10 @@ pub mod wasip2 {
                                             _rt::string_lift(bytes11)
                                         };
                                         HostError::Internal(e12)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
                                     }
                                 };
                                 v12
@@ -1045,8 +1101,7 @@ pub mod wasip2 {
                                         };
                                         HostError::Io(e13)
                                     }
-                                    n => {
-                                        debug_assert_eq!(n, 4, "invalid enum discriminant");
+                                    4 => {
                                         let e13 = {
                                             let l10 = *ptr0
                                                 .add(2 * ::core::mem::size_of::<*const u8>())
@@ -1063,6 +1118,10 @@ pub mod wasip2 {
                                             _rt::string_lift(bytes12)
                                         };
                                         HostError::Internal(e13)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
                                     }
                                 };
                                 v13
@@ -1150,8 +1209,7 @@ pub mod wasip2 {
                                         };
                                         HostError::Io(e12)
                                     }
-                                    n => {
-                                        debug_assert_eq!(n, 4, "invalid enum discriminant");
+                                    4 => {
                                         let e12 = {
                                             let l9 = *ptr1
                                                 .add(2 * ::core::mem::size_of::<*const u8>())
@@ -1168,6 +1226,10 @@ pub mod wasip2 {
                                             _rt::string_lift(bytes11)
                                         };
                                         HostError::Internal(e12)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
                                     }
                                 };
                                 v12
@@ -1239,8 +1301,7 @@ pub mod wasip2 {
                                         };
                                         HostError::Io(e10)
                                     }
-                                    n => {
-                                        debug_assert_eq!(n, 4, "invalid enum discriminant");
+                                    4 => {
                                         let e10 = {
                                             let l7 = *ptr0
                                                 .add(2 * ::core::mem::size_of::<*const u8>())
@@ -1257,6 +1318,10 @@ pub mod wasip2 {
                                             _rt::string_lift(bytes9)
                                         };
                                         HostError::Internal(e10)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
                                     }
                                 };
                                 v10
@@ -1335,8 +1400,7 @@ pub mod wasip2 {
                                         };
                                         HostError::Io(e14)
                                     }
-                                    n => {
-                                        debug_assert_eq!(n, 4, "invalid enum discriminant");
+                                    4 => {
                                         let e14 = {
                                             let l11 = *ptr0
                                                 .add(8 + 1 * ::core::mem::size_of::<*const u8>())
@@ -1353,6 +1417,10 @@ pub mod wasip2 {
                                             _rt::string_lift(bytes13)
                                         };
                                         HostError::Internal(e14)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
                                     }
                                 };
                                 v14
@@ -1419,6 +1487,5098 @@ pub mod wasip2 {
                     let bytes4 = _rt::Vec::from_raw_parts(l2.cast(), len4, len4);
                     let result5 = _rt::string_lift(bytes4);
                     result5
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// -----------------------------------------------------------------
+            /// Filesystem — durability + path ops (step 1 of the extension in
+            /// docs/host-primitives-fs-sockets.md §4).
+            ///
+            /// All new leaves match a shape the codegen already handles:
+            ///   func(scalar / string ...) -> result<_, host-error>
+            ///
+            /// Positional pread/pwrite, set-times, richer stat, and readdir
+            /// iteration ship in later steps once the codegen grows the
+            /// required record-return + option-return support.
+            ///
+            /// NOTE ON THE dir HANDLE. As with `fs-open`, the `dir` argument
+            /// accepts any preopen id in `[0, fs-preopen-count())` OR any
+            /// descriptor id previously returned by `fs-open`. The preopen and
+            /// descriptor id spaces are load-bearingly conflated at the wire.
+            /// -----------------------------------------------------------------
+            /// Flush all pending writes (data + metadata) for the descriptor
+            /// to durable storage. no-op ok for engines without durable
+            /// storage (browser OPFS, in-memory fs).
+            pub fn fs_sync(fd: u32) -> Result<(), HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "fs-sync"]
+                        fn wit_import1(_: i32, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import1(_rt::as_i32(&fd), ptr0) };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result11 = match l2 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l3 = i32::from(
+                                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v10 = match l3 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e10 = {
+                                            let l4 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l5 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len6 = l5;
+                                            let bytes6 = _rt::Vec::from_raw_parts(
+                                                l4.cast(),
+                                                len6,
+                                                len6,
+                                            );
+                                            _rt::string_lift(bytes6)
+                                        };
+                                        HostError::Io(e10)
+                                    }
+                                    4 => {
+                                        let e10 = {
+                                            let l7 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l8 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len9 = l8;
+                                            let bytes9 = _rt::Vec::from_raw_parts(
+                                                l7.cast(),
+                                                len9,
+                                                len9,
+                                            );
+                                            _rt::string_lift(bytes9)
+                                        };
+                                        HostError::Internal(e10)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v10
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result11
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Flush pending data writes (not necessarily metadata) for the
+            /// descriptor to durable storage. no-op ok for engines without
+            /// durable storage.
+            pub fn fs_sync_data(fd: u32) -> Result<(), HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "fs-sync-data"]
+                        fn wit_import1(_: i32, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import1(_rt::as_i32(&fd), ptr0) };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result11 = match l2 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l3 = i32::from(
+                                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v10 = match l3 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e10 = {
+                                            let l4 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l5 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len6 = l5;
+                                            let bytes6 = _rt::Vec::from_raw_parts(
+                                                l4.cast(),
+                                                len6,
+                                                len6,
+                                            );
+                                            _rt::string_lift(bytes6)
+                                        };
+                                        HostError::Io(e10)
+                                    }
+                                    4 => {
+                                        let e10 = {
+                                            let l7 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l8 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len9 = l8;
+                                            let bytes9 = _rt::Vec::from_raw_parts(
+                                                l7.cast(),
+                                                len9,
+                                                len9,
+                                            );
+                                            _rt::string_lift(bytes9)
+                                        };
+                                        HostError::Internal(e10)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v10
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result11
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Set the file length to `size`. Extends with zero bytes if
+            /// `size` is greater than the current length; discards trailing
+            /// bytes if smaller. Backs wasi:filesystem/descriptor.set-size.
+            pub fn fs_truncate(fd: u32, size: u64) -> Result<(), HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "fs-truncate"]
+                        fn wit_import1(_: i32, _: i64, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: i32, _: i64, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import1(_rt::as_i32(&fd), _rt::as_i64(&size), ptr0) };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result11 = match l2 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l3 = i32::from(
+                                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v10 = match l3 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e10 = {
+                                            let l4 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l5 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len6 = l5;
+                                            let bytes6 = _rt::Vec::from_raw_parts(
+                                                l4.cast(),
+                                                len6,
+                                                len6,
+                                            );
+                                            _rt::string_lift(bytes6)
+                                        };
+                                        HostError::Io(e10)
+                                    }
+                                    4 => {
+                                        let e10 = {
+                                            let l7 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l8 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len9 = l8;
+                                            let bytes9 = _rt::Vec::from_raw_parts(
+                                                l7.cast(),
+                                                len9,
+                                                len9,
+                                            );
+                                            _rt::string_lift(bytes9)
+                                        };
+                                        HostError::Internal(e10)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v10
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result11
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Create a directory at `path` under `dir`. Fails if the target
+            /// already exists. Backs
+            /// wasi:filesystem/descriptor.create-directory-at.
+            pub fn fs_mkdir_at(dir: u32, path: &str) -> Result<(), HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let vec0 = path;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "fs-mkdir-at"]
+                        fn wit_import2(_: i32, _: *mut u8, _: usize, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import2(
+                        _: i32,
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import2(_rt::as_i32(&dir), ptr0.cast_mut(), len0, ptr1)
+                    };
+                    let l3 = i32::from(*ptr1.add(0).cast::<u8>());
+                    let result12 = match l3 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l4 = i32::from(
+                                    *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v11 = match l4 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e11 = {
+                                            let l5 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l6 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len7 = l6;
+                                            let bytes7 = _rt::Vec::from_raw_parts(
+                                                l5.cast(),
+                                                len7,
+                                                len7,
+                                            );
+                                            _rt::string_lift(bytes7)
+                                        };
+                                        HostError::Io(e11)
+                                    }
+                                    4 => {
+                                        let e11 = {
+                                            let l8 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l9 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len10 = l9;
+                                            let bytes10 = _rt::Vec::from_raw_parts(
+                                                l8.cast(),
+                                                len10,
+                                                len10,
+                                            );
+                                            _rt::string_lift(bytes10)
+                                        };
+                                        HostError::Internal(e11)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v11
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result12
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Remove a non-directory entry at `path` under `dir`. Backs
+            /// wasi:filesystem/descriptor.unlink-file-at.
+            pub fn fs_unlink_at(dir: u32, path: &str) -> Result<(), HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let vec0 = path;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "fs-unlink-at"]
+                        fn wit_import2(_: i32, _: *mut u8, _: usize, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import2(
+                        _: i32,
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import2(_rt::as_i32(&dir), ptr0.cast_mut(), len0, ptr1)
+                    };
+                    let l3 = i32::from(*ptr1.add(0).cast::<u8>());
+                    let result12 = match l3 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l4 = i32::from(
+                                    *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v11 = match l4 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e11 = {
+                                            let l5 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l6 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len7 = l6;
+                                            let bytes7 = _rt::Vec::from_raw_parts(
+                                                l5.cast(),
+                                                len7,
+                                                len7,
+                                            );
+                                            _rt::string_lift(bytes7)
+                                        };
+                                        HostError::Io(e11)
+                                    }
+                                    4 => {
+                                        let e11 = {
+                                            let l8 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l9 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len10 = l9;
+                                            let bytes10 = _rt::Vec::from_raw_parts(
+                                                l8.cast(),
+                                                len10,
+                                                len10,
+                                            );
+                                            _rt::string_lift(bytes10)
+                                        };
+                                        HostError::Internal(e11)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v11
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result12
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Remove an empty directory at `path` under `dir`. Backs
+            /// wasi:filesystem/descriptor.remove-directory-at.
+            pub fn fs_rmdir_at(dir: u32, path: &str) -> Result<(), HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let vec0 = path;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "fs-rmdir-at"]
+                        fn wit_import2(_: i32, _: *mut u8, _: usize, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import2(
+                        _: i32,
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import2(_rt::as_i32(&dir), ptr0.cast_mut(), len0, ptr1)
+                    };
+                    let l3 = i32::from(*ptr1.add(0).cast::<u8>());
+                    let result12 = match l3 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l4 = i32::from(
+                                    *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v11 = match l4 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e11 = {
+                                            let l5 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l6 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len7 = l6;
+                                            let bytes7 = _rt::Vec::from_raw_parts(
+                                                l5.cast(),
+                                                len7,
+                                                len7,
+                                            );
+                                            _rt::string_lift(bytes7)
+                                        };
+                                        HostError::Io(e11)
+                                    }
+                                    4 => {
+                                        let e11 = {
+                                            let l8 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l9 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len10 = l9;
+                                            let bytes10 = _rt::Vec::from_raw_parts(
+                                                l8.cast(),
+                                                len10,
+                                                len10,
+                                            );
+                                            _rt::string_lift(bytes10)
+                                        };
+                                        HostError::Internal(e11)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v11
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result12
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Rename (or move) the entry at `from-path` under `from-dir` to
+            /// `to-path` under `to-dir`. Backs
+            /// wasi:filesystem/descriptor.rename-at.
+            pub fn fs_rename_at(
+                from_dir: u32,
+                from_path: &str,
+                to_dir: u32,
+                to_path: &str,
+            ) -> Result<(), HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let vec0 = from_path;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    let vec1 = to_path;
+                    let ptr1 = vec1.as_ptr().cast::<u8>();
+                    let len1 = vec1.len();
+                    let ptr2 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "fs-rename-at"]
+                        fn wit_import3(
+                            _: i32,
+                            _: *mut u8,
+                            _: usize,
+                            _: i32,
+                            _: *mut u8,
+                            _: usize,
+                            _: *mut u8,
+                        );
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import3(
+                        _: i32,
+                        _: *mut u8,
+                        _: usize,
+                        _: i32,
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import3(
+                            _rt::as_i32(&from_dir),
+                            ptr0.cast_mut(),
+                            len0,
+                            _rt::as_i32(&to_dir),
+                            ptr1.cast_mut(),
+                            len1,
+                            ptr2,
+                        )
+                    };
+                    let l4 = i32::from(*ptr2.add(0).cast::<u8>());
+                    let result13 = match l4 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l5 = i32::from(
+                                    *ptr2.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v12 = match l5 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e12 = {
+                                            let l6 = *ptr2
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l7 = *ptr2
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len8 = l7;
+                                            let bytes8 = _rt::Vec::from_raw_parts(
+                                                l6.cast(),
+                                                len8,
+                                                len8,
+                                            );
+                                            _rt::string_lift(bytes8)
+                                        };
+                                        HostError::Io(e12)
+                                    }
+                                    4 => {
+                                        let e12 = {
+                                            let l9 = *ptr2
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l10 = *ptr2
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len11 = l10;
+                                            let bytes11 = _rt::Vec::from_raw_parts(
+                                                l9.cast(),
+                                                len11,
+                                                len11,
+                                            );
+                                            _rt::string_lift(bytes11)
+                                        };
+                                        HostError::Internal(e12)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v12
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result13
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// -----------------------------------------------------------------
+            /// Filesystem — positional I/O + symlinks + hardlinks (step 2 tail
+            /// of the extension in docs/host-primitives-fs-sockets.md §3.1).
+            ///
+            /// Semantics identical to the current-position `fs-read` / `fs-write`
+            /// and to POSIX `symlinkat` / `linkat` (with `follow-symlinks` as
+            /// an explicit bool arg on `fs-link-at`; codegen step-3 landed
+            /// `Type::Bool` param support).
+            /// -----------------------------------------------------------------
+            /// Positional read: read up to `max-len` bytes from `fd` starting
+            /// at `offset`, without moving the descriptor's current position.
+            /// Empty vec means EOF.  Mirrors POSIX `pread`.
+            pub fn fs_pread(
+                fd: u32,
+                offset: u64,
+                max_len: u32,
+            ) -> Result<_rt::Vec<u8>, HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "fs-pread"]
+                        fn wit_import1(_: i32, _: i64, _: i32, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(
+                        _: i32,
+                        _: i64,
+                        _: i32,
+                        _: *mut u8,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import1(
+                            _rt::as_i32(&fd),
+                            _rt::as_i64(&offset),
+                            _rt::as_i32(&max_len),
+                            ptr0,
+                        )
+                    };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result14 = match l2 {
+                        0 => {
+                            let e = {
+                                let l3 = *ptr0
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<*mut u8>();
+                                let l4 = *ptr0
+                                    .add(2 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let len5 = l4;
+                                _rt::Vec::from_raw_parts(l3.cast(), len5, len5)
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l6 = i32::from(
+                                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v13 = match l6 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e13 = {
+                                            let l7 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l8 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len9 = l8;
+                                            let bytes9 = _rt::Vec::from_raw_parts(
+                                                l7.cast(),
+                                                len9,
+                                                len9,
+                                            );
+                                            _rt::string_lift(bytes9)
+                                        };
+                                        HostError::Io(e13)
+                                    }
+                                    4 => {
+                                        let e13 = {
+                                            let l10 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l11 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len12 = l11;
+                                            let bytes12 = _rt::Vec::from_raw_parts(
+                                                l10.cast(),
+                                                len12,
+                                                len12,
+                                            );
+                                            _rt::string_lift(bytes12)
+                                        };
+                                        HostError::Internal(e13)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v13
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result14
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Positional write: write `bytes` to `fd` starting at `offset`,
+            /// without moving the descriptor's current position.  Returns
+            /// the number of bytes accepted (may be less than `bytes.len()`;
+            /// callers loop).  Mirrors POSIX `pwrite`.
+            pub fn fs_pwrite(
+                fd: u32,
+                offset: u64,
+                bytes: &[u8],
+            ) -> Result<u32, HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let vec0 = bytes;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "fs-pwrite"]
+                        fn wit_import2(_: i32, _: i64, _: *mut u8, _: usize, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import2(
+                        _: i32,
+                        _: i64,
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import2(
+                            _rt::as_i32(&fd),
+                            _rt::as_i64(&offset),
+                            ptr0.cast_mut(),
+                            len0,
+                            ptr1,
+                        )
+                    };
+                    let l3 = i32::from(*ptr1.add(0).cast::<u8>());
+                    let result13 = match l3 {
+                        0 => {
+                            let e = {
+                                let l4 = *ptr1
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                l4 as u32
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l5 = i32::from(
+                                    *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v12 = match l5 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e12 = {
+                                            let l6 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l7 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len8 = l7;
+                                            let bytes8 = _rt::Vec::from_raw_parts(
+                                                l6.cast(),
+                                                len8,
+                                                len8,
+                                            );
+                                            _rt::string_lift(bytes8)
+                                        };
+                                        HostError::Io(e12)
+                                    }
+                                    4 => {
+                                        let e12 = {
+                                            let l9 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l10 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len11 = l10;
+                                            let bytes11 = _rt::Vec::from_raw_parts(
+                                                l9.cast(),
+                                                len11,
+                                                len11,
+                                            );
+                                            _rt::string_lift(bytes11)
+                                        };
+                                        HostError::Internal(e12)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v12
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result13
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Create a symbolic link at `link-path` under `dir`, pointing at
+            /// `target-path` (which is stored verbatim — no resolution).
+            /// Mirrors POSIX `symlinkat`.  Fails on backends without symlink
+            /// support (browser OPFS, WAMR without extended filesystem
+            /// support) with `unsupported`.
+            pub fn fs_symlink_at(
+                dir: u32,
+                target_path: &str,
+                link_path: &str,
+            ) -> Result<(), HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let vec0 = target_path;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    let vec1 = link_path;
+                    let ptr1 = vec1.as_ptr().cast::<u8>();
+                    let len1 = vec1.len();
+                    let ptr2 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "fs-symlink-at"]
+                        fn wit_import3(
+                            _: i32,
+                            _: *mut u8,
+                            _: usize,
+                            _: *mut u8,
+                            _: usize,
+                            _: *mut u8,
+                        );
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import3(
+                        _: i32,
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import3(
+                            _rt::as_i32(&dir),
+                            ptr0.cast_mut(),
+                            len0,
+                            ptr1.cast_mut(),
+                            len1,
+                            ptr2,
+                        )
+                    };
+                    let l4 = i32::from(*ptr2.add(0).cast::<u8>());
+                    let result13 = match l4 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l5 = i32::from(
+                                    *ptr2.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v12 = match l5 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e12 = {
+                                            let l6 = *ptr2
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l7 = *ptr2
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len8 = l7;
+                                            let bytes8 = _rt::Vec::from_raw_parts(
+                                                l6.cast(),
+                                                len8,
+                                                len8,
+                                            );
+                                            _rt::string_lift(bytes8)
+                                        };
+                                        HostError::Io(e12)
+                                    }
+                                    4 => {
+                                        let e12 = {
+                                            let l9 = *ptr2
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l10 = *ptr2
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len11 = l10;
+                                            let bytes11 = _rt::Vec::from_raw_parts(
+                                                l9.cast(),
+                                                len11,
+                                                len11,
+                                            );
+                                            _rt::string_lift(bytes11)
+                                        };
+                                        HostError::Internal(e12)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v12
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result13
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Create a hard link at `to-path` under `to-dir` referring to
+            /// the same inode as `from-path` under `from-dir`.  When
+            /// `follow-symlinks` is true and `from-path` is a symlink, the
+            /// link points at the symlink's target; when false it points at
+            /// the symlink itself (POSIX `linkat` `AT_SYMLINK_FOLLOW`).
+            pub fn fs_link_at(
+                from_dir: u32,
+                from_path: &str,
+                follow_symlinks: bool,
+                to_dir: u32,
+                to_path: &str,
+            ) -> Result<(), HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let vec0 = from_path;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    let vec1 = to_path;
+                    let ptr1 = vec1.as_ptr().cast::<u8>();
+                    let len1 = vec1.len();
+                    let ptr2 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "fs-link-at"]
+                        fn wit_import3(
+                            _: i32,
+                            _: *mut u8,
+                            _: usize,
+                            _: i32,
+                            _: i32,
+                            _: *mut u8,
+                            _: usize,
+                            _: *mut u8,
+                        );
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import3(
+                        _: i32,
+                        _: *mut u8,
+                        _: usize,
+                        _: i32,
+                        _: i32,
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import3(
+                            _rt::as_i32(&from_dir),
+                            ptr0.cast_mut(),
+                            len0,
+                            match &follow_symlinks {
+                                true => 1,
+                                false => 0,
+                            },
+                            _rt::as_i32(&to_dir),
+                            ptr1.cast_mut(),
+                            len1,
+                            ptr2,
+                        )
+                    };
+                    let l4 = i32::from(*ptr2.add(0).cast::<u8>());
+                    let result13 = match l4 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l5 = i32::from(
+                                    *ptr2.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v12 = match l5 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e12 = {
+                                            let l6 = *ptr2
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l7 = *ptr2
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len8 = l7;
+                                            let bytes8 = _rt::Vec::from_raw_parts(
+                                                l6.cast(),
+                                                len8,
+                                                len8,
+                                            );
+                                            _rt::string_lift(bytes8)
+                                        };
+                                        HostError::Io(e12)
+                                    }
+                                    4 => {
+                                        let e12 = {
+                                            let l9 = *ptr2
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l10 = *ptr2
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len11 = l10;
+                                            let bytes11 = _rt::Vec::from_raw_parts(
+                                                l9.cast(),
+                                                len11,
+                                                len11,
+                                            );
+                                            _rt::string_lift(bytes11)
+                                        };
+                                        HostError::Internal(e12)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v12
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result13
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// -----------------------------------------------------------------
+            /// Filesystem — symlink readback + time metadata (step 3 of the
+            /// extension in docs/host-primitives-fs-sockets.md §3.1).
+            ///
+            /// Step 3 relied on two codegen extensions (both landed):
+            ///   - `Type::Bool` params (used for `follow-symlinks` on the
+            ///     *-at variants), lowered to u32 (0/1) on the C ABI;
+            ///   - `result<string, host-error>` returns (used for
+            ///     `readlink-at`), split into `_len(i32) + _read(u32)` at
+            ///     the wire — same convention as `stream-stdin-read`.
+            /// -----------------------------------------------------------------
+            /// Read the target of the symbolic link at `path` under `dir`.
+            /// Returns the raw target string exactly as stored by the host —
+            /// no resolution, no canonicalization.  Fails on backends without
+            /// symlink support with `unsupported`.  Mirrors POSIX `readlinkat`.
+            pub fn fs_readlink_at(
+                dir: u32,
+                path: &str,
+            ) -> Result<_rt::String, HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let vec0 = path;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "fs-readlink-at"]
+                        fn wit_import2(_: i32, _: *mut u8, _: usize, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import2(
+                        _: i32,
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import2(_rt::as_i32(&dir), ptr0.cast_mut(), len0, ptr1)
+                    };
+                    let l3 = i32::from(*ptr1.add(0).cast::<u8>());
+                    let result15 = match l3 {
+                        0 => {
+                            let e = {
+                                let l4 = *ptr1
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<*mut u8>();
+                                let l5 = *ptr1
+                                    .add(2 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let len6 = l5;
+                                let bytes6 = _rt::Vec::from_raw_parts(
+                                    l4.cast(),
+                                    len6,
+                                    len6,
+                                );
+                                _rt::string_lift(bytes6)
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l7 = i32::from(
+                                    *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v14 = match l7 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e14 = {
+                                            let l8 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l9 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len10 = l9;
+                                            let bytes10 = _rt::Vec::from_raw_parts(
+                                                l8.cast(),
+                                                len10,
+                                                len10,
+                                            );
+                                            _rt::string_lift(bytes10)
+                                        };
+                                        HostError::Io(e14)
+                                    }
+                                    4 => {
+                                        let e14 = {
+                                            let l11 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l12 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len13 = l12;
+                                            let bytes13 = _rt::Vec::from_raw_parts(
+                                                l11.cast(),
+                                                len13,
+                                                len13,
+                                            );
+                                            _rt::string_lift(bytes13)
+                                        };
+                                        HostError::Internal(e14)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v14
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result15
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Set the access + modification times on `fd` in nanoseconds
+            /// since the Unix epoch. A value of `u64::MAX` on either field
+            /// preserves the current value on the host (matching the POSIX
+            /// `UTIME_OMIT` convention). Backs wasi:filesystem/descriptor
+            /// .set-times.
+            pub fn fs_set_times(
+                fd: u32,
+                atime_ns: u64,
+                mtime_ns: u64,
+            ) -> Result<(), HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "fs-set-times"]
+                        fn wit_import1(_: i32, _: i64, _: i64, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(
+                        _: i32,
+                        _: i64,
+                        _: i64,
+                        _: *mut u8,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import1(
+                            _rt::as_i32(&fd),
+                            _rt::as_i64(&atime_ns),
+                            _rt::as_i64(&mtime_ns),
+                            ptr0,
+                        )
+                    };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result11 = match l2 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l3 = i32::from(
+                                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v10 = match l3 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e10 = {
+                                            let l4 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l5 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len6 = l5;
+                                            let bytes6 = _rt::Vec::from_raw_parts(
+                                                l4.cast(),
+                                                len6,
+                                                len6,
+                                            );
+                                            _rt::string_lift(bytes6)
+                                        };
+                                        HostError::Io(e10)
+                                    }
+                                    4 => {
+                                        let e10 = {
+                                            let l7 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l8 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len9 = l8;
+                                            let bytes9 = _rt::Vec::from_raw_parts(
+                                                l7.cast(),
+                                                len9,
+                                                len9,
+                                            );
+                                            _rt::string_lift(bytes9)
+                                        };
+                                        HostError::Internal(e10)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v10
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result11
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Same as `fs-set-times`, but resolves through the entry at
+            /// `path` under `dir`. When `follow-symlinks` is true the target
+            /// of any symlink is stamped; when false the symlink itself is
+            /// stamped where the backend supports it. Backs
+            /// wasi:filesystem/descriptor.set-times-at.
+            pub fn fs_set_times_at(
+                dir: u32,
+                path: &str,
+                atime_ns: u64,
+                mtime_ns: u64,
+                follow_symlinks: bool,
+            ) -> Result<(), HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let vec0 = path;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "fs-set-times-at"]
+                        fn wit_import2(
+                            _: i32,
+                            _: *mut u8,
+                            _: usize,
+                            _: i64,
+                            _: i64,
+                            _: i32,
+                            _: *mut u8,
+                        );
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import2(
+                        _: i32,
+                        _: *mut u8,
+                        _: usize,
+                        _: i64,
+                        _: i64,
+                        _: i32,
+                        _: *mut u8,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import2(
+                            _rt::as_i32(&dir),
+                            ptr0.cast_mut(),
+                            len0,
+                            _rt::as_i64(&atime_ns),
+                            _rt::as_i64(&mtime_ns),
+                            match &follow_symlinks {
+                                true => 1,
+                                false => 0,
+                            },
+                            ptr1,
+                        )
+                    };
+                    let l3 = i32::from(*ptr1.add(0).cast::<u8>());
+                    let result12 = match l3 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l4 = i32::from(
+                                    *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v11 = match l4 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e11 = {
+                                            let l5 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l6 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len7 = l6;
+                                            let bytes7 = _rt::Vec::from_raw_parts(
+                                                l5.cast(),
+                                                len7,
+                                                len7,
+                                            );
+                                            _rt::string_lift(bytes7)
+                                        };
+                                        HostError::Io(e11)
+                                    }
+                                    4 => {
+                                        let e11 = {
+                                            let l8 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l9 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len10 = l9;
+                                            let bytes10 = _rt::Vec::from_raw_parts(
+                                                l8.cast(),
+                                                len10,
+                                                len10,
+                                            );
+                                            _rt::string_lift(bytes10)
+                                        };
+                                        HostError::Internal(e11)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v11
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result12
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Stat the entry at `path` under `dir`.  When `follow-symlinks`
+            /// is true the target of any symlink is stat'd; when false the
+            /// symlink itself is stat'd where the backend supports it.
+            /// Same 24-byte payload as `fs-stat`.  Backs
+            /// wasi:filesystem/descriptor.stat-at.
+            pub fn fs_stat_at(
+                dir: u32,
+                path: &str,
+                follow_symlinks: bool,
+            ) -> Result<FsStatResult, HostError> {
+                unsafe {
+                    #[repr(align(8))]
+                    struct RetArea([::core::mem::MaybeUninit<u8>; 32]);
+                    let mut ret_area = RetArea([::core::mem::MaybeUninit::uninit(); 32]);
+                    let vec0 = path;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "fs-stat-at"]
+                        fn wit_import2(_: i32, _: *mut u8, _: usize, _: i32, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import2(
+                        _: i32,
+                        _: *mut u8,
+                        _: usize,
+                        _: i32,
+                        _: *mut u8,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import2(
+                            _rt::as_i32(&dir),
+                            ptr0.cast_mut(),
+                            len0,
+                            match &follow_symlinks {
+                                true => 1,
+                                false => 0,
+                            },
+                            ptr1,
+                        )
+                    };
+                    let l3 = i32::from(*ptr1.add(0).cast::<u8>());
+                    let result16 = match l3 {
+                        0 => {
+                            let e = {
+                                let l4 = i32::from(*ptr1.add(8).cast::<u8>());
+                                let v5 = match l4 {
+                                    0 => FsKind::RegularFile,
+                                    1 => FsKind::Directory,
+                                    2 => FsKind::Symlink,
+                                    n => {
+                                        debug_assert_eq!(n, 3, "invalid enum discriminant");
+                                        FsKind::Other
+                                    }
+                                };
+                                let l6 = *ptr1.add(16).cast::<i64>();
+                                let l7 = *ptr1.add(24).cast::<i64>();
+                                FsStatResult {
+                                    kind: v5,
+                                    size_bytes: l6 as u64,
+                                    mtime_ns: l7 as u64,
+                                }
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l8 = i32::from(*ptr1.add(8).cast::<u8>());
+                                let v15 = match l8 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e15 = {
+                                            let l9 = *ptr1
+                                                .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l10 = *ptr1
+                                                .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len11 = l10;
+                                            let bytes11 = _rt::Vec::from_raw_parts(
+                                                l9.cast(),
+                                                len11,
+                                                len11,
+                                            );
+                                            _rt::string_lift(bytes11)
+                                        };
+                                        HostError::Io(e15)
+                                    }
+                                    4 => {
+                                        let e15 = {
+                                            let l12 = *ptr1
+                                                .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l13 = *ptr1
+                                                .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len14 = l13;
+                                            let bytes14 = _rt::Vec::from_raw_parts(
+                                                l12.cast(),
+                                                len14,
+                                                len14,
+                                            );
+                                            _rt::string_lift(bytes14)
+                                        };
+                                        HostError::Internal(e15)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v15
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result16
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// -----------------------------------------------------------------
+            /// Sockets — subset that fits currently-supported codegen shapes
+            /// (docs/host-primitives-fs-sockets.md §3.2 minus the record /
+            /// list-of-record surface).
+            ///
+            /// Wire conventions:
+            ///   * `family: u32` — 0 = IPv4, 1 = IPv6.
+            ///   * `addr: list<u8>` — network-order bytes (4 for v4, 16 for v6).
+            ///   * `port: u32` — 0..65535 (u32 to stay scalar in the ABI).
+            ///   * Non-blocking send / recv / accept / connect surface
+            ///     `host-error::would-block` when the operation cannot make
+            ///     immediate progress; callers poll `net-poll` (bitmask
+            ///     u32) and retry.
+            ///   * `sockopt` uses a small opt-id enum documented alongside
+            ///     each getter/setter.
+            ///
+            /// Primitives that need `net-endpoint` record returns
+            /// (`net-tcp-local-addr`, `net-tcp-remote-addr`, UDP send/recv,
+            /// DNS resolve) are deferred until record support lands in
+            /// `tools/host-primitives-codegen`.
+            /// -----------------------------------------------------------------
+            /// Create a TCP socket for the given family.  Non-blocking.
+            /// Returns an opaque socket id in the same namespace as fd
+            /// (`fs-close` also closes sockets; alternatively use
+            /// `net-tcp-close`).
+            pub fn net_tcp_create(family: u32) -> Result<u32, HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-tcp-create"]
+                        fn wit_import1(_: i32, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import1(_rt::as_i32(&family), ptr0) };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result12 = match l2 {
+                        0 => {
+                            let e = {
+                                let l3 = *ptr0
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                l3 as u32
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l4 = i32::from(
+                                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v11 = match l4 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e11 = {
+                                            let l5 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l6 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len7 = l6;
+                                            let bytes7 = _rt::Vec::from_raw_parts(
+                                                l5.cast(),
+                                                len7,
+                                                len7,
+                                            );
+                                            _rt::string_lift(bytes7)
+                                        };
+                                        HostError::Io(e11)
+                                    }
+                                    4 => {
+                                        let e11 = {
+                                            let l8 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l9 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len10 = l9;
+                                            let bytes10 = _rt::Vec::from_raw_parts(
+                                                l8.cast(),
+                                                len10,
+                                                len10,
+                                            );
+                                            _rt::string_lift(bytes10)
+                                        };
+                                        HostError::Internal(e11)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v11
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result12
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Bind the socket to the given local endpoint.  `addr` is the
+            /// network-order byte sequence.  IPv6 scope-id / flow-info are
+            /// dropped at this leaf — the record-shaped variants land with
+            /// `net-endpoint` support.
+            pub fn net_tcp_bind(
+                sock: u32,
+                family: u32,
+                port: u32,
+                addr: &[u8],
+            ) -> Result<(), HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let vec0 = addr;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-tcp-bind"]
+                        fn wit_import2(
+                            _: i32,
+                            _: i32,
+                            _: i32,
+                            _: *mut u8,
+                            _: usize,
+                            _: *mut u8,
+                        );
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import2(
+                        _: i32,
+                        _: i32,
+                        _: i32,
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import2(
+                            _rt::as_i32(&sock),
+                            _rt::as_i32(&family),
+                            _rt::as_i32(&port),
+                            ptr0.cast_mut(),
+                            len0,
+                            ptr1,
+                        )
+                    };
+                    let l3 = i32::from(*ptr1.add(0).cast::<u8>());
+                    let result12 = match l3 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l4 = i32::from(
+                                    *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v11 = match l4 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e11 = {
+                                            let l5 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l6 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len7 = l6;
+                                            let bytes7 = _rt::Vec::from_raw_parts(
+                                                l5.cast(),
+                                                len7,
+                                                len7,
+                                            );
+                                            _rt::string_lift(bytes7)
+                                        };
+                                        HostError::Io(e11)
+                                    }
+                                    4 => {
+                                        let e11 = {
+                                            let l8 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l9 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len10 = l9;
+                                            let bytes10 = _rt::Vec::from_raw_parts(
+                                                l8.cast(),
+                                                len10,
+                                                len10,
+                                            );
+                                            _rt::string_lift(bytes10)
+                                        };
+                                        HostError::Internal(e11)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v11
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result12
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Move the socket into passive-listen state with the given
+            /// pending-connection queue depth.
+            pub fn net_tcp_listen(sock: u32, backlog: u32) -> Result<(), HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-tcp-listen"]
+                        fn wit_import1(_: i32, _: i32, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: i32, _: i32, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import1(_rt::as_i32(&sock), _rt::as_i32(&backlog), ptr0)
+                    };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result11 = match l2 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l3 = i32::from(
+                                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v10 = match l3 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e10 = {
+                                            let l4 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l5 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len6 = l5;
+                                            let bytes6 = _rt::Vec::from_raw_parts(
+                                                l4.cast(),
+                                                len6,
+                                                len6,
+                                            );
+                                            _rt::string_lift(bytes6)
+                                        };
+                                        HostError::Io(e10)
+                                    }
+                                    4 => {
+                                        let e10 = {
+                                            let l7 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l8 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len9 = l8;
+                                            let bytes9 = _rt::Vec::from_raw_parts(
+                                                l7.cast(),
+                                                len9,
+                                                len9,
+                                            );
+                                            _rt::string_lift(bytes9)
+                                        };
+                                        HostError::Internal(e10)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v10
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result11
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Start a non-blocking connect to the given remote endpoint.
+            /// Returns `Ok(())` on immediate completion (localhost path) or
+            /// `would-block`; on `would-block` the caller polls readable +
+            /// writable and calls `net-tcp-connect-finish` to reap.
+            pub fn net_tcp_connect(
+                sock: u32,
+                family: u32,
+                port: u32,
+                addr: &[u8],
+            ) -> Result<(), HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let vec0 = addr;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-tcp-connect"]
+                        fn wit_import2(
+                            _: i32,
+                            _: i32,
+                            _: i32,
+                            _: *mut u8,
+                            _: usize,
+                            _: *mut u8,
+                        );
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import2(
+                        _: i32,
+                        _: i32,
+                        _: i32,
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import2(
+                            _rt::as_i32(&sock),
+                            _rt::as_i32(&family),
+                            _rt::as_i32(&port),
+                            ptr0.cast_mut(),
+                            len0,
+                            ptr1,
+                        )
+                    };
+                    let l3 = i32::from(*ptr1.add(0).cast::<u8>());
+                    let result12 = match l3 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l4 = i32::from(
+                                    *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v11 = match l4 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e11 = {
+                                            let l5 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l6 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len7 = l6;
+                                            let bytes7 = _rt::Vec::from_raw_parts(
+                                                l5.cast(),
+                                                len7,
+                                                len7,
+                                            );
+                                            _rt::string_lift(bytes7)
+                                        };
+                                        HostError::Io(e11)
+                                    }
+                                    4 => {
+                                        let e11 = {
+                                            let l8 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l9 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len10 = l9;
+                                            let bytes10 = _rt::Vec::from_raw_parts(
+                                                l8.cast(),
+                                                len10,
+                                                len10,
+                                            );
+                                            _rt::string_lift(bytes10)
+                                        };
+                                        HostError::Internal(e11)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v11
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result12
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Complete a previously-started non-blocking connect.  Returns
+            /// `Ok(())` when the socket is fully connected; `would-block` if
+            /// the OS still reports in-progress; other host-error arms on
+            /// hard failure.
+            pub fn net_tcp_connect_finish(sock: u32) -> Result<(), HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-tcp-connect-finish"]
+                        fn wit_import1(_: i32, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import1(_rt::as_i32(&sock), ptr0) };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result11 = match l2 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l3 = i32::from(
+                                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v10 = match l3 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e10 = {
+                                            let l4 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l5 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len6 = l5;
+                                            let bytes6 = _rt::Vec::from_raw_parts(
+                                                l4.cast(),
+                                                len6,
+                                                len6,
+                                            );
+                                            _rt::string_lift(bytes6)
+                                        };
+                                        HostError::Io(e10)
+                                    }
+                                    4 => {
+                                        let e10 = {
+                                            let l7 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l8 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len9 = l8;
+                                            let bytes9 = _rt::Vec::from_raw_parts(
+                                                l7.cast(),
+                                                len9,
+                                                len9,
+                                            );
+                                            _rt::string_lift(bytes9)
+                                        };
+                                        HostError::Internal(e10)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v10
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result11
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Non-blocking accept.  `option::none` (encoded per
+            /// `result<option<u32>, host-error>`; bit 32 = 0) when there is
+            /// nothing pending; `option::some(fd)` on a fresh accepted
+            /// connection.
+            pub fn net_tcp_accept(sock: u32) -> Result<Option<u32>, HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-tcp-accept"]
+                        fn wit_import1(_: i32, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import1(_rt::as_i32(&sock), ptr0) };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result13 = match l2 {
+                        0 => {
+                            let e = {
+                                let l3 = i32::from(
+                                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                match l3 {
+                                    0 => None,
+                                    1 => {
+                                        let e = {
+                                            let l4 = *ptr0
+                                                .add(4 + 1 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<i32>();
+                                            l4 as u32
+                                        };
+                                        Some(e)
+                                    }
+                                    _ => _rt::invalid_enum_discriminant(),
+                                }
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l5 = i32::from(
+                                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v12 = match l5 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e12 = {
+                                            let l6 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l7 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len8 = l7;
+                                            let bytes8 = _rt::Vec::from_raw_parts(
+                                                l6.cast(),
+                                                len8,
+                                                len8,
+                                            );
+                                            _rt::string_lift(bytes8)
+                                        };
+                                        HostError::Io(e12)
+                                    }
+                                    4 => {
+                                        let e12 = {
+                                            let l9 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l10 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len11 = l10;
+                                            let bytes11 = _rt::Vec::from_raw_parts(
+                                                l9.cast(),
+                                                len11,
+                                                len11,
+                                            );
+                                            _rt::string_lift(bytes11)
+                                        };
+                                        HostError::Internal(e12)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v12
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result13
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Non-blocking send.  Returns bytes accepted; `would-block` when
+            /// the OS write buffer is full.
+            pub fn net_tcp_send(sock: u32, bytes: &[u8]) -> Result<u32, HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let vec0 = bytes;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-tcp-send"]
+                        fn wit_import2(_: i32, _: *mut u8, _: usize, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import2(
+                        _: i32,
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import2(_rt::as_i32(&sock), ptr0.cast_mut(), len0, ptr1)
+                    };
+                    let l3 = i32::from(*ptr1.add(0).cast::<u8>());
+                    let result13 = match l3 {
+                        0 => {
+                            let e = {
+                                let l4 = *ptr1
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                l4 as u32
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l5 = i32::from(
+                                    *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v12 = match l5 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e12 = {
+                                            let l6 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l7 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len8 = l7;
+                                            let bytes8 = _rt::Vec::from_raw_parts(
+                                                l6.cast(),
+                                                len8,
+                                                len8,
+                                            );
+                                            _rt::string_lift(bytes8)
+                                        };
+                                        HostError::Io(e12)
+                                    }
+                                    4 => {
+                                        let e12 = {
+                                            let l9 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l10 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len11 = l10;
+                                            let bytes11 = _rt::Vec::from_raw_parts(
+                                                l9.cast(),
+                                                len11,
+                                                len11,
+                                            );
+                                            _rt::string_lift(bytes11)
+                                        };
+                                        HostError::Internal(e12)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v12
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result13
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Non-blocking recv.  Empty list = orderly peer-closed EOF;
+            /// `would-block` when no data is available yet.
+            pub fn net_tcp_recv(
+                sock: u32,
+                max_len: u32,
+            ) -> Result<_rt::Vec<u8>, HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-tcp-recv"]
+                        fn wit_import1(_: i32, _: i32, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: i32, _: i32, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import1(_rt::as_i32(&sock), _rt::as_i32(&max_len), ptr0)
+                    };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result14 = match l2 {
+                        0 => {
+                            let e = {
+                                let l3 = *ptr0
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<*mut u8>();
+                                let l4 = *ptr0
+                                    .add(2 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let len5 = l4;
+                                _rt::Vec::from_raw_parts(l3.cast(), len5, len5)
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l6 = i32::from(
+                                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v13 = match l6 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e13 = {
+                                            let l7 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l8 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len9 = l8;
+                                            let bytes9 = _rt::Vec::from_raw_parts(
+                                                l7.cast(),
+                                                len9,
+                                                len9,
+                                            );
+                                            _rt::string_lift(bytes9)
+                                        };
+                                        HostError::Io(e13)
+                                    }
+                                    4 => {
+                                        let e13 = {
+                                            let l10 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l11 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len12 = l11;
+                                            let bytes12 = _rt::Vec::from_raw_parts(
+                                                l10.cast(),
+                                                len12,
+                                                len12,
+                                            );
+                                            _rt::string_lift(bytes12)
+                                        };
+                                        HostError::Internal(e13)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v13
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result14
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Half-close the socket. `how`: 0=read, 1=write, 2=both.
+            pub fn net_tcp_shutdown(sock: u32, how: u32) -> Result<(), HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-tcp-shutdown"]
+                        fn wit_import1(_: i32, _: i32, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: i32, _: i32, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import1(_rt::as_i32(&sock), _rt::as_i32(&how), ptr0) };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result11 = match l2 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l3 = i32::from(
+                                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v10 = match l3 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e10 = {
+                                            let l4 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l5 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len6 = l5;
+                                            let bytes6 = _rt::Vec::from_raw_parts(
+                                                l4.cast(),
+                                                len6,
+                                                len6,
+                                            );
+                                            _rt::string_lift(bytes6)
+                                        };
+                                        HostError::Io(e10)
+                                    }
+                                    4 => {
+                                        let e10 = {
+                                            let l7 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l8 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len9 = l8;
+                                            let bytes9 = _rt::Vec::from_raw_parts(
+                                                l7.cast(),
+                                                len9,
+                                                len9,
+                                            );
+                                            _rt::string_lift(bytes9)
+                                        };
+                                        HostError::Internal(e10)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v10
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result11
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Release the socket.
+            pub fn net_tcp_close(sock: u32) -> Result<(), HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-tcp-close"]
+                        fn wit_import1(_: i32, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import1(_rt::as_i32(&sock), ptr0) };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result11 = match l2 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l3 = i32::from(
+                                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v10 = match l3 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e10 = {
+                                            let l4 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l5 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len6 = l5;
+                                            let bytes6 = _rt::Vec::from_raw_parts(
+                                                l4.cast(),
+                                                len6,
+                                                len6,
+                                            );
+                                            _rt::string_lift(bytes6)
+                                        };
+                                        HostError::Io(e10)
+                                    }
+                                    4 => {
+                                        let e10 = {
+                                            let l7 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l8 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len9 = l8;
+                                            let bytes9 = _rt::Vec::from_raw_parts(
+                                                l7.cast(),
+                                                len9,
+                                                len9,
+                                            );
+                                            _rt::string_lift(bytes9)
+                                        };
+                                        HostError::Internal(e10)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v10
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result11
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Unified TCP sockopt read.  `opt`:
+            ///   0 keepalive-enabled     (bool as 0/1)
+            ///   1 keepalive-idle-ns
+            ///   2 keepalive-interval-ns
+            ///   3 keepalive-count
+            ///   4 hop-limit             (0..255)
+            ///   5 recv-buffer-size
+            ///   6 send-buffer-size
+            ///   7 listen-backlog-size
+            pub fn net_tcp_getsockopt(sock: u32, opt: u32) -> Result<u64, HostError> {
+                unsafe {
+                    #[repr(align(8))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 16 + 2 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 16
+                            + 2 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-tcp-getsockopt"]
+                        fn wit_import1(_: i32, _: i32, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: i32, _: i32, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import1(_rt::as_i32(&sock), _rt::as_i32(&opt), ptr0) };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result12 = match l2 {
+                        0 => {
+                            let e = {
+                                let l3 = *ptr0.add(8).cast::<i64>();
+                                l3 as u64
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l4 = i32::from(*ptr0.add(8).cast::<u8>());
+                                let v11 = match l4 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e11 = {
+                                            let l5 = *ptr0
+                                                .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l6 = *ptr0
+                                                .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len7 = l6;
+                                            let bytes7 = _rt::Vec::from_raw_parts(
+                                                l5.cast(),
+                                                len7,
+                                                len7,
+                                            );
+                                            _rt::string_lift(bytes7)
+                                        };
+                                        HostError::Io(e11)
+                                    }
+                                    4 => {
+                                        let e11 = {
+                                            let l8 = *ptr0
+                                                .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l9 = *ptr0
+                                                .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len10 = l9;
+                                            let bytes10 = _rt::Vec::from_raw_parts(
+                                                l8.cast(),
+                                                len10,
+                                                len10,
+                                            );
+                                            _rt::string_lift(bytes10)
+                                        };
+                                        HostError::Internal(e11)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v11
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result12
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            pub fn net_tcp_setsockopt(
+                sock: u32,
+                opt: u32,
+                value: u64,
+            ) -> Result<(), HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-tcp-setsockopt"]
+                        fn wit_import1(_: i32, _: i32, _: i64, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(
+                        _: i32,
+                        _: i32,
+                        _: i64,
+                        _: *mut u8,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import1(
+                            _rt::as_i32(&sock),
+                            _rt::as_i32(&opt),
+                            _rt::as_i64(&value),
+                            ptr0,
+                        )
+                    };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result11 = match l2 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l3 = i32::from(
+                                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v10 = match l3 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e10 = {
+                                            let l4 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l5 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len6 = l5;
+                                            let bytes6 = _rt::Vec::from_raw_parts(
+                                                l4.cast(),
+                                                len6,
+                                                len6,
+                                            );
+                                            _rt::string_lift(bytes6)
+                                        };
+                                        HostError::Io(e10)
+                                    }
+                                    4 => {
+                                        let e10 = {
+                                            let l7 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l8 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len9 = l8;
+                                            let bytes9 = _rt::Vec::from_raw_parts(
+                                                l7.cast(),
+                                                len9,
+                                                len9,
+                                            );
+                                            _rt::string_lift(bytes9)
+                                        };
+                                        HostError::Internal(e10)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v10
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result11
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Create a UDP socket for the given family.
+            pub fn net_udp_create(family: u32) -> Result<u32, HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-udp-create"]
+                        fn wit_import1(_: i32, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import1(_rt::as_i32(&family), ptr0) };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result12 = match l2 {
+                        0 => {
+                            let e = {
+                                let l3 = *ptr0
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                l3 as u32
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l4 = i32::from(
+                                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v11 = match l4 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e11 = {
+                                            let l5 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l6 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len7 = l6;
+                                            let bytes7 = _rt::Vec::from_raw_parts(
+                                                l5.cast(),
+                                                len7,
+                                                len7,
+                                            );
+                                            _rt::string_lift(bytes7)
+                                        };
+                                        HostError::Io(e11)
+                                    }
+                                    4 => {
+                                        let e11 = {
+                                            let l8 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l9 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len10 = l9;
+                                            let bytes10 = _rt::Vec::from_raw_parts(
+                                                l8.cast(),
+                                                len10,
+                                                len10,
+                                            );
+                                            _rt::string_lift(bytes10)
+                                        };
+                                        HostError::Internal(e11)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v11
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result12
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Bind the socket to a local endpoint.  See `net-tcp-bind` for
+            /// the wire shape.
+            pub fn net_udp_bind(
+                sock: u32,
+                family: u32,
+                port: u32,
+                addr: &[u8],
+            ) -> Result<(), HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let vec0 = addr;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-udp-bind"]
+                        fn wit_import2(
+                            _: i32,
+                            _: i32,
+                            _: i32,
+                            _: *mut u8,
+                            _: usize,
+                            _: *mut u8,
+                        );
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import2(
+                        _: i32,
+                        _: i32,
+                        _: i32,
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import2(
+                            _rt::as_i32(&sock),
+                            _rt::as_i32(&family),
+                            _rt::as_i32(&port),
+                            ptr0.cast_mut(),
+                            len0,
+                            ptr1,
+                        )
+                    };
+                    let l3 = i32::from(*ptr1.add(0).cast::<u8>());
+                    let result12 = match l3 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l4 = i32::from(
+                                    *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v11 = match l4 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e11 = {
+                                            let l5 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l6 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len7 = l6;
+                                            let bytes7 = _rt::Vec::from_raw_parts(
+                                                l5.cast(),
+                                                len7,
+                                                len7,
+                                            );
+                                            _rt::string_lift(bytes7)
+                                        };
+                                        HostError::Io(e11)
+                                    }
+                                    4 => {
+                                        let e11 = {
+                                            let l8 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l9 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len10 = l9;
+                                            let bytes10 = _rt::Vec::from_raw_parts(
+                                                l8.cast(),
+                                                len10,
+                                                len10,
+                                            );
+                                            _rt::string_lift(bytes10)
+                                        };
+                                        HostError::Internal(e11)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v11
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result12
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Set the default peer for `net-udp-send-connected` /
+            /// `net-udp-recv-connected`.
+            pub fn net_udp_connect(
+                sock: u32,
+                family: u32,
+                port: u32,
+                addr: &[u8],
+            ) -> Result<(), HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let vec0 = addr;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-udp-connect"]
+                        fn wit_import2(
+                            _: i32,
+                            _: i32,
+                            _: i32,
+                            _: *mut u8,
+                            _: usize,
+                            _: *mut u8,
+                        );
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import2(
+                        _: i32,
+                        _: i32,
+                        _: i32,
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import2(
+                            _rt::as_i32(&sock),
+                            _rt::as_i32(&family),
+                            _rt::as_i32(&port),
+                            ptr0.cast_mut(),
+                            len0,
+                            ptr1,
+                        )
+                    };
+                    let l3 = i32::from(*ptr1.add(0).cast::<u8>());
+                    let result12 = match l3 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l4 = i32::from(
+                                    *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v11 = match l4 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e11 = {
+                                            let l5 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l6 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len7 = l6;
+                                            let bytes7 = _rt::Vec::from_raw_parts(
+                                                l5.cast(),
+                                                len7,
+                                                len7,
+                                            );
+                                            _rt::string_lift(bytes7)
+                                        };
+                                        HostError::Io(e11)
+                                    }
+                                    4 => {
+                                        let e11 = {
+                                            let l8 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l9 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len10 = l9;
+                                            let bytes10 = _rt::Vec::from_raw_parts(
+                                                l8.cast(),
+                                                len10,
+                                                len10,
+                                            );
+                                            _rt::string_lift(bytes10)
+                                        };
+                                        HostError::Internal(e11)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v11
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result12
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Undo `net-udp-connect`.
+            pub fn net_udp_disconnect(sock: u32) -> Result<(), HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-udp-disconnect"]
+                        fn wit_import1(_: i32, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import1(_rt::as_i32(&sock), ptr0) };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result11 = match l2 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l3 = i32::from(
+                                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v10 = match l3 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e10 = {
+                                            let l4 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l5 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len6 = l5;
+                                            let bytes6 = _rt::Vec::from_raw_parts(
+                                                l4.cast(),
+                                                len6,
+                                                len6,
+                                            );
+                                            _rt::string_lift(bytes6)
+                                        };
+                                        HostError::Io(e10)
+                                    }
+                                    4 => {
+                                        let e10 = {
+                                            let l7 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l8 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len9 = l8;
+                                            let bytes9 = _rt::Vec::from_raw_parts(
+                                                l7.cast(),
+                                                len9,
+                                                len9,
+                                            );
+                                            _rt::string_lift(bytes9)
+                                        };
+                                        HostError::Internal(e10)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v10
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result11
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Release the socket.
+            pub fn net_udp_close(sock: u32) -> Result<(), HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-udp-close"]
+                        fn wit_import1(_: i32, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import1(_rt::as_i32(&sock), ptr0) };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result11 = match l2 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l3 = i32::from(
+                                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v10 = match l3 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e10 = {
+                                            let l4 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l5 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len6 = l5;
+                                            let bytes6 = _rt::Vec::from_raw_parts(
+                                                l4.cast(),
+                                                len6,
+                                                len6,
+                                            );
+                                            _rt::string_lift(bytes6)
+                                        };
+                                        HostError::Io(e10)
+                                    }
+                                    4 => {
+                                        let e10 = {
+                                            let l7 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l8 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len9 = l8;
+                                            let bytes9 = _rt::Vec::from_raw_parts(
+                                                l7.cast(),
+                                                len9,
+                                                len9,
+                                            );
+                                            _rt::string_lift(bytes9)
+                                        };
+                                        HostError::Internal(e10)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v10
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result11
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Non-blocking send on a connected UDP socket (post
+            /// `net-udp-connect`).  Unconnected sendto needs `net-endpoint`
+            /// and lands with record support.
+            pub fn net_udp_send_connected(
+                sock: u32,
+                bytes: &[u8],
+            ) -> Result<u32, HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let vec0 = bytes;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-udp-send-connected"]
+                        fn wit_import2(_: i32, _: *mut u8, _: usize, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import2(
+                        _: i32,
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import2(_rt::as_i32(&sock), ptr0.cast_mut(), len0, ptr1)
+                    };
+                    let l3 = i32::from(*ptr1.add(0).cast::<u8>());
+                    let result13 = match l3 {
+                        0 => {
+                            let e = {
+                                let l4 = *ptr1
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                l4 as u32
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l5 = i32::from(
+                                    *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v12 = match l5 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e12 = {
+                                            let l6 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l7 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len8 = l7;
+                                            let bytes8 = _rt::Vec::from_raw_parts(
+                                                l6.cast(),
+                                                len8,
+                                                len8,
+                                            );
+                                            _rt::string_lift(bytes8)
+                                        };
+                                        HostError::Io(e12)
+                                    }
+                                    4 => {
+                                        let e12 = {
+                                            let l9 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l10 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len11 = l10;
+                                            let bytes11 = _rt::Vec::from_raw_parts(
+                                                l9.cast(),
+                                                len11,
+                                                len11,
+                                            );
+                                            _rt::string_lift(bytes11)
+                                        };
+                                        HostError::Internal(e12)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v12
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result13
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Non-blocking recv on a connected UDP socket.  Datagrams from
+            /// unknown peers are silently dropped by the kernel on connected
+            /// UDP sockets, matching POSIX semantics.
+            pub fn net_udp_recv_connected(
+                sock: u32,
+                max_len: u32,
+            ) -> Result<_rt::Vec<u8>, HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-udp-recv-connected"]
+                        fn wit_import1(_: i32, _: i32, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: i32, _: i32, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import1(_rt::as_i32(&sock), _rt::as_i32(&max_len), ptr0)
+                    };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result14 = match l2 {
+                        0 => {
+                            let e = {
+                                let l3 = *ptr0
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<*mut u8>();
+                                let l4 = *ptr0
+                                    .add(2 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let len5 = l4;
+                                _rt::Vec::from_raw_parts(l3.cast(), len5, len5)
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l6 = i32::from(
+                                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v13 = match l6 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e13 = {
+                                            let l7 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l8 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len9 = l8;
+                                            let bytes9 = _rt::Vec::from_raw_parts(
+                                                l7.cast(),
+                                                len9,
+                                                len9,
+                                            );
+                                            _rt::string_lift(bytes9)
+                                        };
+                                        HostError::Io(e13)
+                                    }
+                                    4 => {
+                                        let e13 = {
+                                            let l10 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l11 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len12 = l11;
+                                            let bytes12 = _rt::Vec::from_raw_parts(
+                                                l10.cast(),
+                                                len12,
+                                                len12,
+                                            );
+                                            _rt::string_lift(bytes12)
+                                        };
+                                        HostError::Internal(e13)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v13
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result14
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Unified UDP sockopt read.  `opt` shares the TCP catalog where
+            /// meaningful (hop-limit, recv/send-buffer-size); udp-specific
+            /// extras start at opt-id 128.
+            pub fn net_udp_getsockopt(sock: u32, opt: u32) -> Result<u64, HostError> {
+                unsafe {
+                    #[repr(align(8))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 16 + 2 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 16
+                            + 2 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-udp-getsockopt"]
+                        fn wit_import1(_: i32, _: i32, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: i32, _: i32, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import1(_rt::as_i32(&sock), _rt::as_i32(&opt), ptr0) };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result12 = match l2 {
+                        0 => {
+                            let e = {
+                                let l3 = *ptr0.add(8).cast::<i64>();
+                                l3 as u64
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l4 = i32::from(*ptr0.add(8).cast::<u8>());
+                                let v11 = match l4 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e11 = {
+                                            let l5 = *ptr0
+                                                .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l6 = *ptr0
+                                                .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len7 = l6;
+                                            let bytes7 = _rt::Vec::from_raw_parts(
+                                                l5.cast(),
+                                                len7,
+                                                len7,
+                                            );
+                                            _rt::string_lift(bytes7)
+                                        };
+                                        HostError::Io(e11)
+                                    }
+                                    4 => {
+                                        let e11 = {
+                                            let l8 = *ptr0
+                                                .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l9 = *ptr0
+                                                .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len10 = l9;
+                                            let bytes10 = _rt::Vec::from_raw_parts(
+                                                l8.cast(),
+                                                len10,
+                                                len10,
+                                            );
+                                            _rt::string_lift(bytes10)
+                                        };
+                                        HostError::Internal(e11)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v11
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result12
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            pub fn net_udp_setsockopt(
+                sock: u32,
+                opt: u32,
+                value: u64,
+            ) -> Result<(), HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-udp-setsockopt"]
+                        fn wit_import1(_: i32, _: i32, _: i64, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(
+                        _: i32,
+                        _: i32,
+                        _: i64,
+                        _: *mut u8,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import1(
+                            _rt::as_i32(&sock),
+                            _rt::as_i32(&opt),
+                            _rt::as_i64(&value),
+                            ptr0,
+                        )
+                    };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result11 = match l2 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l3 = i32::from(
+                                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v10 = match l3 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e10 = {
+                                            let l4 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l5 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len6 = l5;
+                                            let bytes6 = _rt::Vec::from_raw_parts(
+                                                l4.cast(),
+                                                len6,
+                                                len6,
+                                            );
+                                            _rt::string_lift(bytes6)
+                                        };
+                                        HostError::Io(e10)
+                                    }
+                                    4 => {
+                                        let e10 = {
+                                            let l7 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l8 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len9 = l8;
+                                            let bytes9 = _rt::Vec::from_raw_parts(
+                                                l7.cast(),
+                                                len9,
+                                                len9,
+                                            );
+                                            _rt::string_lift(bytes9)
+                                        };
+                                        HostError::Internal(e10)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v10
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result11
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Snapshot the current readiness of `sock`.  Never blocks.
+            /// Returned bitmask:
+            ///   bit 0 readable
+            ///   bit 1 writable
+            ///   bit 2 error (peer reset, hup, etc.)
+            /// The wasi:sockets guest executor calls this per socket per
+            /// tick; when `wasm-cm` grows a wasm-native poll surface it can
+            /// replace this bitmask read with an epoll-shaped one.
+            pub fn net_poll(sock: u32) -> Result<u32, HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-poll"]
+                        fn wit_import1(_: i32, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import1(_rt::as_i32(&sock), ptr0) };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result12 = match l2 {
+                        0 => {
+                            let e = {
+                                let l3 = *ptr0
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                l3 as u32
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l4 = i32::from(
+                                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v11 = match l4 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e11 = {
+                                            let l5 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l6 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len7 = l6;
+                                            let bytes7 = _rt::Vec::from_raw_parts(
+                                                l5.cast(),
+                                                len7,
+                                                len7,
+                                            );
+                                            _rt::string_lift(bytes7)
+                                        };
+                                        HostError::Io(e11)
+                                    }
+                                    4 => {
+                                        let e11 = {
+                                            let l8 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l9 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len10 = l9;
+                                            let bytes10 = _rt::Vec::from_raw_parts(
+                                                l8.cast(),
+                                                len10,
+                                                len10,
+                                            );
+                                            _rt::string_lift(bytes10)
+                                        };
+                                        HostError::Internal(e11)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v11
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result12
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Register interest in the given readiness events for `sock`
+            /// and resolve when at least one of them is observed. Bitmask
+            /// follows `net-poll`'s convention:
+            ///   bit 0 readable
+            ///   bit 1 writable
+            ///   bit 2 error/hup
+            ///
+            /// The future resolves with the actual observed readiness
+            /// bitmask (may be a superset of the requested set; kernels
+            /// don't always report exactly the bit asked for). Dropping the
+            /// future without resolving it cancels the registration on the
+            /// host side.
+            ///
+            /// Multiple concurrent waits on the same socket are allowed;
+            /// each carries its own registration. Semantically equivalent
+            /// to `epoll_wait(EPOLLONESHOT)` per registration.
+            ///
+            /// Complements `net-poll` — poll is a snapshot, wait is a
+            /// subscribe. Guests that today busy-loop
+            /// (`net-poll` → sleep → retry) can switch to
+            /// `net-wait(fd, interest).await` for real event-driven wakes.
+            /// Backends that don't ship a native `net-wait` return
+            /// `host-error::internal("...")` on first use so the guest can
+            /// fall back to the poll+timer pattern.
+            ///
+            /// See wasi-rs/docs/wasm-native-poll-design.md for the full
+            /// migration plan.
+            pub fn net_wait(
+                sock: u32,
+                interest: u32,
+            ) -> wit_bindgen_rt::async_support::FutureReader<Result<u32, HostError>> {
+                unsafe {
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-wait"]
+                        fn wit_import0(_: i32, _: i32) -> i32;
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import0(_: i32, _: i32) -> i32 {
+                        unreachable!()
+                    }
+                    let ret = unsafe {
+                        wit_import0(_rt::as_i32(&sock), _rt::as_i32(&interest))
+                    };
+                    unsafe {
+                        wit_bindgen_rt::async_support::FutureReader::from_handle_and_vtable(
+                            ret as u32,
+                            &super::super::super::wit_future::vtable0::VTABLE,
+                        )
+                    }
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Local (bound) endpoint of a TCP socket.  Fails with
+            /// `invalid-argument` before the socket has been bound.
+            pub fn net_tcp_local_addr(sock: u32) -> Result<NetEndpoint, HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 16 + 3 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 16
+                            + 3 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-tcp-local-addr"]
+                        fn wit_import1(_: i32, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import1(_rt::as_i32(&sock), ptr0) };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result18 = match l2 {
+                        0 => {
+                            let e = {
+                                let l3 = *ptr0
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                let l4 = *ptr0
+                                    .add(4 + 1 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                let l5 = *ptr0
+                                    .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<*mut u8>();
+                                let l6 = *ptr0
+                                    .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let len7 = l6;
+                                let l8 = *ptr0
+                                    .add(8 + 3 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                let l9 = *ptr0
+                                    .add(12 + 3 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                NetEndpoint {
+                                    family: l3 as u32,
+                                    port: l4 as u32,
+                                    addr: _rt::Vec::from_raw_parts(l5.cast(), len7, len7),
+                                    scope_id: l8 as u32,
+                                    flow_info: l9 as u32,
+                                }
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l10 = i32::from(
+                                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v17 = match l10 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e17 = {
+                                            let l11 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l12 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len13 = l12;
+                                            let bytes13 = _rt::Vec::from_raw_parts(
+                                                l11.cast(),
+                                                len13,
+                                                len13,
+                                            );
+                                            _rt::string_lift(bytes13)
+                                        };
+                                        HostError::Io(e17)
+                                    }
+                                    4 => {
+                                        let e17 = {
+                                            let l14 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l15 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len16 = l15;
+                                            let bytes16 = _rt::Vec::from_raw_parts(
+                                                l14.cast(),
+                                                len16,
+                                                len16,
+                                            );
+                                            _rt::string_lift(bytes16)
+                                        };
+                                        HostError::Internal(e17)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v17
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result18
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Remote (peer) endpoint of a connected TCP socket.  Fails with
+            /// `invalid-argument` before the socket has been connected /
+            /// accepted.
+            pub fn net_tcp_remote_addr(sock: u32) -> Result<NetEndpoint, HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 16 + 3 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 16
+                            + 3 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-tcp-remote-addr"]
+                        fn wit_import1(_: i32, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import1(_rt::as_i32(&sock), ptr0) };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result18 = match l2 {
+                        0 => {
+                            let e = {
+                                let l3 = *ptr0
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                let l4 = *ptr0
+                                    .add(4 + 1 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                let l5 = *ptr0
+                                    .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<*mut u8>();
+                                let l6 = *ptr0
+                                    .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let len7 = l6;
+                                let l8 = *ptr0
+                                    .add(8 + 3 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                let l9 = *ptr0
+                                    .add(12 + 3 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                NetEndpoint {
+                                    family: l3 as u32,
+                                    port: l4 as u32,
+                                    addr: _rt::Vec::from_raw_parts(l5.cast(), len7, len7),
+                                    scope_id: l8 as u32,
+                                    flow_info: l9 as u32,
+                                }
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l10 = i32::from(
+                                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v17 = match l10 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e17 = {
+                                            let l11 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l12 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len13 = l12;
+                                            let bytes13 = _rt::Vec::from_raw_parts(
+                                                l11.cast(),
+                                                len13,
+                                                len13,
+                                            );
+                                            _rt::string_lift(bytes13)
+                                        };
+                                        HostError::Io(e17)
+                                    }
+                                    4 => {
+                                        let e17 = {
+                                            let l14 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l15 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len16 = l15;
+                                            let bytes16 = _rt::Vec::from_raw_parts(
+                                                l14.cast(),
+                                                len16,
+                                                len16,
+                                            );
+                                            _rt::string_lift(bytes16)
+                                        };
+                                        HostError::Internal(e17)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v17
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result18
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Local (bound) endpoint of a UDP socket.
+            pub fn net_udp_local_addr(sock: u32) -> Result<NetEndpoint, HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 16 + 3 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 16
+                            + 3 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-udp-local-addr"]
+                        fn wit_import1(_: i32, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import1(_rt::as_i32(&sock), ptr0) };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result18 = match l2 {
+                        0 => {
+                            let e = {
+                                let l3 = *ptr0
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                let l4 = *ptr0
+                                    .add(4 + 1 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                let l5 = *ptr0
+                                    .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<*mut u8>();
+                                let l6 = *ptr0
+                                    .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let len7 = l6;
+                                let l8 = *ptr0
+                                    .add(8 + 3 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                let l9 = *ptr0
+                                    .add(12 + 3 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                NetEndpoint {
+                                    family: l3 as u32,
+                                    port: l4 as u32,
+                                    addr: _rt::Vec::from_raw_parts(l5.cast(), len7, len7),
+                                    scope_id: l8 as u32,
+                                    flow_info: l9 as u32,
+                                }
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l10 = i32::from(
+                                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v17 = match l10 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e17 = {
+                                            let l11 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l12 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len13 = l12;
+                                            let bytes13 = _rt::Vec::from_raw_parts(
+                                                l11.cast(),
+                                                len13,
+                                                len13,
+                                            );
+                                            _rt::string_lift(bytes13)
+                                        };
+                                        HostError::Io(e17)
+                                    }
+                                    4 => {
+                                        let e17 = {
+                                            let l14 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l15 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len16 = l15;
+                                            let bytes16 = _rt::Vec::from_raw_parts(
+                                                l14.cast(),
+                                                len16,
+                                                len16,
+                                            );
+                                            _rt::string_lift(bytes16)
+                                        };
+                                        HostError::Internal(e17)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v17
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result18
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Remote (peer) endpoint of a UDP socket connected via
+            /// `net-udp-connect`.
+            pub fn net_udp_remote_addr(sock: u32) -> Result<NetEndpoint, HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 16 + 3 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 16
+                            + 3 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-udp-remote-addr"]
+                        fn wit_import1(_: i32, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import1(_rt::as_i32(&sock), ptr0) };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result18 = match l2 {
+                        0 => {
+                            let e = {
+                                let l3 = *ptr0
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                let l4 = *ptr0
+                                    .add(4 + 1 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                let l5 = *ptr0
+                                    .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<*mut u8>();
+                                let l6 = *ptr0
+                                    .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let len7 = l6;
+                                let l8 = *ptr0
+                                    .add(8 + 3 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                let l9 = *ptr0
+                                    .add(12 + 3 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                NetEndpoint {
+                                    family: l3 as u32,
+                                    port: l4 as u32,
+                                    addr: _rt::Vec::from_raw_parts(l5.cast(), len7, len7),
+                                    scope_id: l8 as u32,
+                                    flow_info: l9 as u32,
+                                }
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l10 = i32::from(
+                                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v17 = match l10 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e17 = {
+                                            let l11 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l12 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len13 = l12;
+                                            let bytes13 = _rt::Vec::from_raw_parts(
+                                                l11.cast(),
+                                                len13,
+                                                len13,
+                                            );
+                                            _rt::string_lift(bytes13)
+                                        };
+                                        HostError::Io(e17)
+                                    }
+                                    4 => {
+                                        let e17 = {
+                                            let l14 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l15 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len16 = l15;
+                                            let bytes16 = _rt::Vec::from_raw_parts(
+                                                l14.cast(),
+                                                len16,
+                                                len16,
+                                            );
+                                            _rt::string_lift(bytes16)
+                                        };
+                                        HostError::Internal(e17)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v17
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result18
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// -----------------------------------------------------------------
+            /// Sockets — DNS + unconnected UDP.
+            ///
+            /// Bespoke codegen slots handle the list-of-record and
+            /// record-in-param shapes needed here (see
+            /// `tools/host-primitives-codegen/src/main.rs`).  Any future
+            /// caller-visible surface that resembles `list<record>` /
+            /// `record` params can adopt the same pattern.
+            /// -----------------------------------------------------------------
+            /// Non-blocking unconnected UDP send.  `bytes` is written as a
+            /// single datagram to the remote endpoint described by the
+            /// flattened `remote-*` fields.  Returns bytes accepted (equal
+            /// to `bytes.len()` on success; UDP writes are atomic per
+            /// datagram); `would-block` when the send buffer is full.
+            ///
+            /// The endpoint fields are lowered as scalars + a `list<u8>`
+            /// address by the bespoke codegen slot; they mirror the layout
+            /// of `net-endpoint`.
+            pub fn net_udp_send_to(
+                sock: u32,
+                bytes: &[u8],
+                remote: &NetEndpoint,
+            ) -> Result<u32, HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let vec0 = bytes;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    let NetEndpoint {
+                        family: family1,
+                        port: port1,
+                        addr: addr1,
+                        scope_id: scope_id1,
+                        flow_info: flow_info1,
+                    } = remote;
+                    let vec2 = addr1;
+                    let ptr2 = vec2.as_ptr().cast::<u8>();
+                    let len2 = vec2.len();
+                    let ptr3 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-udp-send-to"]
+                        fn wit_import4(
+                            _: i32,
+                            _: *mut u8,
+                            _: usize,
+                            _: i32,
+                            _: i32,
+                            _: *mut u8,
+                            _: usize,
+                            _: i32,
+                            _: i32,
+                            _: *mut u8,
+                        );
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import4(
+                        _: i32,
+                        _: *mut u8,
+                        _: usize,
+                        _: i32,
+                        _: i32,
+                        _: *mut u8,
+                        _: usize,
+                        _: i32,
+                        _: i32,
+                        _: *mut u8,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import4(
+                            _rt::as_i32(&sock),
+                            ptr0.cast_mut(),
+                            len0,
+                            _rt::as_i32(family1),
+                            _rt::as_i32(port1),
+                            ptr2.cast_mut(),
+                            len2,
+                            _rt::as_i32(scope_id1),
+                            _rt::as_i32(flow_info1),
+                            ptr3,
+                        )
+                    };
+                    let l5 = i32::from(*ptr3.add(0).cast::<u8>());
+                    let result15 = match l5 {
+                        0 => {
+                            let e = {
+                                let l6 = *ptr3
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                l6 as u32
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l7 = i32::from(
+                                    *ptr3.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v14 = match l7 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e14 = {
+                                            let l8 = *ptr3
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l9 = *ptr3
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len10 = l9;
+                                            let bytes10 = _rt::Vec::from_raw_parts(
+                                                l8.cast(),
+                                                len10,
+                                                len10,
+                                            );
+                                            _rt::string_lift(bytes10)
+                                        };
+                                        HostError::Io(e14)
+                                    }
+                                    4 => {
+                                        let e14 = {
+                                            let l11 = *ptr3
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l12 = *ptr3
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len13 = l12;
+                                            let bytes13 = _rt::Vec::from_raw_parts(
+                                                l11.cast(),
+                                                len13,
+                                                len13,
+                                            );
+                                            _rt::string_lift(bytes13)
+                                        };
+                                        HostError::Internal(e14)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v14
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result15
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Non-blocking unconnected UDP recv.  Returns `(bytes, sender-
+            /// endpoint)` on success; `would-block` error when no datagram
+            /// is available.  Empty datagrams surface as `(vec![], from)`.
+            ///
+            /// The bespoke codegen slot for `wasip2_host.*` lowers the
+            /// tuple return to two out-pointers (out_buf_ptr + out_ep_ptr)
+            /// instead of stuffing the compound value through a single
+            /// scalar; the wit-bindgen canonical-ABI path sees the tuple
+            /// directly.
+            pub fn net_udp_recv_from(
+                sock: u32,
+                max_len: u32,
+            ) -> Result<(_rt::Vec<u8>, NetEndpoint), HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 16 + 5 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 16
+                            + 5 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-udp-recv-from"]
+                        fn wit_import1(_: i32, _: i32, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: i32, _: i32, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import1(_rt::as_i32(&sock), _rt::as_i32(&max_len), ptr0)
+                    };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result21 = match l2 {
+                        0 => {
+                            let e = {
+                                let l3 = *ptr0
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<*mut u8>();
+                                let l4 = *ptr0
+                                    .add(2 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let len5 = l4;
+                                let l6 = *ptr0
+                                    .add(3 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                let l7 = *ptr0
+                                    .add(4 + 3 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                let l8 = *ptr0
+                                    .add(8 + 3 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<*mut u8>();
+                                let l9 = *ptr0
+                                    .add(8 + 4 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let len10 = l9;
+                                let l11 = *ptr0
+                                    .add(8 + 5 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                let l12 = *ptr0
+                                    .add(12 + 5 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                (
+                                    _rt::Vec::from_raw_parts(l3.cast(), len5, len5),
+                                    NetEndpoint {
+                                        family: l6 as u32,
+                                        port: l7 as u32,
+                                        addr: _rt::Vec::from_raw_parts(l8.cast(), len10, len10),
+                                        scope_id: l11 as u32,
+                                        flow_info: l12 as u32,
+                                    },
+                                )
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l13 = i32::from(
+                                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v20 = match l13 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e20 = {
+                                            let l14 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l15 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len16 = l15;
+                                            let bytes16 = _rt::Vec::from_raw_parts(
+                                                l14.cast(),
+                                                len16,
+                                                len16,
+                                            );
+                                            _rt::string_lift(bytes16)
+                                        };
+                                        HostError::Io(e20)
+                                    }
+                                    4 => {
+                                        let e20 = {
+                                            let l17 = *ptr0
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l18 = *ptr0
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len19 = l18;
+                                            let bytes19 = _rt::Vec::from_raw_parts(
+                                                l17.cast(),
+                                                len19,
+                                                len19,
+                                            );
+                                            _rt::string_lift(bytes19)
+                                        };
+                                        HostError::Internal(e20)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v20
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result21
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Resolve `name` to a list of endpoints.  Blocking-and-single-
+            /// call by design: the host may fan out to an async resolver
+            /// internally, but the primitive presents a synchronous face.
+            /// Returns at least one endpoint on success (matches
+            /// wasi:sockets/ip-name-lookup); literal IPv4/IPv6 addresses are
+            /// handled in the guest and never reach this primitive.
+            ///
+            /// The bespoke codegen slot splits the return into
+            /// `_len(name) -> i32` (count of endpoints, negative for error)
+            /// and `_get(name, index, out_ptr) -> i32` (fills 36-byte payload
+            /// at `out_ptr` for the endpoint at `index`).  Callers loop from
+            /// 0..count.
+            pub fn net_dns_resolve(
+                name: &str,
+            ) -> Result<_rt::Vec<NetEndpoint>, HostError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let vec0 = name;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "net-dns-resolve"]
+                        fn wit_import2(_: *mut u8, _: usize, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import2(_: *mut u8, _: usize, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import2(ptr0.cast_mut(), len0, ptr1) };
+                    let l3 = i32::from(*ptr1.add(0).cast::<u8>());
+                    let result22 = match l3 {
+                        0 => {
+                            let e = {
+                                let l4 = *ptr1
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<*mut u8>();
+                                let l5 = *ptr1
+                                    .add(2 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let base13 = l4;
+                                let len13 = l5;
+                                let mut result13 = _rt::Vec::with_capacity(len13);
+                                for i in 0..len13 {
+                                    let base = base13
+                                        .add(i * (16 + 2 * ::core::mem::size_of::<*const u8>()));
+                                    let e13 = {
+                                        let l6 = *base.add(0).cast::<i32>();
+                                        let l7 = *base.add(4).cast::<i32>();
+                                        let l8 = *base.add(8).cast::<*mut u8>();
+                                        let l9 = *base
+                                            .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<usize>();
+                                        let len10 = l9;
+                                        let l11 = *base
+                                            .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<i32>();
+                                        let l12 = *base
+                                            .add(12 + 2 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<i32>();
+                                        NetEndpoint {
+                                            family: l6 as u32,
+                                            port: l7 as u32,
+                                            addr: _rt::Vec::from_raw_parts(l8.cast(), len10, len10),
+                                            scope_id: l11 as u32,
+                                            flow_info: l12 as u32,
+                                        }
+                                    };
+                                    result13.push(e13);
+                                }
+                                _rt::cabi_dealloc(
+                                    base13,
+                                    len13 * (16 + 2 * ::core::mem::size_of::<*const u8>()),
+                                    ::core::mem::size_of::<*const u8>(),
+                                );
+                                result13
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l14 = i32::from(
+                                    *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                let v21 = match l14 {
+                                    0 => HostError::NotFound,
+                                    1 => HostError::PermissionDenied,
+                                    2 => HostError::InvalidArgument,
+                                    3 => {
+                                        let e21 = {
+                                            let l15 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l16 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len17 = l16;
+                                            let bytes17 = _rt::Vec::from_raw_parts(
+                                                l15.cast(),
+                                                len17,
+                                                len17,
+                                            );
+                                            _rt::string_lift(bytes17)
+                                        };
+                                        HostError::Io(e21)
+                                    }
+                                    4 => {
+                                        let e21 = {
+                                            let l18 = *ptr1
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l19 = *ptr1
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len20 = l19;
+                                            let bytes20 = _rt::Vec::from_raw_parts(
+                                                l18.cast(),
+                                                len20,
+                                                len20,
+                                            );
+                                            _rt::string_lift(bytes20)
+                                        };
+                                        HostError::Internal(e21)
+                                    }
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        HostError::WouldBlock
+                                    }
+                                };
+                                v21
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result22
                 }
             }
         }
@@ -1490,7 +6650,7 @@ pub mod wasmos {
                     );
                     let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasmos:runtime/timers@0.2.0")]
+                    #[link(wasm_import_module = "wasmos:runtime/timers@0.3.0")]
                     unsafe extern "C" {
                         #[link_name = "wait-for-nanos"]
                         fn wit_import1(_: i64, _: *mut u8);
@@ -1555,7 +6715,7 @@ pub mod wasmos {
                     );
                     let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasmos:runtime/timers@0.2.0")]
+                    #[link(wasm_import_module = "wasmos:runtime/timers@0.3.0")]
                     unsafe extern "C" {
                         #[link_name = "wait-until-nanos"]
                         fn wit_import1(_: i64, _: *mut u8);
@@ -1675,28 +6835,28 @@ pub mod exports {
                     fn wait_for(how_long: Duration) -> ();
                 }
                 #[doc(hidden)]
-                macro_rules! __export_wasi_clocks_monotonic_clock_0_3_0_cabi {
+                macro_rules! __export_wasi_clocks_monotonic_clock_0_3_1_cabi {
                     ($ty:ident with_types_in $($path_to_types:tt)*) => {
                         const _ : () = { #[unsafe (export_name =
-                        "wasi:clocks/monotonic-clock@0.3.0#now")] unsafe extern "C" fn
+                        "wasi:clocks/monotonic-clock@0.3.1#now")] unsafe extern "C" fn
                         export_now() -> i64 { unsafe { $($path_to_types)*::
                         _export_now_cabi::<$ty > () } } #[unsafe (export_name =
-                        "wasi:clocks/monotonic-clock@0.3.0#get-resolution")] unsafe
+                        "wasi:clocks/monotonic-clock@0.3.1#get-resolution")] unsafe
                         extern "C" fn export_get_resolution() -> i64 { unsafe {
                         $($path_to_types)*:: _export_get_resolution_cabi::<$ty > () } }
                         #[unsafe (export_name =
-                        "wasi:clocks/monotonic-clock@0.3.0#[async]wait-until")] unsafe
+                        "wasi:clocks/monotonic-clock@0.3.1#[async]wait-until")] unsafe
                         extern "C" fn export_async_wait_until(arg0 : i64,) { unsafe {
                         $($path_to_types)*:: _export_async_wait_until_cabi::<$ty > (arg0)
                         } } #[unsafe (export_name =
-                        "wasi:clocks/monotonic-clock@0.3.0#[async]wait-for")] unsafe
+                        "wasi:clocks/monotonic-clock@0.3.1#[async]wait-for")] unsafe
                         extern "C" fn export_async_wait_for(arg0 : i64,) { unsafe {
                         $($path_to_types)*:: _export_async_wait_for_cabi::<$ty > (arg0) }
                         } };
                     };
                 }
                 #[doc(hidden)]
-                pub(crate) use __export_wasi_clocks_monotonic_clock_0_3_0_cabi;
+                pub(crate) use __export_wasi_clocks_monotonic_clock_0_3_1_cabi;
             }
             /// WASI System Clock is a clock API intended to let users query the current
             /// time. The clock is not necessarily monotonic as it may be reset.
@@ -1779,20 +6939,20 @@ pub mod exports {
                     fn get_resolution() -> Duration;
                 }
                 #[doc(hidden)]
-                macro_rules! __export_wasi_clocks_system_clock_0_3_0_cabi {
+                macro_rules! __export_wasi_clocks_system_clock_0_3_1_cabi {
                     ($ty:ident with_types_in $($path_to_types:tt)*) => {
                         const _ : () = { #[unsafe (export_name =
-                        "wasi:clocks/system-clock@0.3.0#now")] unsafe extern "C" fn
+                        "wasi:clocks/system-clock@0.3.1#now")] unsafe extern "C" fn
                         export_now() -> * mut u8 { unsafe { $($path_to_types)*::
                         _export_now_cabi::<$ty > () } } #[unsafe (export_name =
-                        "wasi:clocks/system-clock@0.3.0#get-resolution")] unsafe extern
+                        "wasi:clocks/system-clock@0.3.1#get-resolution")] unsafe extern
                         "C" fn export_get_resolution() -> i64 { unsafe {
                         $($path_to_types)*:: _export_get_resolution_cabi::<$ty > () } }
                         };
                     };
                 }
                 #[doc(hidden)]
-                pub(crate) use __export_wasi_clocks_system_clock_0_3_0_cabi;
+                pub(crate) use __export_wasi_clocks_system_clock_0_3_1_cabi;
                 #[repr(align(8))]
                 struct _RetArea([::core::mem::MaybeUninit<u8>; 16]);
                 static mut _RET_AREA: _RetArea = _RetArea(
@@ -1806,6 +6966,7 @@ pub mod exports {
 mod _rt {
     #![allow(dead_code, clippy::all)]
     pub use alloc_crate::string::String;
+    pub use alloc_crate::vec::Vec;
     pub fn as_i32<T: AsI32>(t: T) -> i32 {
         t.as_i32()
     }
@@ -1865,7 +7026,6 @@ mod _rt {
             self as i32
         }
     }
-    pub use alloc_crate::vec::Vec;
     pub unsafe fn string_lift(bytes: Vec<u8>) -> String {
         if cfg!(debug_assertions) {
             String::from_utf8(bytes).unwrap()
@@ -1903,11 +7063,306 @@ mod _rt {
             self as i64
         }
     }
+    pub use alloc_crate::boxed::Box;
+    pub unsafe fn cabi_dealloc(ptr: *mut u8, size: usize, align: usize) {
+        if size == 0 {
+            return;
+        }
+        let layout = alloc::Layout::from_size_align_unchecked(size, align);
+        alloc::dealloc(ptr, layout);
+    }
     #[cfg(target_arch = "wasm32")]
     pub fn run_ctors_once() {
         wit_bindgen_rt::run_ctors_once();
     }
     extern crate alloc as alloc_crate;
+    pub use alloc_crate::alloc;
+}
+pub mod wit_future {
+    #![allow(dead_code, unused_variables, clippy::all)]
+    #[doc(hidden)]
+    pub trait FuturePayload: Unpin + Sized + 'static {
+        const VTABLE: &'static wit_bindgen_rt::async_support::FutureVtable<Self>;
+    }
+    #[doc(hidden)]
+    pub mod vtable0 {
+        fn write(
+            future: u32,
+            value: Result<u32, super::super::wasip2::host::primitives::HostError>,
+        ) -> ::core::pin::Pin<
+            super::super::_rt::Box<dyn ::core::future::Future<Output = bool>>,
+        > {
+            super::super::_rt::Box::pin(async move {
+                #[repr(align(4))]
+                struct Buffer([::core::mem::MaybeUninit<u8>; 16]);
+                let mut buffer = Buffer([::core::mem::MaybeUninit::uninit(); 16]);
+                let address = buffer.0.as_mut_ptr() as *mut u8;
+                unsafe {
+                    match &value {
+                        Ok(e) => {
+                            *address.add(0).cast::<u8>() = (0i32) as u8;
+                            *address
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<i32>() = super::super::_rt::as_i32(e);
+                        }
+                        Err(e) => {
+                            *address.add(0).cast::<u8>() = (1i32) as u8;
+                            use super::super::wasip2::host::primitives::HostError as V2;
+                            match e {
+                                V2::NotFound => {
+                                    *address
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                                V2::PermissionDenied => {
+                                    *address
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                }
+                                V2::InvalidArgument => {
+                                    *address
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (2i32) as u8;
+                                }
+                                V2::Io(e) => {
+                                    *address
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (3i32) as u8;
+                                    let vec0 = e;
+                                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                                    let len0 = vec0.len();
+                                    *address
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len0;
+                                    *address
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr0.cast_mut();
+                                }
+                                V2::Internal(e) => {
+                                    *address
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (4i32) as u8;
+                                    let vec1 = e;
+                                    let ptr1 = vec1.as_ptr().cast::<u8>();
+                                    let len1 = vec1.len();
+                                    *address
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len1;
+                                    *address
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr1.cast_mut();
+                                }
+                                V2::WouldBlock => {
+                                    *address
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (5i32) as u8;
+                                }
+                            }
+                        }
+                    };
+                }
+                match unsafe {
+                    wit_bindgen_rt::async_support::await_future_result(
+                            start_write,
+                            future,
+                            address,
+                        )
+                        .await
+                } {
+                    wit_bindgen_rt::async_support::AsyncWaitResult::Values(_) => true,
+                    wit_bindgen_rt::async_support::AsyncWaitResult::End => false,
+                    wit_bindgen_rt::async_support::AsyncWaitResult::Error(_) => {
+                        unreachable!("received error while performing write")
+                    }
+                }
+            })
+        }
+        fn read(
+            future: u32,
+        ) -> ::core::pin::Pin<
+            super::super::_rt::Box<
+                dyn ::core::future::Future<
+                    Output = ::std::option::Option<
+                        ::std::result::Result<
+                            Result<
+                                u32,
+                                super::super::wasip2::host::primitives::HostError,
+                            >,
+                            wit_bindgen_rt::async_support::ErrorContext,
+                        >,
+                    >,
+                >,
+            >,
+        > {
+            super::super::_rt::Box::pin(async move {
+                struct Buffer([::core::mem::MaybeUninit<u8>; 16]);
+                let mut buffer = Buffer([::core::mem::MaybeUninit::uninit(); 16]);
+                let address = buffer.0.as_mut_ptr() as *mut u8;
+                match unsafe {
+                    wit_bindgen_rt::async_support::await_future_result(
+                            start_read,
+                            future,
+                            address,
+                        )
+                        .await
+                } {
+                    wit_bindgen_rt::async_support::AsyncWaitResult::Values(v) => {
+                        let value = unsafe {
+                            let l0 = i32::from(*address.add(0).cast::<u8>());
+                            match l0 {
+                                0 => {
+                                    let e = {
+                                        let l1 = *address
+                                            .add(::core::mem::size_of::<*const u8>())
+                                            .cast::<i32>();
+                                        l1 as u32
+                                    };
+                                    Ok(e)
+                                }
+                                1 => {
+                                    let e = {
+                                        let l2 = i32::from(
+                                            *address
+                                                .add(::core::mem::size_of::<*const u8>())
+                                                .cast::<u8>(),
+                                        );
+                                        use super::super::wasip2::host::primitives::HostError as V9;
+                                        let v9 = match l2 {
+                                            0 => V9::NotFound,
+                                            1 => V9::PermissionDenied,
+                                            2 => V9::InvalidArgument,
+                                            3 => {
+                                                let e9 = {
+                                                    let l3 = *address
+                                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<*mut u8>();
+                                                    let l4 = *address
+                                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<usize>();
+                                                    let len5 = l4;
+                                                    let bytes5 = super::super::_rt::Vec::from_raw_parts(
+                                                        l3.cast(),
+                                                        len5,
+                                                        len5,
+                                                    );
+                                                    super::super::_rt::string_lift(bytes5)
+                                                };
+                                                V9::Io(e9)
+                                            }
+                                            4 => {
+                                                let e9 = {
+                                                    let l6 = *address
+                                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<*mut u8>();
+                                                    let l7 = *address
+                                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<usize>();
+                                                    let len8 = l7;
+                                                    let bytes8 = super::super::_rt::Vec::from_raw_parts(
+                                                        l6.cast(),
+                                                        len8,
+                                                        len8,
+                                                    );
+                                                    super::super::_rt::string_lift(bytes8)
+                                                };
+                                                V9::Internal(e9)
+                                            }
+                                            n => {
+                                                debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                                V9::WouldBlock
+                                            }
+                                        };
+                                        v9
+                                    };
+                                    Err(e)
+                                }
+                                _ => super::super::_rt::invalid_enum_discriminant(),
+                            }
+                        };
+                        Some(Ok(value))
+                    }
+                    wit_bindgen_rt::async_support::AsyncWaitResult::Error(e) => {
+                        Some(
+                            Err(
+                                wit_bindgen_rt::async_support::ErrorContext::from_handle(e),
+                            ),
+                        )
+                    }
+                    wit_bindgen_rt::async_support::AsyncWaitResult::End => None,
+                }
+            })
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        unsafe extern "C" fn cancel_write(_: u32) -> u32 {
+            unreachable!()
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        unsafe extern "C" fn cancel_read(_: u32) -> u32 {
+            unreachable!()
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        unsafe extern "C" fn close_writable(_: u32, _: u32) {
+            unreachable!()
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        unsafe extern "C" fn close_readable(_: u32, _: u32) {
+            unreachable!()
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        unsafe extern "C" fn new() -> u32 {
+            unreachable!()
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        unsafe extern "C" fn start_read(_: u32, _: *mut u8) -> u32 {
+            unreachable!()
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        unsafe extern "C" fn start_write(_: u32, _: *mut u8) -> u32 {
+            unreachable!()
+        }
+        #[cfg(target_arch = "wasm32")]
+        #[link(wasm_import_module = "wasip2:host/primitives@0.1.0")]
+        unsafe extern "C" {
+            #[link_name = "[future-new-0]net-wait"]
+            fn new() -> u32;
+            #[link_name = "[future-cancel-write-0]net-wait"]
+            fn cancel_write(_: u32) -> u32;
+            #[link_name = "[future-cancel-read-0]net-wait"]
+            fn cancel_read(_: u32) -> u32;
+            #[link_name = "[future-close-writable-0]net-wait"]
+            fn close_writable(_: u32, _: u32);
+            #[link_name = "[future-close-readable-0]net-wait"]
+            fn close_readable(_: u32, _: u32);
+            #[link_name = "[async-lower][future-read-0]net-wait"]
+            fn start_read(_: u32, _: *mut u8) -> u32;
+            #[link_name = "[async-lower][future-write-0]net-wait"]
+            fn start_write(_: u32, _: *mut u8) -> u32;
+        }
+        pub static VTABLE: wit_bindgen_rt::async_support::FutureVtable<
+            Result<u32, super::super::wasip2::host::primitives::HostError>,
+        > = wit_bindgen_rt::async_support::FutureVtable::<
+            Result<u32, super::super::wasip2::host::primitives::HostError>,
+        > {
+            write,
+            read,
+            cancel_write,
+            cancel_read,
+            close_writable,
+            close_readable,
+            new,
+        };
+        impl super::FuturePayload
+        for Result<u32, super::super::wasip2::host::primitives::HostError> {
+            const VTABLE: &'static wit_bindgen_rt::async_support::FutureVtable<Self> = &VTABLE;
+        }
+    }
+    /// Creates a new Component Model `future` with the specified payload type.
+    pub fn new<T: FuturePayload>() -> (
+        wit_bindgen_rt::async_support::FutureWriter<T>,
+        wit_bindgen_rt::async_support::FutureReader<T>,
+    ) {
+        unsafe { wit_bindgen_rt::async_support::future_new::<T>(T::VTABLE) }
+    }
 }
 /// Generates `#[unsafe(no_mangle)]` functions to export the specified type as
 /// the root implementation of all generated traits.
@@ -1933,10 +7388,10 @@ macro_rules! __export_adapter_impl {
     };
     ($ty:ident with_types_in $($path_to_types_root:tt)*) => {
         $($path_to_types_root)*::
-        exports::wasi::clocks::monotonic_clock::__export_wasi_clocks_monotonic_clock_0_3_0_cabi!($ty
+        exports::wasi::clocks::monotonic_clock::__export_wasi_clocks_monotonic_clock_0_3_1_cabi!($ty
         with_types_in $($path_to_types_root)*:: exports::wasi::clocks::monotonic_clock);
         $($path_to_types_root)*::
-        exports::wasi::clocks::system_clock::__export_wasi_clocks_system_clock_0_3_0_cabi!($ty
+        exports::wasi::clocks::system_clock::__export_wasi_clocks_system_clock_0_3_1_cabi!($ty
         with_types_in $($path_to_types_root)*:: exports::wasi::clocks::system_clock);
     };
 }
@@ -1948,51 +7403,84 @@ pub(crate) use __export_adapter_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 1973] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xb7\x0e\x01A\x02\x01\
-A\x12\x01B/\x01q\x05\x09not-found\0\0\x11permission-denied\0\0\x10invalid-argume\
-nt\0\0\x02io\x01s\0\x08internal\x01s\0\x04\0\x0ahost-error\x03\0\0\x01q\x04\x0cr\
-egular-file\0\0\x09directory\0\0\x07symlink\0\0\x05other\0\0\x04\0\x07fs-kind\x03\
-\0\x02\x01r\x03\x04kind\x03\x0asize-bytesw\x08mtime-nsw\x04\0\x0efs-stat-result\x03\
-\0\x04\x01@\0\0y\x04\0\x0aargs-count\x01\x06\x01@\x01\x05indexy\0s\x04\0\x08args\
--get\x01\x07\x04\0\x09env-count\x01\x06\x01o\x02ss\x01@\x01\x05indexy\0\x08\x04\0\
-\x0aenv-get-at\x01\x09\x01ks\x01@\x01\x04names\0\x0a\x04\0\x0aenv-lookup\x01\x0b\
-\x01@\x01\x06statusy\x01\0\x04\0\x09proc-exit\x01\x0c\x01@\0\0w\x04\0\x16clock-m\
-onotonic-now-ns\x01\x0d\x04\0\x11clock-wall-now-ns\x01\x0d\x04\0\x1dclock-monoto\
-nic-resolution-ns\x01\x0d\x01p}\x01@\x01\x03leny\0\x0e\x04\0\x10random-get-bytes\
-\x01\x0f\x01j\x01\x0e\x01\x01\x01@\x01\x07max-leny\0\x10\x04\0\x11stream-stdin-r\
-ead\x01\x11\x01j\x01y\x01\x01\x01@\x01\x05bytes\x0e\0\x12\x04\0\x13stream-stdout\
--write\x01\x13\x04\0\x13stream-stderr-write\x01\x13\x01@\x03\x03diry\x04paths\x0a\
-open-flagsy\0\x12\x04\0\x07fs-open\x01\x14\x01@\x02\x02fdy\x07max-leny\0\x10\x04\
-\0\x07fs-read\x01\x15\x01@\x02\x02fdy\x05bytes\x0e\0\x12\x04\0\x08fs-write\x01\x16\
-\x01j\0\x01\x01\x01@\x01\x02fdy\0\x17\x04\0\x08fs-close\x01\x18\x01j\x01\x05\x01\
-\x01\x01@\x01\x02fdy\0\x19\x04\0\x07fs-stat\x01\x1a\x04\0\x10fs-preopen-count\x01\
-\x06\x04\0\x0ffs-preopen-name\x01\x07\x03\0\x1cwasip2:host/primitives@0.1.0\x05\0\
-\x01B\x04\x01m\x08\x09not-found\x0ealready-exists\x11permission-denied\x10invali\
-d-argument\x12resource-exhausted\x02io\x0bunsupported\x08internal\x04\0\x0eerror\
--category\x03\0\0\x01r\x02\x08category\x01\x07messages\x04\0\x05error\x03\0\x02\x03\
-\0\x1dtegmentum:common/errors@0.1.0\x05\x01\x02\x03\0\x01\x05error\x02\x03\0\x01\
-\x0eerror-category\x01B\x0d\x02\x03\x02\x01\x02\x04\0\x05error\x03\0\0\x02\x03\x02\
-\x01\x03\x04\0\x0eerror-category\x03\0\x02\x01p}\x01q\x07\x05v-i32\x01z\0\x05v-i\
-64\x01x\0\x05v-f32\x01v\0\x05v-f64\x01u\0\x08v-string\x01s\0\x07v-bytes\x01\x04\0\
-\x06v-null\0\0\x04\0\x05value\x03\0\x05\x01ks\x01r\x02\x04names\x05scope\x07\x04\
-\0\x0acapability\x03\0\x08\x01kw\x01r\x02\x10max-memory-bytes\x0a\x0ccycle-budge\
-t\x0a\x04\0\x0fresource-limits\x03\0\x0b\x03\0\x1awasmos:runtime/types@0.2.0\x05\
-\x04\x02\x03\0\x02\x05error\x01B\x07\x02\x03\x02\x01\x05\x04\0\x05error\x03\0\0\x01\
-j\0\x01\x01\x01@\x01\x05nanosw\0\x02\x04\0\x0ewait-for-nanos\x01\x03\x01@\x01\x15\
-deadline-monotonic-nsw\0\x02\x04\0\x10wait-until-nanos\x01\x04\x03\0\x1bwasmos:r\
-untime/timers@0.2.0\x05\x06\x01B\x02\x01w\x04\0\x08duration\x03\0\0\x03\0\x17was\
-i:clocks/types@0.3.0\x05\x07\x02\x03\0\x04\x08duration\x01B\x0c\x02\x03\x02\x01\x08\
-\x04\0\x08duration\x03\0\0\x01w\x04\0\x04mark\x03\0\x02\x01@\0\0\x03\x04\0\x03no\
-w\x01\x04\x01@\0\0\x01\x04\0\x0eget-resolution\x01\x05\x01@\x01\x04when\x03\x01\0\
-\x04\0\x11[async]wait-until\x01\x06\x01@\x01\x08how-long\x01\x01\0\x04\0\x0f[asy\
-nc]wait-for\x01\x07\x04\0!wasi:clocks/monotonic-clock@0.3.0\x05\x09\x01B\x08\x02\
-\x03\x02\x01\x08\x04\0\x08duration\x03\0\0\x01r\x02\x07secondsx\x0bnanosecondsy\x04\
-\0\x07instant\x03\0\x02\x01@\0\0\x03\x04\0\x03now\x01\x04\x01@\0\0\x01\x04\0\x0e\
-get-resolution\x01\x05\x04\0\x1ewasi:clocks/system-clock@0.3.0\x05\x0a\x04\0#teg\
-mentum:wasi-p3-clocks-cm/adapter\x04\0\x0b\x0d\x01\0\x07adapter\x03\0\0\0G\x09pr\
-oducers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x06\
-0.41.0";
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 3606] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x98\x1b\x01A\x02\x01\
+A\x12\x01B\x83\x01\x01q\x06\x09not-found\0\0\x11permission-denied\0\0\x10invalid\
+-argument\0\0\x02io\x01s\0\x08internal\x01s\0\x0bwould-block\0\0\x04\0\x0ahost-e\
+rror\x03\0\0\x01q\x04\x0cregular-file\0\0\x09directory\0\0\x07symlink\0\0\x05oth\
+er\0\0\x04\0\x07fs-kind\x03\0\x02\x01r\x03\x04kind\x03\x0asize-bytesw\x08mtime-n\
+sw\x04\0\x0efs-stat-result\x03\0\x04\x01p}\x01r\x05\x06familyy\x04porty\x04addr\x06\
+\x08scope-idy\x09flow-infoy\x04\0\x0cnet-endpoint\x03\0\x07\x01@\0\0y\x04\0\x0aa\
+rgs-count\x01\x09\x01@\x01\x05indexy\0s\x04\0\x08args-get\x01\x0a\x04\0\x09env-c\
+ount\x01\x09\x01o\x02ss\x01@\x01\x05indexy\0\x0b\x04\0\x0aenv-get-at\x01\x0c\x01\
+ks\x01@\x01\x04names\0\x0d\x04\0\x0aenv-lookup\x01\x0e\x01@\x01\x06statusy\x01\0\
+\x04\0\x09proc-exit\x01\x0f\x01@\0\0w\x04\0\x16clock-monotonic-now-ns\x01\x10\x04\
+\0\x11clock-wall-now-ns\x01\x10\x04\0\x1dclock-monotonic-resolution-ns\x01\x10\x01\
+@\x01\x03lenw\0\x06\x04\0\x10random-get-bytes\x01\x11\x01j\x01\x06\x01\x01\x01@\x01\
+\x07max-leny\0\x12\x04\0\x11stream-stdin-read\x01\x13\x01j\x01y\x01\x01\x01@\x01\
+\x05bytes\x06\0\x14\x04\0\x13stream-stdout-write\x01\x15\x04\0\x13stream-stderr-\
+write\x01\x15\x01@\x03\x03diry\x04paths\x0aopen-flagsy\0\x14\x04\0\x07fs-open\x01\
+\x16\x01@\x02\x02fdy\x07max-leny\0\x12\x04\0\x07fs-read\x01\x17\x01@\x02\x02fdy\x05\
+bytes\x06\0\x14\x04\0\x08fs-write\x01\x18\x01j\0\x01\x01\x01@\x01\x02fdy\0\x19\x04\
+\0\x08fs-close\x01\x1a\x01j\x01\x05\x01\x01\x01@\x01\x02fdy\0\x1b\x04\0\x07fs-st\
+at\x01\x1c\x04\0\x10fs-preopen-count\x01\x09\x04\0\x0ffs-preopen-name\x01\x0a\x04\
+\0\x07fs-sync\x01\x1a\x04\0\x0cfs-sync-data\x01\x1a\x01@\x02\x02fdy\x04sizew\0\x19\
+\x04\0\x0bfs-truncate\x01\x1d\x01@\x02\x03diry\x04paths\0\x19\x04\0\x0bfs-mkdir-\
+at\x01\x1e\x04\0\x0cfs-unlink-at\x01\x1e\x04\0\x0bfs-rmdir-at\x01\x1e\x01@\x04\x08\
+from-diry\x09from-paths\x06to-diry\x07to-paths\0\x19\x04\0\x0cfs-rename-at\x01\x1f\
+\x01@\x03\x02fdy\x06offsetw\x07max-leny\0\x12\x04\0\x08fs-pread\x01\x20\x01@\x03\
+\x02fdy\x06offsetw\x05bytes\x06\0\x14\x04\0\x09fs-pwrite\x01!\x01@\x03\x03diry\x0b\
+target-paths\x09link-paths\0\x19\x04\0\x0dfs-symlink-at\x01\"\x01@\x05\x08from-d\
+iry\x09from-paths\x0ffollow-symlinks\x7f\x06to-diry\x07to-paths\0\x19\x04\0\x0af\
+s-link-at\x01#\x01j\x01s\x01\x01\x01@\x02\x03diry\x04paths\0$\x04\0\x0efs-readli\
+nk-at\x01%\x01@\x03\x02fdy\x08atime-nsw\x08mtime-nsw\0\x19\x04\0\x0cfs-set-times\
+\x01&\x01@\x05\x03diry\x04paths\x08atime-nsw\x08mtime-nsw\x0ffollow-symlinks\x7f\
+\0\x19\x04\0\x0ffs-set-times-at\x01'\x01@\x03\x03diry\x04paths\x0ffollow-symlink\
+s\x7f\0\x1b\x04\0\x0afs-stat-at\x01(\x01@\x01\x06familyy\0\x14\x04\0\x0enet-tcp-\
+create\x01)\x01@\x04\x04socky\x06familyy\x04porty\x04addr\x06\0\x19\x04\0\x0cnet\
+-tcp-bind\x01*\x01@\x02\x04socky\x07backlogy\0\x19\x04\0\x0enet-tcp-listen\x01+\x04\
+\0\x0fnet-tcp-connect\x01*\x01@\x01\x04socky\0\x19\x04\0\x16net-tcp-connect-fini\
+sh\x01,\x01ky\x01j\x01-\x01\x01\x01@\x01\x04socky\0.\x04\0\x0enet-tcp-accept\x01\
+/\x01@\x02\x04socky\x05bytes\x06\0\x14\x04\0\x0cnet-tcp-send\x010\x01@\x02\x04so\
+cky\x07max-leny\0\x12\x04\0\x0cnet-tcp-recv\x011\x01@\x02\x04socky\x03howy\0\x19\
+\x04\0\x10net-tcp-shutdown\x012\x04\0\x0dnet-tcp-close\x01,\x01j\x01w\x01\x01\x01\
+@\x02\x04socky\x03opty\03\x04\0\x12net-tcp-getsockopt\x014\x01@\x03\x04socky\x03\
+opty\x05valuew\0\x19\x04\0\x12net-tcp-setsockopt\x015\x04\0\x0enet-udp-create\x01\
+)\x04\0\x0cnet-udp-bind\x01*\x04\0\x0fnet-udp-connect\x01*\x04\0\x12net-udp-disc\
+onnect\x01,\x04\0\x0dnet-udp-close\x01,\x04\0\x16net-udp-send-connected\x010\x04\
+\0\x16net-udp-recv-connected\x011\x04\0\x12net-udp-getsockopt\x014\x04\0\x12net-\
+udp-setsockopt\x015\x01@\x01\x04socky\0\x14\x04\0\x08net-poll\x016\x01e\x01\x14\x01\
+@\x02\x04socky\x08interesty\07\x04\0\x08net-wait\x018\x01j\x01\x08\x01\x01\x01@\x01\
+\x04socky\09\x04\0\x12net-tcp-local-addr\x01:\x04\0\x13net-tcp-remote-addr\x01:\x04\
+\0\x12net-udp-local-addr\x01:\x04\0\x13net-udp-remote-addr\x01:\x01@\x03\x04sock\
+y\x05bytes\x06\x06remote\x08\0\x14\x04\0\x0fnet-udp-send-to\x01;\x01o\x02\x06\x08\
+\x01j\x01<\x01\x01\x01@\x02\x04socky\x07max-leny\0=\x04\0\x11net-udp-recv-from\x01\
+>\x01p\x08\x01j\x01?\x01\x01\x01@\x01\x04names\0\xc0\0\x04\0\x0fnet-dns-resolve\x01\
+A\x03\0\x1cwasip2:host/primitives@0.1.0\x05\0\x01B\x04\x01m\x08\x09not-found\x0e\
+already-exists\x11permission-denied\x10invalid-argument\x12resource-exhausted\x02\
+io\x0bunsupported\x08internal\x04\0\x0eerror-category\x03\0\0\x01r\x02\x08catego\
+ry\x01\x07messages\x04\0\x05error\x03\0\x02\x03\0\x1dtegmentum:common/errors@0.1\
+.0\x05\x01\x02\x03\0\x01\x05error\x02\x03\0\x01\x0eerror-category\x01B\x0d\x02\x03\
+\x02\x01\x02\x04\0\x05error\x03\0\0\x02\x03\x02\x01\x03\x04\0\x0eerror-category\x03\
+\0\x02\x01p}\x01q\x08\x05v-i32\x01z\0\x05v-i64\x01x\0\x05v-f32\x01v\0\x05v-f64\x01\
+u\0\x08v-string\x01s\0\x07v-bytes\x01\x04\0\x06v-null\0\0\x0bv-canonical\x01\x04\
+\0\x04\0\x05value\x03\0\x05\x01ks\x01r\x02\x04names\x05scope\x07\x04\0\x0acapabi\
+lity\x03\0\x08\x01kw\x01r\x02\x10max-memory-bytes\x0a\x0ccycle-budget\x0a\x04\0\x0f\
+resource-limits\x03\0\x0b\x03\0\x1awasmos:runtime/types@0.3.0\x05\x04\x02\x03\0\x02\
+\x05error\x01B\x07\x02\x03\x02\x01\x05\x04\0\x05error\x03\0\0\x01j\0\x01\x01\x01\
+@\x01\x05nanosw\0\x02\x04\0\x0ewait-for-nanos\x01\x03\x01@\x01\x15deadline-monot\
+onic-nsw\0\x02\x04\0\x10wait-until-nanos\x01\x04\x03\0\x1bwasmos:runtime/timers@\
+0.3.0\x05\x06\x01B\x02\x01w\x04\0\x08duration\x03\0\0\x03\0\x17wasi:clocks/types\
+@0.3.1\x05\x07\x02\x03\0\x04\x08duration\x01B\x0c\x02\x03\x02\x01\x08\x04\0\x08d\
+uration\x03\0\0\x01w\x04\0\x04mark\x03\0\x02\x01@\0\0\x03\x04\0\x03now\x01\x04\x01\
+@\0\0\x01\x04\0\x0eget-resolution\x01\x05\x01@\x01\x04when\x03\x01\0\x04\0\x11[a\
+sync]wait-until\x01\x06\x01@\x01\x08how-long\x01\x01\0\x04\0\x0f[async]wait-for\x01\
+\x07\x04\0!wasi:clocks/monotonic-clock@0.3.1\x05\x09\x01B\x08\x02\x03\x02\x01\x08\
+\x04\0\x08duration\x03\0\0\x01r\x02\x07secondsx\x0bnanosecondsy\x04\0\x07instant\
+\x03\0\x02\x01@\0\0\x03\x04\0\x03now\x01\x04\x01@\0\0\x01\x04\0\x0eget-resolutio\
+n\x01\x05\x04\0\x1ewasi:clocks/system-clock@0.3.1\x05\x0a\x04\0#tegmentum:wasi-p\
+3-clocks-cm/adapter\x04\0\x0b\x0d\x01\0\x07adapter\x03\0\0\0G\x09producers\x01\x0c\
+processed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

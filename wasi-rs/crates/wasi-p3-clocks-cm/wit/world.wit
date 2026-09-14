@@ -12,7 +12,7 @@ package tegmentum:wasi-p3-clocks-cm;
 
 world adapter {
     import wasip2:host/primitives@0.1.0;
-    import wasmos:runtime/timers@0.2.0;
+    import wasmos:runtime/timers@0.3.0;
 
     export wasi:clocks/monotonic-clock@0.3.1;
     export wasi:clocks/system-clock@0.3.1;

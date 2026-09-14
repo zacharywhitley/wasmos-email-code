@@ -4,7 +4,7 @@
 // resources present at the WIT surface; stream<u8> / future<result>
 // wired via wit_stream::new / wit_future::new per
 // docs/wit-bindgen-stream-returns.md. handler.handle dispatches through
-// wasmos:runtime/http@0.2.0's buffered fetch cap (ADR-0003).
+// wasmos:runtime/http@0.3.0's buffered fetch cap (ADR-0003).
 //
 // Skips wasi:http/service world (includes wasi:cli/clocks/random and
 // imports wasi:http/client — MVP surface is server-side handler only,
@@ -13,7 +13,7 @@
 package tegmentum:wasi-p3-http-cm;
 
 world adapter {
-    import wasmos:runtime/http@0.2.0;
+    import wasmos:runtime/http@0.3.0;
 
     export wasi:http/types@0.3.1;
     export wasi:http/handler@0.3.1;
