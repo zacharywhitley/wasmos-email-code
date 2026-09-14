@@ -1915,7 +1915,30 @@ fn cbe7_borrow_resource_sandwich_optimizes_cleanly() {
 #[test]
 #[ignore]
 fn cbe7_resource_full_runtime_differential() {
-    // Placeholder — see doc-comment above.
+    // Attempted with host-registered `widget` resource type +
+    // `Resource::new_borrow(rep)` 2026-09-14. Result: BOTH the
+    // un-collapsed sandwich AND the optimized (elided) artifact
+    // trap in Wasmtime with `cannot enter component instance`.
+    //
+    // Root cause is deeper than the sandwich boundary itself:
+    // the may-enter guard fires on the cross-instance call chain
+    // from host → outer → nested (via alias into nested's `src`),
+    // and elision doesn't break that chain — it only removes the
+    // canonical `lift(lower(_))` boundary inside the outer.
+    // Post-elision the outer's `run` export resolves to
+    // `f_aliased`, which still lives inside the nested instance,
+    // so calling into it from the host still triggers the same
+    // guard on the outer's may-enter state.
+    //
+    // The likely path to a real warrant here is a GUEST-defined
+    // resource with a guest-exported constructor (host calls
+    // `make()`, gets `own<widget>`, calls `run(handle)`), which
+    // sidesteps the borrow-of-imported shape entirely. That's a
+    // substantial fixture rewrite — the existing pipeline-coverage
+    // warrant `cbe7_borrow_resource_sandwich_optimizes_cleanly`
+    // continues to carry the CBE-7 substrate obligation. Keeping
+    // this fixture `#[ignore]`d until the guest-constructor
+    // fixture lands.
 }
 
 /// CBE-4 multi-Ref runtime differential:
