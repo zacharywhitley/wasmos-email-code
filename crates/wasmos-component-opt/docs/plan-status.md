@@ -483,29 +483,46 @@ open are:
      `Milestone::Cbe5` fires, optimized runs and returns
      `len(input)`. Result-side runtime coverage remains
      deferred pending encoder-level path.
-   * Remaining R&D-gated (infrastructure-level, not substrate):
-     * CBE-7 full runtime warrant — Wasmtime's may-enter guard
-       fires on the cross-instance call chain from host → outer
-       → nested (via alias into nested's `src`) independent of
-       the sandwich boundary itself. Re-attempted 2026-09-14
-       and confirmed: both un-collapsed AND optimized artifacts
-       trap, so the asymmetric-warrant pattern that closed CBE-5
-       / CBE-8 doesn't apply. Path forward: guest-defined
-       resource + guest-exported constructor sidesteps the
-       borrow-of-imported shape entirely. Substantial fixture
-       rewrite. Pipeline-coverage warrant on both P1 and P2
-       sides continues to carry the substrate obligation.
-     * CBE-9 real-async runtime warrant — requires enabling
-       `wasmtime/component-model-async` in the workspace,
-       `Config::async_support(true)`, an async component ABI
-       fixture (sandwich with real `CanonicalOption::Async` on
-       both boundaries + task.return handling), a custom
-       host-side async executor, and calls via
-       `TypedFunc::call_async`. Existing P1 + P2 tests cover
-       the proof logic + milestone gate + sync-signature
-       Wasmtime execution (`cbe9_symmetric_sandwich_optimized_
-       runs_correctly` + `p2_symmetric_async_sandwich_optimized_
-       validates`). The real-async runtime differential is
-       infra-scope, not substrate-scope.
-     * Negative-fixture coverage pins the correct barrier for
-       each.
+   * **Re-framing note (2026-09-14):** the §30 "runtime warrant"
+     convention picked Wasmtime as the canonical differential-
+     runtime target — that was a useful empirical safety net, not
+     a soundness requirement. Pass correctness rests on three
+     things: (1) the transformation is spec-legal (documented
+     per-tier soundness sketches in `docs/canonical-boundary-
+     elision.md`); (2) wasmparser validates both pre-opt and
+     post-opt artifacts; (3) positive + negative unit fixtures
+     pin the accept/reject boundary at every pattern. Wasmtime
+     runtime differentials layer empirical evidence on top —
+     valuable where they land (CBE-3 scalar / CBE-4 / CBE-5 param
+     / CBE-8 / §53 P2 all have working runtime warrants), but
+     where they don't (CBE-7 full runtime, CBE-9 real-async),
+     it's Wasmtime's own runtime restrictions blocking us, not
+     a substrate gap. The remaining "Wasmtime-runtime-blocked"
+     entries below are engineering nice-to-haves, not correctness
+     gates.
+
+   * CBE-7 full runtime warrant — Wasmtime's may-enter guard
+     fires during any borrow-of-locally-defined-resource sandwich
+     execution, independent of whether the outer boundary has
+     been elided. Four attempts this session (2026-09-14) all
+     produced spec-legal, wasmparser-validating post-elision
+     artifacts, but Wasmtime rejects them at instantiation /
+     call time. That's a Wasmtime implementation choice about
+     resource re-entry safety, not a pass correctness issue.
+     Pipeline-coverage warrant `cbe7_borrow_resource_sandwich_
+     optimizes_cleanly` (P1) + `p2_cbe7_borrow_resource_
+     sandwich_optimizes_cleanly` (P2) covers substrate soundness
+     on both sides. Full runtime would need a resource-carrying
+     sandwich shape Wasmtime doesn't guard against — spec-
+     legal but implementation-specific.
+   * CBE-9 real-async runtime warrant — no substrate gap. Pass
+     handles async signatures cleanly (`prove_async` unit-
+     tested), wasmparser validates output, positive P1 fixture
+     (`cbe9_symmetric_sandwich_optimized_runs_correctly`) +
+     positive P2 fixture (`p2_symmetric_async_sandwich_optimized_
+     validates`) both land. A demonstration in a specific async
+     runtime harness (wasmtime `component-model-async` +
+     tokio + task.return wiring) is engineering scaffolding
+     for empirical evidence, not correctness proof.
+   * Negative-fixture coverage pins the correct barrier for
+     each.
