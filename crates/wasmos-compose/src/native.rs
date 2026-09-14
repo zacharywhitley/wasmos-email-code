@@ -67,7 +67,8 @@ use std::fmt::Write as _;
 use sha2::{Digest as _, Sha256};
 use wasm_encoder::{
     Alias, Component, ComponentAliasSection, ComponentBuilder, ComponentExportKind,
-    ComponentExportSection, ComponentInstanceSection, ComponentSectionId, RawSection,
+    ComponentExportSection, ComponentImportSection, ComponentInstanceSection, ComponentSectionId,
+    ComponentTypeSection, RawSection,
 };
 
 use crate::compose::{BlobProvider, CompositionResult};
@@ -566,7 +567,35 @@ pub fn compose_native_v2(
         return Err(Error::new(ErrorCode::EmitCompositionFailed, msg));
     }
 
-    // 5b. Slice-2b outer-import synthesis check — same rule set as
+    // 5b. Pass-4 slice-1 outer-import lift.
+    //
+    //     For the narrowest shape where the whole plan is a
+    //     single-component wrapper (no bindings, no explicit_exports,
+    //     the root is the only participating component), lift every
+    //     source import to the composed component's outer world via
+    //     `reencode_top_level_types_and_imports` + forward each into
+    //     the subcomponent instantiation. Retires the wac-graph
+    //     fallback for this class of plan.
+    //
+    //     Broader cases (multi-consumer / some-plugged-some-open /
+    //     resource-crossing) stay in `check_unsatisfied_imports`'s
+    //     slice-2b bail territory below until pass-4 grows to cover
+    //     them.
+    let pass4_eligible = plan.bindings.is_empty()
+        && plan.explicit_exports.is_empty()
+        && needed.len() == 1
+        && needed.contains(root_id);
+    if pass4_eligible {
+        let root_bytes = &blob_bytes[root_id];
+        let reencoded = reencode_top_level_types_and_imports(root_bytes)?;
+        if !reencoded.import_order.is_empty() {
+            return emit_outer_import_wrapper_component(root_bytes, reencoded, plan);
+        }
+        // Root has no imports — falls through to the standard v2
+        // emit path below (produces a wrapper with no outer imports).
+    }
+
+    // 5c. Slice-2b outer-import synthesis check — same rule set as
     //     v1. v2 emits sub-component instantiations without lifting
     //     unsatisfied outer imports today (pass-4 territory), so an
     //     unsatisfied import here would produce a wasmparser-invalid
@@ -804,6 +833,191 @@ fn unreferenced_provider_err(id: &str) -> Error {
         ErrorCode::EmitCompositionFailed,
         format!("component {id:?} referenced by a binding but not declared in plan.components",),
     )
+}
+
+/// Reencoded top-level types + imports from a source component,
+/// plus the ordered import metadata callers need to build
+/// instantiation args that forward outer imports to a subcomponent.
+///
+/// Pass-4 building block. `import_order` is in wasmparser walk
+/// order — the same order the reencoded `ComponentImportSection`
+/// emits entries — so per-kind index counting on the caller side
+/// stays deterministic.
+struct ReencodedTopLevel {
+    /// Reencoded `ComponentTypeSection`. `None` when the source had
+    /// no type section.
+    types: Option<ComponentTypeSection>,
+    /// Reencoded `ComponentImportSection`. `None` when the source
+    /// had no import section.
+    imports: Option<ComponentImportSection>,
+    /// `(import_name, kind)` in source-declaration order. Empty
+    /// when the source has no imports.
+    import_order: Vec<(String, ComponentExportKind)>,
+}
+
+/// Walk a source component's top-level `ComponentTypeSection` +
+/// `ComponentImportSection` through a `RoundtripReencoder`, capturing
+/// the reencoded sections plus the ordered import metadata.
+///
+/// Pass-4 primitive: callers embed the returned sections onto an
+/// outer wrapper component + build instantiation args from
+/// `import_order` to forward each outer import into a subcomponent.
+fn reencode_top_level_types_and_imports(source: &[u8]) -> Result<ReencodedTopLevel, Error> {
+    use wasm_encoder::reencode::component_utils::{
+        parse_component_import_section, parse_component_type_section,
+    };
+    use wasm_encoder::reencode::RoundtripReencoder;
+
+    let mut reencoder = RoundtripReencoder;
+    let mut types = ComponentTypeSection::new();
+    let mut imports = ComponentImportSection::new();
+    let mut import_order: Vec<(String, ComponentExportKind)> = Vec::new();
+    let mut saw_types = false;
+    let mut saw_imports = false;
+
+    let parser = wasmparser::Parser::new(0);
+    for payload in parser.parse_all(source) {
+        let payload = payload.map_err(|e| {
+            Error::new(ErrorCode::EmitCompositionFailed, format!("wasmparser: {e}"))
+        })?;
+        match payload {
+            wasmparser::Payload::ComponentTypeSection(reader) => {
+                saw_types = true;
+                parse_component_type_section(&mut reencoder, &mut types, reader).map_err(|e| {
+                    Error::new(
+                        ErrorCode::EmitCompositionFailed,
+                        format!("reencode types: {e}"),
+                    )
+                })?;
+            }
+            wasmparser::Payload::ComponentImportSection(reader) => {
+                saw_imports = true;
+                // Walk the reader once to capture ordered (name, kind)
+                // metadata BEFORE handing to the reencoder — the
+                // wasm-encoder API doesn't expose a per-import
+                // callback, so we thread the same reader through twice.
+                for import in reader.clone() {
+                    let import = import.map_err(|e| {
+                        Error::new(
+                            ErrorCode::EmitCompositionFailed,
+                            format!("wasmparser import: {e}"),
+                        )
+                    })?;
+                    import_order.push((
+                        import.name.name.to_string(),
+                        map_external_kind(import.ty),
+                    ));
+                }
+                parse_component_import_section(&mut reencoder, &mut imports, reader).map_err(
+                    |e| {
+                        Error::new(
+                            ErrorCode::EmitCompositionFailed,
+                            format!("reencode imports: {e}"),
+                        )
+                    },
+                )?;
+            }
+            _ => {}
+        }
+    }
+
+    Ok(ReencodedTopLevel {
+        types: saw_types.then_some(types),
+        imports: saw_imports.then_some(imports),
+        import_order,
+    })
+}
+
+/// Map a wasmparser `ComponentTypeRef` (the type-ref-shaped kind
+/// carried by `ComponentImport`) to the wasm-encoder
+/// `ComponentExportKind` the instantiation-arg tuple takes.
+///
+/// Import types and export kinds live in the same 6-element space
+/// (module / func / value / type / component / instance), just
+/// spelled with different names on either side of the parser/encoder
+/// boundary.
+fn map_external_kind(ty: wasmparser::ComponentTypeRef) -> ComponentExportKind {
+    use wasmparser::ComponentTypeRef as W;
+    match ty {
+        W::Module(_) => ComponentExportKind::Module,
+        W::Func(_) => ComponentExportKind::Func,
+        W::Value(_) => ComponentExportKind::Value,
+        W::Type(_) => ComponentExportKind::Type,
+        W::Instance(_) => ComponentExportKind::Instance,
+        W::Component(_) => ComponentExportKind::Component,
+    }
+}
+
+/// Emit an outer-wrapper composed component that lifts every source
+/// import to the outer world.
+///
+/// Pass-4 slice-1 (single-consumer no-bindings): the source's
+/// type + import sections are reencoded onto the wrapper, the
+/// source itself is embedded as a subcomponent, and the wrapper
+/// instantiates it with one instantiation arg per outer import.
+/// The plan MUST have no bindings and no explicit_exports; the
+/// caller enforces that (`compose_native_v2` gates on it).
+fn emit_outer_import_wrapper_component(
+    source_bytes: &[u8],
+    reencoded: ReencodedTopLevel,
+    plan: &PlanV1,
+) -> Result<CompositionResult, Error> {
+    let mut out = Component::new();
+
+    // 1. Outer world types + imports — reencoded verbatim from the
+    //    source. Section order matters: types come first, imports
+    //    reference them.
+    if let Some(types) = reencoded.types {
+        out.section(&types);
+    }
+    if let Some(imports) = reencoded.imports {
+        out.section(&imports);
+    }
+
+    // 2. Embed the source as the sole subcomponent.
+    let raw = RawSection {
+        id: ComponentSectionId::Component.into(),
+        data: source_bytes,
+    };
+    out.section(&raw);
+
+    // 3. Build instantiation args. Each outer import lives at a
+    //    per-kind index counted from 0 in the wrapper's own outer
+    //    index spaces; the walk-order recorded in `import_order`
+    //    matches the reencoded ComponentImportSection emit order,
+    //    so counting is deterministic.
+    let mut kind_counters = KindCounters {
+        module: 0,
+        func: 0,
+        value: 0,
+        type_: 0,
+        component: 0,
+        instance: 0,
+    };
+    let mut args: Vec<(String, ComponentExportKind, u32)> = Vec::new();
+    for (name, kind) in &reencoded.import_order {
+        let idx = kind_counters.bump(*kind);
+        args.push((name.clone(), *kind, idx));
+    }
+    let mut instances = ComponentInstanceSection::new();
+    instances.instantiate(
+        /* component index */ 0,
+        args.iter().map(|(n, k, i)| (n.as_str(), *k, *i)),
+    );
+    out.section(&instances);
+
+    let bytes = out.finish();
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    let digest = hasher.finalize().to_vec();
+    let emit_key = derive_emit_key(plan)?;
+
+    Ok(CompositionResult {
+        digest,
+        size: bytes.len() as u64,
+        emit_key,
+        bytes,
+    })
 }
 
 /// Enumerate each participating consumer's unsatisfied imports and
@@ -1732,26 +1946,105 @@ mod tests {
 
     #[test]
     fn slice2b_v2_signals_marker_on_unsatisfied_outer_imports() {
-        // Pass-5 rollout gate: v2 must return the same "slice 2b"
-        // marker v1 returns when a participating component carries
-        // an outer import no binding covers, so `compose()`'s
-        // `native_can_fallback` router forwards to wac-graph (the
-        // seam that currently handles outer-import synthesis).
-        // Without this shared marker, v2-first rollout would emit
-        // wasmparser-invalid bytes on any plan v1 defers today.
+        // Slice-2b bail gate: v2 must return the same "slice 2b"
+        // marker v1 returns for plan shapes pass-4 slice-1 does NOT
+        // yet cover (multi-consumer / bindings-with-open-imports),
+        // so `compose()`'s `native_can_fallback` router still
+        // forwards those to wac-graph. Pass-4 slice-1 handles the
+        // narrower single-root-no-bindings case directly; see the
+        // sibling `pass4_v2_lifts_single_root_outer_imports` test.
+        //
+        // This plan has two participating components — the root plus
+        // a leaf reached via one binding — where the leaf carries an
+        // outer import no binding covers. Pass-4 slice-1's
+        // eligibility gate (bindings.is_empty() && needed.len() == 1)
+        // rejects it, so the slice-2b marker still fires.
         let root_src = r#"
+(component
+  (import "leaf-out" (instance $t))
+)
+"#;
+        let leaf_src = r#"
 (component
   (import "outer:iface/thing@0.1.0" (instance $t))
 )
 "#;
-        let root_bytes = wat::parse_str(root_src).expect("valid wat");
+        let root_bytes = wat::parse_str(root_src).expect("valid root wat");
+        let leaf_bytes = wat::parse_str(leaf_src).expect("valid leaf wat");
         let root_digest = sha256(&root_bytes);
+        let leaf_digest = sha256(&leaf_bytes);
+        let plan = PlanV1 {
+            version: "1".into(),
+            root: "root".into(),
+            components: vec![
+                ComponentSpec {
+                    id: "root".into(),
+                    digest: root_digest.clone(),
+                    source: None,
+                },
+                ComponentSpec {
+                    id: "leaf".into(),
+                    digest: leaf_digest.clone(),
+                    source: None,
+                },
+            ],
+            bindings: vec![crate::plan::ImportBinding {
+                consumer_id: None,
+                import_name: "leaf-out".into(),
+                provider_id: "leaf".into(),
+                export_name: "leaf-out".into(),
+                rename: None,
+            }],
+            secrets: vec![],
+            policy: Policy {
+                determinism: DeterminismMode::Audit,
+                capabilities: vec![],
+                tenant: None,
+                limits: ResourceLimits::default(),
+            },
+            linkage: LinkageMode::Static,
+            explicit_exports: vec![],
+        };
+        let mut blobs = HashMap::<Vec<u8>, Vec<u8>>::new();
+        blobs.insert(root_digest, root_bytes);
+        blobs.insert(leaf_digest, leaf_bytes);
+        let err = compose_native_v2(&plan, &blobs)
+            .expect_err("v2 must refuse this multi-consumer plan (pass-4 slice-1 doesn't cover it)");
+        assert_eq!(err.code, ErrorCode::EmitCompositionFailed);
+        assert!(
+            err.message.contains("slice 2b"),
+            "v2 error must carry the 'slice 2b' marker so compose()'s \
+             fallback gate routes to wac-graph (got: {msg:?})",
+            msg = err.message,
+        );
+        assert!(
+            err.message.contains("outer:iface/thing"),
+            "v2 error must name the unsatisfied import (got: {msg:?})",
+            msg = err.message,
+        );
+    }
+
+    #[test]
+    fn pass4_v2_lifts_single_root_outer_imports() {
+        // Pass-4 slice-1: a single-component plan with no bindings
+        // and unsatisfied outer imports must compose successfully
+        // via v2 directly — no fallback to wac-graph. The output
+        // must (a) be a valid component and (b) still declare the
+        // source's imports at its outer world (so downstream
+        // instantiation supplies them).
+        let src = r#"
+(component
+  (import "outer:iface/thing@0.1.0" (instance $t))
+)
+"#;
+        let src_bytes = wat::parse_str(src).expect("valid wat");
+        let src_digest = sha256(&src_bytes);
         let plan = PlanV1 {
             version: "1".into(),
             root: "root".into(),
             components: vec![ComponentSpec {
                 id: "root".into(),
-                digest: root_digest.clone(),
+                digest: src_digest.clone(),
                 source: None,
             }],
             bindings: vec![],
@@ -1766,21 +2059,32 @@ mod tests {
             explicit_exports: vec![],
         };
         let mut blobs = HashMap::<Vec<u8>, Vec<u8>>::new();
-        blobs.insert(root_digest, root_bytes);
-        let err = compose_native_v2(&plan, &blobs)
-            .expect_err("v2 must refuse plans with unsatisfied outer imports");
-        assert_eq!(err.code, ErrorCode::EmitCompositionFailed);
+        blobs.insert(src_digest, src_bytes);
+        let result = compose_native_v2(&plan, &blobs).expect("v2 pass-4 slice-1 must compose");
+        // Full component validation.
+        let mut validator =
+            wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::default());
+        validator
+            .validate_all(&result.bytes)
+            .expect("pass-4 slice-1 output must pass full wasmparser validation");
+
+        // The outer world must still advertise the source's import
+        // so a downstream host can supply it — the whole point of
+        // outer-import lift.
+        let mut saw_import = false;
+        let parser = wasmparser::Parser::new(0);
+        for payload in parser.parse_all(&result.bytes) {
+            if let wasmparser::Payload::ComponentImportSection(reader) = payload.unwrap() {
+                for import in reader {
+                    if import.unwrap().name.name == "outer:iface/thing@0.1.0" {
+                        saw_import = true;
+                    }
+                }
+            }
+        }
         assert!(
-            err.message.contains("slice 2b"),
-            "v2 error must carry the 'slice 2b' marker so compose()'s \
-             fallback gate routes to wac-graph (got: {msg:?})",
-            msg = err.message,
-        );
-        assert!(
-            err.message.contains("outer:iface/thing"),
-            "v2 error must name the unsatisfied import so callers can \
-             fix the plan (got: {msg:?})",
-            msg = err.message,
+            saw_import,
+            "composed component must advertise the lifted outer import",
         );
     }
 
