@@ -6,8 +6,8 @@
 //! + analyzer additions.
 
 use wasm_encoder::{
-    CodeSection, ExportKind, ExportSection, Function, FunctionSection, Module, TypeSection,
-    ValType,
+    CodeSection, ExportKind, ExportSection, Function, FunctionSection, MemArg, MemorySection,
+    MemoryType, Module, TypeSection, ValType,
 };
 use wasmos_binaryen_component_embed::BYTES;
 use wasmos_component_opt::core_opt::{
@@ -32,6 +32,68 @@ fn foldable_module() -> Vec<u8> {
     let mut f = Function::new([]);
     f.instructions().i32_const(41).i32_const(1).i32_add().end();
     cs.function(&f);
+    m.section(&cs);
+    m.finish()
+}
+
+/// A meatier fixture than `foldable_module`: one page of linear
+/// memory, an exported entry that writes a constant to address 0
+/// and reads it back through a local (giving `precompute` / `dce`
+/// something to fold), plus a second function that is never
+/// referenced by any export or call — `remove-unused-module-elements`
+/// should strip it under Oz. The memory is exported so Binaryen
+/// cannot dead-store-eliminate the write.
+fn heap_touching_module() -> Vec<u8> {
+    let mut m = Module::new();
+    // Two functions, both `() -> i32`.
+    let mut ts = TypeSection::new();
+    ts.ty().function([], [ValType::I32]);
+    m.section(&ts);
+    let mut fs = FunctionSection::new();
+    fs.function(0);
+    fs.function(0);
+    m.section(&fs);
+    // One page of linear memory.
+    let mut ms = MemorySection::new();
+    ms.memory(MemoryType {
+        minimum: 1,
+        maximum: None,
+        memory64: false,
+        shared: false,
+        page_size_log2: None,
+    });
+    m.section(&ms);
+    // Export only func 0 + the memory. Func 1 is unreachable from
+    // any export — the DCE pass under Oz should strip it entirely.
+    let mut es = ExportSection::new();
+    es.export("run", ExportKind::Func, 0);
+    es.export("memory", ExportKind::Memory, 0);
+    m.section(&es);
+    let mut cs = CodeSection::new();
+    let mem = MemArg {
+        offset: 0,
+        align: 2,
+        memory_index: 0,
+    };
+    // Func 0: one i32 local. Store 42 at addr 0, reload it into
+    // the local, return the local. `precompute` should collapse
+    // the round-trip; the exported memory keeps the store visible
+    // so Binaryen cannot drop it.
+    let mut f0 = Function::new([(1, ValType::I32)]);
+    f0.instructions()
+        .i32_const(0)
+        .i32_const(42)
+        .i32_store(mem)
+        .i32_const(0)
+        .i32_load(mem)
+        .local_set(0)
+        .local_get(0)
+        .end();
+    cs.function(&f0);
+    // Func 1: dead-code — nothing exports or calls it.
+    let mut f1 = Function::new([]);
+    f1.instructions().i32_const(7).end();
+    cs.function(&f1);
     m.section(&cs);
     m.finish()
 }
@@ -104,6 +166,30 @@ fn binaryen_oz_output_wat_snapshot() -> anyhow::Result<()> {
     let optimized = opt.optimize(&module, &cfg)?;
     let wat = wasmprinter::print_bytes(&optimized).expect("wasmprinter");
     assert_golden("binaryen_oz_foldable", &wat);
+    Ok(())
+}
+
+#[test]
+fn binaryen_oz_heap_touching_wat_snapshot() -> anyhow::Result<()> {
+    // Wider WAT-form snapshot: a module that declares linear
+    // memory, does a store/load round-trip through an i32 local,
+    // and carries a dead second function. Under Oz the vendored
+    // Binaryen must (a) keep the exported memory + the round-trip
+    // observable through the memory export, (b) fold the local
+    // round-trip via `precompute`, and (c) strip the unreachable
+    // function via `remove-unused-module-elements`. Any of those
+    // regressing on a Binaryen version bump shows up here as a
+    // golden diff — reviewer decides whether to refresh via
+    // `UPDATE_GOLDEN=1`.
+    let opt = BinaryenComponentOptimizer::from_bytes(BYTES)?;
+    let module = heap_touching_module();
+    let cfg = CoreOptConfig {
+        level: CoreOptLevel::Oz,
+        ..CoreOptConfig::default()
+    };
+    let optimized = opt.optimize(&module, &cfg)?;
+    let wat = wasmprinter::print_bytes(&optimized).expect("wasmprinter");
+    assert_golden("binaryen_oz_heap_touching", &wat);
     Ok(())
 }
 
