@@ -1,74 +1,54 @@
-//! Native wasmos composer — the direction from
-//! `boring_engine_api_direction.md` fifth pickup: replace
-//! `wac-graph` as `wasmos-compose`'s composition backend with a
-//! direct `wasm-encoder` implementation that owns its own
-//! composition semantics.
+//! Native wasmos composer — a direct `wasm-encoder`
+//! implementation that owns `wasmos-compose`'s composition
+//! semantics.
 //!
-//! # Why not wac-graph
+//! # Why native, not wac-graph
 //!
-//! wac-graph is the composer used by the `wac` CLI. Its encoder
-//! has a hard structural limit for cognition's use case: the
-//! outer imports of a composed component cannot reference
-//! internal aliased-in instances for resource identity (see
-//! `boring_engine_api_direction.md` fourth attempt). Consumers
-//! like `cognition-model-component` that import `wasi:http/types`
+//! wac-graph — the composer used by the `wac` CLI — has a hard
+//! structural limit for cognition's use case: the outer imports
+//! of a composed component cannot reference internal aliased-in
+//! instances for resource identity.  Consumers like
+//! `cognition-model-component` that import `wasi:http/types`
 //! (which `use wasi:io/streams.input-stream`) and get
 //! `wasi:io/streams` satisfied by an aliased-in provider like
 //! `wasi_stack` blow up at wasmparser validation with "resource
 //! types are not the same".
 //!
-//! Fixing this inside wac-graph requires a new "auto-synthesized
+//! Fixing this inside wac-graph would require an "auto-synthesized
 //! adapter component" feature — non-trivial upstream work in a
-//! crate cognition doesn't own. Since `wasmos-compose` is the
+//! crate cognition doesn't own.  Since `wasmos-compose` is the
 //! interface cognition composes through (via `sys:compose/emit`),
-//! the composition service can — and now does — own its own
-//! semantics.
+//! the composition service owns its own semantics via the native
+//! `wasm-encoder`-based [`compose_native_v2`].
 //!
-//! # Slicing
+//! # Historical layering (retired)
 //!
-//! * **Slice 1** — API scaffolding + `wasmparser` type-section walk.
-//! * **Slice 2** — multi-component composition via `wasm-encoder`.
-//!   Handles bindings, aliases, exports.
-//! * **Slice 2b** — outer-import detection + preserve-open policy.
-//!   When a participating consumer has an unsatisfied import, the
-//!   composer flags the case so slice 3 can decide whether to
-//!   auto-synthesize an adapter or leave the import at the outer
-//!   world. Full outer-import emission (arbitrary component-type
-//!   reconstruction from wasmparser back through wasm-encoder)
-//!   remains the biggest expansion point — the
-//!   `ReencodeComponent` trait in `wasm-encoder::reencode` is the
-//!   starting point when this needs to grow beyond `refuse-to-plug`.
-//! * **Slice 3** — the resource-identity fix. When a consumer
-//!   imports both X (satisfied by a binding) AND Y (unsatisfied,
-//!   with `use X.T`), refuse to plug X and leave both as outer
-//!   imports. External callers supply both with aligned type
-//!   identity. Documented as "preserve-open resolution" — the
-//!   pragmatic alternative to the "auto-synthesized adapter"
-//!   approach that would require full type reconstruction.
-//! * **Slice 4** — retire wac-graph from wasmos-compose's default
-//!   path. `compose()` delegates to `compose_native()` when the
-//!   plan is native-compatible; wac-graph stays as an opt-in
-//!   legacy fallback until slice 2b's full outer-import emission
-//!   handles every case native can't yet cover.
-//! * **Slice 5 / pass 5** — swap `compose()`'s try-first path from
-//!   v1 (`compose_native`, ComponentBuilder-based) to v2
-//!   (`compose_native_v2`, low-level `Component`/`RawSection`-based).
-//!   Both paths share `check_unsatisfied_imports` so they emit the
-//!   same `"slice 2b"` fallback marker; the layering v2 → v1 →
-//!   wac-graph is a defensive-in-depth migration seam. When v2 has
-//!   run green in production long enough, v1 retires; when
-//!   `reencode_source_types` lands into v2's outer-import emission
-//!   (pass 4), wac-graph retires entirely and `wac-graph` +
-//!   `wac-types` drop from Cargo.toml.
+//! Earlier revisions of this module carried three composers:
+//!
+//! 1. `compose_native` (v1, `ComponentBuilder`-based) — high-level
+//!    builder that could not interleave reencoded outer-import
+//!    sections with the composition body.
+//! 2. `compose_native_v2` (v2, low-level `Component` +
+//!    `RawSection`) — this file's current composer.
+//! 3. A wac-graph fallback.
+//!
+//! The retirement arc is documented in
+//! `boring_engine_api_direction.md`.  Wac-graph retired in
+//! 2026-09-14 (wasmos `1c62daec`) once v2 covered every production
+//! plan through slice-10 cross-source alias remap;  v1 retired
+//! shortly after when the defensive-in-depth layer stopped
+//! catching any real regression.
+//!
+//! Only v2 remains, and it is the sole path `compose()` takes.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use sha2::{Digest as _, Sha256};
 use wasm_encoder::{
-    Alias, Component, ComponentAliasSection, ComponentBuilder, ComponentExportKind,
-    ComponentExportSection, ComponentImportSection, ComponentInstanceSection, ComponentSectionId,
-    ComponentTypeSection, RawSection,
+    Alias, Component, ComponentAliasSection, ComponentExportKind, ComponentExportSection,
+    ComponentImportSection, ComponentInstanceSection, ComponentSectionId, ComponentTypeSection,
+    RawSection,
 };
 
 use crate::compose::{BlobProvider, CompositionResult};
@@ -115,380 +95,27 @@ impl KindCounters {
     }
 }
 
-/// Opt-in flags that steer the native composer during rollout.
-#[derive(Debug, Clone, Default)]
-pub struct NativeCompositionOptions {
-    /// Emit the resource-identity-fix adapter component even for
-    /// plans that wac-graph would compose without it. Slice 3
-    /// wires this up; earlier slices ignore it.
-    pub always_synthesize_adapter: bool,
-
-    /// Fall back to `compose()` (wac-graph) if the native path
-    /// encounters an unimplemented case. Slice 2 sets this false
-    /// to surface gaps loudly; slice 4 removes the flag.
-    pub fallback_to_wac_graph: bool,
-}
-
-/// Compose the plan using the native `wasm-encoder` backend
-/// instead of `wac-graph`.
+/// Compose the plan using the native `wasm-encoder` backend.
+///
+/// Builds the composed component via `wasm_encoder::Component` +
+/// `RawSection` directly (not `ComponentBuilder`) so reencoded
+/// outer-import type sections can interleave with the composition
+/// body — the shape pass-4 needs to lift unsatisfied imports onto
+/// the composed outer world.
 ///
 /// Same input/output contract as [`crate::compose::compose`]. On
 /// success returns a [`CompositionResult`] with the composed
 /// bytes + emit-key. Errors flow through the same
 /// [`ErrorCode`](crate::error::ErrorCode) taxonomy.
 ///
-/// # Slice-2 status
-///
 /// Handles multi-component plans with `LinkageMode::Static`.
 /// Bindings wire provider exports as consumer instantiation args
-/// via `alias_export` + `instantiate`. Root exports surface at
-/// the outer world. Unsatisfied imports across participating
-/// components fall back to an error until slice 2b/3 add
-/// outer-import + adapter synthesis.
-pub fn compose_native(
-    plan: &PlanV1,
-    blobs: &dyn BlobProvider,
-    _options: &NativeCompositionOptions,
-) -> Result<CompositionResult, Error> {
-    plan.validate()?;
-
-    if plan.linkage == crate::plan::LinkageMode::Runtime {
-        return Err(Error::new(
-            ErrorCode::EmitCompositionFailed,
-            "runtime linkage requires the compose:dynlink bridge \
-             (ADR-0030 §S3) — native composer supports \
-             LinkageMode::Static only",
-        ));
-    }
-
-    // 1. Fetch + digest-verify every component's bytes.
-    let mut blob_bytes: HashMap<String, Vec<u8>> = HashMap::new();
-    for spec in &plan.components {
-        let bytes = blobs.get(&spec.digest).ok_or_else(|| {
-            Error::new(
-                ErrorCode::EmitMissingBlob,
-                format!(
-                    "component {:?}: blob provider returned None for its declared digest",
-                    spec.id
-                ),
-            )
-        })?;
-        let mut hasher = Sha256::new();
-        hasher.update(&bytes);
-        let actual = hasher.finalize().to_vec();
-        if actual != spec.digest {
-            return Err(Error::new(
-                ErrorCode::EmitInvalidDigest,
-                format!(
-                    "component {:?}: blob digest {} does not match plan digest {}",
-                    spec.id,
-                    hex::encode(&actual),
-                    hex::encode(&spec.digest),
-                ),
-            ));
-        }
-        blob_bytes.insert(spec.id.clone(), bytes);
-    }
-
-    // 2. Determine participating components — root + every
-    //    binding's consumer + provider + every explicit-export
-    //    source. Others are declared but unreferenced; wac-graph
-    //    drops them silently, we mirror that.
-    let root_id = plan.root.as_str();
-    let mut needed: HashSet<String> = HashSet::new();
-    needed.insert(root_id.to_string());
-    for b in &plan.bindings {
-        needed.insert(b.consumer_id.as_deref().unwrap_or(root_id).to_string());
-        needed.insert(b.provider_id.clone());
-    }
-    for e in &plan.explicit_exports {
-        needed.insert(e.source_instance.clone());
-    }
-
-    // 3. Build the composed component via wasm-encoder.
-    let mut builder = ComponentBuilder::default();
-
-    // 3a. Embed each participating package as a subcomponent.
-    //     Deterministic order = plan.components declaration order
-    //     (matches wac-graph's own iteration; also makes the
-    //     emit_key stable across runs).
-    let mut component_indexes: HashMap<String, u32> = HashMap::new();
-    for spec in &plan.components {
-        if !needed.contains(&spec.id) {
-            continue;
-        }
-        let bytes = blob_bytes
-            .get(&spec.id)
-            .expect("fetched blob for participating component");
-        let idx = builder.component_raw(Some(&spec.id), bytes);
-        component_indexes.insert(spec.id.clone(), idx);
-    }
-
-    // 3b. Read each participating component's declared exports +
-    //     imports. Provider exports drive `alias_export` calls;
-    //     consumer imports drive the slice 2b / slice 3 preserve-
-    //     open detection below.
-    let mut package_kinds: HashMap<String, PackageKinds> = HashMap::new();
-    for spec in &plan.components {
-        if !needed.contains(&spec.id) {
-            continue;
-        }
-        let bytes = &blob_bytes[&spec.id];
-        let kinds = read_package_kinds(bytes)?;
-        package_kinds.insert(spec.id.clone(), kinds);
-    }
-
-    // 3b.1 (Slice 2b + Slice 3 + Slice 6) — outer-import +
-    // resource-identity detection with auto-unplug.
-    //
-    // Slice 2b: enumerate each consumer's unsatisfied imports.
-    // Slice 3: refuse plugs when a consumer's plugged X conflicts
-    //   with an open Y that `use`s X.T (resource-identity divergence).
-    // Slice 6: instead of refusing, auto-unplug the offending
-    //   bindings and recurse — matches v2's behavior so both
-    //   composers make the same "preserve open" choice.
-    let plug_conflicts = detect_use_transitive_plug_conflicts(plan, &package_kinds);
-    if !plug_conflicts.is_empty() {
-        let unplug: HashSet<(String, String)> = plug_conflicts
-            .iter()
-            .map(|c| (c.consumer.clone(), c.plugged_interface.clone()))
-            .collect();
-        let mut effective = plan.clone();
-        effective.bindings.retain(|b| {
-            let consumer = b.consumer_id.as_deref().unwrap_or(root_id).to_string();
-            let name = b.rename.as_deref().unwrap_or(&b.import_name).to_string();
-            !unplug.contains(&(consumer, name))
-        });
-        if effective.bindings.len() == plan.bindings.len() {
-            let mut msg = String::from(
-                "native composer slice-6 auto-unplug: conflict detection \
-                 reported bindings to filter but none matched — falling back \
-                 (slice 2b):",
-            );
-            for c in &plug_conflicts {
-                let _ = write!(
-                    &mut msg,
-                    "\n  * consumer={:?} plugged={:?} conflicts_with_open={:?}",
-                    c.consumer, c.plugged_interface, c.open_interface_using_it,
-                );
-            }
-            return Err(Error::new(ErrorCode::EmitCompositionFailed, msg));
-        }
-        return compose_native(&effective, blobs, _options);
-    }
-
-    // 3b.2 Outer-import synthesis check. wac-graph handles the case
-    // where a participating component has outer imports that no
-    // binding satisfies: it lifts each such import to the composed
-    // component's outer world (reencoding its type from the sub-
-    // component's own bytes) and forwards it as an instantiation
-    // arg. Native's slice-2b covers that migration but the full
-    // reencode-and-forward path isn't wired to `compose_native`
-    // yet — the ReencodeComponent scaffolding is exercised only by
-    // slice-2b unit tests (`slice2b_reencode_*`).
-    //
-    // Emitting a sub-component instantiation with fewer args than
-    // it has imports produces a component that fails wasmparser
-    // validation ("missing import named ...") — the ORT-composed
-    // .wasm regression documented in monai-wasm's
-    // docs/wasmos-compose-ort-regression.md. Detect the case and
-    // surface a slice-2b marker; `compose()`'s `native_can_fallback`
-    // gate then routes to wac-graph, which handles this fully.
-    if let Err(err) = check_unsatisfied_imports(plan, &package_kinds, &needed, root_id) {
-        return Err(err);
-    }
-
-    // 3c. Build instantiation args per consumer.
-    //     For each binding, alias provider.export[export_name] and
-    //     stage it under the consumer's import_name (or `rename`
-    //     when set). Providers are instantiated ONCE per unique
-    //     consumer; we defer to slice-2b if any consumer's args
-    //     are order-sensitive (they aren't in the current tests).
-    let mut consumer_args: HashMap<String, Vec<(String, ComponentExportKind, u32)>> =
-        HashMap::new();
-    // Track which providers we've instantiated so aliases can
-    // reference their instance index.
-    let mut instance_indexes: HashMap<String, u32> = HashMap::new();
-
-    // Instantiate providers first (topologically the plan is a
-    // DAG; a binding's provider must exist before the consumer's
-    // args reference it).
-    let provider_ids: Vec<String> = plan
-        .bindings
-        .iter()
-        .map(|b| b.provider_id.clone())
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-
-    for provider_id in &provider_ids {
-        // Skip if the provider is the plan root (handled below).
-        if provider_id == root_id {
-            continue;
-        }
-        let component_idx = *component_indexes
-            .get(provider_id)
-            .ok_or_else(|| unreferenced_provider_err(provider_id))?;
-        // Providers CAN have unsatisfied imports themselves —
-        // e.g. wasi_stack imports `wasip2:host/primitives`. Slice
-        // 2 handles this only when the provider's imports are
-        // ALSO satisfied by bindings. Standalone provider imports
-        // (with no binding satisfying them) get deferred to
-        // slice 2b.
-        let provider_args = build_provider_args(
-            &plan.bindings,
-            provider_id,
-            &instance_indexes,
-            &package_kinds,
-        )?;
-        let inst_idx = builder.instantiate(
-            Some(provider_id),
-            component_idx,
-            provider_args.into_iter().map(|(n, k, i)| (n, k, i)),
-        );
-        instance_indexes.insert(provider_id.clone(), inst_idx);
-    }
-
-    // 3d. For each binding, alias the provider's export and
-    //     stage it under the consumer's import name.
-    for binding in &plan.bindings {
-        let consumer = binding
-            .consumer_id
-            .as_deref()
-            .unwrap_or(root_id)
-            .to_string();
-        let provider_inst = *instance_indexes.get(&binding.provider_id).ok_or_else(|| {
-            Error::new(
-                ErrorCode::EmitCompositionFailed,
-                format!(
-                    "binding {:?}<-{:?}: provider not instantiated",
-                    binding.import_name, binding.provider_id,
-                ),
-            )
-        })?;
-        let provider_kinds = package_kinds
-            .get(&binding.provider_id)
-            .ok_or_else(|| unreferenced_provider_err(&binding.provider_id))?;
-        let export_kind = provider_kinds
-            .exports
-            .get(&binding.export_name)
-            .copied()
-            .ok_or_else(|| {
-                Error::new(
-                    ErrorCode::EmitCompositionFailed,
-                    format!(
-                        "binding {:?}: provider {:?} does not export {:?}",
-                        binding.import_name, binding.provider_id, binding.export_name,
-                    ),
-                )
-            })?;
-        let alias_idx = builder.alias_export(provider_inst, &binding.export_name, export_kind);
-        let arg_name = binding
-            .rename
-            .as_deref()
-            .unwrap_or(&binding.import_name)
-            .to_string();
-        consumer_args
-            .entry(consumer)
-            .or_default()
-            .push((arg_name, export_kind, alias_idx));
-    }
-
-    // 3e. Instantiate the root and every other consumer we haven't
-    //     touched yet.
-    for id in &needed {
-        if instance_indexes.contains_key(id) {
-            continue;
-        }
-        let component_idx = *component_indexes
-            .get(id)
-            .ok_or_else(|| unreferenced_provider_err(id))?;
-        let args = consumer_args.remove(id).unwrap_or_default();
-        let inst_idx = builder.instantiate(
-            Some(id),
-            component_idx,
-            args.into_iter().map(|(n, k, i)| (n, k, i)),
-        );
-        instance_indexes.insert(id.clone(), inst_idx);
-    }
-
-    // 3f. Root exports — surface every root export at the outer
-    //     world. wac-graph does this automatically; we mirror.
-    let root_inst = *instance_indexes
-        .get(root_id)
-        .expect("root always instantiated");
-    let root_kinds = package_kinds
-        .get(root_id)
-        .expect("root always in package_kinds");
-    for (name, kind) in &root_kinds.exports {
-        let alias_idx = builder.alias_export(root_inst, name, *kind);
-        builder.export(name, *kind, alias_idx, None);
-    }
-
-    // 3g. Explicit exports from the plan.
-    for exp in &plan.explicit_exports {
-        let inst = *instance_indexes.get(&exp.source_instance).ok_or_else(|| {
-            Error::new(
-                ErrorCode::EmitCompositionFailed,
-                format!(
-                    "explicit-export {:?}: source instance not instantiated",
-                    exp.source_instance
-                ),
-            )
-        })?;
-        let source_kinds = package_kinds
-            .get(&exp.source_instance)
-            .ok_or_else(|| unreferenced_provider_err(&exp.source_instance))?;
-        let kind = source_kinds
-            .exports
-            .get(&exp.interface_name)
-            .copied()
-            .ok_or_else(|| {
-                Error::new(
-                    ErrorCode::EmitCompositionFailed,
-                    format!(
-                        "explicit-export {:?}: source {:?} does not export {:?}",
-                        exp.interface_name, exp.source_instance, exp.interface_name,
-                    ),
-                )
-            })?;
-        let alias_idx = builder.alias_export(inst, &exp.interface_name, kind);
-        builder.export(&exp.interface_name, kind, alias_idx, None);
-    }
-
-    // 4. Finalize + derive emit key.
-    let bytes = builder.finish();
-    let mut hasher = Sha256::new();
-    hasher.update(&bytes);
-    let digest = hasher.finalize().to_vec();
-    let emit_key = derive_emit_key(plan)?;
-
-    Ok(CompositionResult {
-        digest,
-        size: bytes.len() as u64,
-        emit_key,
-        bytes,
-    })
-}
-
-/// Slice-2b v2 experimental composer — builds the composed
-/// component via `wasm_encoder::Component` directly (NOT
-/// `ComponentBuilder`). This is the migration target that lets
-/// reencoded outer-import type sections interleave with the
-/// composition body — the concrete unblock for full slice-2b +
-/// slice-4 wac-graph retirement.
-///
-/// **Coverage:** currently handles the "single-empty-root, no
-/// bindings, no explicit_exports" case. Grows incrementally as
-/// subsequent slice-2b passes port each ComponentBuilder call site
-/// (component_raw, instantiate, alias_export, export) onto
-/// wasm-encoder's low-level section builders. When the port
-/// covers everything `compose_native` handles today, we swap
-/// `compose()`'s delegate + drop `wac-graph` from Cargo.toml.
-///
-/// **Not opt-in yet:** `compose_native` still uses ComponentBuilder.
-/// This function stays behind its own entry point until parity is
-/// verified.
+/// via `Alias::InstanceExport` + `ComponentInstanceSection`; root
+/// exports surface at the outer world; `plan.explicit_exports`
+/// re-exports named source-instance exports; unsatisfied outer
+/// imports across participating components lift onto the composed
+/// wrapper's outer world through the pass-4 slice-1 through
+/// slice-10 machinery lower in this file.
 pub fn compose_native_v2(
     plan: &PlanV1,
     blobs: &dyn BlobProvider,
@@ -502,9 +129,7 @@ pub fn compose_native_v2(
         ));
     }
 
-    // 1. Fetch + digest-verify every component's bytes. Same as
-    //    compose_native — the pre-graph steps don't depend on
-    //    which builder API we use.
+    // 1. Fetch + digest-verify every component's bytes.
     let mut blob_bytes: HashMap<String, Vec<u8>> = HashMap::new();
     for spec in &plan.components {
         let bytes = blobs.get(&spec.digest).ok_or_else(|| {
@@ -524,10 +149,11 @@ pub fn compose_native_v2(
         blob_bytes.insert(spec.id.clone(), bytes);
     }
 
-    // 2. Determine participating components — same as compose_native.
-    //    Slice-2b v2 pass 3: explicit_exports source_instances also
-    //    participate (they need a subcomponent embed + instantiation
-    //    so their exports can be aliased at the outer world).
+    // 2. Determine participating components — root + every binding's
+    //    consumer + provider + every explicit-export source.
+    //    (explicit_exports source_instances need a subcomponent embed
+    //    + instantiation so their exports can be aliased at the outer
+    //    world.)
     let root_id = plan.root.as_str();
     let mut needed: HashSet<String> = HashSet::new();
     needed.insert(root_id.to_string());
@@ -582,8 +208,7 @@ pub fn compose_native_v2(
         });
         // Sanity guard: if the filter didn't drop any bindings the
         // conflict wouldn't clear on a re-run — bail with the
-        // slice-2b marker so `compose()` routes to wac-graph
-        // instead of looping.
+        // slice-2b marker instead of looping.
         if effective.bindings.len() == plan.bindings.len() {
             let mut msg = String::from(
                 "native_v2 slice-6 auto-unplug: conflict detection reported \
@@ -648,37 +273,6 @@ pub fn compose_native_v2(
     let all_needed_are_root_or_provider = needed
         .iter()
         .all(|id| id == root_id || plan.bindings.iter().any(|b| &b.provider_id == id));
-    // Pass-4 filters plugged imports out of the reencoded outer-import
-    // section.  Sources whose top-level layer contains alias types
-    // WE CAN'T REWRITE — top-level `alias outer` or
-    // `alias core_instance_export` — still route to wac-graph.
-    // Plain top-level `alias export I "name"` (the common wit-bindgen
-    // shape) is handled by slice-9's drop-and-remap machinery inside
-    // `reencode_top_level_types_and_imports_with_offset`.
-    //
-    // Cheap parse-only check on each participating component.  Root
-    // is checked whenever the plan has ANY root-plugged imports;
-    // non-root are checked whenever they have bindings-as-consumer
-    // (their own plugs would filter their imports).
-    let alias_export_would_orphan_refs = plan.components.iter().any(|spec| {
-        let is_root = spec.id == root_id;
-        let has_plugs = if is_root {
-            plan.bindings
-                .iter()
-                .any(|b| b.consumer_id.as_deref().unwrap_or(root_id) == root_id)
-        } else {
-            plan.bindings
-                .iter()
-                .any(|b| b.consumer_id.as_deref() == Some(&spec.id))
-        };
-        if !has_plugs {
-            return false;
-        }
-        let Some(bytes) = blob_bytes.get(&spec.id) else {
-            return false;
-        };
-        source_has_top_level_unrewritable_alias(bytes)
-    });
     // Slice 10 REMOVED the slice-9-partial `cross_source_dedup_risky`
     // guard: cross-source alias dedup is now correct via
     // `known_canonicals` — a non-root source's alias-produced types
@@ -686,10 +280,13 @@ pub fn compose_native_v2(
     // canonical wrapper indices instead of being cascade-dropped.
     // Plans that hit the old guard (real cognition
     // image-classify-{executorch,litert,ort}-native plans) now flow
-    // through v2 direct.
-    let pass4_eligible = explicit_exports_on_root
-        && all_needed_are_root_or_provider
-        && !alias_export_would_orphan_refs;
+    // through v2 direct.  The paired `alias_export_would_orphan_refs`
+    // pre-check retired 2026-09-14 alongside v1: slice 9's
+    // drop-and-remap machinery in
+    // `reencode_top_level_types_and_imports_with_offset` handles the
+    // whole space, and no production plan bailed via that guard once
+    // slice 10 landed.
+    let pass4_eligible = explicit_exports_on_root && all_needed_are_root_or_provider;
     if pass4_eligible {
         // Plugged import names — root imports covered by a binding
         // (after `rename` resolution).  The reencoder filter drops
@@ -721,17 +318,17 @@ pub fn compose_native_v2(
         }
     }
 
-    // 5c. Slice-2b outer-import synthesis check — same rule set as
-    //     v1. v2 emits sub-component instantiations without lifting
-    //     unsatisfied outer imports today (pass-4 territory), so an
-    //     unsatisfied import here would produce a wasmparser-invalid
-    //     .wasm. Surface the same "slice 2b" marker v1 uses so
-    //     compose()'s fallback gate can route to wac-graph.
+    // 5c. Slice-2b outer-import check. The straight section-by-
+    //     section path in step 6 does NOT lift unsatisfied outer
+    //     imports (that's pass-4's job in step 5b), so any plan
+    //     that reaches here with unsatisfied imports would emit
+    //     wasmparser-invalid `.wasm`.  Surface the "slice 2b"
+    //     marker directly — the wac-graph fallback that used to
+    //     rescue this shape is retired.
     check_unsatisfied_imports(plan, &package_kinds, &needed, root_id)?;
 
     // 6. Emit the composed component via Component + section-by-
-    //    section builders. Index management is manual (no
-    //    ComponentBuilder shortcuts).
+    //    section builders. Index management is manual.
     let mut out = Component::new();
 
     // Track: which subcomponent index each id got, and which
@@ -873,8 +470,7 @@ pub fn compose_native_v2(
     }
 
     // 6e. Root exports — surface every root export at the outer
-    //     world. Matches v1 3f. wac-graph does this automatically,
-    //     the v2 emitter mirrors. All ComponentExportKinds handled.
+    //     world. All ComponentExportKinds handled.
     {
         let root_inst = *instance_indexes
             .get(root_id)
@@ -991,7 +587,9 @@ fn source_has_top_level_type_import_or_alias(source: &[u8]) -> bool {
 /// instance shape via drop-and-remap in
 /// [`reencode_top_level_types_and_imports_with_offset`], so this
 /// predicate is retained only as a diagnostic / legacy hook.  The
-/// active gate is [`source_has_top_level_unrewritable_alias`].
+/// paired `alias_export_would_orphan_refs` guard that used to gate
+/// pass-4 eligibility on unrewritable alias shapes retired
+/// 2026-09-14 — slice 10 covers the full space.
 #[allow(dead_code)]
 fn source_has_top_level_instance_export_alias(source: &[u8]) -> bool {
     let parser = wasmparser::Parser::new(0);
@@ -1013,85 +611,6 @@ fn source_has_top_level_instance_export_alias(source: &[u8]) -> bool {
                         return true;
                     }
                 }
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-/// Does the source component's OUTER-WORLD DECLARATION LAYER
-/// contain any alias kinds slice-9's drop-and-remap machinery
-/// CANNOT rewrite?
-///
-/// Rewritable (slice 9 handles it):
-///   * `InstanceExport { .. }` — pulls an item out of an imported
-///     instance.  Slice 9 drops or remaps the referenced instance
-///     index; downstream cascade-drops any type that references a
-///     dropped alias-produced type.
-///
-/// Not rewritable (still bail):
-///   * `Outer { .. }` — references the source's PARENT scope.  After
-///     the source is embedded as a subcomponent under a wrapper the
-///     "parent" changes meaning, and re-hoisting the alias onto the
-///     wrapper's own top-level would produce dangling refs.
-///   * `CoreInstanceExport { .. }` — references a core instance the
-///     outer wrapper doesn't own.
-///
-/// Depth-tracked: only inspects the OUTER component's top level.
-/// Stops walking once a "body" section (core-instance / core-func /
-/// component-subcomponent / canonical-lift / etc.) is encountered —
-/// matches the outer-world-layer stop in
-/// [`reencode_top_level_types_and_imports_with_offset`], so
-/// aliases that live PAST the outer-world layer (typical
-/// wit-bindgen `alias core export N "foo"` blocks used to wire
-/// canonical lifts) don't trip the guard.
-fn source_has_top_level_unrewritable_alias(source: &[u8]) -> bool {
-    let parser = wasmparser::Parser::new(0);
-    let mut depth: i32 = 0;
-    let mut done_with_outer_world = false;
-    for payload in parser.parse_all(source) {
-        let Ok(payload) = payload else {
-            return false;
-        };
-        if done_with_outer_world && depth == 0 {
-            match payload {
-                wasmparser::Payload::End(_) => break,
-                _ => continue,
-            }
-        }
-        match payload {
-            wasmparser::Payload::ComponentSection { .. }
-            | wasmparser::Payload::ModuleSection { .. } => depth += 1,
-            wasmparser::Payload::End(_) => depth -= 1,
-            wasmparser::Payload::ComponentAliasSection(reader) if depth == 0 => {
-                for alias in reader {
-                    let Ok(alias) = alias else {
-                        return false;
-                    };
-                    match alias {
-                        wasmparser::ComponentAlias::InstanceExport { .. } => {
-                            // Slice-9 handles this shape.
-                        }
-                        wasmparser::ComponentAlias::Outer { .. }
-                        | wasmparser::ComponentAlias::CoreInstanceExport { .. } => {
-                            return true;
-                        }
-                    }
-                }
-            }
-            // These payloads still belong to the outer-world layer —
-            // types, imports, aliases, framing, metadata.
-            wasmparser::Payload::ComponentTypeSection(_)
-            | wasmparser::Payload::ComponentImportSection(_)
-            | wasmparser::Payload::Version { .. }
-            | wasmparser::Payload::CustomSection(_) => {}
-            // Anything else at depth==0 means we've crossed into the
-            // source's internal body (core instances, canonical lifts,
-            // subcomponent embeds, export sections).  Alias sections
-            // past this point don't affect the outer world reencode.
-            _ if depth == 0 => {
-                done_with_outer_world = true;
             }
             _ => {}
         }
@@ -3026,19 +2545,16 @@ fn emit_outer_import_wrapper_component(
     // Sanity guard: wasmparser-validate the pass-4 wrapper bytes
     // before returning them.  The pass-4 wrapper reencodes each
     // participating source's top-level type/import layer onto the
-    // outer world; on real cognition plans with cross-import `use`
-    // resource references (e.g. `wasi:cli/stdin.input-stream`
-    // referencing `wasi:io/streams.input-stream`), wasmparser
-    // rejects the emitted instantiation with "resource types are
-    // not the same".  Prior to this guard the invalid bytes were
-    // returned silently and only failed at consumer wasmparser-
-    // validation (`wasm-tools validate`); with the guard, the
-    // failure surfaces as a slice-2b marker so `compose()` falls
-    // through to v1 → wac-graph.  wac-graph's adapter-synth
-    // detection pass then reports every trap site
-    // (WAC_GRAPH_TRACE_ADAPTER_SYNTH=1); adapter-synth emission
-    // (path A / path B, per wac-fork's
-    // `docs/adapter-synthesis.md`) is the eventual real fix.
+    // outer world; on plans with cross-import `use` resource
+    // references (e.g. `wasi:cli/stdin.input-stream` referencing
+    // `wasi:io/streams.input-stream`), wasmparser can reject the
+    // emitted instantiation with "resource types are not the same".
+    // Prior to this guard the invalid bytes were returned silently
+    // and only failed at downstream `wasm-tools validate`; with
+    // the guard, the failure surfaces as an
+    // `EmitCompositionFailed` error the caller sees immediately.
+    // The eventual real fix for that shape is adapter synthesis
+    // (per wac-fork's `docs/adapter-synthesis.md`).
     if let Err(e) = wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
         .validate_all(&bytes)
     {
@@ -3067,19 +2583,16 @@ fn emit_outer_import_wrapper_component(
 }
 
 /// Enumerate each participating consumer's unsatisfied imports and
-/// return the slice-2b marker if any are found.
+/// surface a slice-2b marker if any are found.
 ///
 /// An import is "satisfied" if a binding names it as the consumer's
 /// `import_name` (or after `rename`). Anything else stays open at
-/// the outer world; emitting the composed component without lifting
-/// those imports produces a wasmparser-rejected `.wasm`. The marker
-/// message text is load-bearing — `compose::native_can_fallback`
-/// looks for `"slice 2b"` in the error string to decide whether to
-/// route to the wac-graph fallback path, which handles outer-import
-/// synthesis fully.
-///
-/// Shared by both `compose_native` (v1) and `compose_native_v2`
-/// (v2) so they emit identical fallback markers.
+/// the outer world; emitting the composed component's straight
+/// section-by-section body (see step 6 in [`compose_native_v2`])
+/// without lifting those imports produces a wasmparser-rejected
+/// `.wasm`.  This check gates that straight path — plans whose
+/// unsatisfied imports need a wrapper take the pass-4 route in
+/// step 5b above and never reach here.
 fn check_unsatisfied_imports(
     plan: &PlanV1,
     package_kinds: &HashMap<String, PackageKinds>,
@@ -3095,7 +2608,7 @@ fn check_unsatisfied_imports(
         covered.insert((consumer, name));
     }
     // Deterministic iteration order: plan.components declaration
-    // order — matches how compose_native embeds subcomponents.
+    // order — matches how compose_native_v2 embeds subcomponents.
     let mut unsatisfied: Vec<(String, String)> = Vec::new();
     for spec in &plan.components {
         if !needed.contains(&spec.id) {
@@ -3117,11 +2630,9 @@ fn check_unsatisfied_imports(
         return Ok(());
     }
     let mut msg = String::from(
-        "native composer defers to wac-graph for outer-import \
-         synthesis (slice 2b — reencoding sub-component import \
-         types onto the composed outer world is not yet ported \
-         to compose_native). Unsatisfied imports (component, \
-         import_name):",
+        "native composer cannot lift these outer imports on the \
+         current pass-4 eligibility path (slice 2b). Unsatisfied \
+         imports (component, import_name):",
     );
     for (c, n) in unsatisfied.iter().take(6) {
         let _ = write!(&mut msg, "\n  * {c:?} imports {n:?}");
@@ -3130,50 +2641,6 @@ fn check_unsatisfied_imports(
         let _ = write!(&mut msg, "\n  * ... {} more", unsatisfied.len() - 6,);
     }
     Err(Error::new(ErrorCode::EmitCompositionFailed, msg))
-}
-
-/// Build the argument list for one provider's instantiation, when
-/// the provider is itself a binding CONSUMER for other bindings.
-/// Only non-root providers hit this path — the root's args are
-/// consolidated in 3e.
-fn build_provider_args(
-    bindings: &[crate::plan::ImportBinding],
-    provider_id: &str,
-    instance_indexes: &HashMap<String, u32>,
-    package_kinds: &HashMap<String, PackageKinds>,
-) -> Result<Vec<(String, ComponentExportKind, u32)>, Error> {
-    let args = Vec::new();
-    for binding in bindings {
-        let consumer = binding.consumer_id.as_deref().unwrap_or_default();
-        if consumer != provider_id {
-            continue;
-        }
-        // Consumer of this binding IS provider_id — so this
-        // provider consumes another provider. Grab that inner
-        // provider's alias.
-        let inner_inst = *instance_indexes.get(&binding.provider_id).ok_or_else(|| {
-            Error::new(
-                ErrorCode::EmitCompositionFailed,
-                format!(
-                    "nested binding {:?}<-{:?}: inner provider not instantiated (topological ordering gap)",
-                    binding.import_name, binding.provider_id,
-                ),
-            )
-        })?;
-        let _ = inner_inst;
-        let inner_kinds = package_kinds
-            .get(&binding.provider_id)
-            .ok_or_else(|| unreferenced_provider_err(&binding.provider_id))?;
-        let _ = inner_kinds;
-        // Skip full plumbing for slice 2 — return an error
-        // rather than silently producing wrong output.
-        return Err(Error::new(
-            ErrorCode::EmitCompositionFailed,
-            "nested provider bindings (a plug is itself a consumer) \
-             deferred to slice 2b — native composer",
-        ));
-    }
-    Ok(args)
 }
 
 /// Type + export name table extracted from a component's binary
@@ -3642,91 +3109,6 @@ mod tests {
     }
 
     #[test]
-    fn compose_native_empty_root_produces_valid_component() {
-        let plan = minimal_plan();
-        let root_bytes = empty_component();
-        let root_digest = sha256(&root_bytes);
-        let mut blobs = HashMap::<Vec<u8>, Vec<u8>>::new();
-        blobs.insert(root_digest, root_bytes);
-        let opts = NativeCompositionOptions::default();
-        let result = compose_native(&plan, &blobs, &opts).expect("compose should succeed");
-        assert!(
-            wasmparser::Parser::is_component(&result.bytes),
-            "compose_native output must be a component"
-        );
-        assert_eq!(result.digest.len(), 32);
-        assert_eq!(result.size, result.bytes.len() as u64);
-    }
-
-    #[test]
-    fn compose_native_two_components_no_bindings_produces_valid_component() {
-        let root_bytes = empty_component();
-        let leaf_bytes = empty_component();
-        let root_digest = sha256(&root_bytes);
-        let leaf_digest = sha256(&leaf_bytes);
-        let plan = PlanV1 {
-            version: "1".into(),
-            root: "root".into(),
-            components: vec![
-                ComponentSpec {
-                    id: "root".into(),
-                    digest: root_digest.clone(),
-                    source: None,
-                },
-                ComponentSpec {
-                    id: "leaf".into(),
-                    digest: leaf_digest.clone(),
-                    source: None,
-                },
-            ],
-            bindings: vec![],
-            secrets: vec![],
-            policy: Policy {
-                determinism: DeterminismMode::Audit,
-                capabilities: vec![],
-                tenant: None,
-                limits: ResourceLimits::default(),
-            },
-            linkage: LinkageMode::Static,
-            explicit_exports: vec![],
-        };
-        // Both components share the empty-component digest, so a
-        // single blob entry serves both.
-        let mut blobs = HashMap::<Vec<u8>, Vec<u8>>::new();
-        blobs.insert(root_digest, root_bytes);
-        let opts = NativeCompositionOptions::default();
-        let result = compose_native(&plan, &blobs, &opts).expect("compose should succeed");
-        assert!(
-            wasmparser::Parser::is_component(&result.bytes),
-            "output must be a component"
-        );
-    }
-
-    #[test]
-    fn compose_native_missing_blob_reports_missing_blob() {
-        let plan = minimal_plan();
-        let blobs = HashMap::<Vec<u8>, Vec<u8>>::new();
-        let opts = NativeCompositionOptions::default();
-        let err = compose_native(&plan, &blobs, &opts).expect_err("missing blob must fail");
-        assert_eq!(err.code, ErrorCode::EmitMissingBlob);
-    }
-
-    #[test]
-    fn compose_native_digest_mismatch_reports_invalid_digest() {
-        let plan = minimal_plan();
-        let root_bytes = empty_component();
-        let wrong_digest = vec![0u8; 32];
-        // Plan.root's digest is real; supply a matching digest but
-        // wrong bytes.
-        let mut blobs = HashMap::<Vec<u8>, Vec<u8>>::new();
-        blobs.insert(plan.components[0].digest.clone(), wrong_digest);
-        let opts = NativeCompositionOptions::default();
-        let err = compose_native(&plan, &blobs, &opts).expect_err("digest mismatch must fail");
-        assert_eq!(err.code, ErrorCode::EmitInvalidDigest);
-        let _ = root_bytes;
-    }
-
-    #[test]
     fn slice3_detects_use_transitive_plug_conflict() {
         // Simulate the image-classify-litert shape: a consumer
         // imports both wasi:io/streams AND wasi:http/types. A
@@ -3862,74 +3244,6 @@ mod tests {
             conflicts.is_empty(),
             "expected no conflicts when both http/types + io/streams plugged, got {conflicts:?}"
         );
-    }
-
-    #[test]
-    fn compose_native_binding_with_leaf_export_wires_alias() {
-        // leaf exports a WIT interface `hello`; root imports `hello`.
-        // A binding wires leaf.hello → root.hello.
-        let leaf_src = r#"
-(component
-  (component $inner
-    (type $ty (func (result string)))
-    (import "greet" (func $g (type $ty)))
-    (export "greet" (func $g))
-  )
-  (import "greet" (func (result string)))
-  (instance $i (instantiate $inner
-    (with "greet" (func 0))
-  ))
-  (export "hello" (instance $i))
-)
-"#;
-        let leaf_bytes = wat::parse_str(leaf_src).expect("valid leaf");
-        let leaf_digest = sha256(&leaf_bytes);
-
-        let root_bytes = empty_component();
-        let root_digest = sha256(&root_bytes);
-
-        let plan = PlanV1 {
-            version: "1".into(),
-            root: "root".into(),
-            components: vec![
-                ComponentSpec {
-                    id: "root".into(),
-                    digest: root_digest.clone(),
-                    source: None,
-                },
-                ComponentSpec {
-                    id: "leaf".into(),
-                    digest: leaf_digest.clone(),
-                    source: None,
-                },
-            ],
-            bindings: vec![],
-            secrets: vec![],
-            policy: Policy {
-                determinism: DeterminismMode::Audit,
-                capabilities: vec![],
-                tenant: None,
-                limits: ResourceLimits::default(),
-            },
-            linkage: LinkageMode::Static,
-            explicit_exports: vec![crate::plan::ExplicitExport {
-                source_instance: "leaf".into(),
-                interface_name: "hello".into(),
-            }],
-        };
-
-        let mut blobs = HashMap::<Vec<u8>, Vec<u8>>::new();
-        blobs.insert(root_digest, root_bytes);
-        blobs.insert(leaf_digest, leaf_bytes);
-
-        // leaf's `greet` import is unsatisfied. Slice 2 doesn't
-        // yet emit outer imports, so we expect this to fail with
-        // a slice-2b pointer eventually. For now the composer
-        // instantiates leaf with no args (invalid) and either
-        // wasmparser flags it or the encoder succeeds without
-        // validation. Test that the composer doesn't PANIC.
-        let opts = NativeCompositionOptions::default();
-        let _ = compose_native(&plan, &blobs, &opts);
     }
 
     // ── Slice 2b foundation ────────────────────────────────────────

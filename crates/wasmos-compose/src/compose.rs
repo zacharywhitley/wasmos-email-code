@@ -1,24 +1,16 @@
-//! Static-linkage composer wrapping `wac-graph` as a library.
+//! Static-linkage composer over the native `wasm-encoder` backend.
 //!
 //! # Wiring loop
 //!
 //! For a plan whose [`LinkageMode::Static`](crate::LinkageMode) is
-//! selected:
-//!
-//! 1. Every [`ComponentSpec`](crate::ComponentSpec) is fetched
-//!    from the caller's [`BlobProvider`], its digest verified,
-//!    and its bytes parsed into a `wac_types::Package`.
-//! 2. Every component that participates in the graph — the root,
-//!    every binding's consumer, and every binding's provider —
-//!    is instantiated in the composition graph.
-//! 3. For each [`ImportBinding`](crate::ImportBinding), the
-//!    provider instance's export is aliased and set as the
-//!    argument on the consumer instance's matching import.
-//! 4. For each [`ExplicitExport`](crate::ExplicitExport), the
-//!    named instance's export is aliased and surfaced at the
-//!    outer world.
-//! 5. `graph.encode(EncodeOptions::default())` emits the sealed
-//!    composed component bytes.
+//! selected, `compose()` delegates to
+//! [`compose_native_v2`](crate::native::compose_native_v2). v2 is
+//! the only composer path: it fetches each blob, digest-verifies
+//! it, embeds each participating component as a subcomponent, wires
+//! bindings via `Alias::InstanceExport` + `ComponentInstanceSection`,
+//! and surfaces root + explicit exports at the outer world. Unlifted
+//! outer imports on participating components ride through v2's
+//! pass-4 outer-import wrapper (single-root and multi-source cases).
 //!
 //! # Runtime linkage
 //!
@@ -30,7 +22,7 @@
 //!
 //! # Rename semantics
 //!
-//! `ImportBinding::rename` maps onto wac-graph's interface-name
+//! `ImportBinding::rename` maps onto the composer's interface-name
 //! override at wiring time. When `Some(target)`, the composer
 //! matches the provider's export named `export_name` against
 //! the consumer's import named `target`. When `None`, the
@@ -40,11 +32,8 @@
 //! `export_name` and the socket's import name in `import_name`).
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::hash::BuildHasher;
 
-use sha2::{Digest as _, Sha256};
-use crate::emit_key::derive_emit_key;
 use crate::error::{Error, ErrorCode};
 use crate::plan::{LinkageMode, PlanV1};
 
@@ -103,24 +92,13 @@ pub struct CompositionResult {
 /// - [`ErrorCode::PlanInvalidSchema`] / `PlanInvalidGraph` /
 ///   `PlanCycleDetected` — the plan fails [`PlanV1::validate`].
 /// - [`ErrorCode::EmitCompositionFailed`] — `LinkageMode::Runtime`
-///   (deferred to §S3), or wac-graph refused the layout.
+///   (deferred to §S3), or the composer refused the layout.
 /// - [`ErrorCode::EmitMissingBlob`] — the caller's `BlobProvider`
 ///   returned `None` for a component the plan names.
 /// - [`ErrorCode::EmitInvalidDigest`] — a returned blob's bytes
 ///   do not hash to the plan's declared digest.
-/// - [`ErrorCode::EmitLinkError`] — wac-graph encoded the
+/// - [`ErrorCode::EmitLinkError`] — the composer encoded the
 ///   graph but the encoder returned an error.
-///
-/// # Panics
-///
-/// Panics if wac-graph reports the just-registered root package
-/// is not present in its own package table — an invariant
-/// violation, never surfaced during normal operation.
-#[allow(clippy::too_many_lines)] // The wiring loop is a single
-                                 // sequence with no natural split — every step depends on
-                                 // state built by the previous one. Splitting into helpers
-                                 // would move borrow-checker friction around without making
-                                 // the flow easier to read.
 pub fn compose(plan: &PlanV1, blobs: &dyn BlobProvider) -> Result<CompositionResult, Error> {
     plan.validate()?;
 
@@ -132,126 +110,31 @@ pub fn compose(plan: &PlanV1, blobs: &dyn BlobProvider) -> Result<CompositionRes
         ));
     }
 
-    // Slice 5 (pass 5 rollout) — the wasm-encoder-based v2 composer
-    // now runs FIRST. It carries the same slice-2b + slice-3 gates
-    // as v1 (see `check_unsatisfied_imports` in native.rs), so it
-    // marks the same plans as fallback candidates that v1 does.
-    //
-    // Fallback chain: v2 → v1 → wac-graph. v1 stays in the chain as
-    // a defensive-in-depth layer: v2 uses low-level Component +
-    // RawSection emission while v1 uses ComponentBuilder, so
-    // divergent implementation paths give a second read on emit-
-    // path bugs before the plan falls all the way through to
-    // wac-graph. When v1 also becomes redundant (v2 has run
-    // green in production long enough), retire this middle step;
-    // when v2 covers every gap v1 defers to wac-graph on
-    // (pass 4 outer-import emission), retire wac-graph entirely.
-    match crate::native::compose_native_v2(plan, blobs) {
-        Ok(result) => {
-            if std::env::var_os("WASMOS_COMPOSE_TRACE").is_some() {
-                eprintln!("wasmos-compose: v2 composed plan {:?}", plan.root);
-            }
-            return Ok(result);
-        }
-        Err(e) if native_can_fallback(&e) => {
-            if std::env::var_os("WASMOS_COMPOSE_TRACE").is_some() {
-                eprintln!(
-                    "wasmos-compose: v2 gap for plan {:?} — {}",
-                    plan.root,
-                    e.message.lines().next().unwrap_or("")
-                );
-            }
-        }
-        Err(e) => return Err(e),
-    }
-
-    // Slice-4 retirement: v1 (`compose_native`) is now the last
-    // fallback.  Wac-graph has been retired from wasmos-compose
-    // (2026-09-14, after slice-10's cross-source alias remap +
-    // cognition-model-component-no-http unblocked the last known
-    // wac-graph consumer, image-classify-litert).  A v1 error
-    // surfaces directly — no more fallbacks exist.
-    let native_opts = crate::native::NativeCompositionOptions {
-        always_synthesize_adapter: false,
-        fallback_to_wac_graph: false,
-    };
-    match crate::native::compose_native(plan, blobs, &native_opts) {
-        Ok(result) => {
-            if std::env::var_os("WASMOS_COMPOSE_TRACE").is_some() {
-                eprintln!("wasmos-compose: v1 composed plan {:?}", plan.root);
-            }
-            Ok(result)
-        }
-        Err(e) => {
-            if std::env::var_os("WASMOS_COMPOSE_TRACE").is_some() {
-                eprintln!(
-                    "wasmos-compose: v1 error for plan {:?} — {}",
-                    plan.root,
-                    e.message.lines().next().unwrap_or("")
-                );
-            }
-            Err(e)
+    // Native v2 is the only composer path.  The v1 ComponentBuilder-
+    // based composer and the wac-graph fallback have both been
+    // retired (2026-09-14): v2 handles every production plan across
+    // the 4 image-classify plans + xet-wasm's cognitionc lib tests +
+    // this crate's own suite, and neither of the retired paths added
+    // coverage v2 does not already provide.
+    let result = crate::native::compose_native_v2(plan, blobs);
+    if std::env::var_os("WASMOS_COMPOSE_TRACE").is_some() {
+        match &result {
+            Ok(_) => eprintln!("wasmos-compose: v2 composed plan {:?}", plan.root),
+            Err(e) => eprintln!(
+                "wasmos-compose: v2 error for plan {:?} — {}",
+                plan.root,
+                e.message.lines().next().unwrap_or("")
+            ),
         }
     }
-}
-
-/// Slice-4 migration seam — does the native-composer error signal
-/// "the plan hit a native-side unsupported case, retry with
-/// wac-graph"?
-///
-/// Native errors that are TRULY fatal (missing blob, digest
-/// mismatch, use-transitive plug conflict) bubble up unchanged;
-/// only wiring-shape gaps that native doesn't yet cover
-/// (nested provider bindings, arbitrary type reconstruction for
-/// outer imports) trigger the fallback.
-fn native_can_fallback(err: &Error) -> bool {
-    if err.code != ErrorCode::EmitCompositionFailed {
-        // Fatal categories (missing blob / bad digest / bad plan)
-        // are the same across composers — never retry.
-        return false;
-    }
-    // Native's own "not-yet-implemented" markers. Kept in sync
-    // with native.rs slicing messages.
-    //
-    // NOT included: `slice 3` markers. A slice-3 conflict is a
-    // REAL preserve-open refusal — the plan is unsafe to compose
-    // regardless of composer. Falling back to wac-graph on a
-    // slice-3 error re-triggers the exact wasmparser trap slice
-    // 3 was catching.
-    const NATIVE_GAP_MARKERS: &[&str] = &["nested provider bindings", "slice 2b"];
-    let msg = &err.message;
-    NATIVE_GAP_MARKERS.iter().any(|m| msg.contains(m))
-}
-
-fn verify_digest(bytes: &[u8], expected: &[u8]) -> Result<(), Vec<u8>> {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let got = hasher.finalize().to_vec();
-    if got == expected {
-        Ok(())
-    } else {
-        Err(got)
-    }
-}
-
-fn hex_short(bytes: &[u8]) -> String {
-    let mut s = String::new();
-    for b in bytes.iter().take(6) {
-        // `write!` into a String is infallible; the discarded
-        // result silences clippy::format_push_string without
-        // introducing an unwrap.
-        let _ = write!(s, "{b:02x}");
-    }
-    if bytes.len() > 6 {
-        s.push_str("...");
-    }
-    s
+    result
 }
 
 #[cfg(any(test, doc))]
 #[doc(hidden)]
 #[must_use]
 pub fn __sha256(bytes: &[u8]) -> Vec<u8> {
+    use sha2::{Digest as _, Sha256};
     let mut h = Sha256::new();
     h.update(bytes);
     h.finalize().to_vec()
@@ -367,23 +250,23 @@ mod tests {
         let (plan, blobs) = plan_with_one_root();
         let a = compose(&plan, &blobs).unwrap();
         let b = compose(&plan, &blobs).unwrap();
-        // wac-graph is not fully deterministic-encoding
-        // normalized upstream, so equal bytes across calls is
-        // aspirational rather than guaranteed by the API. What
-        // MUST match is the emit-key — that's derived over the
-        // inputs, not the output.
+        // The emit-key is derived from the plan inputs, not the
+        // output, and MUST match across calls.
         assert_eq!(a.emit_key, b.emit_key);
-        // In practice today the output bytes match — track the
-        // property so a regression to non-determinism is visible.
-        assert_eq!(a.bytes, b.bytes, "wac-graph output should be deterministic");
+        // In practice the output bytes match — track the property
+        // so a regression to non-determinism is visible.
+        assert_eq!(
+            a.bytes, b.bytes,
+            "compose output should be deterministic across calls",
+        );
     }
 
     #[test]
-    fn compose_validates_before_touching_wac_graph() {
+    fn compose_validates_plan_before_delegating_to_native() {
         // A plan whose root doesn't appear in components must
         // fail with the plan-validation error, not a
-        // wac-graph-level "missing package" error. This
-        // guards the fail-fast contract.
+        // composer-level "missing package" error. This guards the
+        // fail-fast contract.
         let (mut plan, blobs) = plan_with_one_root();
         plan.root = "ghost".into();
         let err = compose(&plan, &blobs).unwrap_err();
@@ -391,56 +274,16 @@ mod tests {
     }
 
     #[test]
-    fn slice4_delegates_to_native_for_supported_plans() {
-        // Single-root empty-component plan is inside native's
-        // slice-2 support envelope. compose() should return the
-        // native output, not fall through to wac-graph. We can't
-        // observe which composer ran directly, but native's
-        // output byte digest is different from wac-graph's (they
-        // encode empty components with slightly different
-        // section ordering). The invariant we CAN test: compose()
-        // succeeds AND produces a valid component. Regression on
-        // that means slice-4 delegation broke and either
-        // (a) native errored where wac-graph would have succeeded,
-        // (b) the fallback rescue got tighter than intended.
+    fn compose_delegates_to_native_v2_for_supported_plans() {
+        // Single-root empty-component plan is inside v2's support
+        // envelope.  compose() must return the v2 output and never
+        // surface a fallback-shaped error — the wac-graph fallback
+        // and the v1 middle layer have both been retired.
         let (plan, blobs) = plan_with_one_root();
         let result = compose(&plan, &blobs).expect("compose should succeed on empty root");
         assert!(
             wasmparser::Parser::is_component(&result.bytes),
             "output should be a valid component"
         );
-    }
-
-    #[test]
-    fn slice4_native_can_fallback_recognizes_only_gap_markers() {
-        // "nested provider bindings" is a native gap — fallback OK.
-        let gap = Error::new(
-            ErrorCode::EmitCompositionFailed,
-            "nested provider bindings (a plug is itself a consumer) \
-             deferred to slice 2b",
-        );
-        assert!(native_can_fallback(&gap));
-
-        // "slice 3" markers are REAL preserve-open refusals —
-        // MUST NOT fall back. Falling back re-triggers the exact
-        // wasmparser trap slice 3 catches.
-        let slice3_refusal = Error::new(
-            ErrorCode::EmitCompositionFailed,
-            "native composer detected `use`-transitive plug conflicts \
-             (slice 3 preserve-open detection). ...",
-        );
-        assert!(!native_can_fallback(&slice3_refusal));
-
-        let real_error = Error::new(
-            ErrorCode::EmitCompositionFailed,
-            "some other real error unrelated to native slicing",
-        );
-        assert!(!native_can_fallback(&real_error));
-
-        let non_gap_code = Error::new(
-            ErrorCode::EmitMissingBlob,
-            "carries a slice 2b marker but the code is fatal",
-        );
-        assert!(!native_can_fallback(&non_gap_code));
     }
 }
