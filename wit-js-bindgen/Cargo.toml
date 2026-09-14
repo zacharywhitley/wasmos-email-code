@@ -72,5 +72,3 @@ component-model-p3-extended = []
 
 [dev-dependencies]
 insta = "1"
-
-[workspace]
