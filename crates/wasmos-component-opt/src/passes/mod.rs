@@ -431,6 +431,16 @@ pub fn pipeline_boxes_for_level(level: OptLevel) -> Vec<Box<dyn Pass>> {
                     canonical_boundary_elision::Milestone::Cbe9,
                 ),
             ));
+            // §53 P2 mirror on the CBE-3-equivalent scalar/empty-
+            // options slice. Promoted to Safe 2026-09-13 alongside
+            // its §30 runtime warrant (see
+            // `tests/canonical_elision_differential.rs::
+            // p2_scalar_sandwich_differential_wasmtime`). CBE covers
+            // the `lift(lower(_))` direction; this pass covers the
+            // mirror `lower(lift(_))` direction, so both boundary
+            // orderings collapse under -O2. Runs after CBE so any
+            // shapes CBE exposed downstream are visible.
+            out.push(Box::new(canonical_reverse_fuse::CanonicalReverseFuse));
             out.push(Box::new(dce::DeadEntityElimination));
             out.push(Box::new(unused_imports::UnusedImportElimination));
             out.push(Box::new(type_dedup::TypeDeduplication));

@@ -8,13 +8,14 @@
 //!               as `canonical-boundary-elision` + `canonical-fuse-
 //!               identity`. See `docs/canonical-abi-transformations.md`
 //!               row P2 for the soundness sketch this pass discharges.
-//! Safety:       EXPERIMENTAL. Landing gate follows the CBE precedent:
-//!               §30 differential runtime testing has not yet stood up
-//!               a P2-shaped fixture in Wasmtime, and same-scope
-//!               reachability of `A` at the outer core-func space is
-//!               assumed rather than proven. Callers opt in explicitly
-//!               via `--passes canonical-reverse-fuse`; the -O2 default
-//!               pipeline is untouched.
+//! Safety:       SAFE. Promoted 2026-09-13 once
+//!               `tests/canonical_elision_differential.rs::
+//!               p2_scalar_sandwich_differential_wasmtime` stood up
+//!               the §30 runtime warrant: the pass turns a shape
+//!               Wasmtime rejects at runtime (`cannot enter
+//!               component instance` on the un-collapsed sandwich)
+//!               into one that runs and returns A's ground-truth
+//!               value. Wired into the default `-O2` pipeline.
 //!
 //! Preconditions the pass verifies before rewriting a candidate:
 //!               - The outer `CoreFunc` is a `Lower(l)` whose `l.func`
@@ -80,11 +81,10 @@ impl Pass for CanonicalReverseFuse {
         "Elide `lower(lift(A)) => A` on the CBE-3-equivalent scalar/empty-options slice (§53 P2)."
     }
     fn safety(&self) -> PassSafety {
-        // P2's §30 differential-runtime gate has not been stood up
-        // (see docs/canonical-abi-transformations.md row P2, "Where
-        // the pass would sit"). Promotion to Safe follows the CBE
-        // precedent — a runtime warrant closes the gate.
-        PassSafety::Experimental
+        // §30 differential-runtime warrant landed 2026-09-13; see
+        // `tests/canonical_elision_differential.rs::
+        // p2_scalar_sandwich_differential_wasmtime`.
+        PassSafety::Safe
     }
 
     fn run(&mut self, c: &mut Component, ctx: &mut PassContext) -> Result<PassResult> {

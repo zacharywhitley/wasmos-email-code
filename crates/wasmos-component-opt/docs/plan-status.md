@@ -343,10 +343,18 @@ open are:
 2. **Canonical ABI transformations** (§53). Per-pattern justification
    checklist lives at `docs/canonical-abi-transformations.md`: P1
    (`lift(lower(F))`) is actioned by `canonical-boundary-elision`
-   and `canonical-fuse-identity`; P2 (`lower(lift(A))`) is
-   un-actioned with a documented soundness sketch + negative /
-   positive fixture requirements; P3 (`option_set_clusters`) is
-   informational only.
+   and `canonical-fuse-identity`; P2 (`lower(lift(A))`) is actioned
+   by `canonical-reverse-fuse` on the CBE-3-equivalent scalar /
+   empty-options slice — promoted to `PassSafety::Safe` and wired
+   into the default -O2 pipeline 2026-09-13 alongside the §30
+   runtime warrant at
+   `tests/canonical_elision_differential.rs::
+   p2_scalar_sandwich_differential_wasmtime` (the pass turns a
+   Wasmtime-unrunnable spec-legal `lift(lower(lift(A)))` sandwich
+   into a runnable `lift(A)` equivalent). Wider domains
+   (CBE-4/5/7/9 mirrors) remain future slices, each gated on its
+   own §30 warrant. P3 (`option_set_clusters`) is informational
+   only.
 3. **Canonical Boundary Elision.** Own design doc at
    `docs/canonical-boundary-elision.md`. Milestones landed
    2026-09-12 → 2026-09-13:

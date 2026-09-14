@@ -72,20 +72,35 @@ some core function `A` into component space, then immediately
 lowering the lift back. The sandwich `lower(lift(A))` — the
 mirror of P1.
 
-**Actioned by.** ⚠️ Partially — the scalar / empty-options mirror of
-`canonical-fuse-identity` landed 2026-09-13 as `src/passes/
-canonical_reverse_fuse.rs` (`--passes canonical-reverse-fuse`,
-`PassSafety::Experimental`, NOT wired into -O2). Covers precisely the
-CBE-3-equivalent slice: both boundaries carry no canonical options,
-the wrapped signature is scalar-only per
-`CanonicalRequirements::is_scalar`, and A (the lift's `core_func`) is
-not itself another `CoreFunc::Lower`. Two fixture tests
-(`positive_scalar_no_options_rewrites_outer_lift_to_a`,
-`negative_post_return_option_rejects`) pin the accept + reject
-behavior. Wider domains (flat composites, memory-based signatures,
-resource-transparent, symmetric-async) plus a §30 differential-
-runtime warrant remain future substrate. The pass's module-level
-comment records what is NOT yet handled and why.
+**Actioned by.** ✅ `src/passes/canonical_reverse_fuse.rs`
+(`--passes canonical-reverse-fuse`, `PassSafety::Safe`, wired
+into the default `-O2` pipeline 2026-09-13). Covers the
+CBE-3-equivalent slice: both boundaries carry no canonical
+options, the wrapped signature is scalar-only per
+`CanonicalRequirements::is_scalar`, and A (the lift's
+`core_func`) is not itself another `CoreFunc::Lower`.
+
+**§30 warrant.** `tests/canonical_elision_differential.rs::
+p2_scalar_sandwich_differential_wasmtime`. The un-collapsed
+`lift(lower(lift(A)))` sandwich in a single component traps in
+Wasmtime with `wasm trap: cannot enter component instance` —
+the exact may-enter guard §18 flags. After the pass elides the
+inner `lower(lift(A))` down to A directly and DCE reclaims the
+orphan boundary entities, the artifact reduces to `lift(A)` and
+Wasmtime runs it cleanly, returning A's ground-truth value. So
+the pass turns a Wasmtime-unrunnable spec-legal shape into a
+runnable equivalent, and the constant survives end-to-end.
+
+Fixture tests: `positive_scalar_no_options_rewrites_outer_lift_to_a`
++ `negative_post_return_option_rejects` pin the accept / reject
+behavior at the pass level; the differential test pins the
+Wasmtime warrant.
+
+Wider domains (flat composites, memory-based signatures,
+resource-transparent, symmetric-async) remain future slices —
+each needs its own §30 warrant, mirroring how CBE-4/-5/-7/-9
+progressed. The pass's module-level comment records what is NOT
+yet handled and why.
 
 The CBE walker in `src/canonical/candidate.rs` still traces
 **backward from every Lift**, not from Lowers — the reverse-
@@ -190,14 +205,13 @@ against the interacting shape.
   memory). Post-rewrite: identical shape.
 
 **Where the pass sits.** Shipped module `src/passes/
-canonical_reverse_fuse.rs` — the empty-options mirror. It runs under
-`--passes canonical-reverse-fuse`, declares
-`PassSafety::Experimental`, and is deliberately excluded from the
--O2 default pipeline. Promotion to `PassSafety::Safe` follows the
-CBE precedent — §30's runtime warrant (a differential fixture
-analogous to
-`tests/canonical_elision_differential.rs::nested_component_sandwich_
-optimized_runs_correctly` for the P2 orientation) closes the gate.
+canonical_reverse_fuse.rs` — the empty-options mirror. Runs under
+`--passes canonical-reverse-fuse` and inside the default -O2
+pipeline. Promoted to `PassSafety::Safe` 2026-09-13 alongside the
+§30 warrant at
+`tests/canonical_elision_differential.rs::
+p2_scalar_sandwich_differential_wasmtime`.
+
 Widening to CBE-4/5/7/9 domains lands on a general
 `canonical_reverse_boundary_elision.rs` module (name to match the
 CBE precedent's split) once the same widening substrate — the

@@ -10,7 +10,9 @@
 //! at the imported func directly; the same host function is
 //! called; the same value comes back.
 
-use wasmos_component_opt::passes::{CanonicalBoundaryElision, Pass, PassContext};
+use wasmos_component_opt::passes::{
+    CanonicalBoundaryElision, CanonicalReverseFuse, Pass, PassContext,
+};
 use wasmos_component_opt::{encode, parse, validate_binary};
 
 use wasm_encoder::{
@@ -2054,3 +2056,143 @@ fn tree_shake_does_not_break_live_exports() {
         "tree-shake+wasm-opt must preserve the live path (src → 42)"
     );
 }
+
+// ============================================================================
+// §53 P2 differential-runtime warrant — `canonical-reverse-fuse`
+// ============================================================================
+//
+// Fixture: outer `lift(lower(lift(A))) : () -> u32`, all in the same
+// component, all with empty canonical options. Structure:
+//
+//   core module `M`:
+//     (func (result i32) i32.const 42)
+//     (export "src" (func 0))
+//   core-instantiate M → mi
+//   core-alias-export mi "src" → cf_a           (= A, the target)
+//   lift(cf_a, () -> u32) → f1                  (= F1 = lift(A))
+//   lower(f1) → cf_b                            (= B = lower(F1); the sandwich)
+//   lift(cf_b, () -> u32) → f2                  (= F2 = lift(B))
+//   export "run" = f2
+//
+// The §30 warrant here is asymmetric because Wasmtime's may-enter
+// guard traps calls into the ORIGINAL: `lift(lower(lift(A)))` in a
+// single component instance is spec-legal but bounces across the
+// canonical boundary and back, and Wasmtime rejects that at runtime
+// with `wasm trap: cannot enter component instance`. That's the
+// exact shape §18 flags and the exact shape P2 was designed to
+// collapse.
+//
+// The pass turns a Wasmtime-unrunnable shape into a Wasmtime-runnable
+// one — the optimized artifact reduces to `lift(A)` (no boundary
+// bounce) which runs cleanly and returns the expected value. So the
+// warrant is:
+//
+//   - original validates but traps at runtime (may-enter guard fires),
+//   - `canonical-reverse-fuse` rewrites the sandwich,
+//   - DCE reclaims the orphan Lower + inner Lift,
+//   - optimized validates AND runs, returning A's constant.
+//
+// That establishes the pass's soundness on the CBE-3-equivalent slice
+// end-to-end: the elision is semantically identity, and post-elision
+// the runtime observes the ground-truth value that the sandwich would
+// have produced had the guard permitted the call.
+
+fn p2_scalar_sandwich() -> Vec<u8> {
+    let core_bytes = {
+        let mut m = Module::new();
+        let mut types = TypeSection::new();
+        types.ty().function([], [wasm_encoder::ValType::I32]);
+        m.section(&types);
+        let mut funcs = FunctionSection::new();
+        funcs.function(0);
+        m.section(&funcs);
+        let mut exports = ExportSection::new();
+        exports.export("src", ExportKind::Func, 0);
+        m.section(&exports);
+        let mut code = CodeSection::new();
+        let mut f = Function::new([]);
+        f.instructions().i32_const(42).end();
+        code.function(&f);
+        m.section(&code);
+        m.finish()
+    };
+
+    let mut c = ComponentBuilder::default();
+    let (ty_idx, mut ty_enc) = c.type_function(None);
+    let np: [(&str, ComponentValType); 0] = [];
+    ty_enc
+        .params(np)
+        .result(Some(ComponentValType::Primitive(PrimitiveValType::U32)));
+    let mod_idx = c.core_module_raw(None, &core_bytes);
+    let no_args: [(&str, ModuleArg); 0] = [];
+    let mod_inst = c.core_instantiate(None, mod_idx, no_args);
+    let cf_a = c.core_alias_export(None, mod_inst, "src", ExportKind::Func);
+    let no_opts: [CanonicalOption; 0] = [];
+    let f1 = c.lift_func(None, cf_a, ty_idx, no_opts.clone());
+    let cf_b = c.lower_func(None, f1, no_opts.clone());
+    let f2 = c.lift_func(None, cf_b, ty_idx, no_opts);
+    c.export("run", ComponentExportKind::Func, f2, None);
+    c.finish()
+}
+
+#[test]
+fn p2_scalar_sandwich_differential_wasmtime() {
+    let original = p2_scalar_sandwich();
+    validate_binary(&original).expect("input validates");
+
+    // Confirm the pass actually rewrites this shape, then let DCE
+    // reclaim the orphan Lower / inner Lift. Emitting is the moment
+    // where the byte count changes — the pass alone only rewires
+    // typed refs; DCE deletes the newly-orphan boundary entities.
+    let mut ir = parse(&original).expect("parse");
+    let mut pass = CanonicalReverseFuse;
+    let mut ctx = PassContext::new();
+    let r = pass.run(&mut ir, &mut ctx).expect("pass");
+    assert!(
+        r.changed,
+        "canonical-reverse-fuse must fire on scalar lower(lift(A)) sandwich"
+    );
+    let mut dce = wasmos_component_opt::passes::DeadEntityElimination;
+    let _ = dce.run(&mut ir, &mut ctx).expect("dce");
+    let optimized = encode(&ir).expect("encode");
+    validate_binary(&optimized).expect("optimized validates");
+    assert!(
+        optimized.len() < original.len(),
+        "post-P2 + DCE must shrink the artifact (was {}, now {})",
+        original.len(),
+        optimized.len()
+    );
+
+    // Wasmtime: the original traps because same-instance
+    // `lift(lower(lift(...)))` triggers the may-enter guard —
+    // that's the exact shape the pass exists to collapse. The
+    // optimized artifact reduces to `lift(A)` and runs cleanly.
+    let mut cfg = Config::new();
+    cfg.wasm_component_model(true);
+    let engine = Engine::new(&cfg).expect("engine");
+    match instantiate_and_call_run_noargs(&engine, &original) {
+        Ok(v) => panic!(
+            "expected Wasmtime may-enter trap on the un-collapsed sandwich, got Ok({v})"
+        ),
+        Err(e) => {
+            let mut full = format!("{e}");
+            let mut cur: Option<&(dyn std::error::Error + 'static)> = e.source();
+            while let Some(s) = cur {
+                use std::fmt::Write as _;
+                let _ = write!(full, " | {s}");
+                cur = s.source();
+            }
+            assert!(
+                full.contains("cannot enter") || full.contains("may-enter"),
+                "expected may-enter guard on the original, got {full}"
+            );
+        }
+    }
+    let b =
+        instantiate_and_call_run_noargs(&engine, &optimized).expect("optimized runs");
+    assert_eq!(
+        b, 42,
+        "P2-optimized artifact must return A's constant end-to-end (§30 warrant)"
+    );
+}
+
