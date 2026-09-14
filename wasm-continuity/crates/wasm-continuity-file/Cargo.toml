@@ -1,0 +1,25 @@
+[package]
+name = "wasm-continuity-file"
+description = "File resource profile — the workload observes a file by its (path, content-hash) identity; freeze snapshots that identity into ResourceState with Disposition::Revalidate; restore verifies the file still exists at the path with matching content hash and rejects otherwise. In-memory reference filesystem backend for tests; production would wire the profile to a real fs adapter."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasm-continuity = { path = "../wasm-continuity" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+blake3 = { workspace = true }
+
+[dev-dependencies]
+wasm-continuity-conformance = { path = "../wasm-continuity-conformance" }
+
+[lints]
+workspace = true

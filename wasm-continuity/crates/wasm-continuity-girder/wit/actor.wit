@@ -1,0 +1,99 @@
+package wasm-continuity:actor@0.1.0;
+
+/// State-carry lifecycle a Girder-hosted continuity-capable actor
+/// implements. The Rust host invokes these exports via
+/// `Runtime::call(actor_name, "wasm-continuity:actor/lifecycle.freeze", &[])`
+/// etc. Bytes flowing through freeze/restore are guest-defined —
+/// the substrate treats them as opaque profile_state.
+interface lifecycle {
+    /// Ask the actor to serialize its logical state. Called by the
+    /// host BETWEEN Girder turns, so the actor is at a natural safe
+    /// point. Returns the bytes the destination actor will receive
+    /// via restore.
+    freeze: func() -> list<u8>;
+
+    /// Called after a freeze whose snapshot bytes are being retained
+    /// (checkpoint-in-place) — workload continues in the SAME
+    /// instance. The workload may take this opportunity to invalidate
+    /// caches, requeue in-flight work, etc. Distinct from restore
+    /// (which is called on a FRESH instance built from bytes).
+    thaw: func();
+
+    /// Restore the actor's logical state from bytes previously
+    /// produced by freeze on the source. Called ONCE per actor, right
+    /// after spawn, before the first message is delivered. Returns
+    /// err(string) with a diagnostic if the bytes are unparseable —
+    /// the runtime will treat this as a spawn failure.
+    restore: func(bytes: list<u8>) -> result<_, string>;
+
+    /// Non-blocking check: is the actor currently at a safe point?
+    /// The host polls this before invoking freeze on actors whose
+    /// state may not always be freeze-safe. Defaults to true for
+    /// actors that are always safe (most Turn actors); actors mid-
+    /// transaction return false.
+    at-safe-point: func() -> bool;
+}
+
+/// Domain interface for the reference counter actor. Kept in the same
+/// package so the reference guest can target a single world that
+/// composes lifecycle + counter without a cross-package dependency.
+/// Actors that only need lifecycle target the pure `actor` world
+/// below.
+interface counter {
+    /// Increment the counter by one.
+    increment: func();
+
+    /// Current value of the counter.
+    get: func() -> u64;
+}
+
+/// The world a continuity-capable Girder actor targets. Every actor
+/// that wants to be state-preservingly relocated implements this.
+world actor {
+    export lifecycle;
+}
+
+/// Reference counter demo world — implements the Girder `turn-actor`
+/// contract (`init` + `handle`) PLUS the direct `lifecycle` and
+/// `counter` interfaces.
+///
+/// Why the turn-actor shim: `girder-runtime::Runtime::spawn` instantiates
+/// every component through `bind::TurnActor::instantiate_async`
+/// (`girder-wasmtime/src/lib.rs:933`), which looks up exports named `init`
+/// (`func(list<u8>) -> result<_, actor-error>`) and `handle`
+/// (`func(message) -> result<list<u8>, actor-error>`). A component that
+/// exports only `wasm-continuity:actor/{lifecycle,counter}` fails to
+/// instantiate.
+///
+/// Why keep the direct exports: they make host-side introspection cheap
+/// (a substrate can call the specific WIT export by name without going
+/// through the `handle` dispatch table) and let native tests target the
+/// same functions the wasm exports call.
+///
+/// Dispatch: `handle(msg)` switches on `msg.message-type` and delegates:
+///
+///   "wasm-continuity:actor/lifecycle.freeze"        → lifecycle.freeze
+///   "wasm-continuity:actor/lifecycle.thaw"          → lifecycle.thaw
+///   "wasm-continuity:actor/lifecycle.restore"       → lifecycle.restore
+///   "wasm-continuity:actor/lifecycle.at-safe-point" → lifecycle.at-safe-point
+///   "wasm-continuity:actor/counter.increment"       → counter.increment
+///   "wasm-continuity:actor/counter.get"             → counter.get
+///
+/// See `src/lib.rs::handle` for the encoding of each reply's bytes.
+world actor-with-counter {
+    // Pull in Girder's message and error variants so our top-level
+    // init/handle exports use the same types `bind::TurnActor` expects.
+    // The package is vendored under `wit/deps/girder-actor/` (a copy of
+    // `girder/wit/actor.wit`).
+    use girder:actor/types@0.1.0.{message, actor-error};
+
+    // Girder turn-actor contract exports.
+    export init: func(args: list<u8>) -> result<_, actor-error>;
+    export handle: func(msg: message) -> result<list<u8>, actor-error>;
+
+    // Direct-call exports, kept alongside so the same guest can be
+    // driven both through `handle(msg)` dispatch and through named WIT
+    // exports.
+    export lifecycle;
+    export counter;
+}

@@ -1,0 +1,33 @@
+[package]
+name = "wasm-continuity-preemption"
+description = "Substrate-triggered cooperative checkpointing — a scheduler that periodically calls begin_freeze/commit_fence on a workload, writes envelopes to disk via EnvelopeSink, and offers a matching restorer that rehydrates from the latest checkpoint on startup. Same-substrate durability (crash recovery, snapshot on demand, time-travel replay); not migration. Track #2 of the preemption arc — the cooperative flavor. Track #1 (true preemption) is a separate crate that requires engine hooks."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+wasm-continuity = { path = "../wasm-continuity" }
+wasm-continuity-driver = { path = "../wasm-continuity-driver" }
+wasm-continuity-fencing = { path = "../wasm-continuity-fencing" }
+wasm-continuity-example-durable-continuation = { path = "../wasm-continuity-example-durable-continuation" }
+
+# Used by `runner_shared::drive_freeze_cycle` — the shared
+# Track #1(b) freeze-pipeline helper the -preemption-wasmtime
+# and -preemption-wasmos adapter crates both call. `?` on a
+# Substrate error returns anyhow::Error.
+anyhow = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

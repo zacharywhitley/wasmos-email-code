@@ -1,0 +1,56 @@
+package wasm-continuity:form-recovery;
+
+/// The workload's WIT surface. Every export corresponds one-to-one to a
+/// method on the native `Form` struct in `src/lib.rs`, so the same code
+/// path the native kill-9 test proves also runs inside the component:
+/// mutations flow through the `#[continuity_mutation]` machinery,
+/// snapshot goes through `Substrate::checkpoint`, and hydrate uses the
+/// macro-generated `Form::hydrate` — the guest shim is only a lifter
+/// from WIT calls to those methods.
+interface form {
+    /// Priority selector. Wire order matches `enum Priority` in
+    /// `src/lib.rs` (`Low = 0`, `Normal = 1`, `High = 2`) so the codec's
+    /// enum case-index round-trips through the guest's Rust enum
+    /// without a lookup table.
+    enum priority { low, normal, high }
+
+    /// Set the form's title. Marks the form dirty.
+    set-title: func(title: string);
+
+    /// Set the form's body. Clamps cursor if body shrinks past it.
+    set-body: func(body: string);
+
+    /// Set the priority radio.
+    set-priority: func(priority: priority);
+
+    /// Set the cursor byte-offset into body. Does NOT flip dirty —
+    /// mirrors `#[continuity_mutation(no_dirty)]` on the Rust side.
+    set-cursor: func(offset: u32);
+
+    /// Clear the dirty flag (e.g. after "save"). Does NOT flip dirty
+    /// (it is the auto-flip's deliberate inverse).
+    mark-saved: func();
+
+    /// Snapshot the form's current logical state. Bytes are the
+    /// substrate's canonical envelope (JSON-encoded `ContinuityEnvelope`
+    /// as `wasm-continuity-example-durable-continuation::EnvelopeSink`
+    /// produces on disk) — suitable for a byte-for-byte round-trip.
+    snapshot: func() -> list<u8>;
+
+    /// Hydrate the form from previously-snapshotted bytes. Returns an
+    /// error string describing the failure (bad JSON, integrity check
+    /// failed, encoding mismatch, decode failure). On Ok the guest's
+    /// in-memory state is fully replaced.
+    hydrate: func(bytes: list<u8>) -> result<_, string>;
+
+    /// Read current field values (for populating a UI after hydrate).
+    read-title: func() -> string;
+    read-body: func() -> string;
+    read-priority: func() -> priority;
+    read-cursor: func() -> u32;
+    read-dirty: func() -> bool;
+}
+
+world workload {
+    export form;
+}

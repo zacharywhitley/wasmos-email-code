@@ -1,0 +1,34 @@
+[package]
+name = "wasm-continuity-instrument"
+description = "Wasm yield-injection pass for the Track #1(b) preemption mechanism. Injects `substrate:yield` calls at every function entry of every core module in the input, so a substrate implementation can preempt the guest at safe engine-managed boundaries even when the guest's own code never voluntarily yields. Library + CLI. See docs/track1-preemption-investigation.md for the design."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[[bin]]
+name = "wasm-continuity-instrument"
+path = "src/bin/main.rs"
+
+[dependencies]
+thiserror = { workspace = true }
+wasmparser = "0.254"
+wasm-encoder = { version = "0.254", features = ["wasmparser"] }
+anyhow = "1"
+
+[dev-dependencies]
+wat = "1.254"
+wasmparser = "0.254"
+wasmtime = "48"
+
+[[bench]]
+name = "yield_overhead"
+harness = false
+
+[lints]
+workspace = true

@@ -1,0 +1,16 @@
+/target
+Cargo.lock
+**/*.rs.bk
+.DS_Store
+.claude/
+.git-worktrees/
+
+# Node / Cloudflare Workers example artifacts
+node_modules/
+.wrangler/
+
+# Codegen output for the Cloudflare Workers demo — regenerated from
+# wasm/form-recovery-decomposed/manifest.json by
+# `npm run generate:modules` (see examples/deploy-cloudflare-workers/
+# scripts/generate-modules-import.mjs).
+examples/deploy-cloudflare-workers/src/generated/

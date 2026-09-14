@@ -1,0 +1,28 @@
+[package]
+name = "wasm-continuity-example-mixed-workload"
+description = "Cross-profile demonstration workload — holds KV + Timer + HTTP state simultaneously; one freeze captures all three profiles' state via a single FreezeRequest.resource_handles list; restore on a fresh substrate rehydrates all three coherently. Proves the ResourceProfile abstraction composes across multiple profiles without coordination between them."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+thiserror = { workspace = true }
+wasm-continuity = { path = "../wasm-continuity" }
+wasm-continuity-driver = { path = "../wasm-continuity-driver" }
+wasm-continuity-fencing = { path = "../wasm-continuity-fencing" }
+wasm-continuity-kv = { path = "../wasm-continuity-kv" }
+wasm-continuity-kv-backend = { path = "../wasm-continuity-kv-backend" }
+wasm-continuity-timer = { path = "../wasm-continuity-timer" }
+wasm-continuity-http = { path = "../wasm-continuity-http" }
+
+[lints]
+workspace = true

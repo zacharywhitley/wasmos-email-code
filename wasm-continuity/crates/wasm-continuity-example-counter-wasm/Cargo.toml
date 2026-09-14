@@ -1,0 +1,68 @@
+[package]
+name = "wasm-continuity-example-counter-wasm"
+description = "Browser freeze + restore adapter for the §22 counter demo. A wasm-bindgen shim that (a) ingests a ContinuityEnvelope byte array produced by any freeze source (the native `cross_process_freeze` example or the shim's own `freeze` export) and runs the full destination-side restore (integrity check, Substrate::restore, Counter::hydrate), and (b) drives the source-side lifecycle in the browser via `bootstrap` / `increment` / `freeze` exports built on top of `wasm-continuity-engine-browser`. Runs on wasm32-unknown-unknown under wasm-bindgen; no wasm-cm / runtime-guest dependency."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+# cdylib for the wasm-bindgen build; rlib so `cargo check` in the
+# workspace can validate the shim's Rust surface without producing a
+# module.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+wasm-continuity = { path = "../wasm-continuity" }
+wasm-continuity-driver = { path = "../wasm-continuity-driver" }
+wasm-continuity-engine-browser = { path = "../wasm-continuity-engine-browser" }
+wasm-continuity-example-counter = { path = "../wasm-continuity-example-counter" }
+wasm-continuity-fencing = { path = "../wasm-continuity-fencing" }
+wasm-continuity-kv = { path = "../wasm-continuity-kv" }
+
+# wasm-bindgen and its serde helper only ship in the wasm32 build; on the
+# host workspace `cargo check` sees this crate as a plain rlib that
+# never exports the browser surface. The `getrandom` `wasm_js` feature is
+# what lets `uuid` (transitively pulled in by the counter workload) link
+# on wasm32-unknown-unknown; the runtime never reaches those paths during
+# a restore (`Uuid::new_v4()` only fires inside `Counter::increment` /
+# `Counter::bootstrap`, and neither runs on a destination that only
+# calls `Counter::hydrate`), but the linker still resolves the symbol.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+serde-wasm-bindgen = "0.6"
+# `js-sys` gives the freeze export access to `Uint8Array` for returning
+# envelope bytes. Only pulled in on wasm32 — the host-side pure-Rust
+# `freeze_counter` returns a plain `Vec<u8>` and needs no JS glue.
+js-sys = "0.3"
+# `uuid`'s wasm32-unknown-unknown build refuses to link unless a
+# randomness source is selected as a feature. The counter dep chain
+# already pulls `uuid` in with `v4`/`v7` for `Counter::increment` /
+# `Counter::bootstrap`; those paths never run during a restore, but
+# `uuid` still errors at compile time if no wasm rng backend is
+# picked. `rng-getrandom` routes through `getrandom` 0.3, which we
+# also depend on directly so we can flip its `wasm_js` backend on.
+uuid = { version = "1", features = ["rng-getrandom"] }
+# Two getrandom versions land in this build: 0.3 (a direct dep chain
+# through wasm-bindgen shims) and 0.4 (pulled in by uuid's
+# `rng-getrandom` feature via `uuid-rng-internal`). Both need the
+# `wasm_js` backend enabled explicitly on wasm32-unknown-unknown or
+# they refuse to link, so this crate pins both directly to widen the
+# workspace-level dep with the feature turned on. The workspace as a
+# whole never actually calls the RNG during a restore, but the linker
+# resolves the symbols regardless.
+getrandom = { version = "0.3", features = ["wasm_js"] }
+getrandom_04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+# Diagnostic-only: pipes Rust panics through console.error so the
+# `unreachable` traps that come out of `panic=abort` codegen show a
+# readable message. Costs ~1 KB in the bundle; the price is worth
+# the diagnostic value for a shim this thin.
+console_error_panic_hook = "0.1"
+
+[lints]
+workspace = true

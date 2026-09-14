@@ -1,0 +1,31 @@
+[package]
+name = "wasm-continuity"
+description = "Phase 1 of the WasmOS state continuity substrate: portable workload identity, generation, versioned continuity envelope, resource/effect/capability state, and the runtime-agnostic SafePoint/Freeze/Restore trait surface. Semantic model only; no transport, no runtime adapter, no resource profiles. Independent of any specific Wasm engine — informed by WebAssembly/WASI proposal discussion #946 (State Continuity Profiles) and the vISA reference implementation, but implemented from first principles so equivalent observable behavior is evidence the abstraction is genuinely portable."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+blake3 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+
+# JSON Schema for the envelope + identity + state types.
+# Downstream tooling (cognition-continuity-cli's ack schema
+# chains into a full envelope shape, plus any tool that
+# consumes an envelope on the wire) consumes the emitted
+# schema. `uuid` feature ties in with our uuid dep so
+# WorkloadId's underlying Uuid gets a proper string schema
+# instead of a raw byte-array fallback.
+schemars = { version = "0.8", features = ["preserve_order", "uuid1"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,64 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "wasm-continuity-cloudflare-workers-demo",
+  "main": "src/index.ts",
+  // Recent enough for stable Workers wasm + top-level await + modern
+  // fetch semantics. Bumped when the ecosystem's default changes.
+  "compatibility_date": "2025-01-01",
+  // The runtime-guest scaffold's loader (copied from wasmos-browser)
+  // doesn't currently reach into any Node built-ins, but leaving this
+  // enabled costs nothing and is what @tegmentum/wasmworkers ships.
+  // Turn off if a future audit confirms the scaffold is
+  // Node-built-in-free (grep for `require\|process\.|Buffer` in
+  // src/runtime/).
+  "compatibility_flags": ["nodejs_compat"],
+  // Two bundler rules, one per wasm shape:
+  //
+  //   * `wasmcm_runtime_guest.wasm` → CompiledWasm (WebAssembly.Module)
+  //     — the loader wires it up with hand-rolled imports.
+  //   * `form-recovery.wasmbin` → Data (ArrayBuffer) — the runtime-guest
+  //     parses component bytes at runtime; a compiled Module has no
+  //     bytes-round-trip. Extension is deliberately `.wasmbin` to
+  //     disambiguate from the CompiledWasm glob.
+  //
+  // The runtime-guest wasm is bulky (~1.7 MiB) — comfortably within
+  // the Workers Paid plan's 10 MiB compressed limit; on the Free
+  // plan it's near the 3 MiB compressed limit but still fits.
+  "rules": [
+    {
+      "type": "CompiledWasm",
+      "globs": ["**/*.wasm"],
+      "fallthrough": true
+    },
+    {
+      "type": "Data",
+      // v3 (Task-97) added compressed sidecars alongside the raw
+      // `.wasmbin` bytes. Both extensions fall through this Data
+      // rule so imports like
+      //   import bytes from "./x.wasmbin.br";
+      // return the raw compressed bytes as an ArrayBuffer that the
+      // loader then hands to `DecompressionStream('br')` at boot.
+      "globs": ["**/*.wasmbin", "**/*.wasmbin.br", "**/*.wasmbin.gz"],
+      "fallthrough": true
+    }
+  ],
+  "observability": {
+    "enabled": true
+  },
+  // KV binding for the ContinuityEnvelope. In `wrangler dev`,
+  // Miniflare emulates KV with a local SQLite store — no Cloudflare
+  // account or auth required for local development. For real deploys,
+  // replace the placeholder id with a real namespace id after
+  // running `wrangler kv namespace create FORM_KV`.
+  //
+  // `preview_id` is what Miniflare uses; a placeholder value is fine
+  // (Miniflare only checks that the binding is declared, not that the
+  // id is valid).
+  "kv_namespaces": [
+    {
+      "binding": "FORM_KV",
+      "id": "placeholder-not-used-in-dev",
+      "preview_id": "placeholder-not-used-in-dev"
+    }
+  ]
+}

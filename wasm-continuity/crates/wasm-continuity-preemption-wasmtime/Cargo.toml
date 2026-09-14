@@ -1,0 +1,37 @@
+[package]
+name = "wasm-continuity-preemption-wasmtime"
+description = "Wasmtime adapter for the Track #1(b) yield-injection preemption mechanism. Binds the `wasm-continuity:substrate::yield` import an instrumented guest expects to a `SubstrateYieldHandler` supplied by the substrate. On `YieldDecision::RequestFreeze` the adapter traps the guest so the driver can drive the standard begin_freeze/commit_fence flow. Core-module linker only for MVP; component-model linker is deferred until the instrument crate's component-model follow-up lands."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+anyhow = "1"
+wasm-continuity = { path = "../wasm-continuity" }
+wasm-continuity-driver = { path = "../wasm-continuity-driver" }
+wasm-continuity-fencing = { path = "../wasm-continuity-fencing" }
+wasm-continuity-instrument = { path = "../wasm-continuity-instrument" }
+# Shared Track #1(b) freeze-pipeline machinery. See
+# `runner_shared.rs` in that crate. Both -wasmtime + -wasmos
+# import from here post-refactor 2026-08-30.
+wasm-continuity-preemption = { path = "../wasm-continuity-preemption" }
+wasmtime = "48"
+
+[dev-dependencies]
+tempfile = "3"
+wasm-continuity-example-durable-continuation = { path = "../wasm-continuity-example-durable-continuation" }
+# Real cargo-component-built workload for the promoted-instrumentation
+# acid test in `tests/preemptible_component_runner_e2e.rs`. Dev-only:
+# native builds of this crate never pull it into a non-test binary.
+wasm-continuity-example-form-recovery = { path = "../wasm-continuity-example-form-recovery" }
+wat = "1.254"
+wasmparser = "0.254"
+
+[lints]
+workspace = true

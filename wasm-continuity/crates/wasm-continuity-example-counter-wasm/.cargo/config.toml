@@ -1,0 +1,10 @@
+# wasm-bindgen builds of this crate need `getrandom` 0.3 to pick its
+# `wasm_js` backend. That selection is a rustc cfg
+# (`--cfg getrandom_backend="wasm_js"`), not a Cargo feature — see
+# https://docs.rs/getrandom/0.3/getrandom/#opt-in-backends. Wiring the
+# cfg here means `wasm-pack build` (and any bare
+# `cargo build --target wasm32-unknown-unknown`) picks it up without
+# every caller needing to remember `RUSTFLAGS`. Native workspace
+# builds are unaffected because the section is target-scoped.
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg', 'getrandom_backend="wasm_js"']

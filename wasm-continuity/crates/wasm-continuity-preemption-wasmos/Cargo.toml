@@ -1,0 +1,51 @@
+[package]
+name = "wasm-continuity-preemption-wasmos"
+description = "wasmos-runtime-api adapter for the Track #1(b) yield-injection preemption mechanism. Same substrate freeze-pipeline as -preemption-wasmtime, but drives it through wasmos-runtime-api's runtime-independent `Instance::install_preemption_handler` + `call_export_preemptible` primitives. Consumers pick per-workload: the wasmtime-native crate keeps direct wasmtime coupling; this crate insulates via the wasmos abstraction so a future WAMR/browser wasmos adapter that implements the preemption primitive backs the same substrate pipeline unchanged. See ADR-0029 Phase 6.10 D1."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# Same substrate + fencing crates the wasmtime-native flavour uses.
+# The freeze/thaw pipeline is engine-independent by design.
+wasm-continuity = { path = "../wasm-continuity" }
+wasm-continuity-driver = { path = "../wasm-continuity-driver" }
+wasm-continuity-fencing = { path = "../wasm-continuity-fencing" }
+# Shared Track #1(b) freeze-pipeline machinery:
+# `drive_freeze_cycle`, `ResumePolicy`, `PostFreezeAction`,
+# `RunOutcome<V, E>`, `TerminationCause<E>`. -preemption-wasmtime
+# imports the same crate for the same types (post-refactor
+# 2026-08-30). Both adapters formerly duplicated these types
+# verbatim.
+wasm-continuity-preemption = { path = "../wasm-continuity-preemption" }
+
+# ADR-0029 D1 primitive — `PreemptionHandler`, `PreemptionOutcome`,
+# `Instance::install_preemption_handler`,
+# `Instance::call_export_preemptible`.
+#
+# Path dep to the local wasmos checkout. When wasmos publishes to
+# crates.io (ADR-0029 §7 exit criterion), this becomes
+# `version = "0.1"` and the coordination hazard the ADR calls out
+# in `state-of-the-abstraction.md` "The three coordination
+# breaks" disappears.
+wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+
+async-trait = "0.1"
+anyhow = "1"
+
+[dev-dependencies]
+# Real wasmtime adapter for the end-to-end integration test.
+# Same path-dep rationale as the runtime-api dep above.
+wasmos-runtime-wasmtime-v48 = { path = "../../../wasmos/runtime/wasmtime/v48" }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
+tempfile = "3"
+wat = "1"
+
+[lints]
+workspace = true

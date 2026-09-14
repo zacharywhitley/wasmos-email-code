@@ -1,0 +1,24 @@
+{
+  "$schema": "https://raw.githubusercontent.com/denoland/deployctl/main/action/schema.json",
+  "project": "wasm-continuity-deno-demo",
+  "entrypoint": "main.ts",
+  "exclude": [
+    "data/**",
+    ".git/**",
+    "node_modules/**"
+  ],
+  "include": [
+    "main.ts",
+    "form-driver.ts",
+    "logger.ts",
+    "deno.json",
+    "README.md",
+    "wasm/**"
+  ],
+  "env": {
+    "STORAGE": "kv",
+    "RUNTIME_GUEST_WASM": "./wasm/wasmcm_runtime_guest.wasm",
+    "FORM_RECOVERY_WASM": "./wasm/form-recovery.wasm",
+    "LOG_LEVEL": "INFO"
+  }
+}

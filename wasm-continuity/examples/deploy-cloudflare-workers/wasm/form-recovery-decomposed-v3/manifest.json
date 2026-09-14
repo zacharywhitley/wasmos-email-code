@@ -1,0 +1,18 @@
+{
+  "version": 3,
+  "component_hash": "1f0921f695317f05ef18917f39386ad59d303b6aeeff7dac95f80dff35f4e021",
+  "compression": "brotli",
+  "stripped_compressed_path": "component-stripped.wasmbin.br",
+  "stripped_compressed_size": 1217,
+  "stripped_size": 3450,
+  "core_modules": [
+    {
+      "hash": "9fde64387ae3483a8748402c4a5e4f7f7bc7737555d3631d6ff2cb822fb7a32d",
+      "path": "core-modules/9fde64387ae3483a8748402c4a5e4f7f7bc7737555d3631d6ff2cb822fb7a32d.wasm",
+      "bytes_path": "core-modules/9fde64387ae3483a8748402c4a5e4f7f7bc7737555d3631d6ff2cb822fb7a32d.wasmbin",
+      "size": 429267,
+      "compressed_bytes_path": "core-modules/9fde64387ae3483a8748402c4a5e4f7f7bc7737555d3631d6ff2cb822fb7a32d.wasmbin.br",
+      "compressed_bytes_size": 98313
+    }
+  ]
+}

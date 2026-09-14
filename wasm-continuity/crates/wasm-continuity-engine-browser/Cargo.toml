@@ -1,0 +1,47 @@
+[package]
+name = "wasm-continuity-engine-browser"
+description = "Browser engine adapter for the wasm-continuity substrate. Companion to the wasmtime preemption adapter: provides the primitives a wasm-bindgen shim needs to drive `Substrate::freeze_and_commit` against a live workload running inside a browser tab, then hand the sealed `ContinuityEnvelope` to JavaScript as a byte array. Reuses the shared envelope + BLAKE3 integrity types verbatim; the browser's `WebAssembly.Memory` / export surface is reached through wasm-bindgen when the workload lives in a separate wasm module."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+# cdylib for the wasm-bindgen build; rlib so the workspace `cargo check`
+# and the pure-Rust roundtrip tests can validate the crate on native
+# targets without pulling in wasm-bindgen. The wasm-bindgen JS surface
+# only compiles under `cfg(target_arch = "wasm32")`.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+wasm-continuity = { path = "../wasm-continuity" }
+wasm-continuity-driver = { path = "../wasm-continuity-driver" }
+wasm-continuity-fencing = { path = "../wasm-continuity-fencing" }
+
+# wasm-bindgen only ships in the wasm32 build; on the host workspace
+# `cargo check` sees this crate as a plain rlib with no browser
+# dependency. The `uuid` + `getrandom` pins mirror the counter-wasm
+# shim's rationale: `wasm_continuity::WorkloadId::new` links to
+# `uuid::Uuid::new_v4`, whose `wasm32-unknown-unknown` build refuses
+# to compile unless a randomness feature is picked. This engine crate
+# never actually mints a workload id on wasm32 (a browser shim always
+# constructs the fence with a caller-supplied WorkloadId), but the
+# linker still resolves the symbol.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+uuid = { version = "1", features = ["rng-getrandom"] }
+getrandom = { version = "0.3", features = ["wasm_js"] }
+getrandom_04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+
+[dev-dependencies]
+wasm-continuity-example-counter = { path = "../wasm-continuity-example-counter" }
+wasm-continuity-kv = { path = "../wasm-continuity-kv" }
+
+[lints]
+workspace = true

@@ -1,0 +1,23 @@
+[package]
+name = "wasm-continuity-conformance"
+description = "Conformance test framework for the ResourceProfile contract — given a profile impl and a state generator, runs a matrix of contract-invariant tests (round-trip identity, effect reconciliation shape, name-mismatch rejection, capability-requirement shape) and returns a structured report. §25's per-profile axis; runtime × transport axes are future work."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasm-continuity = { path = "../wasm-continuity" }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,28 @@
+[package]
+name = "wasm-continuity-testkit"
+description = "Test-support harness for the WasmOS continuity substrate. Ships two tiers: (a) substrate-contributor primitives (FailurePoint enumeration covering every §24 migration transition, a FailureSchedule for arming which points fire in a test, and an AuditRecorder that captures ContinuityEvent sequences for assertion); (b) workload-author migration harness (migrate_and_restore / migrate_with_failure) that hides the substrate + fence + envelope wiring behind a two-argument function so a workload author writes a ~10-line test instead of ~90 lines of ceremony. Tests only; no production dependencies beyond the substrate crates themselves."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasm-continuity = { path = "../wasm-continuity" }
+wasm-continuity-driver = { path = "../wasm-continuity-driver" }
+wasm-continuity-fencing = { path = "../wasm-continuity-fencing" }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+wasm-continuity-macros = { path = "../wasm-continuity-macros" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+
+[lints]
+workspace = true

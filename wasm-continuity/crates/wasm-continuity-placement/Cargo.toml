@@ -1,0 +1,21 @@
+[package]
+name = "wasm-continuity-placement"
+description = "Placement policy hooks — the consultation surface between a substrate and an external scheduler like Girder. PlacementRequest describes what a workload wants; PlacementDecision names where it should go. Reference policies: LocalPolicy (stay-put), EagerPolicy (always route to a fixed destination), and FeatureFilterPolicy (route by destination-side feature match against the workload's capability requirements). Substrate integration is caller-side: the caller consults placement.decide(request) and routes the freeze envelope accordingly."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasm-continuity = { path = "../wasm-continuity" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

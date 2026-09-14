@@ -1,0 +1,161 @@
+// Girder actor contract — UNMANAGED mode (the MVP critical path, DESIGN.md §9.1).
+// Section refs (§) point into DESIGN.md v0.7.
+// Rationale and the Managed-mode variant plan: docs/S0-actor-world.md
+package girder:actor@0.1.0;
+
+interface types {
+  // Stable registry key that callers address (§5.2). Opaque to guests by
+  // convention (guests must not parse or synthesize it).
+  type actor-name = string;
+
+  // IncarnationId is a u128 (§5.2). WIT has no u128, so it is carried as a
+  // hi/lo u64 pair. Opaque to guests; never minted guest-side.
+  record incarnation-id { hi: u64, lo: u64 }
+
+  record actor-ref { name: actor-name, incarnation: incarnation-id }
+
+  // Host-assigned (§5.3). Guests never mint these.
+  type correlation-id = u64;
+
+  enum lane { request, reply }
+
+  // Canonical message (§6.2). `payload` is inline bytes; large payloads use
+  // buffer/SIR handles (§6.3/§6.4) added in a later contract revision — see
+  // docs/S0-actor-world.md "Deliberate omissions".
+  record message {
+    source: actor-ref,
+    destination: actor-name,
+    correlation: option<correlation-id>,
+    message-type: string,
+    payload: list<u8>,
+    metadata: list<tuple<string, string>>,
+    timestamp: u64,            // host-stamped nanos; guests never read a clock (§11.1)
+    lane: lane,
+  }
+
+  // Graceful, guest-returned failure. Distinct from a trap: a trap is observed
+  // host-side as Err from call_async and classified `Trap` (§8.4); this
+  // variant is the guest reporting a handled error.
+  variant actor-error {
+    invalid-message(string),
+    internal(string),
+  }
+
+  variant send-error { mailbox-full, no-such-actor, stale-reference }
+
+  variant call-error {
+    mailbox-full,
+    no-such-actor,
+    stale-reference,
+    callee-failed(string),
+    timeout,
+    cancelled,
+    // §9: the host refused the call — the caller lacks a valid capability
+    // (or grant), or the capability was revoked. Typed so callers can branch
+    // (replaces the prior `callee-failed` marker string; A3).
+    unauthorized,
+    revoked,
+  }
+
+  enum log-level { trace, debug, info, warn, error }
+
+  // §9 (full Managed model): an opaque, unforgeable capability handle. The
+  // integer is meaningless without host-side ownership — a guest cannot forge
+  // authority by guessing it (the host binds each handle to one incarnation).
+  type capability = u64;
+
+  variant cap-error {
+    revoked,            // this capability or an ancestor was revoked (§9.3)
+    unauthorized,       // not owned by the calling incarnation
+    no-such-capability, // unknown handle
+  }
+}
+
+// Host-provided imports. UNMANAGED: no capability parameters (§9.1). The
+// Managed-mode world adds a leading `cap` arg to send/call/spawn; the §9.3
+// guest-side shim keeps actor *source* portable across both (S2/M4).
+interface host {
+  use types.{actor-name, actor-ref, correlation-id, message, send-error, call-error, log-level, capability, cap-error};
+
+  // Fire-and-forget on the request lane. NON-BLOCKING (§6.5): a full mailbox
+  // returns `mailbox-full`; the caller never blocks (no cyclic-backpressure
+  // deadlock by construction).
+  send: func(to: actor-name, message-type: string, payload: list<u8>)
+        -> result<_, send-error>;
+
+  // Request/reply. Host-implemented async: this call SUSPENDS the guest fiber
+  // (§10.3) until the reply returns on the reply lane. The host owns
+  // correlation end-to-end. No WIT async/stream/future (MVP non-dependency,
+  // §2.3) — the WIT is synchronous-looking; the host makes it await.
+  call: func(to: actor-name, message-type: string, payload: list<u8>)
+        -> result<list<u8>, call-error>;
+
+  // This actor's own identity, opaque (§5.2).
+  self-ref: func() -> actor-ref;
+
+  // Minimal observability sink. There is no wasi:* surface (§11).
+  log: func(level: log-level, msg: string);
+
+  // --- Full Managed capability model (§9.2/§9.3). Additive: existing
+  //     components that don't import these are unaffected (component-model
+  //     structural import subtyping). Unmanaged ignores all of this. ---
+
+  // The capabilities this incarnation was granted at spawn (its roots).
+  my-caps: func() -> list<capability>;
+
+  // Guarded request/reply: the host verifies `cap` is Active and owned by the
+  // calling incarnation and authorizes `to` *before* routing (§9). The handle
+  // is unforgeable — knowing the integer is not enough.
+  call-cap: func(cap: capability, to: actor-name, message-type: string,
+                 payload: list<u8>) -> result<list<u8>, call-error>;
+
+  // Mint a scoped child of `parent` owned by `to`'s current incarnation, and
+  // record the parent→child edge (§9.2). The delegator then sends the child
+  // handle to `to` in a normal message; `to` uses it via `call-cap`.
+  delegate: func(parent: capability, to: actor-name)
+            -> result<capability, cap-error>;
+
+  // Revoke `cap` and, transitively, every capability delegated from it
+  // (DFS over children, §9.3). Subsequent use of any of them fails `revoked`.
+  revoke: func(cap: capability) -> result<_, cap-error>;
+
+  // --- loop-actor only (turn-actors receive the message as a parameter and
+  //     let the host correlate their return value) ---
+
+  // Blocking-looking receive; host-async, suspends the fiber until a message
+  // is available (§5.4). Yield point for loop actors (§7.4).
+  recv: func() -> message;
+
+  // Reply to a previously received request by echoing its correlation-id.
+  reply: func(correlation: correlation-id, payload: list<u8>)
+         -> result<_, send-error>;
+}
+
+// Turn-based actor — DEFAULT (§5.4). The host calls `handle` once per message
+// and releases the fiber stack between turns, so thousands of idle actors cost
+// ~0 stack (§10.4). The host owns correlation: `handle`'s returned bytes are
+// routed back as the reply iff the inbound message carried a correlation;
+// otherwise the return is discarded (fire-and-forget).
+world turn-actor {
+  import host;
+  use types.{message, actor-error};
+
+  // Called once per incarnation after instantiation, before any `handle`
+  // (lifecycle INITIALIZING, §5.5). Receives SpawnSpec init_args (§8.5); a
+  // restarted actor is a fresh incarnation and gets `init` again.
+  export init: func(args: list<u8>) -> result<_, actor-error>;
+
+  export handle: func(msg: message) -> result<list<u8>, actor-error>;
+}
+
+// Long-running loop actor — OPT-IN (§5.4). Holds its fiber stack for life,
+// bounded by max_resident_loop_stacks (§10.4). Drives its own loop via the
+// imported recv/reply. Returning from `run` = Completed (§8.4); a trap or
+// deadline is classified per §8.4 and handled by the supervisor.
+world loop-actor {
+  import host;
+  use types.{actor-error};
+
+  export init: func(args: list<u8>) -> result<_, actor-error>;
+  export run: func() -> result<_, actor-error>;
+}

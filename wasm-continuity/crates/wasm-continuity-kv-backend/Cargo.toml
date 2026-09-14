@@ -1,0 +1,22 @@
+[package]
+name = "wasm-continuity-kv-backend"
+description = "In-memory KV store used as the reference substrate for the Phase 2 continuity KV resource profile. Supports operation-id-based idempotency, query-by-op-id for reconciliation, snapshot/restore for logical-identity handoff, and failure injection so tests can exercise the `indeterminate` effect state."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

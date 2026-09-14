@@ -1,0 +1,24 @@
+[package]
+name = "wasm-continuity-timer"
+description = "Timer resource profile — Disposition::Recreate. Workload identifies a timer by logical id + absolute deadline (Unix seconds) + missed-fire policy; freeze snapshots that intent; restore compares deadline to destination wallclock and either schedules a fresh timer for the remaining duration, fires immediately, drops, or rejects per the workload's declared policy. In-process reference backend for tests; production embedders wire the profile to a real timer service."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasm-continuity = { path = "../wasm-continuity" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+wasm-continuity-conformance = { path = "../wasm-continuity-conformance" }
+
+[lints]
+workspace = true

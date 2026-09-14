@@ -1,0 +1,22 @@
+[package]
+name = "wasm-continuity-driver"
+description = "Substrate coordinator for the WasmOS continuity model. Drives freeze (walk resources, seal envelope) and restore (preflight → rebind → reconcile) against a ProfileRegistry, emitting ContinuityEvent audit traffic at every transition. Runtime-agnostic — no Wasmtime/WAMR/browser dependency. This is the piece a substrate embeds locally; distribution over a network is a later concern handled by a transport layer that wraps this."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasm-continuity = { path = "../wasm-continuity" }
+wasm-continuity-fencing = { path = "../wasm-continuity-fencing" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

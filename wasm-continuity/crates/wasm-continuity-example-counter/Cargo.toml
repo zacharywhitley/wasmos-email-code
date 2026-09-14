@@ -1,0 +1,26 @@
+[package]
+name = "wasm-continuity-example-counter"
+description = "The §22 continuity demonstration workload: a stateful counter backed by KV whose logical value survives freeze/restore across two independent WasmOS instances. Exercises every Phase 2 piece composed together (backend + profile + driver + audit) including the indeterminate-effect path — freezing while a KV write is Uncertain, then observing the destination reconcile that write to Succeeded by consulting the transported op journal."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+thiserror = { workspace = true }
+wasm-continuity = { path = "../wasm-continuity" }
+wasm-continuity-driver = { path = "../wasm-continuity-driver" }
+wasm-continuity-fencing = { path = "../wasm-continuity-fencing" }
+wasm-continuity-kv = { path = "../wasm-continuity-kv" }
+wasm-continuity-kv-backend = { path = "../wasm-continuity-kv-backend" }
+
+[lints]
+workspace = true

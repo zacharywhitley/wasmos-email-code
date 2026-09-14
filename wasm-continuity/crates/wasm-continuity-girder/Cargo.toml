@@ -1,0 +1,41 @@
+[package]
+name = "wasm-continuity-girder"
+description = "Girder-backed state-preserving actor relocation. Provides GirderActorProfile (a ResourceProfile whose logical_id is an ActorName) + relocate_with_continuity (source-freeze → transport → destination-restore across two Runtime instances). Girder's supervised relocation restarts from spec; this crate carries logical state across via SpawnSpec.init_args. No changes to Girder — we consume its public API."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasm-continuity = { path = "../wasm-continuity" }
+wasm-continuity-driver = { path = "../wasm-continuity-driver" }
+wasm-continuity-placement = { path = "../wasm-continuity-placement" }
+wasm-continuity-fencing = { path = "../wasm-continuity-fencing" }
+wasm-continuity-instrument = { path = "../wasm-continuity-instrument" }
+wasm-continuity-preemption-wasmtime = { path = "../wasm-continuity-preemption-wasmtime" }
+girder-runtime = { path = "../../../girder/crates/girder-runtime" }
+girder-core = { path = "../../../girder/crates/girder-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+postcard = { version = "1", features = ["use-std"] }
+wasmtime = "48"
+anyhow = "1"
+# The Girder runtime is Tokio-based and `Runtime::call` is async, so bridging
+# to the synchronous ResourceProfile trait requires driving a future. We rely
+# on `Handle::current().block_on()` inside `block_in_place` — this crate is
+# best used within a multi-thread Tokio runtime context (Girder's default).
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+wat = "1.254"
+
+[lints]
+workspace = true

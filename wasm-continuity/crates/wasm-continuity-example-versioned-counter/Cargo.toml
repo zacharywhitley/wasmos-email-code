@@ -1,0 +1,24 @@
+[package]
+name = "wasm-continuity-example-versioned-counter"
+description = "Reference demo of cross-version state migration — a counter whose v1 state is just `{value: u64}` and whose v2 state grows a `last_incremented_at: Option<u64>` timestamp. Demonstrates: workload registers v1→v2 migration; freeze at v1; restore at v2; v2 workload sees the new field defaulted per the migration."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+wasm-continuity = { path = "../wasm-continuity" }
+wasm-continuity-macros = { path = "../wasm-continuity-macros" }
+
+[dev-dependencies]
+wasm-continuity-testkit = { path = "../wasm-continuity-testkit" }
+
+[lints]
+workspace = true

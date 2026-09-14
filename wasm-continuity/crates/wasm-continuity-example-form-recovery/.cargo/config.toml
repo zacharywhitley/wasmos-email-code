@@ -1,0 +1,24 @@
+# wasm32-unknown-unknown avoids the WASI-preview1 imports that
+# `wasm32-wasip1` would pull in via Rust std — those come out of
+# wit-bindgen-rt's WASI stubs at version 0.2.3 and would land as
+# `wasi:cli/*`, `wasi:filesystem/*`, `wasi:clocks/*`, `wasi:random/*`
+# imports the wasm-cm runtime-guest has no host-provider bindings
+# for out of the box. This guest doesn't need WASI at all — the
+# form-recovery workload is pure logic (postcard + serde_json,
+# in-memory only). Mirrors `wasmos/examples/guest-continuity-counter/.cargo/config.toml`.
+#
+# Native `cargo build` / `cargo test` for the workspace uses the
+# host target as normal; this file only steers `cargo component build`
+# invoked WITHIN this crate.
+[build]
+target = "wasm32-unknown-unknown"
+
+# `getrandom` (pulled in by `uuid` for `Uuid::now_v7()`) refuses to link
+# on wasm32-unknown-unknown unless a backend is selected. The `wasm_js`
+# backend brings in `wasm-bindgen`, whose `__wbindgen_placeholder__`
+# imports the wasm-cm runtime-guest cannot resolve. The `custom` cfg
+# lets us register our own `__getrandom_v03_custom` shim (see
+# `src/lib.rs`) — no wasm-bindgen, no WASI, and no runtime path
+# actually reaches it (the workload_id is hardcoded).
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg', 'getrandom_backend="custom"']
