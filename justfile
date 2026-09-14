@@ -256,6 +256,21 @@ build-fixture-p3:
     @echo "Phase 5.3 preview3-Value fixture built:"
     @ls -la runtime/fixtures-p3/wasmos_runtime_fixture_p3.component.wasm
 
+# ADR-0015 §Rollout S3 — build the wasmos-chronos-guest wasm
+# component. Own workspace under `crates/wasmos-chronos-guest/` (top-
+# level `Cargo.toml` excludes it) — a wasm32-wasip2 cdylib. Bare-cargo
+# path (not cargo-component) because cargo-component 0.21.1's internal
+# wit-bindgen 0.42 rejects the `wasi:cli/environment@0.2.0` import
+# this crate advertises through wit-bindgen 0.60. Unlike the
+# adapter-wasm-cm recipe, no separate `wasm-tools component new` step
+# is needed: the wasm32-wasip2 target ships an adapter that wraps the
+# core module into a valid component directly.
+build-chronos-guest:
+    cd crates/wasmos-chronos-guest && cargo build --target wasm32-wasip2 --release
+    @wasm-tools validate crates/wasmos-chronos-guest/target/wasm32-wasip2/release/wasmos_chronos_guest.wasm
+    @echo "wasmos-chronos-guest componentized:"
+    @ls -la crates/wasmos-chronos-guest/target/wasm32-wasip2/release/wasmos_chronos_guest.wasm
+
 # ADR-0029 §Phase-3a/Phase-3b — full conformance run. Builds the
 # Phase 3b fixture first (so the cargo-component checks run
 # instead of skipping), then walks the conformance suite against
