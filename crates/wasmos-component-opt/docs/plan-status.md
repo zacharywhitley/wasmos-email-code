@@ -483,8 +483,29 @@ open are:
      `Milestone::Cbe5` fires, optimized runs and returns
      `len(input)`. Result-side runtime coverage remains
      deferred pending encoder-level path.
-   * Remaining R&D-gated: CBE-7 full runtime warrant (Wasmtime
-     may-enter guard on borrow-of-imported-resource — pipeline-
-     coverage warrant lands on both P1 and P2 sides), CBE-9
-     callback-carrying async. Negative-fixture coverage pins
-     the correct barrier for each.
+   * Remaining R&D-gated (infrastructure-level, not substrate):
+     * CBE-7 full runtime warrant — Wasmtime's may-enter guard
+       fires on the cross-instance call chain from host → outer
+       → nested (via alias into nested's `src`) independent of
+       the sandwich boundary itself. Re-attempted 2026-09-14
+       and confirmed: both un-collapsed AND optimized artifacts
+       trap, so the asymmetric-warrant pattern that closed CBE-5
+       / CBE-8 doesn't apply. Path forward: guest-defined
+       resource + guest-exported constructor sidesteps the
+       borrow-of-imported shape entirely. Substantial fixture
+       rewrite. Pipeline-coverage warrant on both P1 and P2
+       sides continues to carry the substrate obligation.
+     * CBE-9 real-async runtime warrant — requires enabling
+       `wasmtime/component-model-async` in the workspace,
+       `Config::async_support(true)`, an async component ABI
+       fixture (sandwich with real `CanonicalOption::Async` on
+       both boundaries + task.return handling), a custom
+       host-side async executor, and calls via
+       `TypedFunc::call_async`. Existing P1 + P2 tests cover
+       the proof logic + milestone gate + sync-signature
+       Wasmtime execution (`cbe9_symmetric_sandwich_optimized_
+       runs_correctly` + `p2_symmetric_async_sandwich_optimized_
+       validates`). The real-async runtime differential is
+       infra-scope, not substrate-scope.
+     * Negative-fixture coverage pins the correct barrier for
+       each.
