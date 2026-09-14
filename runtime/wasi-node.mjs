@@ -170,7 +170,7 @@ function makeFdTable(preopens) {
 ///   onnxRuntime — object with the host:onnx-runtime/runtime@0.1.0
 ///              methods (session load / input-names / run / drop).
 ///              Default: a stub that errors loudly on any call.
-///   webgpu   — object with the browser:webgpu/gpu@0.8.0 methods.
+///   webgpu   — object with the browser:webgpu/gpu@0.9.0 methods.
 ///              Default: not provided (leaves guest to fail loudly if
 ///              accessed).
 export function hostImports(opts = {}) {
@@ -286,7 +286,7 @@ export function hostImports(opts = {}) {
         "host:onnx-runtime/runtime@0.1.0": onnxRuntime,
     };
     if (opts.webgpu) {
-        imports["browser:webgpu/gpu@0.8.0"] = opts.webgpu;
+        imports["browser:webgpu/gpu@0.9.0"] = opts.webgpu;
     }
     // Splat any extra caller-supplied interfaces on top so callers can
     // extend or override wholesale.

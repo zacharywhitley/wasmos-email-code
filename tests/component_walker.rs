@@ -115,8 +115,8 @@ fn smoke_adopt_wasi_nn_ort() {
     assert_eq!(
         names,
         vec![
-            "browser:webgpu/types@0.8.0",
-            "browser:webgpu/gpu@0.8.0",
+            "browser:webgpu/types@0.9.0",
+            "browser:webgpu/gpu@0.9.0",
             "wasip2:host/primitives@0.1.0",
         ],
         "top-level import names vs Phase 2a §2.1"

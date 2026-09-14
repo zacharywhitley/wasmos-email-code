@@ -268,7 +268,7 @@ pub struct Import {
     pub component_path: Vec<u32>,
     /// Zero-based slot in the enclosing component's import order.
     pub index_in_component: u32,
-    /// The import name (e.g. `browser:webgpu/gpu@0.8.0`).
+    /// The import name (e.g. `browser:webgpu/gpu@0.9.0`).
     pub name: String,
     /// The extern kind (instance / func / type / value / component
     /// / core-module).
