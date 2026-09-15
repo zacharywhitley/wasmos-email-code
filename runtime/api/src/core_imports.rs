@@ -160,6 +160,50 @@ pub trait CoreImportCtxImpl: Send {
     fn consumer_state(&mut self) -> Option<&mut (dyn std::any::Any + Send)> {
         None
     }
+
+    /// JIT-pattern helper: compile a nested wasm module from raw
+    /// bytes, instantiate it into the caller's store with an empty
+    /// import namespace, retrieve its named exported function, grow
+    /// the caller-exported `table_name` table by 1 slot, and
+    /// initialize that slot with the funcref. Returns the new slot
+    /// index (0-based).
+    ///
+    /// Motivating workload: fiji-substrate's
+    /// `fiji_jit_instantiate_into_table` host import. The guest
+    /// emits a nested wasm module per JIT-compiled method (single
+    /// exported func by convention) and calls this primitive to
+    /// install it into the guest's own
+    /// `__indirect_function_table`. Subsequent guest `call_indirect`
+    /// sites dispatch through the returned slot index.
+    ///
+    /// ## Errors
+    ///
+    /// - `CapabilityUnavailable` — the adapter does not support
+    ///   nested-module compilation into the caller's store.
+    /// - `Internal` — module compile / instantiate failure, missing
+    ///   named export, table not found, table grow rejected.
+    ///
+    /// ## Default
+    ///
+    /// Returns `CapabilityUnavailable`. Adapters that support the
+    /// pattern (wasmtime v48; likely also edge) override with a
+    /// concrete implementation.
+    ///
+    /// Backward-compatible: default keeps every existing
+    /// [`CoreImportCtxImpl`] compiling.
+    fn compile_module_and_install_into_table(
+        &mut self,
+        _module_bytes: &[u8],
+        _export_func_name: &str,
+        _table_name: &str,
+    ) -> RuntimeResult<u32> {
+        Err(crate::error::RuntimeError::CapabilityUnavailable(
+            crate::error::CapabilityError::new(
+                crate::capability::CapabilityId::from("wasmos:jit-install-into-table"),
+                Vec::new(),
+            ),
+        ))
+    }
 }
 
 /// Consumer-facing wrapper around [`CoreImportCtxImpl`] — mirrors
@@ -284,6 +328,23 @@ impl<'a> CoreImportContext<'a> {
     /// ```
     pub fn consumer_state<T: 'static>(&mut self) -> Option<&mut T> {
         self.inner.consumer_state()?.downcast_mut::<T>()
+    }
+
+    /// JIT-pattern helper — see
+    /// [`CoreImportCtxImpl::compile_module_and_install_into_table`].
+    ///
+    /// Compiles a nested wasm module from bytes, instantiates it
+    /// into the caller's store, retrieves its named exported func,
+    /// grows the caller's `table_name` table by 1 with that func as
+    /// the initial value, and returns the new slot index.
+    pub fn compile_module_and_install_into_table(
+        &mut self,
+        module_bytes: &[u8],
+        export_func_name: &str,
+        table_name: &str,
+    ) -> RuntimeResult<u32> {
+        self.inner
+            .compile_module_and_install_into_table(module_bytes, export_func_name, table_name)
     }
 }
 

@@ -47,6 +47,20 @@ impl<'ctx, 'store, T: 'static> WasmtimeCoreImportCtx<'ctx, 'store, T> {
             ))),
         }
     }
+
+    /// Look up a guest-exported table by name (sibling to
+    /// `memory`). Used by `compile_module_and_install_into_table`.
+    fn table(&mut self, name: &str) -> RuntimeResult<wasmtime::Table> {
+        match self.caller.get_export(name) {
+            Some(wasmtime::Extern::Table(t)) => Ok(t),
+            Some(_) => Err(RuntimeError::msg(format!(
+                "CoreImportContext: guest export {name:?} exists but is not a table"
+            ))),
+            None => Err(RuntimeError::msg(format!(
+                "CoreImportContext: guest does not export a table named {name:?}"
+            ))),
+        }
+    }
 }
 
 impl<T> CoreImportCtxImpl for WasmtimeCoreImportCtx<'_, '_, T>
@@ -202,5 +216,71 @@ where
     /// type.
     fn consumer_state(&mut self) -> Option<&mut (dyn std::any::Any + Send)> {
         Some(self.caller.data_mut() as &mut (dyn std::any::Any + Send))
+    }
+
+    /// JIT-pattern helper — nested-module compile + instantiate +
+    /// named-func-into-guest-table.
+    ///
+    /// Motivating workload: fiji-substrate's
+    /// `fiji_jit_instantiate_into_table` host import. The guest
+    /// emits a nested wasm module (per JIT-compiled method) and
+    /// hands us the bytes; we compile, instantiate (empty
+    /// imports, into the caller's store), retrieve the named
+    /// exported function, grow the guest-exported table by 1,
+    /// and initialize the new slot with the func's funcref.
+    /// Returns the new slot index.
+    ///
+    /// Uses `wasmtime::AsContextMut` on the caller so the nested
+    /// module lands in the SAME store as the outer instance —
+    /// the produced funcref is directly indexable from guest
+    /// `call_indirect` sites.
+    fn compile_module_and_install_into_table(
+        &mut self,
+        module_bytes: &[u8],
+        export_func_name: &str,
+        table_name: &str,
+    ) -> RuntimeResult<u32> {
+        use wasmtime::AsContextMut;
+
+        // Look up target table BEFORE compile so failures are
+        // reported without wasted compile cost.
+        let table = self.table(table_name)?;
+
+        // Compile in the caller's engine so the produced module is
+        // instantiatable into the caller's store (same engine).
+        let engine = self.caller.engine().clone();
+        let inner_module = wasmtime::Module::new(&engine, module_bytes).map_err(|e| {
+            RuntimeError::msg(format!("compile_module_and_install_into_table: Module::new: {e}"))
+        })?;
+
+        let inner_instance =
+            wasmtime::Instance::new(self.caller.as_context_mut(), &inner_module, &[])
+                .map_err(|e| {
+                    RuntimeError::msg(format!(
+                        "compile_module_and_install_into_table: Instance::new: {e}"
+                    ))
+                })?;
+
+        let func = inner_instance
+            .get_func(self.caller.as_context_mut(), export_func_name)
+            .ok_or_else(|| {
+                RuntimeError::msg(format!(
+                    "compile_module_and_install_into_table: inner module has no exported \
+                     function named {export_func_name:?}"
+                ))
+            })?;
+
+        let old_size = table
+            .grow(
+                self.caller.as_context_mut(),
+                1,
+                wasmtime::Ref::Func(Some(func)),
+            )
+            .map_err(|e| {
+                RuntimeError::msg(format!(
+                    "compile_module_and_install_into_table: Table::grow ({table_name}): {e}"
+                ))
+            })?;
+        Ok(old_size as u32)
     }
 }
