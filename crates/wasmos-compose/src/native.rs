@@ -4347,6 +4347,18 @@ fn try_widest_candidate_union(
     if candidates.len() < 2 {
         return Ok(None);
     }
+    // Alias-outer refs in the source's declaration reference types in
+    // its own outer world. Hoisting them into the wrapper's outer type
+    // section (which is what our emit path does) leaves the alias
+    // pointing at wrapper-type indices that don't exist. Bail so the
+    // caller falls through — either symmetric widening or the pre-
+    // emit diagnostic. See doc comment on `try_symmetric_widening`
+    // for the full rationale.
+    for decls in candidates {
+        if decls.iter().any(|d| matches!(d, ITD::Alias(_))) {
+            return Ok(None);
+        }
+    }
     // Compute export-name set per candidate.
     let export_sets: Vec<std::collections::BTreeSet<String>> = candidates
         .iter()
@@ -4471,6 +4483,25 @@ fn try_symmetric_widening(
 
     if candidates.len() < 2 {
         return Ok(None);
+    }
+    // If any candidate has an Alias(Outer{...}) declaration, symmetric
+    // widening can't safely produce valid wrapper bytes: the alias
+    // references types in the source's own outer world (a subcomponent
+    // scope) that don't exist in the wrapper's outer world at the same
+    // indices. Copying the alias verbatim into the union produces bytes
+    // wasmparser rejects with "unknown type N: index out of bounds".
+    //
+    // Rewriting alias-outer targets requires walking each source's
+    // outer types + re-declaring equivalent types in the wrapper +
+    // rewriting the alias indices to point at the wrapper's decls
+    // (Blocker 1's remaining cross-source alias-target classifier).
+    // Return None so the caller falls back to the diagnostic path,
+    // which enumerates per-source missing exports and gives the
+    // operator an actionable message.
+    for decls in candidates {
+        if decls.iter().any(|d| matches!(d, ITD::Alias(_))) {
+            return Ok(None);
+        }
     }
     // Signature-agreement check on every shared export: bail if any
     // pair disagrees structurally on a name they both declare.
