@@ -341,6 +341,43 @@ impl From<RequestState> for RequestStateView {
     }
 }
 
+/// FC-0029 §22 full-shape request snapshot — WitRecord mirror in
+/// spec parity with the WIT `request-snapshot` record. Carries the
+/// nested requirements list + optional outcome variant. Companion
+/// to the telemetry-shaped [`RequestSnapshotView`]; callers pick
+/// per use case (dashboards use the summary, replay tools use the
+/// full-shape variant).
+///
+/// Wire form:
+/// ```text
+/// record {
+///     id: string,
+///     state: request-state-view,
+///     outcome: option<authorization-outcome-view>,
+///     requirements: list<requirement-view>,
+///     created-at-ms: s64,
+///     updated-at-ms: s64,
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq, WitRecord)]
+pub struct FullRequestSnapshotView {
+    /// Opaque request id.
+    pub id: String,
+    /// Typed state discriminant via WitEnum.
+    pub state: RequestStateView,
+    /// Post-terminal outcome. `None` while `state = Waiting`;
+    /// populated after Allowed/Denied (empty for Expired/Cancelled
+    /// until §46 grows their outcome variants).
+    pub outcome: Option<AuthorizationOutcomeView>,
+    /// Full requirement list — each element is spec-shape
+    /// (satisfied + provenance included where present).
+    pub requirements: Vec<RequirementView>,
+    /// Created at (POSIX epoch seconds).
+    pub created_at_ms: i64,
+    /// Last mutation (POSIX epoch seconds).
+    pub updated_at_ms: i64,
+}
+
 /// FC-0029 §12 provenance — WitRecord mirror of
 /// [`fc_authz_request::Provenance`]. Wire form:
 /// `record { resolver-kind, authenticated-principal, at-unix-ms }`.
@@ -588,11 +625,10 @@ impl AuthorizationOutcomeView {
 
 /// FC-0029 §22 request-snapshot summary — a WitRecord-derived
 /// mirror that carries the small, telemetry-shaped subset of the
-/// full `request-snapshot` WIT record. The full spec shape
-/// additionally carries the nested `requirements: list<requirement>`
-/// and `outcome: option<authorization-outcome>` (a variant); those
-/// need their own WitRecord / WitVariant derives on the associated
-/// mirror types and land as follow-on slices.
+/// full `request-snapshot` WIT record. Suitable when a caller
+/// wants request-level state without paying the cost of
+/// serialising the requirement list + outcome variant. For the
+/// spec-shape parity variant see [`FullRequestSnapshotView`].
 ///
 /// Field names snake→kebab automatically per the wasmos WitRecord
 /// derive; the wire form is
@@ -781,6 +817,35 @@ impl RequestsHost {
             .poll_snapshot(&id)
             .map_err(|e| RuntimeError::msg(format!("get_requirements: {e}")))?;
         Ok(snap.requirements.into_iter().map(Into::into).collect())
+    }
+
+    /// FC-0029 §22 `get-snapshot-full` — spec-shape parity with
+    /// the WIT `request-snapshot` record. Returns a
+    /// [`FullRequestSnapshotView`] including the nested
+    /// `list<requirement-view>` and `option<authorization-outcome-view>`
+    /// fields. Callers who want just state + counts (dashboards,
+    /// pollers) use [`Self::get_snapshot`] to avoid the extra
+    /// serialisation cost.
+    ///
+    /// Auto-kebab: `get_snapshot_full` → `get-snapshot-full`.
+    fn get_snapshot_full(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        request_id: String,
+    ) -> RuntimeResult<FullRequestSnapshotView> {
+        let id = fc_authz_request::RequestId::new(request_id);
+        let snap = self
+            .waking
+            .poll_snapshot(&id)
+            .map_err(|e| RuntimeError::msg(format!("get_snapshot_full: {e}")))?;
+        Ok(FullRequestSnapshotView {
+            id: snap.id.as_str().to_owned(),
+            state: snap.state.into(),
+            outcome: snap.outcome.map(AuthorizationOutcomeView::from_outcome),
+            requirements: snap.requirements.into_iter().map(Into::into).collect(),
+            created_at_ms: snap.created_at,
+            updated_at_ms: snap.updated_at,
+        })
     }
 
     /// FC-0029 §22 `get` — telemetry-shaped snapshot summary.
@@ -1949,6 +2014,97 @@ mod tests {
         assert_eq!(events[1].kind, "requirement-satisfied");
         assert_eq!(events[1].requirement_id.as_deref(), Some("R1"));
         assert_eq!(events[2].kind, "decision-allowed");
+    }
+
+    #[tokio::test]
+    async fn requests_get_snapshot_full_carries_nested_requirements_and_outcome() {
+        // Full-shape snapshot: FullRequestSnapshotView with
+        // nested list<requirement-view> and
+        // option<authorization-outcome-view>. Exercises the
+        // deepest composition of derives — a WitRecord with a
+        // list-of-WitRecords AND an option-of-WitVariant field.
+        use fc_authz_manager::AuthorizationRequestManager;
+        use fc_resolver_test::DeterministicResolver;
+        use wasmos_runtime_api::WitBridge;
+
+        let store = Arc::new(MemoryAuthorizationStore::new());
+        let resolver = Arc::new(DeterministicResolver::new());
+        let mut registry = ResolverRegistry::new();
+        registry.register(resolver.clone());
+        let manager = Arc::new(AuthorizationRequestManager::new(
+            store,
+            registry,
+            ticking_clock(),
+        ));
+        let waking = WakingManager::new(manager, WakeRegistry::new());
+
+        let req = Requirement {
+            id: RequirementId::new("R1"),
+            resolver_kind: "deterministic".into(),
+            attribute: "human.confirmed".into(),
+            details: None,
+            satisfied: None,
+            provenance: None,
+            target_principal: None,
+        };
+        let (id, _) = waking
+            .authorize(AuthorizeInput {
+                operation_hash: OperationHash(b"full-snap".to_vec()),
+                requirements: vec![req],
+                audit_context: None,
+                capability_policy: None,
+            })
+            .expect("authorize");
+        resolver.set_response(
+            id.clone(),
+            RequirementId::new("R1"),
+            SatisfiedValue::Boolean(true),
+        );
+        waking
+            .submit_fact(
+                &id,
+                &RequirementId::new("R1"),
+                SatisfiedValue::Boolean(true),
+                "deterministic",
+            )
+            .expect("submit");
+
+        let host = RequestsHost::new(waking);
+        let imports = HostImports::new().register_sync(
+            "fortunecookie:authorization-request/requests@0.1.0",
+            host,
+        );
+        let handler = imports
+            .get("fortunecookie:authorization-request/requests@0.1.0")
+            .unwrap();
+        let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx));
+        let mut ctx = HostCallContext::new(boxed);
+
+        let mut out = handler
+            .call(
+                &mut ctx,
+                "get-snapshot-full",
+                vec![Value::String(id.as_str().into())],
+            )
+            .await
+            .expect("get-snapshot-full");
+        let record_val = out.pop().unwrap();
+        let snap = FullRequestSnapshotView::from_value(record_val)
+            .expect("full snapshot round-trip");
+        assert_eq!(snap.id, id.as_str());
+        assert_eq!(snap.state, RequestStateView::Allowed);
+        assert_eq!(snap.requirements.len(), 1);
+        assert_eq!(snap.requirements[0].id, "R1");
+        assert!(matches!(
+            snap.requirements[0].satisfied,
+            Some(SatisfiedValueView::Boolean(true))
+        ));
+        match snap.outcome {
+            Some(AuthorizationOutcomeView::Allowed(cap)) => {
+                assert!(cap.id.starts_with("cap-"));
+            }
+            other => panic!("expected Allowed outcome, got {other:?}"),
+        }
     }
 
     // Helper for the poll_next_event test — needs a deterministic
