@@ -1517,8 +1517,11 @@ version = "0.1.0"
 dependencies = [
  "fc-authz-request",
  "fc-human-contact",
+ "reqwest",
  "serde",
  "serde_json",
+ "tokio",
+ "wiremock",
 ]
 
 [[package]]

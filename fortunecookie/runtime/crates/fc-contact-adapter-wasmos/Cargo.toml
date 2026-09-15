@@ -1,7 +1,7 @@
 [package]
 name        = "fc-contact-adapter-wasmos"
 version     = "0.1.0"
-description = "WasmOS-session ContactEndpoint adapter (FC-0030 §7.1). MVP writes sanitized push notifications to an in-memory sink so the FC-0030 flow can be validated end-to-end without the WasmOS transport plumbing. Production impl replaces the sink with a real WasmOS session push."
+description = "WasmOS-session ContactEndpoint adapter (FC-0030 §7.1). `WasmosTransport::Sink` captures sanitized push notifications for tests; `WasmosTransport::Api` POSTs the same sanitized payload to a WasmOS session-push HTTP endpoint via reqwest (rustls-tls-native-roots). Sanitization posture per §8.1: no prompt, no bearer token, no capability material on the wire."
 edition.workspace      = true
 license.workspace      = true
 repository.workspace   = true
@@ -12,6 +12,19 @@ publish = false
 fc-authz-request  = { path = "../fc-authz-request" }
 fc-human-contact  = { path = "../fc-human-contact" }
 serde.workspace     = true
+# Real transport: `WasmosTransport::Api` POSTs a sanitized JSON
+# push notification to the caller-configured WasmOS session-push
+# endpoint. Same feature set as fc-contact-adapter-slack —
+# `default-features = false` + `rustls-tls-native-roots` keeps
+# OpenSSL out of the tree. The bearer token lives in the variant,
+# never in the wire body.
+reqwest.workspace    = true
+serde_json.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
+# Tests that exercise `WasmosTransport::Api` mock the WasmOS
+# session-push HTTP endpoint through wiremock; those tests are the
+# only place a tokio runtime is required, so tokio and wiremock
+# stay in dev-deps.
+tokio.workspace     = true
+wiremock.workspace  = true
