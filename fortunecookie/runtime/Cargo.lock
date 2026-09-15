@@ -1204,6 +1204,7 @@ dependencies = [
 name = "fc-authz-manager"
 version = "0.1.0"
 dependencies = [
+ "fc-audit",
  "fc-authz-request",
  "fc-authz-store",
  "fc-resolver",
@@ -1244,7 +1245,10 @@ version = "0.1.0"
 dependencies = [
  "fc-authz-request",
  "fc-authz-store",
+ "serde",
+ "serde_json",
  "thiserror 2.0.19",
+ "wasm-continuity-kv-backend",
 ]
 
 [[package]]
@@ -4764,6 +4768,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc1b4cb0cc549fcf58d7dfc081778139b3d283a081644e833e84682ad71cea24"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "wasm-continuity-kv-backend"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror 2.0.19",
 ]
 
 [[package]]

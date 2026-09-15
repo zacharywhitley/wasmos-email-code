@@ -9,18 +9,23 @@ rust-version.workspace = true
 publish = false
 
 [features]
-# Off by default — activates a real Continuity backend. The
-# workspace has wasm-continuity at `../../../wasm-continuity/crates/wasm-continuity`
-# but reaching across the workspace boundary requires either (a) a
-# path-dep that ties fortunecookie/runtime to a specific parent-tree
-# layout, or (b) the two workspaces publishing continuity crates.
-# Deferred to the wasmos integration cycle; the stub below panics on
-# construction so callers cannot accidentally use it without the
-# feature enabled.
+# Off by default. When on, wires in wasm-continuity-kv-backend as the
+# durable substrate — a namespaced, op-id-keyed, snapshot-capable KV
+# store that maps cleanly onto AuthorizationStore's create / mutate /
+# read shape. The path dep reaches across the wasmos umbrella into the
+# sibling wasm-continuity workspace, so the feature only compiles when
+# both trees are checked out at the expected sibling layout.
 default    = []
-continuity = []
+continuity = ["dep:wasm-continuity-kv-backend", "dep:serde", "dep:serde_json"]
 
 [dependencies]
 fc-authz-request = { path = "../fc-authz-request" }
 fc-authz-store   = { path = "../fc-authz-store" }
 thiserror.workspace = true
+
+# Continuity-backed store dependencies — only pulled in when the
+# `continuity` feature is on. The path reaches across the wasmos
+# umbrella into the sibling wasm-continuity workspace.
+wasm-continuity-kv-backend = { path = "../../../../wasm-continuity/crates/wasm-continuity-kv-backend", optional = true }
+serde      = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
