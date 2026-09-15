@@ -8,26 +8,64 @@ use serde::Serialize;
 
 use crate::ExitCode;
 
+/// Best-effort model loader used by every `fc-model` subcommand.
+/// Tries the pre-compiled JSON shape first (single filesystem
+/// read); on parse failure, falls back to the source compiler
+/// (also from the same bytes we already have) if the extension
+/// looks like a source file. This keeps a compiled model file's
+/// output — which is the interchange format `serde_json` derives
+/// produce — as the fast path.
+pub(crate) fn load_or_compile_model(
+    path: &Path,
+    stderr: &mut dyn Write,
+) -> Result<CompiledModel, ExitCode> {
+    let bytes = std::fs::read(path).map_err(|e| {
+        let _ = writeln!(stderr, "fc-model: reading {}: {e}", path.display());
+        ExitCode::Config
+    })?;
+    // Try the pre-compiled JSON form.
+    if let Ok(m) = serde_json::from_slice::<CompiledModel>(&bytes) {
+        return Ok(m);
+    }
+    // Fall back to compiling from source. Use the extension to
+    // pick TOML vs JSON.
+    let format = security_model_compiler::SourceFormat::infer_from_path(path).map_err(|e| {
+        let _ = writeln!(
+            stderr,
+            "fc-model: {} is not a compiled model and its extension is unknown: {e}",
+            path.display()
+        );
+        ExitCode::Framing
+    })?;
+    let source = security_model_compiler::parse_source(&bytes, format).map_err(|e| {
+        let _ = writeln!(stderr, "fc-model: parsing source: {e}");
+        ExitCode::Framing
+    })?;
+    security_model_core::compile(&source).map_err(|e| {
+        let _ = writeln!(stderr, "fc-model: compile: {e}");
+        ExitCode::Framing
+    })
+}
+
 /// Run `fc-model inspect` over the model at `path`.
+///
+/// The path can point at any of:
+///
+/// - A pre-compiled JSON [`CompiledModel`] (serde-derive form) —
+///   detected by successful direct-parse.
+/// - A raw source file (TOML or JSON) matching the
+///   [`security_model_core::SecurityModel`] shape — detected by
+///   `.toml` / `.tml` / `.json` extension and compiled through
+///   [`security_model_compiler::compile_from_path`].
 pub fn run(
     path: &Path,
     json: bool,
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> ExitCode {
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) => {
-            let _ = writeln!(stderr, "fc-model inspect: reading {}: {e}", path.display());
-            return ExitCode::Config;
-        }
-    };
-    let model: CompiledModel = match serde_json::from_slice(&bytes) {
+    let model = match load_or_compile_model(path, stderr) {
         Ok(m) => m,
-        Err(e) => {
-            let _ = writeln!(stderr, "fc-model inspect: parse model JSON: {e}");
-            return ExitCode::Framing;
-        }
+        Err(code) => return code,
     };
     let report = Report::from_model(&model);
     if json {

@@ -2010,6 +2010,7 @@ name = "fc-model"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "security-model-compiler",
  "security-model-core",
  "security-model-iam",
  "security-model-interposer",
@@ -4461,6 +4462,17 @@ checksum = "6ce2691df843ecc5d231c0b14ece2acc3efb62c0a398c7e1d875f3983ce020e3"
 dependencies = [
  "core-foundation-sys",
  "libc",
+]
+
+[[package]]
+name = "security-model-compiler"
+version = "0.1.0"
+dependencies = [
+ "security-model-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.19",
+ "toml",
 ]
 
 [[package]]

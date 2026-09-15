@@ -1,0 +1,16 @@
+[package]
+name        = "security-model-compiler"
+version     = "0.1.0"
+description = "FC-0031 §43.3 — source-loading + semantic analysis for security-model packages. Parses TOML / JSON source files into a `ModelSource`, then hands off to `security_model_core::compile`. WIT operation extraction and predicate spec loading are optional extensions layered on top."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+security-model-core = { path = "../security-model-core" }
+serde.workspace     = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml = "0.8"

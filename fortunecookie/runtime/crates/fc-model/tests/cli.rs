@@ -94,6 +94,59 @@ fn inspect_reports_model_vocabulary_in_json() {
 }
 
 #[test]
+fn inspect_accepts_raw_toml_source() {
+    // A TOML source file — no pre-compilation — should flow
+    // through the fallback path in load_or_compile_model, be
+    // compiled on the fly, and render the vocabulary.
+    let dir = tempdir("fc-model-inspect-toml");
+    let toml_src = r#"
+namespace = "ai.tegmentum.demo"
+version = "1.0.0"
+
+[[principals]]
+name = "user"
+
+[[attributes]]
+principal = "user"
+name = "verified"
+ty = "bool"
+
+[[relationships]]
+name = "member-of"
+from = "user"
+to = "user"
+
+[[resources]]
+name = "repo"
+wit_type = "demo:git/types.repo"
+
+[[capabilities]]
+operation = "demo:git/repo.read@1.0.0"
+resource_parameter = "repo"
+"#;
+    let path = write_file(&dir, "model.toml", toml_src);
+
+    let out = Command::new(bin())
+        .arg("inspect")
+        .arg("--model")
+        .arg(&path)
+        .arg("--json")
+        .output()
+        .expect("spawn fc-model");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["namespace"], "ai.tegmentum.demo");
+    assert_eq!(report["capabilities"][0]["operation"], "demo:git/repo.read@1.0.0");
+
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir(&dir);
+}
+
+#[test]
 fn inspect_missing_model_file_exits_config() {
     let missing = std::env::temp_dir().join("fc-model-does-not-exist.json");
     let _ = std::fs::remove_file(&missing);
