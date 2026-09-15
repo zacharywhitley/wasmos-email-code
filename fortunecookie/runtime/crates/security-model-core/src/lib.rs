@@ -352,6 +352,64 @@ pub struct CompiledModel {
     pub capability_ids: BTreeMap<String, CapabilityId>,
 }
 
+impl CompiledModel {
+    /// FC-0031 §6 lookup — resolve a WIT-canonical operation string
+    /// into its stable [`CapabilityId`], or `None` if the operation
+    /// isn't in the model. FortuneCookie integrations use this to
+    /// check whether a capability's declared operation is grounded in
+    /// the security model whose identity the token carries.
+    pub fn capability_id(&self, operation: &str) -> Option<&CapabilityId> {
+        self.capability_ids.get(operation)
+    }
+
+    /// FC-0031 §6 lookup — resolve a principal-type name into its
+    /// stable [`PrincipalId`]. `None` if the type isn't in the model.
+    pub fn principal_id(&self, name: &str) -> Option<&PrincipalId> {
+        self.principal_ids.get(name)
+    }
+
+    /// FC-0031 §6 lookup — resolve a relationship name into its
+    /// stable [`RelationshipId`].
+    pub fn relationship_id(&self, name: &str) -> Option<&RelationshipId> {
+        self.relationship_ids.get(name)
+    }
+
+    /// FC-0031 §6 lookup — resolve a resource-type name into its
+    /// stable [`ResourceId`].
+    pub fn resource_id(&self, name: &str) -> Option<&ResourceId> {
+        self.resource_ids.get(name)
+    }
+
+    /// FC-0031 §6 lookup — resolve `(principal, attribute)` into its
+    /// stable [`AttributeId`].
+    pub fn attribute_id(
+        &self,
+        principal: &str,
+        attribute: &str,
+    ) -> Option<&AttributeId> {
+        self.attribute_ids
+            .get(&(principal.to_owned(), attribute.to_owned()))
+    }
+
+    /// Assert that every capability named in `operations` is grounded
+    /// in this model. Returns the first missing operation, if any.
+    /// Callers who take arbitrary capability strings from an
+    /// untrusted source (a delegated FortuneCookie, an external
+    /// service) use this before treating the strings as authority.
+    pub fn verify_operations<I: IntoIterator<Item = S>, S: AsRef<str>>(
+        &self,
+        operations: I,
+    ) -> Result<(), String> {
+        for op in operations {
+            let s = op.as_ref();
+            if !self.capability_ids.contains_key(s) {
+                return Err(s.to_owned());
+            }
+        }
+        Ok(())
+    }
+}
+
 // serde helper: JSON objects require string keys, so serialise the
 // `(String, String)` attribute-ID map as a Vec of records. This keeps
 // `CompiledModel` fully round-trippable through serde_json without
@@ -1061,5 +1119,50 @@ mod tests {
         assert!(compiled
             .capability_ids
             .contains_key("tegmentum:git/admin.audit"));
+    }
+
+    #[test]
+    fn compiled_model_lookup_helpers_return_ids() {
+        let src = git_model();
+        let compiled = compile(&src).expect("compile ok");
+
+        // Every declared entity is reachable through its lookup.
+        assert!(compiled.principal_id("user").is_some());
+        assert!(compiled.relationship_id("owns").is_some());
+        assert!(compiled.resource_id("repository").is_some());
+        assert!(compiled
+            .capability_id("tegmentum:git/repository.read")
+            .is_some());
+        assert!(compiled
+            .attribute_id("user", "department")
+            .is_some());
+
+        // Missing entities return None.
+        assert!(compiled.principal_id("nope").is_none());
+        assert!(compiled.capability_id("tegmentum:git/does.not.exist").is_none());
+        assert!(compiled.attribute_id("user", "no-such").is_none());
+    }
+
+    #[test]
+    fn verify_operations_flags_missing_capability() {
+        let src = git_model();
+        let compiled = compile(&src).expect("compile ok");
+
+        // All grounded — returns Ok.
+        assert!(compiled
+            .verify_operations([
+                "tegmentum:git/repository.read",
+                "tegmentum:git/repository.write",
+            ])
+            .is_ok());
+
+        // First missing operation surfaces as the Err payload.
+        let err = compiled
+            .verify_operations([
+                "tegmentum:git/repository.read",
+                "tegmentum:git/rogue.write",
+            ])
+            .expect_err("rogue op flagged");
+        assert_eq!(err, "tegmentum:git/rogue.write");
     }
 }
