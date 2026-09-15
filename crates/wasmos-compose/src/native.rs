@@ -1518,6 +1518,51 @@ where
                     if drops.dropped_instances.contains(&referenced_instance) {
                         continue;
                     }
+                    // Slice-2b safety: only emit the alias if we can
+                    // prove its referenced source instance is
+                    // reachable in the wrapper's index space. If
+                    // `instance_remap` is active AND doesn't yet
+                    // contain `referenced_instance`, the source's
+                    // section order has the alias before its own
+                    // import (or the import was cascaded-dropped by
+                    // an upstream filter without seeding
+                    // `dropped_instances`). Emitting would produce
+                    // an out-of-bounds instance-idx and fail
+                    // wasmparser validation. Skip defensively.
+                    //
+                    // When `instance_remap` is None (no filtering
+                    // active for this source), the alias uses
+                    // `referenced_instance + instance_offset` — which
+                    // is correct so long as the sources's own layer
+                    // preserved import-before-alias order (the
+                    // common case). We only guard the filtered path.
+                    if let Some(map) = reencoder.instance_remap.as_ref() {
+                        if !map.contains_key(&referenced_instance) {
+                            // Also cascade: drop the alias's produced
+                            // type (or instance) so any downstream
+                            // outer-alias ref to it either rescues
+                            // via canonical_type_remap or gets
+                            // cascade-dropped by the type-body outer-
+                            // ref check in the analyze pass.
+                            //
+                            // We cannot mutate `drops` here (it's
+                            // shared by-ref), so downstream cascade
+                            // may miss. In practice the only
+                            // downstream refs are through
+                            // `canonical_type_remap` (rescue) or
+                            // `dropped_types` (cascade already
+                            // computed) — and the latter should
+                            // ALREADY include this alias's produced
+                            // type because analyze_source_drops
+                            // observed the same referenced_instance
+                            // in dropped_instances. If not, we
+                            // accept a dangling type reference
+                            // downstream — which would fail
+                            // validation cleanly rather than
+                            // produce an out-of-bounds instance.
+                            continue;
+                        }
+                    }
                     let encoded_alias = wasm_encoder::reencode::component_utils::component_alias(
                         &mut reencoder,
                         alias,
