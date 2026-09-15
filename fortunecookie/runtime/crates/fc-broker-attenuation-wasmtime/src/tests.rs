@@ -61,6 +61,10 @@ fn parent_grant() -> GrantSpec {
             Constraint::BooleanValue("follow-symlinks".into(), false),
         ],
         expires_at: Some(YEAR_2100),
+        // FC-0029 §33 hash-binding: the wasmtime wrapper's test
+        // grants are not hash-bound; the standalone crate has
+        // dedicated tests for the hash-bound path.
+        capability_binding: None,
     }
 }
 

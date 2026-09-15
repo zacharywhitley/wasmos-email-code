@@ -184,6 +184,7 @@ fn make_attenuation_broker() -> Arc<AttenuationBroker> {
             "/allowed".into(),
         )],
         expires_at: Some(YEAR_2100),
+        capability_binding: None,
     };
     let parent_manifest = ManifestBuilder::new(Principal::did_web("parent.issuer.example.com"))
         .issued(0)

@@ -298,6 +298,17 @@ fn attenuation_error_to_wit(err: AttenuationError, hint: WitScopeHint) -> WitAtt
         // strategy shift has a landing case.
         AttenuationError::WrongScope(_) => WitAttenuationError::StrategyUnavailable(hint),
         AttenuationError::BrokerInternal(msg) => WitAttenuationError::BrokerError(msg),
+        // FC-0029 §33: a hash-bound parent capability cannot be
+        // narrowed further. Lower onto NonMonotone with a
+        // machine-parseable prefix so downstream tooling can
+        // distinguish this class of refusal without introducing a
+        // new WIT variant.
+        AttenuationError::HashBoundNarrowing { parent_hash } => {
+            WitAttenuationError::NonMonotone(format!(
+                "hash-bound parent (operation_hash={:?}) refuses further narrowing",
+                parent_hash.0
+            ))
+        }
     }
 }
 
