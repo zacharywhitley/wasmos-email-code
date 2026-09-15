@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Rust implementation of the sys:compose/emit interface (ADR-0030). Owns the plan-v1 codec, emit-key derivation, and the static-linkage composer via wasm-encoder."
 license = "MIT OR Apache-2.0"
+build = "build.rs"
 
 [lib]
 crate-type = ["rlib"]
@@ -34,6 +35,35 @@ thiserror = { workspace = true }
 # (needed for slice 2b's outer-import type reconstruction).
 wasm-encoder = { version = "0.253", features = ["wasmparser"] }
 wasmparser = { workspace = true }
+# Adapter synthesis (slice-11) uses wit-parser to decode consumer
+# component bytes into a Resolve + WorldId and detect cross-import
+# `use` resource-identity conflicts, then wit-component to wrap the
+# generated forwarding core module into an adapter component. Both
+# are pinned to the same tegmentum wasm-tools fork as wasmparser
+# and wasm-encoder (see root `[patch.crates-io]`) so the reencode
+# types stay identical across the four crates.
+wit-parser = "0.253"
+wit-component = { version = "0.253", features = ["dummy-module"] }
+# Adapter synthesis emits the forwarding core module as WAT text
+# and parses it with `wat::parse_str`, matching the shape wac-graph
+# used before retirement.
+wat = "1"
+# Adapter synthesis (path B) and detection use anyhow for error
+# chains + indexmap for insertion-ordered maps (world imports/exports
+# must be encoded in the order they were inserted so `use` refs
+# resolve against their already-encoded dependency interface).
+anyhow = "1"
+indexmap = "2"
+
+[build-dependencies]
+# build.rs compiles each `wit/adapters/*.wit` world into an adapter
+# component blob via wit_component + wit_parser, and uses anyhow's
+# `Context` extension trait for error messages. wat is used to emit
+# the dummy-module stub the adapter builds around.
+anyhow = "1"
+wit-component = { version = "0.253", features = ["dummy-module"] }
+wit-parser = "0.253"
+wat = "1"
 
 [dev-dependencies]
 # Round-trip: parse component-model wat text into toy

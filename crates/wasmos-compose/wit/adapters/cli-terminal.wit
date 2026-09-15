@@ -1,0 +1,26 @@
+// Adapter world unifying wasi:cli/terminal-{stdin,stdout,stderr} ×
+// wasi:cli/terminal-{input,output} resource identity. terminal-stdin
+// `use`s terminal-input.terminal-input; terminal-stdout and
+// terminal-stderr `use` terminal-output.terminal-output. Import both
+// interfaces at the same outer scope so those `use` refs materialize
+// as `alias outer 1 …` entries against the shared terminal-input /
+// terminal-output imports.
+//
+// Fills gaps 4-6 from the doc's pending-emission pair list. Runtime
+// pass-through is still `unreachable` traps via dummy_module —
+// same limitation as the four blobs already shipping.
+package adapter:cli-terminal@0.1.0;
+
+world adapter {
+  import wasi:cli/terminal-input@0.2.3;
+  import wasi:cli/terminal-output@0.2.3;
+  import wasi:cli/terminal-stdin@0.2.3;
+  import wasi:cli/terminal-stdout@0.2.3;
+  import wasi:cli/terminal-stderr@0.2.3;
+
+  export wasi:cli/terminal-input@0.2.3;
+  export wasi:cli/terminal-output@0.2.3;
+  export wasi:cli/terminal-stdin@0.2.3;
+  export wasi:cli/terminal-stdout@0.2.3;
+  export wasi:cli/terminal-stderr@0.2.3;
+}

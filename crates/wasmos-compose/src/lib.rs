@@ -49,6 +49,17 @@ pub mod error;
 pub mod native;
 pub mod plan;
 
+// Slice-11 adapter synthesis — inserts a small subcomponent between
+// a provider and a consumer whose WIT declares `use X.T` for a
+// resource across two co-imported interfaces, so the composed
+// wrapper's outer world unifies the resource identity and
+// wasmparser's post-encode subtype check accepts the composition.
+// See `docs/adapter-synthesis.md` (ported from wac-graph 2026-09-14).
+mod adapter_blobs;
+mod adapter_synth;
+mod adapter_synth_runtime;
+mod forwarding;
+
 pub use compose::{compose, BlobProvider, CompositionResult};
 pub use emit_key::derive_emit_key;
 pub use error::{Error, ErrorCode};

@@ -1,0 +1,23 @@
+// Adapter world unifying wasi:http/types × wasi:io/streams resource
+// identity by importing both at the same outer scope.  The generated
+// component's outer world materializes wasi:http/types's inline
+// `use wasi:io/streams.{input-stream, output-stream}` refs as
+// `alias outer 1 …` entries pointing at wasi:io/streams's exports —
+// the identity chain wac-graph-composed wrappers otherwise mint
+// separately.
+//
+// Every adapter in this directory is a passthrough: its exports are
+// the same interfaces it imports, encoded so composition consumers
+// see one identity for each shared resource.
+package adapter:http-streams@0.1.0;
+
+world adapter {
+  import wasi:io/error@0.2.3;
+  import wasi:io/poll@0.2.3;
+  import wasi:io/streams@0.2.3;
+  import wasi:clocks/monotonic-clock@0.2.3;
+  import wasi:http/types@0.2.3;
+
+  export wasi:io/streams@0.2.3;
+  export wasi:http/types@0.2.3;
+}

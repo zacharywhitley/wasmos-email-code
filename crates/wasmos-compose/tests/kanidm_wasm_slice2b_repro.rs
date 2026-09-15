@@ -133,10 +133,23 @@ fn kanidm_wasm_slice2b_repro() {
         Err(e) => {
             let msg = e.to_string();
             eprintln!("kanidm-wasm slice-2b compose still failing (expected): {msg}");
+            // Slice-11 adapter synthesis (2026-09-14) fixes the
+            // cross-import `use` resource-identity trap that used to
+            // produce "unknown instance N: out of bounds" and
+            // "resource types are not the same". The remaining
+            // failure mode for the kanidm plan is SHAPE DIVERGENCE —
+            // plugin-noop's plugin-context has methods kanidm-core's
+            // shape lacks (and vice versa), so canonical-source
+            // selection can't pick a strict-superset. That's a
+            // separate defect in slice-10 (`select_canonical_sources`
+            // + a union-synthesis follow-up). The reproducer
+            // therefore tolerates all three shape-family errors
+            // until union-synthesis lands.
             assert!(
                 msg.contains("unknown instance 2")
                     || msg.contains("slice 2b")
-                    || msg.contains("resource types are not the same"),
+                    || msg.contains("resource types are not the same")
+                    || msg.contains("shape divergence"),
                 "unexpected compose failure: {msg}"
             );
         }

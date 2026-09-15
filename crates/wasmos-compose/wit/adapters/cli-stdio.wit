@@ -1,0 +1,20 @@
+// Adapter world unifying wasi:cli/{stdin,stdout,stderr} × wasi:io/streams
+// resource identity.  Import both interfaces at the same outer scope so
+// the wasi:cli/* interfaces' `use wasi:io/streams.{input-stream,
+// output-stream}` refs materialize as `alias outer 1 …` entries against
+// the shared streams import.
+package adapter:cli-stdio@0.1.0;
+
+world adapter {
+  import wasi:io/error@0.2.3;
+  import wasi:io/poll@0.2.3;
+  import wasi:io/streams@0.2.3;
+  import wasi:cli/stdin@0.2.3;
+  import wasi:cli/stdout@0.2.3;
+  import wasi:cli/stderr@0.2.3;
+
+  export wasi:io/streams@0.2.3;
+  export wasi:cli/stdin@0.2.3;
+  export wasi:cli/stdout@0.2.3;
+  export wasi:cli/stderr@0.2.3;
+}
