@@ -155,6 +155,19 @@ pub enum EventKind {
     /// FC-0029 §58 — a request reached the `Cancelled` terminal
     /// state because the caller cancelled it.
     RequestCancelled,
+    /// FC-0029 §23/§24 — a new requirement was manually added to
+    /// an in-flight authorization request. Distinct from
+    /// [`EventKind::RequestCreated`] (initial set) and from
+    /// [`EventKind::RequirementSatisfied`] (resolver satisfaction).
+    RequirementAdded,
+    /// FC-0029 §23/§24 — a resolver dispatched a challenge for a
+    /// requirement (e.g. the human resolver sent a delivery to an
+    /// eligible responder). Delivery success does not imply
+    /// authorization success — see FC-0030 §2.1.
+    ChallengeCreated,
+    /// FC-0029 §23/§24 — the response service accepted an
+    /// authenticated response to a challenge.
+    ResponseReceived,
 }
 
 /// The canonical WIT-interface identity carried in a grant or an
@@ -883,7 +896,7 @@ mod tests {
         );
     }
 
-    const ALL_KINDS: [EventKind; 16] = [
+    const ALL_KINDS: [EventKind; 19] = [
         EventKind::Materialised,
         EventKind::Denied,
         EventKind::Rejected,
@@ -900,6 +913,9 @@ mod tests {
         EventKind::CapabilityIssued,
         EventKind::RequestExpired,
         EventKind::RequestCancelled,
+        EventKind::RequirementAdded,
+        EventKind::ChallengeCreated,
+        EventKind::ResponseReceived,
     ];
 
     #[test]
@@ -943,6 +959,9 @@ mod tests {
             (EventKind::CapabilityIssued, "capability-issued"),
             (EventKind::RequestExpired, "request-expired"),
             (EventKind::RequestCancelled, "request-cancelled"),
+            (EventKind::RequirementAdded, "requirement-added"),
+            (EventKind::ChallengeCreated, "challenge-created"),
+            (EventKind::ResponseReceived, "response-received"),
         ] {
             let e = sample_event(kind, 0);
             let json = serde_json::to_string(&e).unwrap();
@@ -951,6 +970,26 @@ mod tests {
                 json.contains(&needle),
                 "missing kebab-case kind `{expected}`: {json}"
             );
+        }
+    }
+
+    #[test]
+    fn event_stream_kinds_round_trip_json_and_cbor() {
+        // FC-0029 §23/§24 kinds — a distinct case from the ALL_KINDS
+        // loop so a shape regression on any of the three additive
+        // variants fails a purpose-built test.
+        for kind in [
+            EventKind::RequirementAdded,
+            EventKind::ChallengeCreated,
+            EventKind::ResponseReceived,
+        ] {
+            let e = sample_event(kind, 11);
+            let json = encode_event(&e, SinkFormat::Json).unwrap();
+            let via_json = decode_event(&json, SinkFormat::Json).unwrap();
+            assert_eq!(via_json, e, "json roundtrip failed for {kind:?}");
+            let cbor = encode_event(&e, SinkFormat::Cbor).unwrap();
+            let via_cbor = decode_event(&cbor, SinkFormat::Cbor).unwrap();
+            assert_eq!(via_cbor, e, "cbor roundtrip failed for {kind:?}");
         }
     }
 

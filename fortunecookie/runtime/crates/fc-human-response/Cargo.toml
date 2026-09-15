@@ -14,6 +14,7 @@ fc-authz-manager     = { path = "../fc-authz-manager" }
 fc-authz-store       = { path = "../fc-authz-store" }
 fc-human-contact     = { path = "../fc-human-contact" }
 fc-contact-registry  = { path = "../fc-contact-registry" }
+fc-audit             = { path = "../fc-audit" }
 thiserror.workspace  = true
 
 [dev-dependencies]

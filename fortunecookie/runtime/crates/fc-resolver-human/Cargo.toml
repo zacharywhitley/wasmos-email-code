@@ -10,15 +10,16 @@ publish = false
 
 [dependencies]
 fc-authz-request      = { path = "../fc-authz-request" }
+fc-authz-manager      = { path = "../fc-authz-manager" }
 fc-resolver           = { path = "../fc-resolver" }
 fc-human-contact      = { path = "../fc-human-contact" }
 fc-contact-registry   = { path = "../fc-contact-registry" }
 fc-delivery-strategy  = { path = "../fc-delivery-strategy" }
 fc-human-response     = { path = "../fc-human-response" }
+fc-audit              = { path = "../fc-audit" }
 thiserror.workspace   = true
 
 [dev-dependencies]
-fc-authz-manager        = { path = "../fc-authz-manager" }
 fc-authz-store          = { path = "../fc-authz-store" }
 fc-contact-adapter-cli  = { path = "../fc-contact-adapter-cli" }
 serde_json.workspace    = true

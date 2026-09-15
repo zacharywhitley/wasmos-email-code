@@ -580,11 +580,52 @@ impl AuthorizationRequestManager {
         }
     }
 
+    /// FC-0029 §23/§24 — append a fresh [`Requirement`] to an
+    /// in-flight (still-`Waiting`) authorization request. The store
+    /// records the addition and its journal grows a
+    /// [`fc_authz_request::AuthorizationEventKind::RequirementAdded`]
+    /// entry; when an audit sink + context are wired the manager
+    /// cross-posts a [`EventKind::RequirementAdded`] event too.
+    ///
+    /// This is a Wait-hold — a manually-added requirement extends
+    /// the pending set but does NOT trigger reevaluation.
+    pub fn add_requirement(
+        &self,
+        request_id: &RequestId,
+        requirement: Requirement,
+    ) -> Result<(), ManagerError> {
+        let now = (self.now)();
+        let requirement_id = requirement.id.clone();
+        self.store.add_requirement(request_id, requirement, now)?;
+        if let Some(ctx) = self.audit_state.get(request_id) {
+            self.emit_audit(
+                &ctx,
+                EventKind::RequirementAdded,
+                format!("request-id={request_id} requirement-id={requirement_id}"),
+                now,
+            );
+        }
+        Ok(())
+    }
+
     /// Test-oriented accessor: the store handle behind this manager.
     /// Lets a caller (e.g. the restart test) serialise the store
     /// directly without a bespoke persistence hook.
     pub fn store(&self) -> Arc<dyn AuthorizationStore> {
         Arc::clone(&self.store)
+    }
+
+    /// Optional FC-0010 audit sink handle. Returns `None` when the
+    /// manager was constructed without
+    /// [`AuthorizationRequestManager::with_audit_sink`].
+    pub fn audit_sink(&self) -> Option<Arc<dyn AuditSink>> {
+        self.audit_sink.clone()
+    }
+
+    /// Accessor for the per-request [`AuditContext`] captured on
+    /// [`AuthorizationRequestManager::authorize`].
+    pub fn audit_context(&self, request_id: &RequestId) -> Option<AuditContext> {
+        self.audit_state.get(request_id)
     }
 }
 

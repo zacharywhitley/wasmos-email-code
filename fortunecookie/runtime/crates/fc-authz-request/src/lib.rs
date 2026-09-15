@@ -456,6 +456,12 @@ pub enum AuthorizationEventKind {
         /// Copy of the [`Denial::code`] carried in the outcome.
         code: String,
     },
+    /// FC-0029 §23/§24 — a fresh requirement was appended to a
+    /// live (still `Waiting`) authorization request.
+    RequirementAdded {
+        /// Which requirement was appended.
+        requirement_id: RequirementId,
+    },
 }
 
 /// Errors that a store or manager surface when a state transition

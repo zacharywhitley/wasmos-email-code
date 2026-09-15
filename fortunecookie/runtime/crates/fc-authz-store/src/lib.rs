@@ -105,6 +105,18 @@ pub trait AuthorizationStore: Send + Sync {
     /// Read the append-only event log for a request. Ordered by
     /// [`AuthorizationEvent::sequence`], oldest first.
     fn events(&self, request_id: &RequestId) -> Result<Vec<AuthorizationEvent>, StoreError>;
+
+    /// FC-0029 §23/§24 — append a fresh [`Requirement`] to an
+    /// in-flight authorization request. Rejects a terminal request
+    /// (state != Waiting). Appends
+    /// [`AuthorizationEventKind::RequirementAdded`] and bumps
+    /// `updated_at`.
+    fn add_requirement(
+        &self,
+        request_id: &RequestId,
+        requirement: Requirement,
+        at: i64,
+    ) -> Result<(), StoreError>;
 }
 
 /// FC-0029 §45 error surface. Every store impl produces the same
@@ -444,6 +456,47 @@ impl AuthorizationStore for MemoryAuthorizationStore {
             .cloned()
             .ok_or_else(|| StoreError::Request(AuthzRequestError::NotFound(request_id.clone())))
     }
+
+    fn add_requirement(
+        &self,
+        request_id: &RequestId,
+        requirement: Requirement,
+        at: i64,
+    ) -> Result<(), StoreError> {
+        let mut inner = self.inner.lock().expect("MemoryStore mutex poisoned");
+        let request = inner
+            .requests
+            .get_mut(request_id)
+            .ok_or_else(|| StoreError::Request(AuthzRequestError::NotFound(request_id.clone())))?;
+        if request.state.is_terminal() {
+            return Err(StoreError::Request(AuthzRequestError::IllegalTransition(
+                format!(
+                    "cannot add requirement to terminal request {} (state={:?})",
+                    request_id, request.state
+                ),
+            )));
+        }
+        let requirement_id = requirement.id.clone();
+        request.requirements.push(requirement);
+        request.updated_at = at;
+
+        let seq = inner
+            .events
+            .get(request_id)
+            .map(|v| v.len() as u64)
+            .unwrap_or(0);
+        inner
+            .events
+            .entry(request_id.clone())
+            .or_default()
+            .push(AuthorizationEvent {
+                request_id: request_id.clone(),
+                sequence: seq,
+                at,
+                kind: AuthorizationEventKind::RequirementAdded { requirement_id },
+            });
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -640,5 +693,61 @@ mod tests {
         let bad = br#"{"format_version": 42, "next_request_seq": 0, "requests": {}, "events": {}}"#;
         let err = MemoryAuthorizationStore::from_bytes(bad).unwrap_err();
         assert!(matches!(err, StoreError::Deserialise(_)));
+    }
+
+    #[test]
+    fn add_requirement_appends_and_logs_event() {
+        let store = MemoryAuthorizationStore::new();
+        let id = store
+            .create(OperationHash(vec![1]), vec![sample_requirement()], 100)
+            .unwrap();
+        let extra = Requirement {
+            id: RequirementId::new("R2"),
+            resolver_kind: "deterministic".into(),
+            attribute: "policy.approved".into(),
+            details: None,
+            satisfied: None,
+            provenance: None,
+            target_principal: None,
+        };
+        store.add_requirement(&id, extra, 110).expect("add_requirement");
+        let snap = store.get(&id).unwrap();
+        assert_eq!(snap.requirements.len(), 2);
+        assert_eq!(snap.requirements[1].id, RequirementId::new("R2"));
+        assert_eq!(snap.updated_at, 110);
+        let events = store.events(&id).unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].sequence, 1);
+        match &events[1].kind {
+            AuthorizationEventKind::RequirementAdded { requirement_id } => {
+                assert_eq!(requirement_id, &RequirementId::new("R2"));
+            }
+            other => panic!("expected RequirementAdded, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn add_requirement_rejects_terminal_request() {
+        let store = MemoryAuthorizationStore::new();
+        let id = store
+            .create(OperationHash(vec![1]), vec![sample_requirement()], 100)
+            .unwrap();
+        store
+            .set_state(&id, RequestState::Cancelled, None, 101)
+            .unwrap();
+        let extra = Requirement {
+            id: RequirementId::new("R2"),
+            resolver_kind: "deterministic".into(),
+            attribute: "policy.approved".into(),
+            details: None,
+            satisfied: None,
+            provenance: None,
+            target_principal: None,
+        };
+        let err = store.add_requirement(&id, extra, 102).unwrap_err();
+        assert!(matches!(
+            err,
+            StoreError::Request(AuthzRequestError::IllegalTransition(_))
+        ));
     }
 }

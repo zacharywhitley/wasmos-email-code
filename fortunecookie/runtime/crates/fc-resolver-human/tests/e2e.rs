@@ -20,7 +20,8 @@
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use fc_authz_manager::{AuthorizationRequestManager, AuthorizeInput};
+use fc_audit::{AuditSink, EventKind, InterfaceId, MemorySink};
+use fc_authz_manager::{AuditContext, AuthorizationRequestManager, AuthorizeInput};
 use fc_authz_request::{
     AuthorizationOutcome, OperationHash, RequestState, Requirement, RequirementId, SatisfiedValue,
 };
@@ -90,11 +91,18 @@ fn fc_0030_end_to_end_flow() {
     );
     let mut resolvers = ResolverRegistry::new();
     resolvers.register(resolver as Arc<dyn Resolver>);
-    let manager = Arc::new(AuthorizationRequestManager::new(
-        Arc::clone(&store),
-        resolvers,
-        ticking_clock(),
-    ));
+    // FC-0029 §23/§24 audit bridge: attach a MemorySink so the
+    // resolver's ChallengeCreated and the response-service's
+    // ResponseReceived events can be observed end-to-end.
+    let audit_sink = Arc::new(MemorySink::new());
+    let manager = Arc::new(
+        AuthorizationRequestManager::new(
+            Arc::clone(&store),
+            resolvers,
+            ticking_clock(),
+        )
+        .with_audit_sink(audit_sink.clone() as Arc<dyn AuditSink>),
+    );
     response_service.attach_manager(Arc::clone(&manager));
 
     // ─── Requirement targets principal:zach ───
@@ -109,11 +117,16 @@ fn fc_0030_end_to_end_flow() {
     };
 
     // ─── Authorize → Waiting ───
+    let audit_ctx = AuditContext {
+        cookie_id: [0u8; 32],
+        interface: InterfaceId::new("fc", "authz", "request", "0.1.0"),
+        instance: "e2e".into(),
+    };
     let (request_id, outcome) = manager
         .authorize(AuthorizeInput {
             operation_hash: OperationHash(b"test:human-review".to_vec()),
             requirements: vec![requirement],
-            audit_context: None,
+            audit_context: Some(audit_ctx),
             capability_policy: None,
         })
         .expect("authorize");
@@ -183,4 +196,34 @@ fn fc_0030_end_to_end_flow() {
         matches!(err, ResponseError::NotAuthorized { .. }),
         "expected NotAuthorized, got {err:?}",
     );
+
+    // ─── FC-0029 §23/§24 audit bridge: ChallengeCreated +
+    // ResponseReceived land in the sink ───
+    let events = audit_sink.snapshot();
+    let kinds: Vec<EventKind> = events.iter().map(|e| e.kind).collect();
+    assert!(
+        kinds.contains(&EventKind::ChallengeCreated),
+        "missing ChallengeCreated in {kinds:?}",
+    );
+    assert!(
+        kinds.contains(&EventKind::ResponseReceived),
+        "missing ResponseReceived in {kinds:?}",
+    );
+    let challenge_event = events
+        .iter()
+        .find(|e| e.kind == EventKind::ChallengeCreated)
+        .expect("ChallengeCreated event");
+    assert!(challenge_event.details.contains(request_id.as_str()));
+    assert!(challenge_event.details.contains("transport=cli"));
+    let response_events: Vec<&fc_audit::AuditEvent> = events
+        .iter()
+        .filter(|e| e.kind == EventKind::ResponseReceived)
+        .collect();
+    // The initial respond fires one ResponseReceived. The replay
+    // is late — by then the manager has forgotten this request's
+    // audit context (terminal Allowed transition clears it), so
+    // the bridge no-ops. Wrong-caller is rejected at eligibility
+    // before it could ever fire.
+    assert_eq!(response_events.len(), 1);
+    assert!(response_events[0].details.contains("outcome=allow"));
 }

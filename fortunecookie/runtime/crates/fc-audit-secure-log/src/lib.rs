@@ -229,6 +229,9 @@ pub fn event_kind_wire(kind: &EventKind) -> &'static str {
         EventKind::CapabilityIssued => "capability-issued",
         EventKind::RequestExpired => "request-expired",
         EventKind::RequestCancelled => "request-cancelled",
+        EventKind::RequirementAdded => "requirement-added",
+        EventKind::ChallengeCreated => "challenge-created",
+        EventKind::ResponseReceived => "response-received",
     }
 }
 
@@ -253,7 +256,10 @@ pub fn severity_for_kind(kind: &EventKind) -> Severity {
         | EventKind::DecisionAllowed
         | EventKind::EvaluationStarted
         | EventKind::ReevaluationStarted
-        | EventKind::CapabilityIssued => Severity::Info,
+        | EventKind::CapabilityIssued
+        | EventKind::RequirementAdded
+        | EventKind::ChallengeCreated
+        | EventKind::ResponseReceived => Severity::Info,
         EventKind::Denied
         | EventKind::Rejected
         | EventKind::Revoked
@@ -288,6 +294,9 @@ mod tests {
             EventKind::CapabilityIssued,
             EventKind::RequestExpired,
             EventKind::RequestCancelled,
+            EventKind::RequirementAdded,
+            EventKind::ChallengeCreated,
+            EventKind::ResponseReceived,
         ] {
             let s = event_kind_wire(&k);
             assert!(!s.is_empty());
@@ -347,6 +356,18 @@ mod tests {
         assert_eq!(
             severity_for_kind(&EventKind::RequestCancelled),
             Severity::Warning
+        );
+        assert_eq!(
+            severity_for_kind(&EventKind::RequirementAdded),
+            Severity::Info
+        );
+        assert_eq!(
+            severity_for_kind(&EventKind::ChallengeCreated),
+            Severity::Info
+        );
+        assert_eq!(
+            severity_for_kind(&EventKind::ResponseReceived),
+            Severity::Info
         );
     }
 }

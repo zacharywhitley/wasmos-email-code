@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex};
 
 use thiserror::Error;
 
+use fc_audit::{AuditEvent, EventKind};
 use fc_authz_manager::{AuthorizationRequestManager, ManagerError};
 use fc_authz_request::{
     AuthorizationOutcome, RequestState, RequirementId, SatisfiedValue,
@@ -200,6 +201,17 @@ impl HumanResponseService {
             })
     }
 
+    /// Public accessor for the attached manager. Returns `None`
+    /// before [`Self::attach_manager`]. The resolver crate reads
+    /// this to reach the manager's audit sink and per-request
+    /// audit context.
+    pub fn manager_handle(&self) -> Option<Arc<AuthorizationRequestManager>> {
+        self.manager
+            .lock()
+            .expect("HumanResponseService manager mutex poisoned")
+            .clone()
+    }
+
     /// Register a challenge so a caller can later fetch or respond
     /// to it. Called by the resolver (or the acceptance test)
     /// immediately after `manager.authorize` returns a
@@ -273,6 +285,15 @@ impl HumanResponseService {
         // = true. This keeps a UI retry idempotent per FC-0030 §8.5.
         let manager = self.manager()?;
         let request_id = registered.challenge.request_id.clone();
+        // FC-0029 §23/§24 — emit `response-received` before we look
+        // at the request state so an audit consumer sees the
+        // authenticated arrival even on the replay path.
+        self.emit_response_received(
+            &manager,
+            &request_id,
+            &registered.challenge.id,
+            &value,
+        );
         let snapshot = manager.get(&request_id)?;
         if snapshot.state.is_terminal() {
             let outcome = snapshot.outcome.clone().ok_or_else(|| {
@@ -335,6 +356,41 @@ impl HumanResponseService {
             .get(id)
             .cloned()
             .ok_or_else(|| ResponseError::ChallengeNotFound(id.clone()))
+    }
+
+    /// Cross-post an FC-0030 response acceptance into the runtime
+    /// audit stream when the manager has an audit sink + per-request
+    /// context wired. Silent no-op otherwise.
+    fn emit_response_received(
+        &self,
+        manager: &Arc<AuthorizationRequestManager>,
+        request_id: &fc_authz_request::RequestId,
+        challenge_id: &fc_human_contact::ChallengeId,
+        value: &SatisfiedValue,
+    ) {
+        let Some(sink) = manager.audit_sink() else {
+            return;
+        };
+        let Some(ctx) = manager.audit_context(request_id) else {
+            return;
+        };
+        let outcome = match value {
+            SatisfiedValue::Boolean(true) => "allow",
+            SatisfiedValue::Boolean(false) => "deny",
+            _ => "submitted",
+        };
+        let event = AuditEvent {
+            kind: EventKind::ResponseReceived,
+            at: 0,
+            cookie_id: ctx.cookie_id,
+            instance: ctx.instance.clone(),
+            interface: ctx.interface.clone(),
+            grant: None,
+            details: format!(
+                "request-id={request_id} challenge-id={challenge_id} outcome={outcome}"
+            ),
+        };
+        sink.emit(&event);
     }
 
     /// Enforce the eligibility rule from FC-0030 §5.

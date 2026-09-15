@@ -48,6 +48,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 
+use fc_audit::{AuditEvent, EventKind};
 use fc_authz_request::{RequestId, Requirement, RequirementId};
 use fc_contact_registry::{ContactRegistry, PrincipalReference};
 use fc_delivery_strategy::{deliver_via_strategy, DeliveryStrategy};
@@ -157,6 +158,43 @@ impl HumanResolver {
         }
     }
 
+    /// Cross-post an FC-0029 §23/§24 `challenge-created` event into
+    /// the runtime audit stream. Reaches the manager via the shared
+    /// [`HumanResponseService`] handle so the resolver need not hold
+    /// its own manager `Arc` (which would form a construction cycle
+    /// with the manager).
+    ///
+    /// Silent no-op when the manager is not attached, has no sink,
+    /// or the caller did not supply an audit context.
+    fn emit_challenge_created(
+        &self,
+        request_id: &RequestId,
+        challenge_id: &ChallengeId,
+        transport: &str,
+    ) {
+        let Some(manager) = self.response_service.manager_handle() else {
+            return;
+        };
+        let Some(sink) = manager.audit_sink() else {
+            return;
+        };
+        let Some(ctx) = manager.audit_context(request_id) else {
+            return;
+        };
+        let event = AuditEvent {
+            kind: EventKind::ChallengeCreated,
+            at: (self.now)(),
+            cookie_id: ctx.cookie_id,
+            instance: ctx.instance.clone(),
+            interface: ctx.interface.clone(),
+            grant: None,
+            details: format!(
+                "request-id={request_id} challenge-id={challenge_id} transport={transport}"
+            ),
+        };
+        sink.emit(&event);
+    }
+
     /// Enumerate delivery endpoints for a principal via the
     /// registry, then wire them through the endpoint factory to
     /// produce concrete adapter instances. Silently drops
@@ -254,10 +292,17 @@ impl Resolver for HumanResolver {
                 continue;
             }
             any_endpoint_seen = true;
+            // FC-0029 §23/§24 — audit-post one `challenge-created`
+            // event per (principal, transport) dispatch.
+            for endpoint in &endpoints {
+                self.emit_challenge_created(
+                    request_id,
+                    &challenge.id,
+                    endpoint.transport_id(),
+                );
+            }
             let _outcome = block_on(deliver_via_strategy(&self.strategy, &endpoints, &challenge));
             // Ignore per-endpoint results — best-effort per §2.3.
-            // A future observability hook can pipe the outcome into
-            // fc-audit; MVP surfaces nothing.
         }
         if !any_endpoint_seen {
             // Registry surfaces principals but the deployment has no

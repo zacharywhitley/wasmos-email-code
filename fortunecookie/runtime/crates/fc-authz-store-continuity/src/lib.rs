@@ -211,6 +211,23 @@ impl AuthorizationStore for ContinuityAuthorizationStore {
             self.inner.events(request_id)
         }
     }
+
+    fn add_requirement(
+        &self,
+        request_id: &RequestId,
+        requirement: Requirement,
+        at: i64,
+    ) -> Result<(), StoreError> {
+        #[cfg(not(feature = "continuity"))]
+        {
+            let _ = (request_id, requirement, at);
+            Err(StoreError::Backend(FEATURE_DISABLED_MESSAGE.into()))
+        }
+        #[cfg(feature = "continuity")]
+        {
+            self.inner.add_requirement(request_id, requirement, at)
+        }
+    }
 }
 
 #[cfg(feature = "continuity")]
@@ -533,6 +550,40 @@ mod continuity_impl {
         ) -> Result<Vec<AuthorizationEvent>, StoreError> {
             let kv = self.kv.lock().expect("continuity KV mutex poisoned");
             self.load_events(&kv, request_id)
+        }
+
+        pub fn add_requirement(
+            &self,
+            request_id: &RequestId,
+            requirement: Requirement,
+            at: i64,
+        ) -> Result<(), StoreError> {
+            let kv = self.kv.lock().expect("continuity KV mutex poisoned");
+            let mut request = self.load_request(&kv, request_id)?;
+            if request.state.is_terminal() {
+                return Err(StoreError::Request(AuthzRequestError::IllegalTransition(
+                    format!(
+                        "cannot add requirement to terminal request {} (state={:?})",
+                        request_id, request.state
+                    ),
+                )));
+            }
+            let requirement_id = requirement.id.clone();
+            request.requirements.push(requirement);
+            request.updated_at = at;
+
+            let mut events = self.load_events(&kv, request_id)?;
+            let seq = events.len() as u64;
+            events.push(AuthorizationEvent {
+                request_id: request_id.clone(),
+                sequence: seq,
+                at,
+                kind: AuthorizationEventKind::RequirementAdded { requirement_id },
+            });
+
+            self.put(&kv, NS_REQUESTS, request_id.to_string(), &request)?;
+            self.put(&kv, NS_EVENTS, request_id.to_string(), &events)?;
+            Ok(())
         }
 
         // --- helpers -----------------------------------------------------

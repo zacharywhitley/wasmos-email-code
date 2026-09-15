@@ -401,6 +401,63 @@ fn bridge_emits_request_cancelled_on_cancel() {
 }
 
 #[test]
+fn bridge_emits_requirement_added_on_add_requirement_call() {
+    // FC-0029 §23/§24 — the manager's `add_requirement` entry
+    // extends a Waiting request's requirement set (a "Wait-hold").
+    let sink = Arc::new(MemorySink::new());
+    let manager = build_manager(
+        StaticPendingResolver,
+        Some(sink.clone() as Arc<dyn AuditSink>),
+    );
+    let (id, outcome) = manager
+        .authorize(AuthorizeInput {
+            operation_hash: OperationHash(b"add-req".to_vec()),
+            requirements: vec![requirement("R1", "static-pending")],
+            audit_context: Some(ctx_for("add-req")),
+            capability_policy: None,
+        })
+        .expect("authorize");
+    assert!(matches!(outcome, AuthorizationOutcome::Waiting(_)));
+
+    manager
+        .add_requirement(&id, requirement("R2", "static-pending"))
+        .expect("add_requirement");
+
+    let events = sink.snapshot();
+    let kinds: Vec<EventKind> = events.iter().map(|e| e.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            EventKind::RequestCreated,
+            EventKind::EvaluationStarted,
+            EventKind::RequirementAdded,
+        ]
+    );
+    let added = events
+        .iter()
+        .find(|e| e.kind == EventKind::RequirementAdded)
+        .expect("RequirementAdded event");
+    assert!(added.details.contains(id.as_str()));
+    assert!(added.details.contains("requirement-id=R2"));
+
+    // The store's durable journal carries the RequirementAdded too.
+    let journal = manager.store().events(&id).expect("events");
+    assert!(journal.iter().any(|e| matches!(
+        &e.kind,
+        fc_authz_request::AuthorizationEventKind::RequirementAdded { requirement_id }
+            if requirement_id.as_str() == "R2"
+    )));
+
+    // add_requirement on a terminal request errors and emits nothing.
+    manager.cancel(&id).expect("cancel");
+    let before = sink.snapshot().len();
+    assert!(manager
+        .add_requirement(&id, requirement("R3", "static-pending"))
+        .is_err());
+    assert_eq!(sink.snapshot().len(), before);
+}
+
+#[test]
 fn bridge_emits_request_expired_on_expire() {
     // FC-0029 §17 deadline-driven expiry path. The MVP exposes
     // `expire()` as a caller-driven poke; a future async manager

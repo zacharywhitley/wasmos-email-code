@@ -42,7 +42,7 @@ use std::task::{Context, Poll, Waker};
 use fc_authz_manager::{AuthorizationRequestManager, AuthorizeInput};
 use fc_authz_request::{
     AuthorizationEvent, AuthorizationOutcome, RequestId, RequestSnapshot, RequestState,
-    RequirementId, SatisfiedValue,
+    Requirement, RequirementId, SatisfiedValue,
 };
 use fc_authz_store::AuthorizationStore;
 use thiserror::Error;
@@ -249,6 +249,21 @@ impl WakingManager {
     pub fn expire(&self, request_id: &RequestId) -> Result<(), WaitError> {
         self.manager
             .expire(request_id)
+            .map_err(|e| WaitError::Manager(e.to_string()))?;
+        self.registry.notify(request_id);
+        Ok(())
+    }
+
+    /// `add_requirement` wrapper — the FC-0029 §23/§24
+    /// requirement-append entry. Notifies the wake registry so any
+    /// listener rechecks after the requirement lands.
+    pub fn add_requirement(
+        &self,
+        request_id: &RequestId,
+        requirement: Requirement,
+    ) -> Result<(), WaitError> {
+        self.manager
+            .add_requirement(request_id, requirement)
             .map_err(|e| WaitError::Manager(e.to_string()))?;
         self.registry.notify(request_id);
         Ok(())
