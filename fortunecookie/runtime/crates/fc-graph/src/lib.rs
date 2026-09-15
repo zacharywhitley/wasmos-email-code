@@ -216,6 +216,7 @@ impl<'m> Graph<'m> {
     ///     metadata: BTreeMap::new(),
     ///     delegation_constraints: BTreeMap::new(),
     ///     static_grants: None,
+    ///     security_model_id: None,
     /// };
     /// let g = Graph::build(&manifest).unwrap();
     /// assert_eq!(g.verify_order().len(), 1);
