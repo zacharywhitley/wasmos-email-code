@@ -53,6 +53,7 @@ fn build_cookie_with_static_grants() -> Vec<u8> {
         metadata: Default::default(),
         delegation_constraints: Default::default(),
         static_grants: Some(grants),
+        security_model_id: None,
     };
     fc_issuer::issue(&manifest, &Default::default(), &signer()).expect("sign envelope")
 }
@@ -71,6 +72,7 @@ fn build_cookie_without_static_grants() -> Vec<u8> {
         metadata: Default::default(),
         delegation_constraints: Default::default(),
         static_grants: None,
+        security_model_id: None,
     };
     fc_issuer::issue(&manifest, &Default::default(), &signer()).expect("sign envelope")
 }
@@ -324,6 +326,7 @@ fn scope_is_sorted_across_multiple_interfaces() {
         metadata: Default::default(),
         delegation_constraints: Default::default(),
         static_grants: Some(grants),
+        security_model_id: None,
     };
     let envelope = fc_issuer::issue(&manifest, &Default::default(), &signer()).unwrap();
     let verification = build_verifier().verify(&envelope).unwrap();

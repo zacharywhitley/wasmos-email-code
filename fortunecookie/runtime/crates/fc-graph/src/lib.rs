@@ -655,6 +655,7 @@ mod tests {
             metadata: BTreeMap::new(),
             delegation_constraints: BTreeMap::new(),
             static_grants: None,
+            security_model_id: None,
         }
     }
 

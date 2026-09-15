@@ -707,6 +707,7 @@ impl AttenuationBroker {
             // static_grants; child cookies produced here take the
             // dynamic-authorize path.
             static_grants: None,
+            security_model_id: None,
         };
 
         // 6. Sign with issue_delegate, which enforces the

@@ -704,6 +704,7 @@ impl JsonDelegationSpec {
             metadata,
             delegation_constraints,
             static_grants,
+            security_model_id: None,
         };
         Ok((manifest, bag))
     }

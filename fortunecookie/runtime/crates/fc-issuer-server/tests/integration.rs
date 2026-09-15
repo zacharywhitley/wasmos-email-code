@@ -58,6 +58,7 @@ fn minimal_manifest_bytes() -> Vec<u8> {
         metadata: BTreeMap::new(),
         delegation_constraints: BTreeMap::new(),
         static_grants: None,
+        security_model_id: None,
     };
     m.write().expect("canonical manifest")
 }

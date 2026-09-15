@@ -1934,6 +1934,7 @@ dependencies = [
  "fc-constraints",
  "fc-manifest",
  "fc-signature",
+ "security-model-core",
  "sha2",
  "thiserror 2.0.19",
 ]
@@ -1996,6 +1997,7 @@ version = "0.1.0"
 dependencies = [
  "ciborium",
  "hex",
+ "security-model-core",
  "sha2",
  "thiserror 2.0.19",
 ]
@@ -2306,6 +2308,7 @@ dependencies = [
  "fc-signer-software",
  "fc-testing",
  "p256",
+ "security-model-core",
  "sha2",
  "thiserror 2.0.19",
 ]

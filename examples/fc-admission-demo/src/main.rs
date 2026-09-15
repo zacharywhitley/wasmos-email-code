@@ -111,6 +111,7 @@ fn main() -> Result<()> {
         metadata: Default::default(),
         delegation_constraints: Default::default(),
         static_grants: Some(grants),
+        security_model_id: None,
     };
     let cookie_bytes = issue(&manifest, &Default::default(), &signer)
         .context("issue signed envelope")?;

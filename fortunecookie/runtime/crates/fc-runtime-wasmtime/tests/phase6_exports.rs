@@ -310,6 +310,7 @@ fn manifest(components: Vec<ComponentDecl>) -> Manifest {
         metadata: BTreeMap::new(),
         delegation_constraints: BTreeMap::new(),
         static_grants: None,
+        security_model_id: None,
     }
 }
 

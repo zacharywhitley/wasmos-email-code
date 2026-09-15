@@ -64,6 +64,7 @@ fn write_fixture(path: &std::path::Path) -> ([u8; 32], String) {
         metadata: BTreeMap::new(),
         delegation_constraints: BTreeMap::new(),
         static_grants: None,
+        security_model_id: None,
     };
     let cookie_id = manifest.cookie_id();
 

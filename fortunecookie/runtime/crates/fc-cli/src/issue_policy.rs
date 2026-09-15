@@ -186,6 +186,7 @@ pub fn run(args: &IssuePolicyArgs, stdout: &mut dyn Write, stderr: &mut dyn Writ
         // admission-optimised deployments per FC-0025 §Verifier
         // semantics.
         static_grants: None,
+        security_model_id: None,
     };
 
     // 6. Load the anchor key. Same three-shape interpretation

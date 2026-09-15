@@ -250,6 +250,7 @@ pub fn build_signed_cookie(
         metadata: Default::default(),
         delegation_constraints: Default::default(),
         static_grants: Some(static_grants),
+        security_model_id: None,
     };
     issue(&manifest, &Default::default(), &signer.signer).expect("sign envelope")
 }

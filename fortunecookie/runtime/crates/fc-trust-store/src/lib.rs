@@ -1513,6 +1513,7 @@ mod tests {
             metadata: StdBTreeMap::new(),
             delegation_constraints: StdBTreeMap::new(),
             static_grants: None,
+            security_model_id: None,
         };
         let envelope_bytes = fc_issuer::issue(&manifest, &StdBTreeMap::new(), &signer)
             .expect("issue signed envelope");

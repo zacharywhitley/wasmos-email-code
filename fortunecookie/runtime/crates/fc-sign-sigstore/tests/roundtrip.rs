@@ -34,6 +34,7 @@ fn minimal_manifest(now: i64) -> Manifest {
         metadata: BTreeMap::new(),
         delegation_constraints: BTreeMap::new(),
         static_grants: None,
+        security_model_id: None,
     }
 }
 

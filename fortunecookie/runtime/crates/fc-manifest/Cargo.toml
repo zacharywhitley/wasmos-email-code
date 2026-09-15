@@ -12,6 +12,10 @@ publish = false
 ciborium.workspace  = true
 sha2.workspace      = true
 thiserror.workspace = true
+# FC-0031 §6: manifests carry the id of the compiled security model
+# whose vocabulary their capabilities are grounded in. `ModelId` +
+# `MODEL_ID_LEN` come from this leaf crate — no runtime dependency.
+security-model-core = { path = "../security-model-core" }
 
 [dev-dependencies]
 hex.workspace = true

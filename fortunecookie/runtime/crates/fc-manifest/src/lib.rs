@@ -36,6 +36,7 @@ use std::collections::BTreeMap;
 
 use ciborium::value::Integer;
 use ciborium::Value as CborValue;
+use security_model_core::{ModelId, MODEL_ID_LEN};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -120,6 +121,20 @@ pub struct Manifest {
     /// [`StaticGrant`] record (FC-0014). The outer map is sorted by
     /// encoded interface-id text.
     pub static_grants: Option<BTreeMap<InterfaceId, StaticGrant>>,
+    /// FC-0031 §6 — id of the compiled security model whose
+    /// capability vocabulary this cookie's operations are grounded
+    /// against. When `Some`, a verifier that also has the referenced
+    /// compiled model can bind decisions to that specific model
+    /// version, guaranteeing the operation semantics haven't
+    /// silently drifted since issuance. `None` on cookies issued
+    /// before FC-0031 rollout — verifiers that require a model
+    /// binding SHALL reject them.
+    ///
+    /// Wire encoding is a canonical CBOR byte string of exactly
+    /// [`security_model_core::MODEL_ID_LEN`] bytes (the raw SHA-256
+    /// digest). The field is omitted from the encoded map when
+    /// `None`, never emitted as CBOR null.
+    pub security_model_id: Option<ModelId>,
 }
 
 /// Static grant declaration attached to a [`Manifest`] under
@@ -744,6 +759,12 @@ pub enum ManifestError {
     /// [`Manifest::verify_static_grants_match`] for the check.
     #[error("static-grants mismatch: {0}")]
     StaticGrantsMismatch(String),
+
+    /// The `security-model-id` field was present but not a byte
+    /// string of exactly [`MODEL_ID_LEN`] bytes. FC-0031 §6 fixes
+    /// the id at the full SHA-256 output width.
+    #[error("security-model-id must be {MODEL_ID_LEN} bytes, got {0}")]
+    BadSecurityModelIdLen(usize),
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────
@@ -794,6 +815,7 @@ impl Manifest {
     ///     metadata: Default::default(),
     ///     delegation_constraints: Default::default(),
     ///     static_grants: None,
+    ///     security_model_id: None,
     /// }.write().unwrap();
     /// let round = Manifest::parse(&bytes).unwrap();
     /// assert_eq!(round.issued, 1_789_430_400);
@@ -842,6 +864,7 @@ impl Manifest {
     ///     metadata: Default::default(),
     ///     delegation_constraints: Default::default(),
     ///     static_grants: None,
+    ///     security_model_id: None,
     /// };
     /// let canonical = m.write().unwrap();
     /// assert!(Manifest::parse_canonical(&canonical).is_ok());
@@ -1066,6 +1089,9 @@ impl Manifest {
                 text("static-grants"),
                 static_grants_to_cbor(grants, self.expires)?,
             ));
+        }
+        if let Some(id) = &self.security_model_id {
+            entries.push((text("security-model-id"), CborValue::Bytes(id.0.to_vec())));
         }
 
         Ok(sort_map(entries))
@@ -1414,6 +1440,7 @@ fn decode_manifest(value: CborValue) -> Result<Manifest, ManifestError> {
     let mut metadata: BTreeMap<String, MetadataValue> = BTreeMap::new();
     let mut delegation_constraints: BTreeMap<InterfaceId, Vec<Constraint>> = BTreeMap::new();
     let mut static_grants: Option<BTreeMap<InterfaceId, StaticGrant>> = None;
+    let mut security_model_id: Option<ModelId> = None;
 
     for (k, v) in entries {
         let key = expect_text_key(k, "<manifest>")?;
@@ -1458,6 +1485,15 @@ fn decode_manifest(value: CborValue) -> Result<Manifest, ManifestError> {
             "static-grants" => {
                 static_grants = Some(decode_static_grants(v, expires)?);
             }
+            "security-model-id" => {
+                let b = expect_bytes(v, "security-model-id")?;
+                if b.len() != MODEL_ID_LEN {
+                    return Err(ManifestError::BadSecurityModelIdLen(b.len()));
+                }
+                let mut buf = [0u8; MODEL_ID_LEN];
+                buf.copy_from_slice(&b);
+                security_model_id = Some(ModelId(buf));
+            }
             other => return Err(ManifestError::UnknownField(other.to_string(), "<manifest>")),
         }
     }
@@ -1475,6 +1511,7 @@ fn decode_manifest(value: CborValue) -> Result<Manifest, ManifestError> {
         metadata,
         delegation_constraints,
         static_grants,
+        security_model_id,
     })
 }
 
@@ -2104,6 +2141,7 @@ mod tests {
             metadata: BTreeMap::new(),
             delegation_constraints: BTreeMap::new(),
             static_grants: None,
+            security_model_id: None,
         }
     }
 
@@ -2194,6 +2232,54 @@ mod tests {
             Err(_) => {} // any other error is fine
             Ok(_) => panic!("garbage should not parse"),
         }
+    }
+
+    #[test]
+    fn security_model_id_roundtrips_and_influences_cookie_id() {
+        // FC-0031 §6: the model id is signed payload — a manifest
+        // whose security-model-id changes MUST have a different
+        // cookie_id. Verifies both round-trip and identity binding.
+        let without = minimal_manifest();
+        let mut with = minimal_manifest();
+        with.security_model_id = Some(ModelId([0x42; MODEL_ID_LEN]));
+
+        assert_ne!(
+            without.cookie_id(),
+            with.cookie_id(),
+            "security-model-id must influence cookie_id"
+        );
+
+        let bytes = with.write().expect("encode");
+        let round = Manifest::parse(&bytes).expect("decode");
+        assert_eq!(with, round);
+        assert_eq!(with.security_model_id, round.security_model_id);
+        // Second encode is byte-identical.
+        assert_eq!(bytes, round.write().unwrap());
+    }
+
+    #[test]
+    fn security_model_id_wrong_length_is_rejected() {
+        // Inject a security-model-id of the wrong length and confirm
+        // it decodes to BadSecurityModelIdLen. Guards against a
+        // malformed producer slipping through as unknown-field or
+        // a silent truncation.
+        let m = minimal_manifest();
+        let value = m.to_cbor().unwrap();
+        let mut entries = match value {
+            CborValue::Map(e) => e,
+            _ => panic!(),
+        };
+        entries.push((
+            CborValue::Text("security-model-id".into()),
+            CborValue::Bytes(vec![0u8; 16]), // too short — must be 32
+        ));
+        let extended = sort_map(entries);
+        let mut buf = Vec::new();
+        ciborium::ser::into_writer(&extended, &mut buf).unwrap();
+        assert!(matches!(
+            Manifest::parse(&buf),
+            Err(ManifestError::BadSecurityModelIdLen(16))
+        ));
     }
 
     #[test]
@@ -2325,6 +2411,7 @@ mod tests {
             metadata,
             delegation_constraints: BTreeMap::new(),
             static_grants: None,
+            security_model_id: None,
         };
 
         let bytes = m.write().expect("encode");

@@ -409,6 +409,7 @@ impl ManifestBuilder {
             // Fixtures that need static declarations grow a builder
             // setter for this field on demand.
             static_grants: None,
+            security_model_id: None,
         }
     }
 }

@@ -110,6 +110,7 @@ fn single_iface_envelope() -> Vec<u8> {
         metadata: Default::default(),
         delegation_constraints: Default::default(),
         static_grants: Some(grants),
+        security_model_id: None,
     };
     fc_issuer::issue(&manifest, &Default::default(), &signer()).expect("sign envelope")
 }
@@ -150,6 +151,7 @@ fn multi_iface_envelope() -> Vec<u8> {
         metadata: Default::default(),
         delegation_constraints: Default::default(),
         static_grants: Some(grants),
+        security_model_id: None,
     };
     fc_issuer::issue(&manifest, &Default::default(), &signer()).expect("sign envelope")
 }
