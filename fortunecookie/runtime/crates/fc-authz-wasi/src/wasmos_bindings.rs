@@ -48,7 +48,8 @@ use std::sync::Arc;
 
 use wasmos_runtime_api::{host_iface, HostCallContext, RuntimeError, RuntimeResult};
 
-use crate::WakingManager;
+use crate::{WaitError, WakingManager};
+use fc_authz_request::AuthorizationOutcome;
 
 /// FC-0029 §22 sync host bindings over a [`WakingManager`].
 ///
@@ -109,6 +110,76 @@ impl RequestsHost {
         self.waking
             .expire(&request_id)
             .map_err(|e| RuntimeError::msg(format!("expire failed: {e}")))
+    }
+}
+
+/// FC-0029 §22 async host-side companion to [`RequestsHost`].
+///
+/// Async methods live in a separate `#[host_iface]` (no `(sync)`)
+/// impl because the emitted trait polarity differs — the async
+/// variant emits `impl HostCall` (async_trait), the sync variant
+/// emits `impl SyncHostCall`. A caller registers BOTH under the
+/// same interface if they want the full surface (or picks one to
+/// start); the wire dispatch names never collide because each
+/// method's kebab-cased name lives in its own trait implementation
+/// slot.
+#[derive(Clone)]
+pub struct RequestsHostAsync {
+    waking: WakingManager,
+}
+
+impl RequestsHostAsync {
+    /// Wrap `waking` for async host-import registration.
+    pub fn new(waking: WakingManager) -> Self {
+        Self { waking }
+    }
+}
+
+#[host_iface]
+impl RequestsHostAsync {
+    /// FC-0029 §22 `wait` — resolve when the request reaches a
+    /// terminal state, then return the terminal-state name as a
+    /// string discriminant (`"allowed"`, `"denied"`, `"expired"`,
+    /// or `"cancelled"`).
+    ///
+    /// This is the async-surface analogue of [`RequestsHost::cancel`]
+    /// / [`RequestsHost::expire`] but sitting on top of
+    /// [`WakingManager::wait_for_terminal`]. Returning a string
+    /// discriminant instead of the full `authorization-outcome`
+    /// variant keeps this slice free of the WitVariant / WitRecord
+    /// derives that the full §22-§23 surface will grow — that shape
+    /// lands in a follow-on slice on the same substrate.
+    ///
+    /// Auto-kebab: `wait_terminal_kind` → `wait-terminal-kind`.
+    async fn wait_terminal_kind(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        request_id: String,
+    ) -> RuntimeResult<String> {
+        let id = fc_authz_request::RequestId::new(request_id);
+        match self.waking.wait_for_terminal(id).await {
+            Ok(AuthorizationOutcome::Allowed(_)) => Ok("allowed".into()),
+            Ok(AuthorizationOutcome::Denied(_)) => Ok("denied".into()),
+            Ok(AuthorizationOutcome::Waiting(_)) => {
+                // Never fires — wait_for_terminal only resolves on
+                // terminal states. Belt-and-braces.
+                Err(RuntimeError::msg(
+                    "wait_for_terminal returned Waiting — store invariant",
+                ))
+            }
+            // TerminalWithoutOutcome fires for Cancelled / Expired
+            // (the store doesn't yet stamp an outcome on those). We
+            // don't have a per-transition kind here, so fall back to
+            // reading the store's state directly.
+            Err(WaitError::TerminalWithoutOutcome(id)) => {
+                let snap = self
+                    .waking
+                    .poll_snapshot(&id)
+                    .map_err(|e| RuntimeError::msg(format!("snapshot: {e}")))?;
+                Ok(format!("{:?}", snap.state).to_lowercase())
+            }
+            Err(e) => Err(RuntimeError::msg(format!("wait failed: {e}"))),
+        }
     }
 }
 
@@ -249,6 +320,57 @@ mod tests {
 
         let snapshot = waking.poll_snapshot(&id).expect("snapshot");
         assert_eq!(snapshot.state, RequestState::Expired);
+    }
+
+    #[tokio::test]
+    async fn requests_async_wait_terminal_kind_resolves_after_cancel() {
+        // Async #[host_iface] slice: wait_terminal_kind awaits
+        // WakingManager::wait_for_terminal, then converts the
+        // resolved state into a string discriminant. Drive
+        // Waiting → Cancelled from a peer task and assert the
+        // handler resolves with "cancelled".
+        let waking = build_waking();
+        let (id, _) = waking
+            .authorize(AuthorizeInput {
+                operation_hash: OperationHash(b"async-wait".to_vec()),
+                requirements: vec![require("R1")],
+                audit_context: None,
+                capability_policy: None,
+            })
+            .expect("authorize");
+
+        let async_host = RequestsHostAsync::new(waking.clone());
+        let imports = HostImports::new().register(
+            "fortunecookie:authorization-request/requests@0.1.0",
+            std::sync::Arc::new(async_host),
+        );
+        let handler = imports
+            .get("fortunecookie:authorization-request/requests@0.1.0")
+            .expect("registered");
+
+        // Spawn the handler's wait_terminal_kind future first,
+        // then transition the request from a peer task.
+        let request_id_str = id.as_str().to_owned();
+        let handler_clone = handler.clone();
+        let wait_task = tokio::spawn(async move {
+            let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx));
+            let mut ctx = HostCallContext::new(boxed);
+            handler_clone
+                .call(
+                    &mut ctx,
+                    "wait-terminal-kind",
+                    vec![Value::String(request_id_str)],
+                )
+                .await
+        });
+
+        // Yield to give the wait future a chance to register its
+        // waker, then drive the transition.
+        tokio::task::yield_now().await;
+        waking.cancel(&id).expect("cancel");
+
+        let out = wait_task.await.expect("join").expect("handler resolves");
+        assert_eq!(out, vec![Value::String("cancelled".into())]);
     }
 
     #[tokio::test]
