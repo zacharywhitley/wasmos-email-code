@@ -4516,6 +4516,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "security-model-predicate-wasmos"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "security-model-core",
+ "security-model-iam",
+ "sha2",
+ "thiserror 2.0.19",
+ "tokio",
+ "wasmos-runtime-api",
+]
+
+[[package]]
 name = "security-model-wit"
 version = "0.1.0"
 dependencies = [

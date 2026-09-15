@@ -1,0 +1,68 @@
+// FC-0031 Phase 6 predicate WIT.
+//
+// Predicate components implement this world. Given an issuance
+// context, they answer a single yes/no question and return a
+// decision. Predicates SHOULD be pure — no side effects, no
+// non-deterministic ambient reads. When a predicate needs to
+// consult external services, it does so through explicit imports
+// declared in the corresponding `PredicateSpec.imports` list, so
+// audits can see the surface each predicate consults without
+// reading its Wasm.
+
+package security-model:predicate@0.1.0;
+
+interface predicate {
+    variant decision {
+        allow,
+        deny,
+    }
+
+    record principal-ref {
+        principal-type: string,
+        id: string,
+    }
+
+    variant attribute-value {
+        bool(bool),
+        string(string),
+        u64(u64),
+        s64(s64),
+        // RFC-3339 wall-clock instant, string-encoded.
+        datetime(string),
+        // Opaque byte payload.
+        bytes(list<u8>),
+        // Cross-reference to another principal.
+        principal(principal-ref),
+        // Opaque resource identifier.
+        resource(string),
+        // "Known but unset" — distinct from "not in the context."
+        absent,
+    }
+
+    record attribute-pair {
+        name: string,
+        value: attribute-value,
+    }
+
+    record relationship-edge {
+        name: string,
+        from: string,
+        to: string,
+    }
+
+    record context {
+        principal: principal-ref,
+        attributes: list<attribute-pair>,
+        relationships: list<relationship-edge>,
+        now: s64,
+        resource: option<string>,
+    }
+
+    // Predicate entry point. `ctx` is the full IssuanceContext view;
+    // the return value drives the FC-0031 §Phase 5 rule evaluator.
+    evaluate: func(ctx: context) -> decision;
+}
+
+world predicate-world {
+    export predicate;
+}

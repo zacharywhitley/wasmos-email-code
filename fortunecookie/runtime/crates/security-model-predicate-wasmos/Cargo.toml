@@ -1,0 +1,25 @@
+[package]
+name        = "security-model-predicate-wasmos"
+version     = "0.1.0"
+description = "FC-0031 Phase 6 — Wasm-backed PredicateRegistry adapter. Layers over `wasmos-runtime-api` (per ADR-0029) to execute predicate components implementing the `security-model:predicate@0.1.0` WIT world. Verifies content hashes, enforces import declarations, marshals the IssuanceContext across the boundary, and lifts the decision back to `security_model_iam::Decision`."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# ADR-0029 boundary: this crate depends on `wasmos-runtime-api`
+# ONLY. A caller wires it up with any Runtime impl (real
+# wasmtime, WAMR, endive, …) at construction time. No direct
+# wasmtime dep here.
+[dependencies]
+security-model-core = { path = "../security-model-core" }
+security-model-iam  = { path = "../security-model-iam" }
+wasmos-runtime-api  = { path = "../../../../runtime/api" }
+sha2.workspace     = true
+thiserror.workspace = true
+async-trait = "0.1"
+tokio = { version = "1", default-features = false, features = ["sync", "rt"] }
+
+[dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["macros", "rt"] }
