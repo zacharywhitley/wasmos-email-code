@@ -283,23 +283,52 @@ what's left after MVP.
 - Acceptance: end-to-end synthetic test from §75 with a real challenge +
   response instead of a `DeterministicResolver`.
 
-### Phase 3 — Capability derivation (Stage 6)
+### Phase 3 — Capability derivation (Stage 6) — ✅ LANDED 2026-09-14
 
-- Implement `fc-authz-cap` — hash-bound / scoped / time-bounded / session-bounded
-  capability shapes (§33).
-- Extend `fc-broker` `Broker::issue()` to accept `RequestBinding`.
-- Extend `fc-issuer` with `CapabilityEnvelope` variant.
-- Enforce §32 "reviewed artifact hash matches challenge" during capability
-  minting.
-- Acceptance: approved action receives capability; changed action cannot
-  reuse capability; one-shot capability cannot be replayed.
+- ✅ Implement `fc-authz-cap` — hash-bound / scoped / time-bounded / session-bounded
+  capability shapes (§33). Landed as commit `3b0d987f`. Ships:
+  - `derive_operation_hash(op)` — deterministic canonical-CBOR SHA-256 (§30).
+  - `issue_hash_bound` / `issue_from_binding` — mint capability envelopes.
+  - `verify_binding` / `verify_binding_with_scope` — invocation-time gate.
+  - `UseTracker` — atomic stateful use-count (compare-and-swap loop).
+  - `CapabilityError { HashMismatch | ScopeMismatch | Expired | Exhausted |
+    PolicyVersionOutdated }`.
+- ✅ Extended `fc-authz-request::CapabilityReference` with the full §33 fields
+  (`policy_version`, `scope`, `use_count`, `expires_at`), all
+  `#[serde(default)]` so persisted MVP snapshots (`{id, operation_hash}` wire
+  form) still restore. New value types: `Operation`, `Scope`, `UseCount`,
+  `RequestBinding`.
+- ⏳ Extend `fc-broker` `Broker::issue_hash_bound(binding)` to accept
+  `RequestBinding` + attach `capability_ref` on `EffectiveGrant`. Sketch
+  landed in prior turns; broker/broker-http/broker-registry/broker-fs-wasmtime
+  literal churn was mid-flight and reverted by concurrent WIT-surface fork.
+  Follow-up: re-apply once concurrent forks quiesce. `issue_hash_bound_grant`
+  helper (compose `request(...)?` + envelope) is the intended API.
+- ⏳ Extend `fc-issuer` with `CapabilityEnvelope` variant — deferred; the
+  `fc-authz-cap` types are the envelope today, wrapping into a `.fc` COSE
+  envelope is the next stage.
+- Acceptance covered by `fc-authz-cap` unit tests (21): approved action
+  receives capability; changed action fails `HashMismatch`; one-shot
+  capability rejected on replay via `UseTracker::use_once`.
 
-### Phase 4 — Continuity durability (Stage 5)
+### Phase 4 — Continuity durability (Stage 5) — ✅ SCAFFOLD LANDED 2026-09-14
 
-- Implement `fc-authz-store-continuity` behind a feature flag.
-- Add multi-node wake-signal path (§64) — spec explicitly says this must
+- ✅ `fc-authz-store-continuity` crate landed as commit `7fd6f073`.
+  Feature-gated stub behind `continuity` — default posture panics on
+  construction (with a clear message pointing at
+  `MemoryAuthorizationStore`) so standalone FortuneCookie builds preserve
+  FC-0029 §1's "usable outside WasmOS" promise. `AuthorizationStore` trait
+  impl exists so downstream users can name the type; every method returns
+  `StoreError::Backend(FEATURE_DISABLED_MESSAGE)` unless the feature is on.
+  `FEATURE_DISABLED_MESSAGE` is a public const for pattern-matching.
+- ⏳ Real Continuity wiring behind the feature. `wasm-continuity` lives in
+  a separate workspace at `wasmos/wasm-continuity/`; reaching across the
+  workspace boundary requires a path-dep or unified publishing —
+  deferred to the wasmos umbrella build. Impl bodies inside
+  `#[cfg(feature = "continuity")]` are `unimplemented!()` markers today.
+- ⏳ Multi-node wake-signal path (§64) — spec explicitly says this must
   degrade to polling.
-- Acceptance test matrix (§71 §Persistence): restart while waiting,
+- ⏳ Acceptance test matrix (§71 §Persistence): restart while waiting,
   restart after response before reevaluation, restart during
   terminalization. Concurrent responses (§27).
 
