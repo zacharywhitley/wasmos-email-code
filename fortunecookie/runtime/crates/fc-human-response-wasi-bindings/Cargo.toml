@@ -13,6 +13,10 @@ publish = false
 fc-human-response = { path = "../fc-human-response" }
 # Challenge / Response shapes (`ChallengeId`, etc.).
 fc-human-contact  = { path = "../fc-human-contact" }
+# `AuthorizationOutcome` variant so `respond`'s result can be
+# converted to the shared wire vocabulary
+# (`fc_authz_wasi::wasmos_bindings::AuthorizationOutcomeView`).
+fc-authz-request  = { path = "../fc-authz-request" }
 # Reuse the WitRecord shapes fc-authz-wasi already defines — the
 # `wasmos-host-bindings` feature on that crate exposes
 # `ChallengeView` + `ResponseResultView`. This avoids duplicating

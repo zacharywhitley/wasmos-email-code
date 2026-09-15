@@ -15,8 +15,10 @@
 
 use std::sync::Arc;
 
-use fc_authz_wasi::wasmos_bindings::ChallengeView;
-use fc_human_contact::ChallengeId;
+use fc_authz_wasi::wasmos_bindings::{
+    AuthorizationOutcomeView, ChallengeView, ResponseResultView, ResponseView,
+};
+use fc_human_contact::{ChallengeId, Response, ResponseField};
 use fc_human_response::HumanResponseService;
 use wasmos_runtime_api::{host_iface, HostCallContext, RuntimeError, RuntimeResult};
 
@@ -81,6 +83,86 @@ impl ResponsesHost {
             expires_at: challenge.expires_at,
         })
     }
+
+    /// FC-0030 §4.2 `respond(caller, response) -> response-result`.
+    /// Runs the FC-0029 §26 authenticate → validate → persist →
+    /// satisfy → reevaluate sequence via the wrapped manager.
+    /// Returns the (possibly-replayed) outcome as a fully-typed
+    /// [`ResponseResultView`] — reuses the same
+    /// [`AuthorizationOutcomeView`] variant that `RequestsHost.wait-
+    /// outcome` returns.
+    ///
+    /// Auto-kebab: `respond` → `respond`.
+    fn respond(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        caller: String,
+        response: ResponseView,
+    ) -> RuntimeResult<ResponseResultView> {
+        // Lift the wire form into the internal Response.
+        let internal = Response {
+            challenge_id: ChallengeId::new(response.challenge_id),
+            nonce: response.nonce,
+            values: response
+                .values
+                .into_iter()
+                .map(|f| ResponseField {
+                    key: f.key,
+                    value: f.value.into(),
+                })
+                .collect(),
+        };
+        let result = self
+            .service
+            .respond(&caller, internal)
+            .map_err(|e| RuntimeError::msg(format!("respond: {e}")))?;
+        Ok(ResponseResultView {
+            outcome: outcome_to_view(result.outcome),
+            was_replay: result.was_replay,
+        })
+    }
+}
+
+fn outcome_to_view(
+    outcome: fc_authz_request::AuthorizationOutcome,
+) -> AuthorizationOutcomeView {
+    // Re-use the same conversion fc_authz_wasi::wasmos_bindings
+    // defines internally. Since it's not pub, mirror the shape
+    // here — same three arms, same simplified payloads.
+    use fc_authz_request::AuthorizationOutcome::*;
+    use fc_authz_wasi::wasmos_bindings::{
+        CapabilityReferenceView, DenialView, ScopeView, UseCountView,
+    };
+    match outcome {
+        Allowed(cap) => AuthorizationOutcomeView::Allowed(CapabilityReferenceView {
+            id: cap.id,
+            operation_hash: cap.operation_hash.0,
+            policy_version: cap.policy_version,
+            scope: match cap.scope {
+                fc_authz_request::Scope::OneShot => ScopeView::OneShot,
+                fc_authz_request::Scope::Repository(v) => ScopeView::Repository(v),
+                fc_authz_request::Scope::Session(v) => ScopeView::Session(v),
+                fc_authz_request::Scope::TimeBounded { until } => {
+                    ScopeView::TimeBounded(until)
+                }
+            },
+            use_count: match cap.use_count {
+                fc_authz_request::UseCount::OneShot => UseCountView::OneShot,
+                fc_authz_request::UseCount::Bounded { remaining } => {
+                    UseCountView::Bounded(remaining)
+                }
+                fc_authz_request::UseCount::Unlimited => UseCountView::Unlimited,
+            },
+            expires_at: cap.expires_at,
+        }),
+        Denied(d) => AuthorizationOutcomeView::Denied(DenialView {
+            code: d.code,
+            message: d.message,
+        }),
+        Waiting(state) => AuthorizationOutcomeView::Waiting(
+            u32::try_from(state.requirements.len()).unwrap_or(u32::MAX),
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -139,6 +221,61 @@ mod tests {
         let msg = format!("{err:?}");
         assert!(
             msg.contains("get_challenge")
+                || msg.contains("challenge")
+                || msg.contains("not found"),
+            "unexpected error shape: {msg}"
+        );
+    }
+
+    #[tokio::test]
+    async fn responses_respond_rejects_unknown_challenge() {
+        // Fresh service, no registered challenges. `respond` must
+        // surface an error through the RuntimeError channel — the
+        // primary purpose here is proving the ResponseView WitRecord
+        // arg-lift decodes correctly through the dispatcher (the
+        // service-side error path is exercised as a side effect).
+        use fc_authz_wasi::wasmos_bindings::{
+            ResponseFieldView, ResponseView as WireResponse, SatisfiedValueView,
+        };
+        use wasmos_runtime_api::WitBridge;
+
+        let registry: Arc<dyn fc_contact_registry::ContactRegistry> =
+            Arc::new(fc_contact_registry::MemoryContactRegistry::new());
+        let service = HumanResponseService::new(registry);
+        let host = ResponsesHost::new(service);
+        let imports = HostImports::new().register_sync(
+            "fortunecookie:authorization-request/responses@0.1.0",
+            host,
+        );
+        let handler = imports
+            .get("fortunecookie:authorization-request/responses@0.1.0")
+            .expect("registered");
+        let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx));
+        let mut ctx = HostCallContext::new(boxed);
+
+        let response = WireResponse {
+            challenge_id: "HC-does-not-exist".into(),
+            nonce: vec![1, 2, 3, 4],
+            values: vec![ResponseFieldView {
+                key: "human.confirmed".into(),
+                value: SatisfiedValueView::Boolean(true),
+            }],
+        };
+
+        let err = handler
+            .call(
+                &mut ctx,
+                "respond",
+                vec![
+                    Value::String("principal:zach".into()),
+                    response.to_value(),
+                ],
+            )
+            .await
+            .expect_err("unknown challenge must error");
+        let msg = format!("{err:?}");
+        assert!(
+            msg.contains("respond")
                 || msg.contains("challenge")
                 || msg.contains("not found"),
             "unexpected error shape: {msg}"

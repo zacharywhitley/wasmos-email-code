@@ -217,6 +217,98 @@ pub struct ResponseResultView {
     pub was_replay: bool,
 }
 
+/// FC-0029 §12 satisfied-value — WitVariant mirror of
+/// [`fc_authz_request::SatisfiedValue`]. Carries the five primitive
+/// shapes a resolver can supply.
+///
+/// Wire form:
+/// ```text
+/// variant {
+///     string(string),
+///     integer(s64),
+///     boolean(bool),
+///     bytes(list<u8>),
+///     list-string(list<string>),
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq, WitVariant)]
+pub enum SatisfiedValueView {
+    /// UTF-8 string.
+    String(String),
+    /// Signed 64-bit integer.
+    Integer(i64),
+    /// Boolean.
+    Boolean(bool),
+    /// Raw bytes.
+    Bytes(Vec<u8>),
+    /// Ordered list of strings.
+    ListString(Vec<String>),
+}
+
+impl From<fc_authz_request::SatisfiedValue> for SatisfiedValueView {
+    fn from(v: fc_authz_request::SatisfiedValue) -> Self {
+        match v {
+            fc_authz_request::SatisfiedValue::String(s) => SatisfiedValueView::String(s),
+            fc_authz_request::SatisfiedValue::Integer(i) => SatisfiedValueView::Integer(i),
+            fc_authz_request::SatisfiedValue::Boolean(b) => SatisfiedValueView::Boolean(b),
+            fc_authz_request::SatisfiedValue::Bytes(b) => SatisfiedValueView::Bytes(b),
+            fc_authz_request::SatisfiedValue::ListString(l) => {
+                SatisfiedValueView::ListString(l)
+            }
+        }
+    }
+}
+
+impl From<SatisfiedValueView> for fc_authz_request::SatisfiedValue {
+    fn from(v: SatisfiedValueView) -> Self {
+        match v {
+            SatisfiedValueView::String(s) => fc_authz_request::SatisfiedValue::String(s),
+            SatisfiedValueView::Integer(i) => fc_authz_request::SatisfiedValue::Integer(i),
+            SatisfiedValueView::Boolean(b) => fc_authz_request::SatisfiedValue::Boolean(b),
+            SatisfiedValueView::Bytes(b) => fc_authz_request::SatisfiedValue::Bytes(b),
+            SatisfiedValueView::ListString(l) => {
+                fc_authz_request::SatisfiedValue::ListString(l)
+            }
+        }
+    }
+}
+
+/// FC-0030 §4.2 response-field — WitRecord mirror of
+/// [`fc_human_contact::ResponseField`]. Pairs a requirement
+/// attribute name with the value the human supplied.
+///
+/// Wire form: `record { key: string, value: satisfied-value-view }`.
+#[derive(Debug, Clone, PartialEq, WitRecord)]
+pub struct ResponseFieldView {
+    /// Requirement attribute name.
+    pub key: String,
+    /// Value the human supplied.
+    pub value: SatisfiedValueView,
+}
+
+/// FC-0030 §4.2 response — WitRecord mirror of
+/// [`fc_human_contact::Response`]. The write direction the human's
+/// UI submits back to a `human-response.respond` call.
+///
+/// Wire form:
+/// ```text
+/// record {
+///     challenge-id: string,
+///     nonce: list<u8>,
+///     values: list<response-field-view>,
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq, WitRecord)]
+pub struct ResponseView {
+    /// Which challenge this response satisfies.
+    pub challenge_id: String,
+    /// Per-response nonce (opaque bytes). Used with `challenge-id`
+    /// for replay detection.
+    pub nonce: Vec<u8>,
+    /// The typed values the human supplied. At least one entry.
+    pub values: Vec<ResponseFieldView>,
+}
+
 /// FC-0029 §17 request state — WitEnum mirror of
 /// [`fc_authz_request::RequestState`]. Payload-free discriminants,
 /// so this is the smallest of the wasmos derives (a plain string
