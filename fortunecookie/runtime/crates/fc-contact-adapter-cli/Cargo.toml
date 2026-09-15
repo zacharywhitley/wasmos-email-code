@@ -1,7 +1,7 @@
 [package]
 name        = "fc-contact-adapter-cli"
 version     = "0.1.0"
-description = "Reference CLI ContactEndpoint adapter (FC-0030 §7.1). Writes sanitized notifications to an in-memory sink so the FC-0030 acceptance flow can prove the delivery/response split end-to-end without external infrastructure. Production CLI adapters replace the sink with a control-socket write + desktop-notify emission."
+description = "CLI ContactEndpoint adapter (FC-0030 §7.1). `CliTransport::Sink` captures sanitized notifications in memory for tests; `CliTransport::Local` writes the sanitized delivery projection as a single JSON line to a caller-supplied Unix domain socket (an operator-run `fc --listen` daemon) and optionally fires a best-effort external desktop-notification command. Sanitization posture per §8.1: no prompt body, no capability material, no bearer token — argv carries only the action-class label and a fixed static message."
 edition.workspace      = true
 license.workspace      = true
 repository.workspace   = true
@@ -12,6 +12,25 @@ publish = false
 fc-authz-request  = { path = "../fc-authz-request" }
 fc-human-contact  = { path = "../fc-human-contact" }
 serde.workspace     = true
+# Real transport: `CliTransport::Local` serialises the sanitized
+# `CliDelivery` projection with serde_json and writes it as a
+# JSON-line to a Unix domain socket, so serde_json is a runtime dep
+# (not just a test dep).
+serde_json.workspace = true
+# Real transport uses `tokio::net::UnixStream` for the async
+# control-socket write, `tokio::io` for `write_all`, and
+# `tokio::process::Command` for the best-effort external
+# notification command. These are additive on the workspace-level
+# tokio feature set (`rt-multi-thread + macros`); cargo feature
+# unification keeps this from splitting the graph.
+tokio             = { workspace = true, features = ["net", "io-util", "process"] }
+# Best-effort log for notify-command failures — the workspace's
+# structured-logging story. A missing notify daemon must not fail a
+# delivery on its own, but the operator wants to see the diagnostic.
+tracing.workspace   = true
 
 [dev-dependencies]
-serde_json.workspace = true
+# Tests that exercise `CliTransport::Local` use `tempfile::tempdir`
+# for a scratch directory the Unix listener can `bind` into, then
+# `#[tokio::test]` drives the async socket accept.
+tempfile.workspace = true

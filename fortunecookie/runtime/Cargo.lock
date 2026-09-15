@@ -1473,6 +1473,7 @@ name = "fc-authz-manager"
 version = "0.1.0"
 dependencies = [
  "fc-audit",
+ "fc-authz-cap",
  "fc-authz-request",
  "fc-authz-store",
  "fc-resolver",
@@ -1755,6 +1756,9 @@ dependencies = [
  "fc-human-contact",
  "serde",
  "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
