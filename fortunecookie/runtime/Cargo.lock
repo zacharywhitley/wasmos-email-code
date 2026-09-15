@@ -1205,6 +1205,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-authz-store-continuity"
+version = "0.1.0"
+dependencies = [
+ "fc-authz-request",
+ "fc-authz-store",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "fc-authz-wasi"
 version = "0.1.0"
 dependencies = [
