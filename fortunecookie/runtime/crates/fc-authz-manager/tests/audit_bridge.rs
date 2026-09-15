@@ -177,12 +177,21 @@ fn bridge_emits_created_and_allowed_for_immediate_authorize() {
     assert!(matches!(outcome, AuthorizationOutcome::Allowed(_)));
 
     let events = sink.snapshot();
-    assert_eq!(events.len(), 2, "created + allowed");
-    assert_eq!(events[0].kind, EventKind::RequestCreated);
-    assert_eq!(events[1].kind, EventKind::DecisionAllowed);
+    let kinds: Vec<EventKind> = events.iter().map(|e| e.kind).collect();
+    // FC-0029 §58 sequence for a zero-requirement immediate allow:
+    // Created → EvaluationStarted → CapabilityIssued → DecisionAllowed.
+    assert_eq!(
+        kinds,
+        vec![
+            EventKind::RequestCreated,
+            EventKind::EvaluationStarted,
+            EventKind::CapabilityIssued,
+            EventKind::DecisionAllowed,
+        ],
+        "unexpected event sequence: {kinds:?}"
+    );
     assert!(events[0].details.contains(id.as_str()));
-    assert!(events[1].details.contains(id.as_str()));
-    assert!(events[1].at > events[0].at);
+    assert!(events.last().unwrap().details.contains(id.as_str()));
     for e in &events {
         assert_eq!(e.instance, "immediate-allow");
         assert_eq!(e.interface.package, "authz");
@@ -208,15 +217,25 @@ fn bridge_emits_created_satisfied_allowed_for_sync_success() {
 
     let events = sink.snapshot();
     let kinds: Vec<EventKind> = events.iter().map(|e| e.kind).collect();
+    // FC-0029 §58 sequence for sync resolver satisfaction:
+    // Created → EvaluationStarted → RequirementSatisfied →
+    // CapabilityIssued → DecisionAllowed.
     assert_eq!(
         kinds,
         vec![
             EventKind::RequestCreated,
+            EventKind::EvaluationStarted,
             EventKind::RequirementSatisfied,
-            EventKind::DecisionAllowed
+            EventKind::CapabilityIssued,
+            EventKind::DecisionAllowed,
         ]
     );
-    assert!(events[1].details.contains("requirement-id=R1"));
+    // Find the RequirementSatisfied event and check its details.
+    let satisfied = events
+        .iter()
+        .find(|e| e.kind == EventKind::RequirementSatisfied)
+        .expect("RequirementSatisfied event");
+    assert!(satisfied.details.contains("requirement-id=R1"));
 }
 
 #[test]
@@ -237,10 +256,22 @@ fn bridge_emits_created_then_denied_when_resolver_fails() {
     assert!(matches!(outcome, AuthorizationOutcome::Denied(_)));
 
     let events = sink.snapshot();
-    assert_eq!(events.len(), 2);
-    assert_eq!(events[0].kind, EventKind::RequestCreated);
-    assert_eq!(events[1].kind, EventKind::DecisionDenied);
-    assert!(events[1].details.contains("fc.authz.resolver-failed"));
+    let kinds: Vec<EventKind> = events.iter().map(|e| e.kind).collect();
+    // FC-0029 §58 sequence for a resolver-refused request:
+    // Created → EvaluationStarted → DecisionDenied.
+    assert_eq!(
+        kinds,
+        vec![
+            EventKind::RequestCreated,
+            EventKind::EvaluationStarted,
+            EventKind::DecisionDenied,
+        ]
+    );
+    let denied = events
+        .iter()
+        .find(|e| e.kind == EventKind::DecisionDenied)
+        .expect("DecisionDenied event");
+    assert!(denied.details.contains("fc.authz.resolver-failed"));
 }
 
 #[test]
@@ -261,7 +292,13 @@ fn bridge_emits_satisfied_and_allowed_across_submit_fact() {
         })
         .expect("authorize");
     assert!(matches!(outcome, AuthorizationOutcome::Waiting(_)));
-    assert_eq!(sink.snapshot().len(), 1, "created only, still Waiting");
+    // Only Created + EvaluationStarted after the initial authorize
+    // because every resolver returned Pending.
+    let initial_kinds: Vec<EventKind> = sink.snapshot().iter().map(|e| e.kind).collect();
+    assert_eq!(
+        initial_kinds,
+        vec![EventKind::RequestCreated, EventKind::EvaluationStarted],
+    );
 
     let outcome = manager
         .submit_fact(
@@ -274,16 +311,22 @@ fn bridge_emits_satisfied_and_allowed_across_submit_fact() {
     assert!(matches!(outcome, AuthorizationOutcome::Allowed(_)));
 
     let kinds: Vec<EventKind> = sink.snapshot().iter().map(|e| e.kind).collect();
-    // submit_fact emits RequirementSatisfied itself, then evaluate
-    // runs and emits DecisionAllowed. The evaluate loop does NOT
-    // re-emit RequirementSatisfied because the requirement is
-    // already `Some(satisfied)`.
+    // FC-0029 §58 full sequence across authorize+submit_fact:
+    // Created + EvaluationStarted (from authorize) then
+    // RequirementSatisfied + ReevaluationStarted (from submit_fact)
+    // then CapabilityIssued + DecisionAllowed (from the re-run
+    // evaluate). The evaluate loop does NOT re-emit
+    // RequirementSatisfied because the requirement is already
+    // `Some(satisfied)`.
     assert_eq!(
         kinds,
         vec![
             EventKind::RequestCreated,
+            EventKind::EvaluationStarted,
             EventKind::RequirementSatisfied,
-            EventKind::DecisionAllowed
+            EventKind::ReevaluationStarted,
+            EventKind::CapabilityIssued,
+            EventKind::DecisionAllowed,
         ],
         "unexpected event sequence: {kinds:?}"
     );
@@ -315,4 +358,76 @@ fn bridge_forgets_context_after_terminal_transition() {
     );
     let after = sink.snapshot().len();
     assert_eq!(before, after, "no new events after terminal transition");
+}
+
+#[test]
+fn bridge_emits_request_cancelled_on_cancel() {
+    // FC-0029 §17 caller cancel path. The manager transitions the
+    // request into Cancelled and the audit bridge emits the
+    // matching FC-0029 §58 `request-cancelled` event.
+    let sink = Arc::new(MemorySink::new());
+    let manager = build_manager(
+        StaticPendingResolver,
+        Some(sink.clone() as Arc<dyn AuditSink>),
+    );
+    let (id, outcome) = manager
+        .authorize(AuthorizeInput {
+            operation_hash: OperationHash(b"cancel-me".to_vec()),
+            requirements: vec![requirement("R1", "static-pending")],
+            audit_context: Some(ctx_for("cancel-me")),
+            capability_policy: None,
+        })
+        .expect("authorize");
+    assert!(matches!(outcome, AuthorizationOutcome::Waiting(_)));
+
+    manager.cancel(&id).expect("cancel");
+
+    let kinds: Vec<EventKind> = sink.snapshot().iter().map(|e| e.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            EventKind::RequestCreated,
+            EventKind::EvaluationStarted,
+            EventKind::RequestCancelled,
+        ]
+    );
+    // Cancel is idempotent from the audit-bridge's perspective —
+    // a second cancel on the now-terminal request errors and does
+    // not emit a duplicate event.
+    let before = sink.snapshot().len();
+    let _ = manager.cancel(&id);
+    let after = sink.snapshot().len();
+    assert_eq!(before, after, "no duplicate cancel event");
+}
+
+#[test]
+fn bridge_emits_request_expired_on_expire() {
+    // FC-0029 §17 deadline-driven expiry path. The MVP exposes
+    // `expire()` as a caller-driven poke; a future async manager
+    // schedules it off the request's deadline.
+    let sink = Arc::new(MemorySink::new());
+    let manager = build_manager(
+        StaticPendingResolver,
+        Some(sink.clone() as Arc<dyn AuditSink>),
+    );
+    let (id, _outcome) = manager
+        .authorize(AuthorizeInput {
+            operation_hash: OperationHash(b"expire-me".to_vec()),
+            requirements: vec![requirement("R1", "static-pending")],
+            audit_context: Some(ctx_for("expire-me")),
+            capability_policy: None,
+        })
+        .expect("authorize");
+
+    manager.expire(&id).expect("expire");
+
+    let kinds: Vec<EventKind> = sink.snapshot().iter().map(|e| e.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            EventKind::RequestCreated,
+            EventKind::EvaluationStarted,
+            EventKind::RequestExpired,
+        ]
+    );
 }

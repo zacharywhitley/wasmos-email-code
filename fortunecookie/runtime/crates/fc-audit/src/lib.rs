@@ -131,6 +131,30 @@ pub enum EventKind {
     /// FC-0029 §58 — an authorization request reached the `Denied`
     /// terminal state.
     DecisionDenied,
+    /// FC-0029 §58 — the manager began evaluating a fresh
+    /// authorization request. Emitted from the initial `authorize`
+    /// call, before any resolver is invoked.
+    EvaluationStarted,
+    /// FC-0029 §58 — the manager began re-evaluating a request
+    /// after a resolver satisfied one of its requirements. Emitted
+    /// from `submit_fact`.
+    ReevaluationStarted,
+    /// FC-0029 §58 — a hash-bound capability was minted for an
+    /// `Allowed` request. Emitted immediately before
+    /// [`EventKind::DecisionAllowed`] so audit consumers can
+    /// distinguish "policy said yes" from "capability actually
+    /// exists" — the pair fires together on a normal path but the
+    /// separation matters when a future issuance policy defers
+    /// issuance (Phase 5+).
+    CapabilityIssued,
+    /// FC-0029 §58 — a request reached the `Expired` terminal
+    /// state because its deadline passed before all requirements
+    /// were satisfied. Distinct from [`EventKind::Expired`], which
+    /// covers a materialised broker grant expiring.
+    RequestExpired,
+    /// FC-0029 §58 — a request reached the `Cancelled` terminal
+    /// state because the caller cancelled it.
+    RequestCancelled,
 }
 
 /// The canonical WIT-interface identity carried in a grant or an
@@ -859,7 +883,7 @@ mod tests {
         );
     }
 
-    const ALL_KINDS: [EventKind; 11] = [
+    const ALL_KINDS: [EventKind; 16] = [
         EventKind::Materialised,
         EventKind::Denied,
         EventKind::Rejected,
@@ -871,6 +895,11 @@ mod tests {
         EventKind::RequirementSatisfied,
         EventKind::DecisionAllowed,
         EventKind::DecisionDenied,
+        EventKind::EvaluationStarted,
+        EventKind::ReevaluationStarted,
+        EventKind::CapabilityIssued,
+        EventKind::RequestExpired,
+        EventKind::RequestCancelled,
     ];
 
     #[test]
@@ -906,6 +935,14 @@ mod tests {
             ),
             (EventKind::DecisionAllowed, "decision-allowed"),
             (EventKind::DecisionDenied, "decision-denied"),
+            (EventKind::EvaluationStarted, "evaluation-started"),
+            (
+                EventKind::ReevaluationStarted,
+                "reevaluation-started",
+            ),
+            (EventKind::CapabilityIssued, "capability-issued"),
+            (EventKind::RequestExpired, "request-expired"),
+            (EventKind::RequestCancelled, "request-cancelled"),
         ] {
             let e = sample_event(kind, 0);
             let json = serde_json::to_string(&e).unwrap();

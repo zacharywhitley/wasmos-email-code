@@ -301,8 +301,68 @@ impl AuthorizationRequestManager {
         if let Some(policy) = input.capability_policy.clone() {
             self.policy_state.remember(id.clone(), policy);
         }
+        // FC-0029 §58 `evaluation-started` — emitted after
+        // Created so downstream consumers see the pair in order.
+        if let Some(ctx) = self.audit_state.get(&id) {
+            self.emit_audit(
+                &ctx,
+                EventKind::EvaluationStarted,
+                format!("request-id={id}"),
+                now,
+            );
+        }
         let outcome = self.evaluate(&id, &input.operation_hash)?;
         Ok((id, outcome))
+    }
+
+    /// FC-0029 §17 transition — the caller cancels a request. The
+    /// store moves the request into `RequestState::Cancelled` and
+    /// the manager cross-posts a [`EventKind::RequestCancelled`]
+    /// audit event when an audit sink + context are wired.
+    ///
+    /// Idempotent by design: cancelling an already-terminal request
+    /// returns [`StoreError`] and does not emit a duplicate event.
+    pub fn cancel(&self, request_id: &RequestId) -> Result<(), ManagerError> {
+        let now = (self.now)();
+        self.store
+            .set_state(request_id, RequestState::Cancelled, None, now)?;
+        if let Some(ctx) = self.audit_state.get(request_id) {
+            self.emit_audit(
+                &ctx,
+                EventKind::RequestCancelled,
+                format!("request-id={request_id}"),
+                now,
+            );
+            self.audit_state.forget(request_id);
+        }
+        self.policy_state.forget(request_id);
+        Ok(())
+    }
+
+    /// FC-0029 §17 transition — the request's deadline has passed.
+    /// The store moves the request into `RequestState::Expired`
+    /// and the manager cross-posts a
+    /// [`EventKind::RequestExpired`] audit event when wired.
+    ///
+    /// A future async manager (Phase 2+) will schedule this off
+    /// [`AuthorizationRequest.deadline`]; the current MVP exposes
+    /// it as a caller-driven poke so operators can drive expiry
+    /// from an external timer without waiting for that phase.
+    pub fn expire(&self, request_id: &RequestId) -> Result<(), ManagerError> {
+        let now = (self.now)();
+        self.store
+            .set_state(request_id, RequestState::Expired, None, now)?;
+        if let Some(ctx) = self.audit_state.get(request_id) {
+            self.emit_audit(
+                &ctx,
+                EventKind::RequestExpired,
+                format!("request-id={request_id}"),
+                now,
+            );
+            self.audit_state.forget(request_id);
+        }
+        self.policy_state.forget(request_id);
+        Ok(())
     }
 
     /// Read the current snapshot for `request_id`. Thin passthrough
@@ -339,6 +399,16 @@ impl AuthorizationRequestManager {
                 format!(
                     "request-id={request_id} requirement-id={requirement_id} resolver={resolver_kind}"
                 ),
+                now,
+            );
+            // FC-0029 §58 `reevaluation-started` — distinguishes
+            // the fresh evaluation from the initial one so audit
+            // consumers can correlate a state-flip with its
+            // triggering fact.
+            self.emit_audit(
+                &ctx,
+                EventKind::ReevaluationStarted,
+                format!("request-id={request_id}"),
                 now,
             );
         }
@@ -474,6 +544,21 @@ impl AuthorizationRequestManager {
             self.store
                 .set_state(request_id, RequestState::Allowed, Some(outcome.clone()), now)?;
             if let Some(ctx) = self.audit_state.get(request_id) {
+                // FC-0029 §58 pair: `capability-issued` (the
+                // envelope was minted) immediately followed by
+                // `decision-allowed` (the request is now in the
+                // Allowed terminal state). Split so a future
+                // Phase 5 policy that defers issuance can emit
+                // one without the other.
+                self.emit_audit(
+                    &ctx,
+                    EventKind::CapabilityIssued,
+                    format!(
+                        "request-id={request_id} cap-id={} policy-version={}",
+                        cap.id, cap.policy_version
+                    ),
+                    now,
+                );
                 self.emit_audit(
                     &ctx,
                     EventKind::DecisionAllowed,

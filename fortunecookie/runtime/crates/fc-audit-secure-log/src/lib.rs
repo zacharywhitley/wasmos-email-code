@@ -224,6 +224,11 @@ pub fn event_kind_wire(kind: &EventKind) -> &'static str {
         EventKind::RequirementSatisfied => "requirement-satisfied",
         EventKind::DecisionAllowed => "decision-allowed",
         EventKind::DecisionDenied => "decision-denied",
+        EventKind::EvaluationStarted => "evaluation-started",
+        EventKind::ReevaluationStarted => "reevaluation-started",
+        EventKind::CapabilityIssued => "capability-issued",
+        EventKind::RequestExpired => "request-expired",
+        EventKind::RequestCancelled => "request-cancelled",
     }
 }
 
@@ -245,12 +250,17 @@ pub fn severity_for_kind(kind: &EventKind) -> Severity {
         EventKind::Materialised
         | EventKind::RequestCreated
         | EventKind::RequirementSatisfied
-        | EventKind::DecisionAllowed => Severity::Info,
+        | EventKind::DecisionAllowed
+        | EventKind::EvaluationStarted
+        | EventKind::ReevaluationStarted
+        | EventKind::CapabilityIssued => Severity::Info,
         EventKind::Denied
         | EventKind::Rejected
         | EventKind::Revoked
         | EventKind::Expired
-        | EventKind::DecisionDenied => Severity::Warning,
+        | EventKind::DecisionDenied
+        | EventKind::RequestExpired
+        | EventKind::RequestCancelled => Severity::Warning,
         EventKind::AuthorizerConflict | EventKind::RevocationStale => Severity::Error,
     }
 }
@@ -273,6 +283,11 @@ mod tests {
             EventKind::RequirementSatisfied,
             EventKind::DecisionAllowed,
             EventKind::DecisionDenied,
+            EventKind::EvaluationStarted,
+            EventKind::ReevaluationStarted,
+            EventKind::CapabilityIssued,
+            EventKind::RequestExpired,
+            EventKind::RequestCancelled,
         ] {
             let s = event_kind_wire(&k);
             assert!(!s.is_empty());
@@ -310,6 +325,27 @@ mod tests {
         );
         assert_eq!(
             severity_for_kind(&EventKind::DecisionDenied),
+            Severity::Warning
+        );
+        // FC-0029 §58 additional lifecycle events: three infos + two warnings.
+        assert_eq!(
+            severity_for_kind(&EventKind::EvaluationStarted),
+            Severity::Info
+        );
+        assert_eq!(
+            severity_for_kind(&EventKind::ReevaluationStarted),
+            Severity::Info
+        );
+        assert_eq!(
+            severity_for_kind(&EventKind::CapabilityIssued),
+            Severity::Info
+        );
+        assert_eq!(
+            severity_for_kind(&EventKind::RequestExpired),
+            Severity::Warning
+        );
+        assert_eq!(
+            severity_for_kind(&EventKind::RequestCancelled),
             Severity::Warning
         );
     }
