@@ -13,8 +13,18 @@ publish = false
 # Concrete typed brokers (filesystem-broker, http-broker, ...) live in
 # follow-on crates that depend on this one for the shared type surface.
 [dependencies]
-fc-context  = { path = "../fc-context" }
-fc-audit    = { path = "../fc-audit" }
+fc-context       = { path = "../fc-context" }
+fc-audit         = { path = "../fc-audit" }
+# FC-0029 §33 hash-bound / scoped / time-bounded / session-bounded
+# capability shape. Pulls in `CapabilityReference`, `RequestBinding`,
+# `Operation` — the vocabulary a broker attaches to an `EffectiveGrant`
+# when the caller asked for a hash-bound issue.
+fc-authz-request = { path = "../fc-authz-request" }
+# Deriving the operation hash + running the FC-0029 §30 binding check
+# lives in `fc-authz-cap`. Broker implementations that opt into
+# `issue_hash_bound` delegate hash derivation to it so the wire format
+# stays consistent across broker flavours.
+fc-authz-cap     = { path = "../fc-authz-cap" }
 fc-manifest = { path = "../fc-manifest" }
 serde.workspace     = true
 thiserror.workspace = true

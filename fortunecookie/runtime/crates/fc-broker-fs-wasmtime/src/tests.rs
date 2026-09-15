@@ -91,6 +91,7 @@ fn make_dir_and_grant(
         constraints,
         expires_at: None,
         provenance: provenance(),
+        capability_ref: None,
     };
     let restricted =
         RestrictedDirectory::materialise(&grant, 0).expect("materialise RestrictedDirectory");
@@ -1424,6 +1425,7 @@ fn guest_write_body_too_large() {
         constraints,
         expires_at: None,
         provenance: provenance(),
+        capability_ref: None,
     };
     let rd = RestrictedDirectory::materialise(&grant, 0).expect("materialise capped grant");
     assert_eq!(rd.max_body_bytes(), Some(8));

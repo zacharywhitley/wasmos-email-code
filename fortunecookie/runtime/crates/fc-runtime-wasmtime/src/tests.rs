@@ -1344,6 +1344,7 @@ fn grants_list_reflects_configured_provider() {
         constraints: vec![Constraint::BooleanValue("fc.fs.read-only".into(), true)],
         expires_at: Some(1_800_003_600),
         provenance: provenance.clone(),
+        capability_ref: None,
     };
     let grant_http = EffectiveGrant {
         interface: InterfaceId::new("wasi", "http", "types", "0.2.3"),
@@ -1352,6 +1353,7 @@ fn grants_list_reflects_configured_provider() {
         constraints: vec![],
         expires_at: None,
         provenance,
+        capability_ref: None,
     };
     let provider = Arc::new(StaticGrantProvider::new(vec![grant_fs, grant_http]));
 
@@ -1464,6 +1466,7 @@ fn grants_grant_for_finds_configured_interface() {
         constraints: vec![Constraint::BooleanValue("fc.fs.read-only".into(), true)],
         expires_at: None,
         provenance,
+        capability_ref: None,
     };
     let provider = Arc::new(StaticGrantProvider::new(vec![grant]));
 

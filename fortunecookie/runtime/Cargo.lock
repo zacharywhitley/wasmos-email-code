@@ -1230,6 +1230,8 @@ name = "fc-broker"
 version = "0.1.0"
 dependencies = [
  "fc-audit",
+ "fc-authz-cap",
+ "fc-authz-request",
  "fc-context",
  "fc-manifest",
  "serde",

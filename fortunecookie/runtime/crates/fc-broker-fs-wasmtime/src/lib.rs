@@ -436,6 +436,7 @@ fn effective_grant_from_wit(wit: wit_fs::EffectiveGrant) -> EffectiveGrant {
         constraints,
         expires_at: wit.expires_at,
         provenance: placeholder_provenance(),
+        capability_ref: None,
     }
 }
 

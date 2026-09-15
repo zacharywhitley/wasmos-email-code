@@ -826,6 +826,7 @@ mod tests {
             constraints,
             expires_at,
             provenance: provenance(),
+            capability_ref: None,
         }
     }
 

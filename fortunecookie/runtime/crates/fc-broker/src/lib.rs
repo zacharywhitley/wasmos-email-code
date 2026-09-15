@@ -367,6 +367,14 @@ pub struct EffectiveGrant {
     pub expires_at: Option<i64>,
     /// Unforgeable provenance attached by the runtime.
     pub provenance: GrantProvenance,
+    /// Optional FC-0029 §33 hash-bound capability reference. Present
+    /// when the grant was issued through [`Broker::issue_hash_bound`]
+    /// after a deferred authorization (`Wait → Allow`) landed; absent
+    /// on synchronous grants that don't bind to a request. Additive
+    /// via `#[serde(default)]` so pre-FC-0029 grant snapshots
+    /// deserialize unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability_ref: Option<fc_authz_request::CapabilityReference>,
 }
 
 // ---------------------------------------------------------------------------
@@ -433,6 +441,7 @@ impl Session {
     ///         delegation_chain: None,
     ///         issued_at: 0,
     ///     },
+    ///     capability_ref: None,
     /// };
     /// let session = Session::new([0u8; 32], vec![grant.clone()]);
     /// assert_eq!(session.grant_for(&iface), Some(&grant));
@@ -509,6 +518,43 @@ pub trait Broker: Send + Sync {
         session: &Session,
         req: RequestedGrant,
     ) -> Result<EffectiveGrant, RequestError>;
+
+    /// FC-0029 §33 hash-bound issuance. Attaches a
+    /// [`fc_authz_request::CapabilityReference`] to the returned
+    /// [`EffectiveGrant`] carrying the operation-hash + policy-version
+    /// binding derived from `binding`. Implementations that opt in
+    /// override this method; the default delegates to
+    /// [`Broker::request`] and then decorates the result via
+    /// [`fc_authz_cap::issue_from_binding`] so every broker's issuance
+    /// path stays consistent.
+    ///
+    /// Callers hand this a `binding` when the grant is being issued
+    /// as the terminal outcome of a deferred authorization request
+    /// (FC-0029 §32); the resulting `capability_ref` is what
+    /// downstream verifiers check via
+    /// [`fc_authz_cap::verify_binding`] before invoking the guarded
+    /// operation.
+    fn issue_hash_bound(
+        &self,
+        session: &Session,
+        req: RequestedGrant,
+        binding: &fc_authz_request::RequestBinding,
+        cap_id: String,
+        scope: fc_authz_request::Scope,
+        use_count: fc_authz_request::UseCount,
+        expires_at: Option<i64>,
+    ) -> Result<EffectiveGrant, RequestError> {
+        // Materialise the grant via the broker's dynamic path first
+        // so any attenuation / audit hook the broker already runs
+        // still fires. If the broker refuses the underlying request,
+        // hash-bound issuance refuses too — you cannot bind to a
+        // grant that would otherwise be denied.
+        let mut grant = self.request(session, req)?;
+        grant.capability_ref = Some(fc_authz_cap::issue_from_binding(
+            binding, cap_id, scope, expires_at, use_count,
+        ));
+        Ok(grant)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -582,6 +628,7 @@ impl Broker for EchoBroker {
             constraints: req.constraints,
             expires_at: req.expires_at,
             provenance: self.provenance.clone(),
+            capability_ref: None,
         })
     }
 }
@@ -720,6 +767,7 @@ mod tests {
             constraints: vec![],
             expires_at: None,
             provenance: fixed_provenance(),
+            capability_ref: None,
         };
         let grant_http = EffectiveGrant {
             interface: iface_http(),
@@ -728,6 +776,7 @@ mod tests {
             constraints: vec![],
             expires_at: None,
             provenance: fixed_provenance(),
+            capability_ref: None,
         };
 
         let session = Session::new(
@@ -824,6 +873,7 @@ mod tests {
                 constraints: vec![],
                 expires_at: None,
                 provenance: fixed_provenance(),
+                capability_ref: None,
             }],
         );
         let a = broker
@@ -915,6 +965,7 @@ mod tests {
             constraints: vec![Constraint::BooleanValue("fc.fs.read-only".into(), true)],
             expires_at: Some(1_700_000_060),
             provenance: fixed_provenance(),
+            capability_ref: None,
         };
         json_roundtrip(&grant);
 
@@ -926,6 +977,7 @@ mod tests {
             constraints: vec![],
             expires_at: None,
             provenance: fixed_provenance(),
+            capability_ref: None,
         });
     }
 
@@ -946,6 +998,7 @@ mod tests {
                 delegation_chain: None,
                 issued_at: 0,
             },
+            capability_ref: None,
         };
         let value = serde_json::to_value(&report).expect("json value");
         // External tagging with a tuple payload:
@@ -955,5 +1008,81 @@ mod tests {
             constraint["integer-value"],
             serde_json::json!(["fc.fs.max-bytes", 42]),
         );
+    }
+
+    // FC-0029 §33 hash-bound issuance. EchoBroker inherits the
+    // default `Broker::issue_hash_bound` implementation, which
+    // delegates to `request` and then decorates the grant with the
+    // FC-0029 CapabilityReference derived from the binding.
+    #[test]
+    fn issue_hash_bound_attaches_capability_ref() {
+        use fc_authz_request::{Operation, RequestId, Scope, UseCount};
+
+        let broker = EchoBroker::new(fixed_provenance());
+        let session = Session::new([0u8; COOKIE_ID_LEN], vec![]);
+        let req = RequestedGrant {
+            component: [0u8; COOKIE_ID_LEN],
+            interface: iface_fs(),
+            resource: None,
+            operations: vec!["read".into()],
+            constraints: vec![],
+            expires_at: None,
+        };
+        let op = Operation {
+            interface: "wasi:filesystem/types@0.2.3".into(),
+            method: "read".into(),
+            resource: None,
+            arguments: b"canonical-args".to_vec(),
+        };
+        let binding = fc_authz_cap::binding_for(RequestId("R-42".to_string()), &op, 7);
+
+        let grant = broker
+            .issue_hash_bound(
+                &session,
+                req,
+                &binding,
+                "CAP-42".to_string(),
+                Scope::OneShot,
+                UseCount::OneShot,
+                None,
+            )
+            .expect("issuance succeeds");
+
+        let cap = grant
+            .capability_ref
+            .as_ref()
+            .expect("capability_ref attached");
+        assert_eq!(cap.id, "CAP-42");
+        assert_eq!(cap.policy_version, 7);
+        // The hash MUST match a fresh derivation from the same op —
+        // the binding is what downstream verifiers check.
+        assert_eq!(cap.operation_hash, fc_authz_cap::derive_operation_hash(&op));
+    }
+
+    // The capability_ref field is additive: pre-FC-0029 grant
+    // snapshots that omit it must still deserialize cleanly.
+    #[test]
+    fn effective_grant_deserializes_without_capability_ref() {
+        let payload = serde_json::json!({
+            "interface": {
+                "namespace": "wasi",
+                "package": "filesystem",
+                "interface": "types",
+                "version": "0.2.3",
+            },
+            "resource": null,
+            "operations": ["read"],
+            "constraints": [],
+            "expires_at": null,
+            "provenance": {
+                "cookie_id": vec![0u8; 32],
+                "signers": [],
+                "delegation_chain": null,
+                "issued_at": 0,
+            },
+        });
+        let grant: EffectiveGrant =
+            serde_json::from_value(payload).expect("pre-FC-0029 grant deserializes");
+        assert!(grant.capability_ref.is_none());
     }
 }

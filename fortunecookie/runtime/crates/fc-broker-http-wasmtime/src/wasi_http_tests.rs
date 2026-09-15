@@ -113,6 +113,7 @@ fn make_grant(
         constraints,
         expires_at: None,
         provenance: provenance(),
+        capability_ref: None,
     }
 }
 

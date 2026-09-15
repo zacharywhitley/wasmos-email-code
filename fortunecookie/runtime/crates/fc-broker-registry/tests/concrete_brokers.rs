@@ -104,6 +104,7 @@ fn make_fs_broker() -> (Arc<RestrictedDirectory>, tempfile::TempDir) {
         )],
         expires_at: None,
         provenance: provenance(),
+        capability_ref: None,
     };
     let broker = RestrictedDirectory::materialise(&grant, 0).expect("fs broker materialise");
     (Arc::new(broker), dir)
@@ -126,6 +127,7 @@ fn make_http_broker() -> Arc<RestrictedOutgoingHandler> {
         ],
         expires_at: None,
         provenance: provenance(),
+        capability_ref: None,
     };
     let handler =
         RestrictedOutgoingHandler::materialise(&grant, 0).expect("http broker materialise");
