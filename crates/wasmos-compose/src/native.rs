@@ -2558,6 +2558,7 @@ fn emit_outer_import_wrapper_component(
     // 8. Explicit-exports (pass-4 slice-2): for each declared
     //    export, alias the root instance's export and surface it
     //    at the outer world.
+    let mut surfaced: HashSet<String> = HashSet::new();
     for exp in &plan.explicit_exports {
         let kind = root_kinds
             .exports
@@ -2582,6 +2583,38 @@ fn emit_outer_import_wrapper_component(
         let alias_idx = kind_counters.bump(kind);
         let mut exports = ComponentExportSection::new();
         exports.export(&exp.interface_name, kind, alias_idx, None);
+        out.section(&exports);
+        surfaced.insert(exp.interface_name.clone());
+    }
+    // 8b. Auto-surface every root export not already covered by an
+    //     explicit_export. Matches the non-pass-4 straight path
+    //     (see step 6e in compose_native_v2) — an actor that
+    //     exports `girder:actor/turn@0.1.0` needs it visible at the
+    //     composed outer world for the host to call into. Without
+    //     this the pass-4 wrapper path produces a component whose
+    //     export section is empty and every downstream `spawn`
+    //     surfaces `missing import 'girder:actor/turn@0.1.0'`.
+    //
+    //     Deterministic iteration: root_kinds.exports is a HashMap,
+    //     so sort names before emitting.
+    let mut auto_names: Vec<&String> = root_kinds
+        .exports
+        .keys()
+        .filter(|n| !surfaced.contains(n.as_str()))
+        .collect();
+    auto_names.sort();
+    for name in auto_names {
+        let kind = *root_kinds.exports.get(name).expect("root export key present");
+        let mut aliases = ComponentAliasSection::new();
+        aliases.alias(Alias::InstanceExport {
+            instance: root_instance_idx,
+            kind,
+            name,
+        });
+        out.section(&aliases);
+        let alias_idx = kind_counters.bump(kind);
+        let mut exports = ComponentExportSection::new();
+        exports.export(name, kind, alias_idx, None);
         out.section(&exports);
     }
 

@@ -132,6 +132,7 @@ fn kanidm_wasm_slice2b_repro() {
         }
         Err(e) => {
             let msg = e.to_string();
+            eprintln!("kanidm-wasm slice-2b compose still failing (expected): {msg}");
             assert!(
                 msg.contains("unknown instance 2")
                     || msg.contains("slice 2b")
