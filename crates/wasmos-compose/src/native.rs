@@ -4035,16 +4035,22 @@ fn try_synthesize_all_shared_unions(
             .collect();
         source_owned.sort_by_key(|(sid, _)| sid.to_string());
 
-        // Extract InstanceTypeDeclaration lists per source. Outer
-        // types per source are collected but not yet threaded to the
-        // synthesizer — that's the classifier extension. For now the
-        // synthesizer sees only the body decls.
+        // Extract InstanceTypeDeclaration lists AND per-source outer
+        // type tables. The alias-target classifier consumes both:
+        // when the union references `alias outer 1 N`, it looks up N
+        // in the source's own outer table and inlines the referenced
+        // type into the union body as a `Type(...)` declaration.
         let mut candidate_decls: Vec<Box<[wasmparser::InstanceTypeDeclaration<'_>]>> =
+            Vec::with_capacity(source_owned.len());
+        let mut candidate_outer_types: Vec<Vec<wasmparser::ComponentType<'_>>> =
             Vec::with_capacity(source_owned.len());
         let mut extract_error: Option<String> = None;
         for (_sid, bytes) in &source_owned {
             match extract_named_import_instance_body(bytes, &name) {
-                Ok(Some((decls, _outer_types))) => candidate_decls.push(decls),
+                Ok(Some((decls, outer_types))) => {
+                    candidate_decls.push(decls);
+                    candidate_outer_types.push(outer_types);
+                }
                 Ok(None) => {
                     // The shape map said this source has this name,
                     // but we couldn't find its InstanceType body —
@@ -4064,7 +4070,9 @@ fn try_synthesize_all_shared_unions(
         }
         let candidate_refs: Vec<&[wasmparser::InstanceTypeDeclaration<'_>]> =
             candidate_decls.iter().map(|b| b.as_ref()).collect();
-        match try_synthesize_union_instance_type(&candidate_refs) {
+        let candidate_outer_refs: Vec<&[wasmparser::ComponentType<'_>]> =
+            candidate_outer_types.iter().map(|v| v.as_slice()).collect();
+        match try_synthesize_union_instance_type_with_outer(&candidate_refs, &candidate_outer_refs) {
             Ok(inst) => {
                 out.insert(name.clone(), inst);
             }
@@ -4155,6 +4163,125 @@ fn extract_named_import_instance_body<'a>(
         wasmparser::ComponentType::Instance(decls) => Ok(Some((decls, outer_types))),
         _ => Ok(None),
     }
+}
+
+/// Alias-target-aware wrapper around `try_synthesize_union_instance_type`.
+/// When candidates have `alias outer 1 N` refs in their instance bodies,
+/// this function pre-processes each candidate by INLINING the target
+/// wasmparser::ComponentType at that outer index into the instance body
+/// as a `Type(...)` declaration. Subsequent references to that alias's
+/// local index in the body then resolve to the inlined type.
+///
+/// After inlining, the candidates are alias-free and the existing
+/// widest-candidate / symmetric-widening paths in
+/// `try_synthesize_union_instance_type` can produce valid wrapper bytes.
+///
+/// Falls back to the base synthesizer when candidates have no aliases
+/// (nothing to inline).
+fn try_synthesize_union_instance_type_with_outer(
+    candidates: &[&[wasmparser::InstanceTypeDeclaration<'_>]],
+    outer: &[&[wasmparser::ComponentType<'_>]],
+) -> Result<wasm_encoder::InstanceType, SynthesisError> {
+    use wasmparser::InstanceTypeDeclaration as ITD;
+    // Quick check: any aliases anywhere?
+    let any_aliases = candidates
+        .iter()
+        .any(|d| d.iter().any(|itd| matches!(itd, ITD::Alias(_))));
+    if !any_aliases {
+        return try_synthesize_union_instance_type(candidates);
+    }
+    // Alias-target inlining path: translate each candidate directly
+    // via manual walk, inlining `alias outer 1 N` refs as inline
+    // `Type(...)` declarations. Then union-emit the result.
+    //
+    // This variant supports only the widest-candidate case
+    // (one candidate is a strict superset). Symmetric widening with
+    // alias inlining across candidates with differing outer-type
+    // tables is real cross-source resolution — not attempted here.
+    let export_sets: Vec<std::collections::BTreeSet<String>> = candidates
+        .iter()
+        .map(|decls| {
+            decls
+                .iter()
+                .filter_map(|d| match d {
+                    ITD::Export { name, .. } => Some(name.name.to_string()),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect();
+    let widest_idx: Option<usize> = (0..candidates.len()).find(|i| {
+        let a = &export_sets[*i];
+        (0..candidates.len()).all(|j| j == *i || a.is_superset(&export_sets[j]))
+    });
+    let Some(w) = widest_idx else {
+        return Err(SynthesisError::Unhandled {
+            reason: "alias-inlining path requires a strict-superset candidate; \
+                     symmetric widening with cross-source alias resolution deferred"
+                .into(),
+        });
+    };
+    // Signature-agreement check on shared exports.
+    if let Some(err) = check_shared_export_signatures(candidates) {
+        return Err(err);
+    }
+    // Translate the widest candidate manually, inlining aliases.
+    translate_instance_body_with_alias_inlining(candidates[w], outer[w])
+}
+
+/// Translate an InstanceType body from wasmparser to wasm_encoder,
+/// converting each `Alias(Outer{kind:Type, count:1, index:N})` into
+/// an inline `Type(outer_types[N])` declaration at the same position
+/// in the union's local type space. Non-alias declarations pass
+/// through the standard reencoder.
+fn translate_instance_body_with_alias_inlining(
+    decls: &[wasmparser::InstanceTypeDeclaration<'_>],
+    outer_types: &[wasmparser::ComponentType<'_>],
+) -> Result<wasm_encoder::InstanceType, SynthesisError> {
+    use wasmparser::{ComponentAlias, ComponentOuterAliasKind, InstanceTypeDeclaration as ITD};
+    use wasm_encoder::reencode::ReencodeComponent;
+
+    let mut inst = wasm_encoder::InstanceType::new();
+    let mut reencoder = wasm_encoder::reencode::RoundtripReencoder;
+    for decl in decls {
+        match decl {
+            ITD::Alias(ComponentAlias::Outer {
+                kind: ComponentOuterAliasKind::Type,
+                count: 1,
+                index,
+            }) => {
+                let Some(target) = outer_types.get(*index as usize) else {
+                    return Err(SynthesisError::Unhandled {
+                        reason: format!(
+                            "alias-outer index {index} out of range (source has {} outer types)",
+                            outer_types.len()
+                        ),
+                    });
+                };
+                // Inline the referenced outer type as a `Type(...)`
+                // declaration in the union's body. `parse_component_type`
+                // does the wasmparser→wasm_encoder translation.
+                reencoder
+                    .parse_component_type(inst.ty(), target.clone())
+                    .map_err(|e| SynthesisError::Unhandled {
+                        reason: format!("inline outer type failed: {e:?}"),
+                    })?;
+            }
+            ITD::Alias(_) => {
+                return Err(SynthesisError::Unhandled {
+                    reason: "non-count-1 or non-Type alias declaration".into(),
+                });
+            }
+            other => {
+                reencoder
+                    .parse_component_instance_type_declaration(&mut inst, other.clone())
+                    .map_err(|e| SynthesisError::Unhandled {
+                        reason: format!("decl translation failed: {e:?}"),
+                    })?;
+            }
+        }
+    }
+    Ok(inst)
 }
 
 /// Attempt to build a `wasm_encoder::InstanceType` whose exports are
