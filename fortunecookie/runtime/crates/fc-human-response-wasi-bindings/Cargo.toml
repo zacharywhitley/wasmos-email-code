@@ -1,0 +1,32 @@
+[package]
+name        = "fc-human-response-wasi-bindings"
+version     = "0.1.0"
+description = "FC-0030 §4.2 responses interface host bindings — wraps HumanResponseService with `#[host_iface]` impls from wasmos-runtime-api. Uses the ChallengeView / ResponseResultView WitRecords defined in fc-authz-wasi so the wire vocabulary is shared. Companion to fc-authz-wasi's wasmos-host-bindings; kept in its own crate to avoid pulling fc-human-response's dep graph into fc-authz-wasi's default build."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# Response service the ResponsesHost wraps.
+fc-human-response = { path = "../fc-human-response" }
+# Challenge / Response shapes (`ChallengeId`, etc.).
+fc-human-contact  = { path = "../fc-human-contact" }
+# Reuse the WitRecord shapes fc-authz-wasi already defines — the
+# `wasmos-host-bindings` feature on that crate exposes
+# `ChallengeView` + `ResponseResultView`. This avoids duplicating
+# the wire vocabulary between crates.
+fc-authz-wasi     = { path = "../fc-authz-wasi", features = ["wasmos-host-bindings"] }
+# The wasmos abstraction — this is the ONLY way any type here
+# reaches a runtime; direct `wasmtime::` deps are architecturally
+# forbidden per ADR-0029.
+wasmos-runtime-api = { path = "../../../../runtime/api" }
+# async-trait: the `#[host_iface]` (async variant) proc macro
+# emits `#[async_trait]` on the generated `impl HostCall`.
+async-trait        = "0.1"
+thiserror.workspace = true
+
+[dev-dependencies]
+tokio             = { version = "1", features = ["rt-multi-thread", "macros"] }
+fc-contact-registry = { path = "../fc-contact-registry" }

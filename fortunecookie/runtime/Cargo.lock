@@ -1909,6 +1909,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-human-response-wasi-bindings"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "fc-authz-wasi",
+ "fc-contact-registry",
+ "fc-human-contact",
+ "fc-human-response",
+ "thiserror 2.0.19",
+ "tokio",
+ "wasmos-runtime-api",
+]
+
+[[package]]
 name = "fc-issuer"
 version = "0.1.0"
 dependencies = [
