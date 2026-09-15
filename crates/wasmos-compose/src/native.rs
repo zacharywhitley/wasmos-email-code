@@ -3393,29 +3393,41 @@ fn compute_source_import_shapes(
 /// route through a `TypeSource` enum with `FromSource(bytes) |
 /// Synthesized(InstanceType)` variants.
 ///
-/// **Progress 2026-09-14.** Blocker 2 landed as
-/// [`component_types_equivalent`] (recursive structural walker with
-/// per-instance local type-table resolution + `Equivalent/Distinct/
-/// Unknown` tri-state). Blocker 1 landed *partially* as
-/// [`try_synthesize_union_instance_type`] — produces a
-/// `wasm_encoder::InstanceType` whose exports are the union of every
-/// candidate's exports, checking equivalence for shared names. Both
-/// utilities have unit tests including a kanidm-shape simulation
-/// (asymmetric methods on the same conceptual resource fold into a
-/// merged export set). Blocker 1 currently declines `Alias` +
-/// `CoreType` + nested instance-typed exports (returns
-/// `SynthesisError::Unhandled`); those cases still need the cross-
-/// source alias-target classifier.
+/// **Progress 2026-09-15.** Blockers 2 + 3 fully landed; Blocker 1 is
+/// implemented for TOP-LEVEL alias-outer refs and every alias-free
+/// candidate shape.
 ///
-/// **Remaining — Blocker 3 emit-path wiring.** With the synthesizer
-/// available, the reencode path needs a hook that swaps a
-/// synthesized instance-type body for one specific import name.
-/// Concrete recipe: run `try_synthesize_union_instance_type` for
-/// each shared-import name in the mixed-shape set; if it succeeds,
-/// stash the encoded bytes and have
-/// `reencode_top_level_types_and_imports_with_options` emit those
-/// bytes in place of the canonical source's original declaration
-/// when it processes that import name.
+/// * [`component_types_equivalent`] — recursive structural walker with
+///   per-instance local type-table resolution + `Equivalent/Distinct/
+///   Unknown` tri-state.
+/// * [`try_synthesize_union_instance_type`] — widest-candidate +
+///   symmetric-widening synthesis over alias-free candidates via a
+///   custom `OffsetReencoder`. Handles inline funcs, resources,
+///   typed methods, records, variants — every construct
+///   `wasm_encoder::reencode::parse_component_type` accepts.
+/// * [`try_synthesize_union_instance_type_with_outer`] — alias
+///   inlining pass: intercepts each candidate's TOP-LEVEL
+///   `alias outer 1 N` refs, replaces each with an inlined
+///   `Type(outer_types[N])` declaration, then reparses the alias-
+///   free bytes and hands them to symmetric widening.
+/// * [`emit_outer_import_wrapper_component`] pre-emits the union
+///   type + import as the wrapper's first sections, seeds
+///   `outer_import_by_name` for first-emit-wins dedup.
+///
+/// **Remaining — recursive alias inlining at every depth.** The
+/// current alias-target classifier handles TOP-LEVEL aliases in the
+/// candidate's instance body. Aliases nested inside inline
+/// `Type(...)` declarations (e.g. an outer-world type that itself
+/// contains an `alias outer 1 N` ref to yet another outer type)
+/// are copied verbatim by `parse_component_type` and leave dangling
+/// refs in the union output. Fixing requires a depth-tracking
+/// custom `ReencodeComponent` that overrides
+/// `parse_component_instance_type_declaration` at every recursion
+/// level and inlines aliases whose `count` matches the current
+/// depth — a mechanical extension but genuine additional
+/// implementation code. Until it lands, plans with deeply-nested
+/// alias-outer refs (kanidm-wasm slice-2b in particular) exit via
+/// the pass-4 wasmparser guard with "unknown type N".
 ///
 /// **Current fallback.** `detect_shape_divergence_gaps` (called from
 /// `emit_outer_import_wrapper_component` right after
