@@ -4214,19 +4214,65 @@ fn try_synthesize_union_instance_type_with_outer(
         let a = &export_sets[*i];
         (0..candidates.len()).all(|j| j == *i || a.is_superset(&export_sets[j]))
     });
-    let Some(w) = widest_idx else {
-        return Err(SynthesisError::Unhandled {
-            reason: "alias-inlining path requires a strict-superset candidate; \
-                     symmetric widening with cross-source alias resolution deferred"
-                .into(),
-        });
-    };
-    // Signature-agreement check on shared exports.
-    if let Some(err) = check_shared_export_signatures(candidates) {
+    // Even without a strict-superset widest, we can still make
+    // progress by alias-inlining each candidate independently, then
+    // reparsing the alias-free bytes and delegating to the base
+    // synthesizer. Symmetric widening then handles the export union
+    // over the (now alias-free) candidates without a special path.
+    let mut all_bytes: Vec<Vec<u8>> = Vec::with_capacity(candidates.len());
+    for (decls, outer_types) in candidates.iter().zip(outer.iter()) {
+        let inst = translate_instance_body_with_alias_inlining(decls, outer_types)?;
+        let mut cs = wasm_encoder::ComponentTypeSection::new();
+        cs.instance(&inst);
+        let mut c = wasm_encoder::Component::new();
+        c.section(&cs);
+        all_bytes.push(c.finish());
+    }
+    // Parse each into alias-free InstanceTypeDeclaration lists.
+    // Careful: the parsed decls borrow from `all_bytes` — we must
+    // consume everything inside this function before it returns.
+    let mut alias_free_decls: Vec<Box<[wasmparser::InstanceTypeDeclaration<'_>]>> =
+        Vec::with_capacity(candidates.len());
+    for bytes in &all_bytes {
+        let mut found: Option<Box<[wasmparser::InstanceTypeDeclaration<'_>]>> = None;
+        for payload in wasmparser::Parser::new(0).parse_all(bytes) {
+            let payload = payload.map_err(|e| SynthesisError::Unhandled {
+                reason: format!("reparse after alias-inlining failed: {e:?}"),
+            })?;
+            if let wasmparser::Payload::ComponentTypeSection(reader) = payload {
+                for ty in reader {
+                    let ty = ty.map_err(|e| SynthesisError::Unhandled {
+                        reason: format!("reparse type after alias-inlining failed: {e:?}"),
+                    })?;
+                    if let wasmparser::ComponentType::Instance(d) = ty {
+                        found = Some(d);
+                        break;
+                    }
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+        alias_free_decls.push(found.ok_or_else(|| SynthesisError::Unhandled {
+            reason: "no Instance type in reparsed alias-inlined bytes".into(),
+        })?);
+    }
+    let alias_free_refs: Vec<&[wasmparser::InstanceTypeDeclaration<'_>]> =
+        alias_free_decls.iter().map(|b| b.as_ref()).collect();
+    // Signature-agreement check now runs on the alias-free bodies.
+    if let Some(err) = check_shared_export_signatures(&alias_free_refs) {
         return Err(err);
     }
-    // Translate the widest candidate manually, inlining aliases.
-    translate_instance_body_with_alias_inlining(candidates[w], outer[w])
+    // Try widest-candidate path first if one candidate's exports are
+    // now a superset (they might be by name — alias-inlining doesn't
+    // change export names).
+    if let Some(w) = widest_idx {
+        return translate_instance_body_with_alias_inlining(candidates[w], outer[w]);
+    }
+    // No strict-superset: delegate to base synthesizer, which will
+    // route through symmetric widening on the alias-free decls.
+    try_synthesize_union_instance_type(&alias_free_refs)
 }
 
 /// Translate an InstanceType body from wasmparser to wasm_encoder,
