@@ -1,0 +1,329 @@
+//! End-to-end tests for `fc-model` — write model / rule /
+//! identity / grant-set JSON to a tempdir, invoke the binary, and
+//! check the exit code + captured output.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::Command;
+
+fn tempdir(prefix: &str) -> PathBuf {
+    let mut base = std::env::temp_dir();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    base.push(format!("{prefix}-{}-{now}", std::process::id()));
+    std::fs::create_dir_all(&base).unwrap();
+    base
+}
+
+fn write_file(dir: &std::path::Path, name: &str, contents: &str) -> PathBuf {
+    let p = dir.join(name);
+    let mut f = std::fs::File::create(&p).unwrap();
+    f.write_all(contents.as_bytes()).unwrap();
+    p
+}
+
+fn bin() -> PathBuf {
+    // Cargo runs integration tests with CARGO_BIN_EXE_<name>
+    // pointing at the compiled binary. Same trick assert_cmd uses,
+    // hand-rolled here so this crate does not need a dev-dep on it.
+    PathBuf::from(env!("CARGO_BIN_EXE_fc-model"))
+}
+
+/// A compiled model with `user` + `read` capability + a resource
+/// named `path`. Used by every scenario below so they share one
+/// deterministic model id.
+fn compiled_model_json() -> String {
+    use security_model_core::{
+        compile, CapabilityDef, ModelSource, PrincipalType, ResourceDef, SecurityModel,
+    };
+    let m = compile(&ModelSource {
+        model: SecurityModel {
+            namespace: "ai.tegmentum.test".into(),
+            version: "1.0.0".into(),
+            principals: vec![PrincipalType {
+                name: "user".into(),
+            }],
+            attributes: Vec::new(),
+            relationships: Vec::new(),
+            resources: vec![ResourceDef {
+                name: "path".into(),
+                wit_type: "wasi:fs/types.path".into(),
+            }],
+            capabilities: vec![CapabilityDef {
+                operation: "wasi:fs/read@1.0.0".into(),
+                resource_parameter: Some("path".into()),
+            }],
+        },
+    })
+    .unwrap();
+    serde_json::to_string_pretty(&m).unwrap()
+}
+
+// ── inspect ──────────────────────────────────────────────────────
+
+#[test]
+fn inspect_reports_model_vocabulary_in_json() {
+    let dir = tempdir("fc-model-inspect");
+    let model = write_file(&dir, "model.json", &compiled_model_json());
+
+    let out = Command::new(bin())
+        .arg("inspect")
+        .arg("--model")
+        .arg(&model)
+        .arg("--json")
+        .output()
+        .expect("spawn fc-model");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json out");
+    assert_eq!(report["namespace"], "ai.tegmentum.test");
+    assert_eq!(report["principals"][0], "user");
+    assert_eq!(
+        report["capabilities"][0]["operation"],
+        "wasi:fs/read@1.0.0"
+    );
+    assert_eq!(
+        report["capabilities"][0]["resource_parameter"],
+        "path"
+    );
+
+    let _ = std::fs::remove_file(&model);
+    let _ = std::fs::remove_dir(&dir);
+}
+
+#[test]
+fn inspect_missing_model_file_exits_config() {
+    let missing = std::env::temp_dir().join("fc-model-does-not-exist.json");
+    let _ = std::fs::remove_file(&missing);
+    let status = Command::new(bin())
+        .arg("inspect")
+        .arg("--model")
+        .arg(&missing)
+        .status()
+        .expect("spawn fc-model");
+    assert_eq!(status.code(), Some(65));
+}
+
+// ── eval ────────────────────────────────────────────────────────
+
+#[test]
+fn eval_allows_when_rule_matches() {
+    let dir = tempdir("fc-model-eval-allow");
+    let model_json = compiled_model_json();
+    let model = write_file(&dir, "model.json", &model_json);
+
+    // `all { }` — vacuously true — always allows.
+    let rule = write_file(
+        &dir,
+        "rule.json",
+        r#"{ "kind": "all", "children": [] }"#,
+    );
+
+    // Identity with `user:alice` and no attributes / relationships.
+    let identity = write_file(
+        &dir,
+        "identity.json",
+        r#"{
+            "principal": { "principal_type": "user", "id": "alice" },
+            "attributes": {},
+            "relationships": []
+        }"#,
+    );
+
+    let out = Command::new(bin())
+        .arg("eval")
+        .arg("--model")
+        .arg(&model)
+        .arg("--rule")
+        .arg(&rule)
+        .arg("--identity")
+        .arg(&identity)
+        .arg("--json")
+        .output()
+        .expect("spawn fc-model");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["decision"], "allow");
+    assert_eq!(report["rule_kind"], "all");
+    let _ = std::fs::remove_file(&model);
+    let _ = std::fs::remove_file(&rule);
+    let _ = std::fs::remove_file(&identity);
+    let _ = std::fs::remove_dir(&dir);
+}
+
+#[test]
+fn eval_denies_and_returns_exit_1_when_rule_deny() {
+    let dir = tempdir("fc-model-eval-deny");
+    let model = write_file(&dir, "model.json", &compiled_model_json());
+    // `any { }` — vacuously false.
+    let rule = write_file(&dir, "rule.json", r#"{ "kind": "any", "children": [] }"#);
+    let identity = write_file(
+        &dir,
+        "identity.json",
+        r#"{
+            "principal": { "principal_type": "user", "id": "alice" },
+            "attributes": {},
+            "relationships": []
+        }"#,
+    );
+    let status = Command::new(bin())
+        .arg("eval")
+        .arg("--model")
+        .arg(&model)
+        .arg("--rule")
+        .arg(&rule)
+        .arg("--identity")
+        .arg(&identity)
+        .status()
+        .expect("spawn fc-model");
+    assert_eq!(status.code(), Some(1));
+    let _ = std::fs::remove_file(&model);
+    let _ = std::fs::remove_file(&rule);
+    let _ = std::fs::remove_file(&identity);
+    let _ = std::fs::remove_dir(&dir);
+}
+
+#[test]
+fn eval_uses_predicate_mock_flag() {
+    let dir = tempdir("fc-model-eval-predicate");
+    let model = write_file(&dir, "model.json", &compiled_model_json());
+    let rule = write_file(
+        &dir,
+        "rule.json",
+        r#"{ "kind": "predicate", "id": "cool" }"#,
+    );
+    let identity = write_file(
+        &dir,
+        "identity.json",
+        r#"{
+            "principal": { "principal_type": "user", "id": "alice" },
+            "attributes": {},
+            "relationships": []
+        }"#,
+    );
+
+    let out = Command::new(bin())
+        .arg("eval")
+        .arg("--model")
+        .arg(&model)
+        .arg("--rule")
+        .arg(&rule)
+        .arg("--identity")
+        .arg(&identity)
+        .arg("--predicate")
+        .arg("cool=allow")
+        .arg("--json")
+        .output()
+        .expect("spawn fc-model");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["decision"], "allow");
+    assert_eq!(report["rule_kind"], "predicate");
+    let _ = std::fs::remove_file(&model);
+    let _ = std::fs::remove_file(&rule);
+    let _ = std::fs::remove_file(&identity);
+    let _ = std::fs::remove_dir(&dir);
+}
+
+// ── attenuate ────────────────────────────────────────────────────
+
+#[test]
+fn attenuate_allow_binds_child_to_parent() {
+    use security_model_core::compile;
+    // Compile once through code so we can pull the capability id
+    // out for the grant JSON — no way to know the id ahead of time
+    // without the compiler.
+    let model_json = compiled_model_json();
+    let m: security_model_core::CompiledModel = serde_json::from_str(&model_json).unwrap();
+    let cap = m.capability_id("wasi:fs/read@1.0.0").unwrap();
+    let _ = compile;
+    let cap_hex = cap.to_string();
+
+    let dir = tempdir("fc-model-attenuate-allow");
+    let model = write_file(&dir, "model.json", &model_json);
+    // Parent grants unbounded read; child asks for read scoped to /etc.
+    let parent = write_file(
+        &dir,
+        "parent.json",
+        &format!(
+            r#"{{ "grants": [ {{ "capability": "{cap_hex}" }} ] }}"#,
+        ),
+    );
+    let child = write_file(
+        &dir,
+        "child.json",
+        &format!(
+            r#"{{ "grants": [ {{ "capability": "{cap_hex}", "resource": "/etc" }} ] }}"#,
+        ),
+    );
+
+    let out = Command::new(bin())
+        .arg("attenuate")
+        .arg("--model")
+        .arg(&model)
+        .arg("--parent")
+        .arg(&parent)
+        .arg("--child")
+        .arg(&child)
+        .arg("--json")
+        .output()
+        .expect("spawn fc-model");
+    assert!(
+        out.status.success(),
+        "expected success, stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["decision"], "allow");
+    assert_eq!(report["summary"]["bindings"][0]["child"]["resource"], "/etc");
+
+    let _ = std::fs::remove_file(&model);
+    let _ = std::fs::remove_file(&parent);
+    let _ = std::fs::remove_file(&child);
+    let _ = std::fs::remove_dir(&dir);
+}
+
+#[test]
+fn attenuate_deny_returns_exit_1() {
+    let model_json = compiled_model_json();
+    let m: security_model_core::CompiledModel = serde_json::from_str(&model_json).unwrap();
+    let cap = m.capability_id("wasi:fs/read@1.0.0").unwrap();
+    let cap_hex = cap.to_string();
+
+    let dir = tempdir("fc-model-attenuate-deny");
+    let model = write_file(&dir, "model.json", &model_json);
+    // Parent scoped to /etc; child widens to /var.
+    let parent = write_file(
+        &dir,
+        "parent.json",
+        &format!(
+            r#"{{ "grants": [ {{ "capability": "{cap_hex}", "resource": "/etc" }} ] }}"#,
+        ),
+    );
+    let child = write_file(
+        &dir,
+        "child.json",
+        &format!(
+            r#"{{ "grants": [ {{ "capability": "{cap_hex}", "resource": "/var" }} ] }}"#,
+        ),
+    );
+
+    let status = Command::new(bin())
+        .arg("attenuate")
+        .arg("--model")
+        .arg(&model)
+        .arg("--parent")
+        .arg(&parent)
+        .arg("--child")
+        .arg(&child)
+        .status()
+        .expect("spawn fc-model");
+    assert_eq!(status.code(), Some(1));
+
+    let _ = std::fs::remove_file(&model);
+    let _ = std::fs::remove_file(&parent);
+    let _ = std::fs::remove_file(&child);
+    let _ = std::fs::remove_dir(&dir);
+}

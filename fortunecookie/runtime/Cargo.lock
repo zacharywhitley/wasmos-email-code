@@ -2006,6 +2006,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-model"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "security-model-core",
+ "security-model-iam",
+ "security-model-interposer",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.19",
+]
+
+[[package]]
 name = "fc-opa-bridge-compile"
 version = "0.1.0"
 dependencies = [
@@ -4476,6 +4489,16 @@ name = "security-model-iam"
 version = "0.1.0"
 dependencies = [
  "security-model-core",
+ "serde",
+ "thiserror 2.0.19",
+]
+
+[[package]]
+name = "security-model-interposer"
+version = "0.1.0"
+dependencies = [
+ "security-model-core",
+ "security-model-iam",
  "serde",
  "thiserror 2.0.19",
 ]
