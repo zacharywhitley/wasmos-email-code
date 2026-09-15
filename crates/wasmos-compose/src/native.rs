@@ -3421,20 +3421,26 @@ fn compute_source_import_shapes(
 ///   type + import as the wrapper's first sections, seeds
 ///   `outer_import_by_name` for first-emit-wins dedup.
 ///
-/// **Remaining — outer-type resolution for aliased top-level types.**
-/// When a source component's top-level type namespace includes
-/// entries produced by ComponentAliasSection (e.g. `alias export`
-/// pulling a type from an instantiated instance), those entries are
-/// carried as `None` in the `outer_types` table extracted by
-/// `extract_named_import_instance_body`. `RecursiveInliner`
-/// therefore can't inline them and falls through to emitting the
-/// original `alias outer 1 N` ref verbatim — which
-/// `has_any_alias_recursive` catches upstream, so the composition
-/// safely falls back to the diagnostic path rather than emitting
-/// invalid bytes. Fully resolving the aliased top-level entries
-/// requires tracking instantiated instances at the top level and
-/// projecting their exports — a bigger cross-source resolver than
-/// the current classifier implements.
+/// **Remaining — internal type-reference remapping across scope
+/// migration.** After extensive work on the pipeline (extraction,
+/// alias-export projection, per-slot remap, dangling-alias
+/// depth-tracking), the kanidm-wasm reproducer now runs end-to-end
+/// through synthesis and produces bytes. wasmparser catches a
+/// residual mismatch: types like `Record { data: Type(2) }` are
+/// inlined verbatim when their outer slot is resolved, but their
+/// INTERNAL type-index references still point at the source's
+/// local scope (e.g. plugin-types' local slot 2 = `list<u8>`) —
+/// not the union's slot. The inliner needs to be a full type-graph
+/// flattener: for each inlined type, recursively resolve its
+/// referenced sub-types AND remap their indices to the union's
+/// layout.
+///
+/// That's the concrete last piece — everything above and around
+/// it is in place. The infrastructure supports it; extension
+/// requires walking `ComponentDefinedType::Record` / `List` /
+/// `Variant` / `Result` / etc and rewriting their embedded
+/// `ComponentValType::Type(N)` references through an index-remap
+/// table populated during translation.
 ///
 /// **Current fallback.** `detect_shape_divergence_gaps` (called from
 /// `emit_outer_import_wrapper_component` right after
