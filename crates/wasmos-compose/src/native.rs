@@ -4560,6 +4560,63 @@ pub(crate) fn try_synthesize_union_instance_type(
     Ok(out)
 }
 
+/// Recursive alias detector: returns true if any InstanceTypeDeclaration
+/// in `decls`, or any nested type body reachable from those decls,
+/// contains an `Alias` declaration. Used by synthesis paths to gate
+/// on true alias-freeness — a top-level check is insufficient because
+/// nested Type bodies (inline Instance / Component types) can contain
+/// their own Alias declarations that would dangle if the enclosing
+/// body were verbatim-hoisted into the wrapper.
+fn has_any_alias_recursive(decls: &[wasmparser::InstanceTypeDeclaration<'_>]) -> bool {
+    use wasmparser::{ComponentType as CT, InstanceTypeDeclaration as ITD};
+    for decl in decls {
+        match decl {
+            ITD::Alias(_) => return true,
+            ITD::Type(t) => match t {
+                CT::Instance(inner) => {
+                    if has_any_alias_recursive(inner) {
+                        return true;
+                    }
+                }
+                CT::Component(inner_decls) => {
+                    if has_any_alias_in_component_type_decls(inner_decls) {
+                        return true;
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    false
+}
+
+fn has_any_alias_in_component_type_decls(
+    decls: &[wasmparser::ComponentTypeDeclaration<'_>],
+) -> bool {
+    use wasmparser::{ComponentType as CT, ComponentTypeDeclaration as CTD};
+    for decl in decls {
+        match decl {
+            CTD::Alias(_) => return true,
+            CTD::Type(t) => match t {
+                CT::Instance(inner) => {
+                    if has_any_alias_recursive(inner) {
+                        return true;
+                    }
+                }
+                CT::Component(inner) => {
+                    if has_any_alias_in_component_type_decls(inner) {
+                        return true;
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Widest-candidate-verbatim path: when one candidate's EXPORT-NAME
 /// SET is a strict superset of every other's, we translate that
 /// candidate verbatim via `wasm_encoder::reencode::component_utils::
@@ -4591,15 +4648,15 @@ fn try_widest_candidate_union(
     if candidates.len() < 2 {
         return Ok(None);
     }
-    // Alias-outer refs in the source's declaration reference types in
-    // its own outer world. Hoisting them into the wrapper's outer type
-    // section (which is what our emit path does) leaves the alias
-    // pointing at wrapper-type indices that don't exist. Bail so the
-    // caller falls through — either symmetric widening or the pre-
-    // emit diagnostic. See doc comment on `try_symmetric_widening`
-    // for the full rationale.
+    // Alias-outer refs — at ANY nesting depth — reference types in
+    // the source's own scope. Verbatim-copying them into the wrapper
+    // leaves them dangling. `has_any_alias` recurses through nested
+    // Type bodies looking for aliases too, so intermediate-scope
+    // aliases (like the ones in kanidm-wasm's plugin-context nested
+    // types) also cause a clean fallback rather than an invalid
+    // wrapper emission.
     for decls in candidates {
-        if decls.iter().any(|d| matches!(d, ITD::Alias(_))) {
+        if has_any_alias_recursive(decls) {
             return Ok(None);
         }
     }
@@ -4728,22 +4785,11 @@ fn try_symmetric_widening(
     if candidates.len() < 2 {
         return Ok(None);
     }
-    // If any candidate has an Alias(Outer{...}) declaration, symmetric
-    // widening can't safely produce valid wrapper bytes: the alias
-    // references types in the source's own outer world (a subcomponent
-    // scope) that don't exist in the wrapper's outer world at the same
-    // indices. Copying the alias verbatim into the union produces bytes
-    // wasmparser rejects with "unknown type N: index out of bounds".
-    //
-    // Rewriting alias-outer targets requires walking each source's
-    // outer types + re-declaring equivalent types in the wrapper +
-    // rewriting the alias indices to point at the wrapper's decls
-    // (Blocker 1's remaining cross-source alias-target classifier).
-    // Return None so the caller falls back to the diagnostic path,
-    // which enumerates per-source missing exports and gives the
-    // operator an actionable message.
+    // Alias check — recursive — for the same reason as
+    // try_widest_candidate_union. Nested alias-outer refs inside
+    // Type bodies would leave dangling references in the union.
     for decls in candidates {
-        if decls.iter().any(|d| matches!(d, ITD::Alias(_))) {
+        if has_any_alias_recursive(decls) {
             return Ok(None);
         }
     }
