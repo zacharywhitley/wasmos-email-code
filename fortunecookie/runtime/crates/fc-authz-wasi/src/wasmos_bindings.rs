@@ -91,6 +91,64 @@ impl From<OperationView> for InternalOperation {
     }
 }
 
+/// FC-0030 §4.2 challenge — WitRecord mirror of
+/// [`fc_human_contact::Challenge`]. Shape-only artifact here; a
+/// companion `ResponsesHost` wrapping
+/// [`fc_human_response::HumanResponseService`] lives in a follow-on
+/// crate to avoid dragging the fc-human-response dep graph into
+/// this crate. Placing the derive here (rather than deferring
+/// entirely to that companion crate) proves the WIT shape decodes
+/// today, and downstream consumers can name it through
+/// `fc_authz_wasi::wasmos_bindings::ChallengeView` when they build
+/// the response bindings.
+///
+/// Wire form:
+/// ```text
+/// record {
+///     id: string,
+///     request-id: string,
+///     action-class: string,
+///     prompt: option<string>,
+///     expires-at: s64,
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq, WitRecord)]
+pub struct ChallengeView {
+    /// Stable challenge id.
+    pub id: String,
+    /// The durable authorization request this challenge belongs to.
+    pub request_id: String,
+    /// Short action-class label for the notification.
+    pub action_class: String,
+    /// Optional human-readable prompt.
+    pub prompt: Option<String>,
+    /// POSIX epoch seconds at which the challenge stops accepting
+    /// responses.
+    pub expires_at: i64,
+}
+
+/// FC-0030 §4.2 response-result — WitRecord mirror of
+/// [`fc_human_response::ResponseResult`]. Shape-only; same rationale
+/// as [`ChallengeView`].
+///
+/// Wire form:
+/// ```text
+/// record {
+///     outcome: authorization-outcome-view,
+///     was-replay: bool,
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq, WitRecord)]
+pub struct ResponseResultView {
+    /// Post-reevaluation outcome from the manager. Reuses
+    /// [`AuthorizationOutcomeView`] to keep the wire vocabulary
+    /// small.
+    pub outcome: AuthorizationOutcomeView,
+    /// True on a replay path (`respond` after the request already
+    /// transitioned). FC-0030 §8.5 makes replays idempotent.
+    pub was_replay: bool,
+}
+
 /// FC-0029 §17 request state — WitEnum mirror of
 /// [`fc_authz_request::RequestState`]. Payload-free discriminants,
 /// so this is the smallest of the wasmos derives (a plain string
@@ -1437,6 +1495,59 @@ mod tests {
                 assert_eq!(cap.operation_hash, expected.0);
             }
             other => panic!("expected Allowed for zero-requirements: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn responses_challenge_view_round_trips_as_value() {
+        // Shape-only test — no host_iface dispatch, just proves the
+        // ChallengeView WitRecord derive lifts to/from Value cleanly.
+        // A companion crate wraps HumanResponseService and hangs a
+        // ResponsesHost off this same WitRecord.
+        use wasmos_runtime_api::WitBridge;
+
+        let ch = ChallengeView {
+            id: "HC-9".into(),
+            request_id: "FC-9".into(),
+            action_class: "deploy.confirm".into(),
+            prompt: Some("Confirm production deploy?".into()),
+            expires_at: 1_800_000_000,
+        };
+        let value = ch.clone().to_value();
+        let restored = ChallengeView::from_value(value).expect("round-trip");
+        assert_eq!(restored, ch);
+    }
+
+    #[test]
+    fn responses_response_result_view_round_trips_as_value() {
+        // The nested AuthorizationOutcomeView composes cleanly — a
+        // WitRecord whose only field is itself a WitVariant carrying
+        // yet more nested records + variants (the fully-nested
+        // Allowed case with CapabilityReferenceView + ScopeView +
+        // UseCountView). Exercises the deepest derive recursion we
+        // support today.
+        use wasmos_runtime_api::WitBridge;
+
+        let cap = CapabilityReferenceView {
+            id: "cap-FC-9".into(),
+            operation_hash: vec![0xab; 32],
+            policy_version: 1,
+            scope: ScopeView::TimeBounded(2_000_000_000),
+            use_count: UseCountView::Bounded(3),
+            expires_at: Some(2_000_000_000),
+        };
+        let result = ResponseResultView {
+            outcome: AuthorizationOutcomeView::Allowed(cap.clone()),
+            was_replay: false,
+        };
+        let value = result.clone().to_value();
+        let restored = ResponseResultView::from_value(value).expect("round-trip");
+        assert_eq!(restored, result);
+        // Verify the Allowed(CapabilityReferenceView) payload
+        // survives byte-verbatim.
+        match restored.outcome {
+            AuthorizationOutcomeView::Allowed(c) => assert_eq!(c, cap),
+            other => panic!("expected Allowed, got {other:?}"),
         }
     }
 
