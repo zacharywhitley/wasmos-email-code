@@ -1,12 +1,13 @@
-//! Slice-2b failure reproducer using the kanidm-wasm compose shape.
+//! Slice-2b regression coverage using the kanidm-wasm compose shape.
 //!
 //! Loads three real components from `tests/fixtures/kanidm-wasm-slice2b/`,
 //! builds the same plan `~/git/kanidm-wasm/crates/kanidm-core-composer`
-//! builds, and confirms `compose_native_v2` currently fails the
-//! slice-2b guard with "unknown instance 2: instance index out of
-//! bounds". When the guard passes (slice-2b lands adapter synthesis
-//! for cross-source `use` resource references), the assert flips —
-//! that's when we drop the `wac plug` fallback in kanidm-wasm's
+//! builds, and confirms `compose_native_v2` produces a valid wrapper
+//! component for the shape. Slice-11 (adapter synthesis) + slice-2b
+//! (union synthesis + type-graph flattener) together closed the
+//! previously-failing "unknown instance", "resource types are not
+//! the same", and "type mismatch in record field `data`" gaps.
+//! Kanidm-wasm can now drop the `wac plug` fallback in
 //! build-component.sh.
 //!
 //! Opt-in via `WASMOS_KANIDM_SLICE2B=1` so the default test run
@@ -49,10 +50,11 @@ fn fixture_dir() -> PathBuf {
         .join("tests/fixtures/kanidm-wasm-slice2b")
 }
 
-/// Opt-in slice-2b reproducer. Set `WASMOS_KANIDM_SLICE2B=1` to run.
-/// Currently asserts the compose FAILS with the known slice-2b
-/// guard error — when the guard passes, invert the assertion and
-/// delete the fallback in kanidm-wasm's build-component.sh.
+/// Opt-in slice-2b regression check. Set `WASMOS_KANIDM_SLICE2B=1`
+/// to run. Asserts the compose SUCCEEDS and the emitted wrapper is a
+/// well-formed component (defence-in-depth against emit-time
+/// regressions). Kanidm-wasm's build-component.sh can drop the
+/// `wac plug` fallback whenever this test remains green on main.
 #[test]
 fn kanidm_wasm_slice2b_repro() {
     if std::env::var("WASMOS_KANIDM_SLICE2B").is_err() {
@@ -114,44 +116,18 @@ fn kanidm_wasm_slice2b_repro() {
     blobs.insert(noop_digest, noop);
     blobs.insert(sqlite_digest, sqlite);
     let store = BlobStore { inner: blobs };
-    match compose(&plan, &store) {
-        Ok(result) => {
-            // Guard passed — validate the bytes are actually a
-            // component (defence in depth).
-            let is_component = wasmparser::Parser::is_component(&result.bytes);
-            assert!(
-                is_component,
-                "compose succeeded but output isn't a component"
-            );
-            // When we reach here, slice-2b has stabilised for this
-            // shape. Delete the `wac plug` fallback in
-            // kanidm-wasm's build-component.sh.
-            eprintln!(
-                "kanidm-wasm slice-2b now composes cleanly — drop the wac fallback"
-            );
-        }
-        Err(e) => {
-            let msg = e.to_string();
-            eprintln!("kanidm-wasm slice-2b compose still failing (expected): {msg}");
-            // Slice-11 adapter synthesis (2026-09-14) fixes the
-            // cross-import `use` resource-identity trap that used to
-            // produce "unknown instance N: out of bounds" and
-            // "resource types are not the same". The remaining
-            // failure mode for the kanidm plan is SHAPE DIVERGENCE —
-            // plugin-noop's plugin-context has methods kanidm-core's
-            // shape lacks (and vice versa), so canonical-source
-            // selection can't pick a strict-superset. That's a
-            // separate defect in slice-10 (`select_canonical_sources`
-            // + a union-synthesis follow-up). The reproducer
-            // therefore tolerates all three shape-family errors
-            // until union-synthesis lands.
-            assert!(
-                msg.contains("unknown instance 2")
-                    || msg.contains("slice 2b")
-                    || msg.contains("resource types are not the same")
-                    || msg.contains("shape divergence"),
-                "unexpected compose failure: {msg}"
-            );
-        }
-    }
+    let result = compose(&plan, &store)
+        .expect("kanidm-wasm slice-2b should compose cleanly after the type-graph flattener");
+    let is_component = wasmparser::Parser::is_component(&result.bytes);
+    assert!(
+        is_component,
+        "compose succeeded but output isn't a component"
+    );
+    // Second layer of defence: the compose pass already runs its own
+    // wasmparser guard before returning, but a full-features
+    // validator catches anything the guard's default feature set
+    // might skim past.
+    wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+        .validate_all(&result.bytes)
+        .expect("emitted wrapper must validate under wasmparser --features=all");
 }

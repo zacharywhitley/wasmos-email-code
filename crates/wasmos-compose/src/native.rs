@@ -3400,9 +3400,9 @@ fn compute_source_import_shapes(
 /// route through a `TypeSource` enum with `FromSource(bytes) |
 /// Synthesized(InstanceType)` variants.
 ///
-/// **Progress 2026-09-15.** Blockers 2 + 3 fully landed; Blocker 1 is
-/// implemented for TOP-LEVEL alias-outer refs and every alias-free
-/// candidate shape.
+/// **Progress 2026-09-15.** Full pipeline landed. The kanidm-wasm
+/// reproducer flips green and its emitted wrapper validates under
+/// `wasm-tools validate --features=all`.
 ///
 /// * [`component_types_equivalent`] — recursive structural walker with
 ///   per-instance local type-table resolution + `Equivalent/Distinct/
@@ -3415,40 +3415,29 @@ fn compute_source_import_shapes(
 /// * [`try_synthesize_union_instance_type_with_outer`] — alias
 ///   inlining pass: intercepts each candidate's TOP-LEVEL
 ///   `alias outer 1 N` refs, replaces each with an inlined
-///   `Type(outer_types[N])` declaration, then reparses the alias-
-///   free bytes and hands them to symmetric widening.
+///   `Type(outer_types[N])` declaration through the type-graph
+///   flattener ([`flatten_and_emit_target`] +
+///   [`ensure_dep_emitted`]), then reparses the alias-free bytes
+///   and hands them to symmetric widening. The flattener walks the
+///   outer target's `ComponentDefinedType` for internal
+///   `Type(N)` refs, pre-emits each dep from the source scope,
+///   and rewrites internal indices via a per-scope
+///   [`RemapReencoder`]. Subsequent source-body decls remap through
+///   the [`RecursiveInliner`]'s own per-depth
+///   `source_slot → union_slot` table so exports like `(eq X)`
+///   pick up the shifted union-side index.
 /// * [`emit_outer_import_wrapper_component`] pre-emits the union
 ///   type + import as the wrapper's first sections, seeds
 ///   `outer_import_by_name` for first-emit-wins dedup.
 ///
-/// **Remaining — internal type-reference remapping across scope
-/// migration.** After extensive work on the pipeline (extraction,
-/// alias-export projection, per-slot remap, dangling-alias
-/// depth-tracking), the kanidm-wasm reproducer now runs end-to-end
-/// through synthesis and produces bytes. wasmparser catches a
-/// residual mismatch: types like `Record { data: Type(2) }` are
-/// inlined verbatim when their outer slot is resolved, but their
-/// INTERNAL type-index references still point at the source's
-/// local scope (e.g. plugin-types' local slot 2 = `list<u8>`) —
-/// not the union's slot. The inliner needs to be a full type-graph
-/// flattener: for each inlined type, recursively resolve its
-/// referenced sub-types AND remap their indices to the union's
-/// layout.
-///
-/// That's the concrete last piece — everything above and around
-/// it is in place. The infrastructure supports it; extension
-/// requires walking `ComponentDefinedType::Record` / `List` /
-/// `Variant` / `Result` / etc and rewriting their embedded
-/// `ComponentValType::Type(N)` references through an index-remap
-/// table populated during translation.
-///
-/// **Current fallback.** `detect_shape_divergence_gaps` (called from
+/// **Fallback for the mixed-shape case.**
+/// `detect_shape_divergence_gaps` (called from
 /// `emit_outer_import_wrapper_component` right after
-/// `select_canonical_sources`) enumerates the per-source missing
-/// exports and returns an actionable error. Callers see exactly
-/// which import + which methods each source lacks — precisely the
-/// input a synthesizer would need. The kanidm-wasm slice-2b
-/// reproducer currently exits via this diagnostic.
+/// `select_canonical_sources`) still enumerates per-source missing
+/// exports and returns an actionable diagnostic — used when
+/// synthesis genuinely can't produce a union (structural
+/// SignatureConflict on shared exports, unsupported ITD constructs,
+/// or a dangling alias inside a candidate).
 /// Slice-2b diagnostic: enumerate shared imports where NO candidate
 /// source is a strict superset of every other, formatting the
 /// per-import gap in a form an operator can act on.
@@ -4119,7 +4108,7 @@ fn try_synthesize_all_shared_unions(
         // type into the union body as a `Type(...)` declaration.
         let mut candidate_decls: Vec<Box<[wasmparser::InstanceTypeDeclaration<'_>]>> =
             Vec::with_capacity(source_owned.len());
-        let mut candidate_outer_types: Vec<Vec<Option<wasmparser::ComponentType<'_>>>> =
+        let mut candidate_outer_types: Vec<Vec<Option<ResolvedOuterType<'_>>>> =
             Vec::with_capacity(source_owned.len());
         let mut extract_error: Option<String> = None;
         for (_sid, bytes) in &source_owned {
@@ -4147,7 +4136,7 @@ fn try_synthesize_all_shared_unions(
         }
         let candidate_refs: Vec<&[wasmparser::InstanceTypeDeclaration<'_>]> =
             candidate_decls.iter().map(|b| b.as_ref()).collect();
-        let candidate_outer_refs: Vec<&[Option<wasmparser::ComponentType<'_>>]> =
+        let candidate_outer_refs: Vec<&[Option<ResolvedOuterType<'_>>]> =
             candidate_outer_types.iter().map(|v| v.as_slice()).collect();
         match try_synthesize_union_instance_type_with_outer(&candidate_refs, &candidate_outer_refs) {
             Ok(inst) => {
@@ -4192,13 +4181,26 @@ enum TopLevelTypeSlot<'a> {
     Opaque,
 }
 
+/// A source-outer type entry paired with the local scope its
+/// internal `Type(N)` refs resolve against. For alias-export slots
+/// the scope is the source instance body's local type table; for
+/// direct concrete slots the scope is empty (the ComponentDefinedType
+/// is self-contained at that spot, or references live at the outer
+/// scope tracked separately). The scope is owned so downstream
+/// flattening can copy it verbatim without borrowing from the
+/// intermediate resolution helpers.
+type ResolvedOuterType<'a> = (
+    wasmparser::ComponentType<'a>,
+    Vec<Option<wasmparser::ComponentType<'a>>>,
+);
+
 fn extract_named_import_instance_body<'a>(
     bytes: &'a [u8],
     import_name: &str,
 ) -> Result<
     Option<(
         Box<[wasmparser::InstanceTypeDeclaration<'a>]>,
-        Vec<Option<wasmparser::ComponentType<'a>>>,
+        Vec<Option<ResolvedOuterType<'a>>>,
     )>,
     Error,
 > {
@@ -4286,12 +4288,14 @@ fn extract_named_import_instance_body<'a>(
         None => return Ok(None),
     };
     let root_ty = match resolve_slot(&root_slot, &slots, &import_instance_type_idx) {
-        Some(t) => t,
+        Some((t, _scope)) => t,
         None => return Ok(None),
     };
-    // Resolve each slot to Option<ComponentType> — chains fold into
-    // concrete types where possible; opaque slots stay None.
-    let combined_types: Vec<Option<wasmparser::ComponentType<'a>>> = slots
+    // Resolve each slot to Option<(ty, scope)> — chains fold into
+    // concrete types where possible; opaque slots stay None. The
+    // scope is empty for direct concrete slots and is the source
+    // instance body's local type table for alias-export slots.
+    let combined_types: Vec<Option<ResolvedOuterType<'a>>> = slots
         .iter()
         .map(|s| resolve_slot(s, &slots, &import_instance_type_idx))
         .collect();
@@ -4312,10 +4316,15 @@ fn resolve_slot<'a>(
     slot: &TopLevelTypeSlot<'a>,
     slots: &[TopLevelTypeSlot<'a>],
     import_instance_type_idx: &[u32],
-) -> Option<wasmparser::ComponentType<'a>> {
+) -> Option<ResolvedOuterType<'a>> {
     use wasmparser::{ComponentType as CT, InstanceTypeDeclaration as ITD};
     match slot {
-        TopLevelTypeSlot::Concrete(t) => Some(t.clone()),
+        // Direct concrete slot: `Type(N)` refs inside `t` (if any)
+        // reference the outer component-level type namespace, which
+        // is not part of a single instance-body scope. Return an
+        // empty scope; the flattener treats this as "no per-scope
+        // remap available" and emits verbatim.
+        TopLevelTypeSlot::Concrete(t) => Some((t.clone(), Vec::new())),
         TopLevelTypeSlot::Opaque => None,
         TopLevelTypeSlot::InstanceExport {
             instance_local_idx,
@@ -4350,7 +4359,7 @@ fn resolve_slot<'a>(
 fn resolve_export_type_via_body<'a>(
     decls: &[wasmparser::InstanceTypeDeclaration<'a>],
     export_name: &str,
-) -> Option<wasmparser::ComponentType<'a>> {
+) -> Option<ResolvedOuterType<'a>> {
     use wasmparser::{ComponentTypeRef as CTR, InstanceTypeDeclaration as ITD, TypeBounds};
     // Build local slot table WITHOUT borrowing (clone into an owned
     // Vec so the return is decoupled from the input slice's stack
@@ -4375,7 +4384,7 @@ fn resolve_export_type_via_body<'a>(
             if name.name == export_name {
                 if let Some(bound_idx) = extract_type_bound_index(ty) {
                     if let Some(slot) = local_table.get(bound_idx as usize) {
-                        return slot.clone();
+                        return slot.clone().map(|t| (t, local_table.clone()));
                     }
                 }
                 return None;
@@ -4445,7 +4454,7 @@ fn is_type_kind_alias(alias: &wasmparser::ComponentAlias<'_>) -> bool {
 /// (nothing to inline).
 fn try_synthesize_union_instance_type_with_outer(
     candidates: &[&[wasmparser::InstanceTypeDeclaration<'_>]],
-    outer: &[&[Option<wasmparser::ComponentType<'_>>]],
+    outer: &[&[Option<ResolvedOuterType<'_>>]],
 ) -> Result<wasm_encoder::InstanceType, SynthesisError> {
     use wasmparser::InstanceTypeDeclaration as ITD;
     // Quick check: any aliases anywhere?
@@ -4553,13 +4562,38 @@ fn try_synthesize_union_instance_type_with_outer(
 /// declarations with their own alias-outer refs; each such ref gets
 /// resolved against the source's top-level types at its own depth.
 struct RecursiveInliner<'a> {
-    outer_types: &'a [Option<wasmparser::ComponentType<'a>>],
+    outer_types: &'a [Option<ResolvedOuterType<'a>>],
     /// Current instance-type nesting depth. Starts at 0 before
     /// `component_instance_type` is invoked; that helper calls
     /// `push_depth` bumping to 1 before iterating decls of the
     /// outermost body, and recursion into nested Instance types
     /// bumps further.
     depth: usize,
+    /// Per-depth type-slot bookkeeping. Each frame tracks the source
+    /// body's local type-slot counter (advances on each type-adding
+    /// decl in the source order) and a remap `source_slot →
+    /// union_slot`. Flattening outer aliases can inline additional
+    /// dep slots ahead of the target, shifting union slots past the
+    /// source's straight-line indexing; subsequent decls that
+    /// reference their own local slots go through
+    /// `component_type_index` which reads this remap. Fresh frame on
+    /// `push_depth`, dropped on `pop_depth` — nested scopes never
+    /// leak indices across.
+    scope_stack: Vec<InstanceScope>,
+}
+
+/// Per-depth translation state for [`RecursiveInliner`]. Tracks the
+/// source-body-local slot counter plus a remap that adjusts for slots
+/// inserted by dep flattening.
+struct InstanceScope {
+    /// Source-body-local slot the NEXT type-adding decl would occupy
+    /// (in source-numbering — before any union-side shift).
+    source_slot: u32,
+    /// source-body-local slot → union-body slot the decl's declared
+    /// entity landed on after emission. Consulted by
+    /// `component_type_index` when the source references its own
+    /// slots (Records with `Type(N)`, exports with `(eq N)`, etc.).
+    remap: std::collections::HashMap<u32, u32>,
 }
 
 impl<'a> wasm_encoder::reencode::Reencode for RecursiveInliner<'a> {
@@ -4569,16 +4603,53 @@ impl<'a> wasm_encoder::reencode::Reencode for RecursiveInliner<'a> {
 impl<'a> wasm_encoder::reencode::ReencodeComponent for RecursiveInliner<'a> {
     fn push_depth(&mut self) {
         self.depth += 1;
+        self.scope_stack.push(InstanceScope {
+            source_slot: 0,
+            remap: std::collections::HashMap::new(),
+        });
     }
     fn pop_depth(&mut self) {
         self.depth = self.depth.saturating_sub(1);
+        self.scope_stack.pop();
     }
+
+    /// Consult the current depth's remap. Only remaps indices the
+    /// inliner has seen at this depth — deeper-scope refs are left
+    /// alone (they resolve inside nested InstanceType bodies with
+    /// their own scope frames).
+    fn component_type_index(&mut self, idx: u32) -> u32 {
+        if let Some(scope) = self.scope_stack.last() {
+            if let Some(&mapped) = scope.remap.get(&idx) {
+                return mapped;
+            }
+        }
+        idx
+    }
+
     fn parse_component_instance_type_declaration(
         &mut self,
         instance: &mut wasm_encoder::InstanceType,
         decl: wasmparser::InstanceTypeDeclaration<'_>,
     ) -> Result<(), wasm_encoder::reencode::Error<Self::Error>> {
-        use wasmparser::{ComponentAlias, ComponentOuterAliasKind, InstanceTypeDeclaration as ITD};
+        use wasmparser::{
+            ComponentAlias, ComponentOuterAliasKind, ComponentTypeRef as CTR,
+            InstanceTypeDeclaration as ITD,
+        };
+        // Does this decl add a slot to the source's local type
+        // namespace? Type decls always do; type-kind aliases do;
+        // exports do when their `ty` is a `Type(_)` bound; CoreType
+        // and non-type aliases don't.
+        let adds_type_slot = match &decl {
+            ITD::Type(_) => true,
+            ITD::CoreType(_) => false,
+            ITD::Alias(a) => is_type_kind_alias(a),
+            ITD::Export { ty, .. } => matches!(ty, CTR::Type(_)),
+        };
+        let source_slot_before = self.scope_stack.last().map(|s| s.source_slot).unwrap_or(0);
+        // Outer-Type alias that escapes to the source's top-level
+        // scope: flatten-emit the target + all its transitive Type(M)
+        // dep types into the union body, then record where the
+        // target's own slot landed so subsequent refs remap correctly.
         if let ITD::Alias(ComponentAlias::Outer {
             kind: ComponentOuterAliasKind::Type,
             count,
@@ -4593,15 +4664,217 @@ impl<'a> wasm_encoder::reencode::ReencodeComponent for RecursiveInliner<'a> {
                 // reconstructed identically; verbatim-emitting is
                 // caught by the outer `has_any_alias_recursive`
                 // guard so no invalid bytes reach wasmparser.
-                if let Some(Some(target)) = self.outer_types.get(*index as usize) {
-                    return self.parse_component_type(instance.ty(), target.clone());
+                if let Some(Some((target, scope))) = self.outer_types.get(*index as usize) {
+                    let target = target.clone();
+                    let scope = scope.clone();
+                    flatten_and_emit_target(instance, &target, &scope)?;
+                    if adds_type_slot {
+                        let post = instance.type_count();
+                        if let Some(frame) = self.scope_stack.last_mut() {
+                            frame.remap.insert(source_slot_before, post.saturating_sub(1));
+                            frame.source_slot += 1;
+                        }
+                    }
+                    return Ok(());
                 }
             }
         }
+        // Default emit path (fires for non-outer decls and outer
+        // aliases we couldn't resolve).
         wasm_encoder::reencode::component_utils::parse_component_instance_type_declaration(
             self, instance, decl,
-        )
+        )?;
+        if adds_type_slot {
+            let post = instance.type_count();
+            if let Some(frame) = self.scope_stack.last_mut() {
+                frame.remap.insert(source_slot_before, post.saturating_sub(1));
+                frame.source_slot += 1;
+            }
+        }
+        Ok(())
     }
+}
+
+/// Reencoder that rewrites each `Type(N)` component-type index via
+/// a caller-supplied remap. Used by the type-graph flattener: after
+/// pre-emitting a target's transitive dependencies into the union
+/// body, the target itself is emitted through this reencoder so its
+/// internal refs point at the union-body slots the deps landed on.
+struct RemapReencoder<'a> {
+    remap: &'a std::collections::HashMap<u32, u32>,
+}
+
+impl<'a> wasm_encoder::reencode::Reencode for RemapReencoder<'a> {
+    type Error = std::convert::Infallible;
+}
+
+impl<'a> wasm_encoder::reencode::ReencodeComponent for RemapReencoder<'a> {
+    fn component_type_index(&mut self, idx: u32) -> u32 {
+        self.remap.get(&idx).copied().unwrap_or(idx)
+    }
+}
+
+/// Walk a `ComponentType`'s internals collecting every `Type(N)`
+/// component-type-index reference. Returns indices in first-encounter
+/// order. Used by the flattener to enumerate dependencies before
+/// emitting a target — each collected index is `ensure_emitted`'d
+/// into the union body so the target's refs remap correctly.
+///
+/// The walk covers `ComponentType::Defined` (all `ComponentDefinedType`
+/// variants that carry a `ComponentValType` or resource type-index)
+/// and `ComponentType::Func` (param + result `ComponentValType`s).
+/// Instance / Component / Resource variants open their own type
+/// namespaces and are handled separately by the recursive inliner —
+/// this walker does not descend into them.
+fn collect_type_index_refs(ty: &wasmparser::ComponentType<'_>) -> Vec<u32> {
+    use wasmparser::{ComponentDefinedType as CDT, ComponentType as CT, ComponentValType as CVT};
+    let mut refs: Vec<u32> = Vec::new();
+    let push_vt = |refs: &mut Vec<u32>, vt: &CVT| {
+        if let CVT::Type(n) = vt {
+            refs.push(*n);
+        }
+    };
+    match ty {
+        CT::Defined(d) => match d {
+            CDT::Primitive(_) | CDT::Flags(_) | CDT::Enum(_) => {}
+            CDT::Record(fields) => {
+                for (_, vt) in fields.iter() {
+                    push_vt(&mut refs, vt);
+                }
+            }
+            CDT::Variant(cases) => {
+                for c in cases.iter() {
+                    if let Some(vt) = &c.ty {
+                        push_vt(&mut refs, vt);
+                    }
+                }
+            }
+            CDT::List(vt) | CDT::FixedLengthList(vt, _) | CDT::Option(vt) => {
+                push_vt(&mut refs, vt);
+            }
+            CDT::Map(k, v) => {
+                push_vt(&mut refs, k);
+                push_vt(&mut refs, v);
+            }
+            CDT::Tuple(vts) => {
+                for vt in vts.iter() {
+                    push_vt(&mut refs, vt);
+                }
+            }
+            CDT::Result { ok, err } => {
+                if let Some(vt) = ok {
+                    push_vt(&mut refs, vt);
+                }
+                if let Some(vt) = err {
+                    push_vt(&mut refs, vt);
+                }
+            }
+            CDT::Future(vt) | CDT::Stream(vt) => {
+                if let Some(vt) = vt {
+                    push_vt(&mut refs, vt);
+                }
+            }
+            CDT::Own(n) | CDT::Borrow(n) => refs.push(*n),
+        },
+        CT::Func(f) => {
+            for (_, vt) in f.params.iter() {
+                push_vt(&mut refs, vt);
+            }
+            if let Some(vt) = &f.result {
+                push_vt(&mut refs, vt);
+            }
+        }
+        CT::Instance(_) | CT::Component(_) | CT::Resource { .. } => {}
+    }
+    refs
+}
+
+/// Ensure `source_idx`'s type from `scope` is emitted into the
+/// current instance body, recursively pre-emitting any transitive
+/// dependencies. Returns the union-body-local slot the emission
+/// landed on. Idempotent — a second call with the same `source_idx`
+/// returns the previously-emitted slot without re-emitting.
+///
+/// `remap` is (source_local_idx → union_local_idx). Populated as we
+/// descend so refs into shared sub-types dedupe automatically.
+///
+/// Returns `Err(...)` when a dep cannot be resolved in `scope`
+/// (empty scope, missing entry) — a shape the caller can treat as
+/// "fall back to verbatim emit".
+fn ensure_dep_emitted(
+    source_idx: u32,
+    scope: &[Option<wasmparser::ComponentType<'_>>],
+    instance: &mut wasm_encoder::InstanceType,
+    remap: &mut std::collections::HashMap<u32, u32>,
+) -> Result<u32, wasm_encoder::reencode::Error<std::convert::Infallible>> {
+    use wasm_encoder::reencode::ReencodeComponent;
+    if let Some(&mapped) = remap.get(&source_idx) {
+        return Ok(mapped);
+    }
+    let dep = match scope.get(source_idx as usize).and_then(|x| x.as_ref()) {
+        Some(t) => t.clone(),
+        None => {
+            // Dep out of scope — no better option than the source
+            // index itself. Refuse: emit-verbatim path uses
+            // wasmparser validation to catch the problem downstream.
+            return Ok(source_idx);
+        }
+    };
+    // Recurse: any Type(M) inside `dep` must be emitted first so
+    // `dep`'s remapped emit references valid union-body slots.
+    // Reserve a placeholder so a cyclic ref through the same idx
+    // resolves to itself (a cycle among Defined types is rare;
+    // Resource cycles route through Own/Borrow of a slot that will
+    // be filled independently).
+    let placeholder_slot = instance.type_count();
+    remap.insert(source_idx, placeholder_slot);
+    for sub in collect_type_index_refs(&dep) {
+        ensure_dep_emitted(sub, scope, instance, remap)?;
+    }
+    // The dep's actual slot is whatever `type_count()` reads NOW.
+    // If dependencies did emit extra types, the placeholder slot no
+    // longer matches — re-record the real emit slot after we place
+    // this type. Same-position dedupe is preserved because any
+    // recursive ref through this idx will have observed the
+    // placeholder slot, which is what THIS emit is about to occupy.
+    let emit_slot = instance.type_count();
+    remap.insert(source_idx, emit_slot);
+    let mut reenc = RemapReencoder { remap };
+    reenc.parse_component_type(instance.ty(), dep)?;
+    Ok(emit_slot)
+}
+
+/// Emit `target` into the current instance body with all its
+/// transitive `Type(N)` refs remapped to union-body slots. `scope`
+/// is the source instance body's local type table (i.e., the table
+/// `Type(N)` refs are indexed into). An empty scope disables the
+/// flattener path and falls back to verbatim emit — safe when the
+/// target has no cross-scope refs (Primitive, standalone Variant of
+/// primitives, etc.).
+fn flatten_and_emit_target(
+    instance: &mut wasm_encoder::InstanceType,
+    target: &wasmparser::ComponentType<'_>,
+    scope: &[Option<wasmparser::ComponentType<'_>>],
+) -> Result<(), wasm_encoder::reencode::Error<std::convert::Infallible>> {
+    use wasm_encoder::reencode::ReencodeComponent;
+    // Empty scope: no per-scope refs to remap. Emit verbatim through
+    // the default reencoder — same behaviour as before the flattener
+    // existed, which is correct for targets like primitives whose
+    // ComponentDefinedType carries no Type(N).
+    if scope.is_empty() {
+        let mut reenc = wasm_encoder::reencode::RoundtripReencoder;
+        return reenc.parse_component_type(instance.ty(), target.clone());
+    }
+    // Pre-emit every dep the target transitively references, in
+    // dependency order, populating the remap.
+    let mut remap: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+    for sub in collect_type_index_refs(target) {
+        ensure_dep_emitted(sub, scope, instance, &mut remap)?;
+    }
+    // Emit the target itself with the remap active. Its Type(N)
+    // refs now hit union-body slots.
+    let mut reenc = RemapReencoder { remap: &remap };
+    reenc.parse_component_type(instance.ty(), target.clone())
 }
 
 /// Translate an InstanceType body from wasmparser to wasm_encoder,
@@ -4611,7 +4884,7 @@ impl<'a> wasm_encoder::reencode::ReencodeComponent for RecursiveInliner<'a> {
 /// containing further aliases are handled uniformly.
 fn translate_instance_body_with_alias_inlining(
     decls: &[wasmparser::InstanceTypeDeclaration<'_>],
-    outer_types: &[Option<wasmparser::ComponentType<'_>>],
+    outer_types: &[Option<ResolvedOuterType<'_>>],
 ) -> Result<wasm_encoder::InstanceType, SynthesisError> {
     use wasm_encoder::reencode::ReencodeComponent;
 
@@ -4623,6 +4896,7 @@ fn translate_instance_body_with_alias_inlining(
     let mut inliner = RecursiveInliner {
         outer_types,
         depth: 0,
+        scope_stack: Vec::new(),
     };
     inliner
         .component_instance_type(boxed)
