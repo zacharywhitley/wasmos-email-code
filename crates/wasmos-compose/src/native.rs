@@ -3326,13 +3326,29 @@ fn compute_source_import_shapes(
 /// route through a `TypeSource` enum with `FromSource(bytes) |
 /// Synthesized(InstanceType)` variants.
 ///
-/// **Testable next step.** Land structural equivalence FIRST, as a
-/// pure utility over `wasmparser::ComponentType` with its own unit
-/// tests over hand-built type pairs. That unblocks (2), and (1)
-/// falls out of the equivalence classifier's alias-target table.
-/// (3) is a mechanical refactor once the union types are available.
-/// Rough cost: 2 focused sessions for equivalence + unification, 1
-/// session for the emit-path wiring.
+/// **Progress 2026-09-14.** Blocker 2 landed as
+/// [`component_types_equivalent`] (recursive structural walker with
+/// per-instance local type-table resolution + `Equivalent/Distinct/
+/// Unknown` tri-state). Blocker 1 landed *partially* as
+/// [`try_synthesize_union_instance_type`] — produces a
+/// `wasm_encoder::InstanceType` whose exports are the union of every
+/// candidate's exports, checking equivalence for shared names. Both
+/// utilities have unit tests including a kanidm-shape simulation
+/// (asymmetric methods on the same conceptual resource fold into a
+/// merged export set). Blocker 1 currently declines `Alias` +
+/// `CoreType` + nested instance-typed exports (returns
+/// `SynthesisError::Unhandled`); those cases still need the cross-
+/// source alias-target classifier.
+///
+/// **Remaining — Blocker 3 emit-path wiring.** With the synthesizer
+/// available, the reencode path needs a hook that swaps a
+/// synthesized instance-type body for one specific import name.
+/// Concrete recipe: run `try_synthesize_union_instance_type` for
+/// each shared-import name in the mixed-shape set; if it succeeds,
+/// stash the encoded bytes and have
+/// `reencode_top_level_types_and_imports_with_options` emit those
+/// bytes in place of the canonical source's original declaration
+/// when it processes that import name.
 ///
 /// **Current fallback.** `detect_shape_divergence_gaps` (called from
 /// `emit_outer_import_wrapper_component` right after
@@ -3818,6 +3834,274 @@ fn component_val_type_equivalent(
         // Unknown so callers don't silently collapse them.
         (CVT::Type(_), CVT::Type(_)) => StructuralEquivalence::Unknown,
         _ => StructuralEquivalence::Distinct,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Slice-2b Blocker 1 (partial): union synthesizer for the trivial case
+// ---------------------------------------------------------------------------
+//
+// Produces a `wasm_encoder::InstanceType` whose export list is the UNION
+// of every candidate's exports, checking structural equivalence via the
+// walker above whenever a name is shared. Currently covers the case each
+// export resolves to an inline `Type(ComponentType::Func(...))` in the
+// candidate's own local type table — the shape wat emits for
+// `(export "f" (func (result u64)))` and the shape kanidm-plugin-noop
+// uses for its `[method]context.*` exports.
+//
+// Constructs are NOT handled and cause the synthesizer to return
+// `SynthesisError::Unhandled`:
+//   * Aliases (`InstanceTypeDeclaration::Alias`) — Blocker 1 needs a
+//     cross-source alias-target classifier before these can be merged.
+//   * CoreType declarations — component-model core-type interop.
+//   * Nested Instance / Component / Resource exports — recursive
+//     equivalence works, but re-emission through wasm_encoder needs
+//     more scaffolding than this initial landing.
+//
+// The synthesizer is a pure utility. Blocker 3 (emit-path wiring) is
+// still deferred. When wired, the caller will use this to replace the
+// canonical source's declaration in the wrapper's outer world.
+
+/// Reasons a union synthesis attempt bails out cleanly (as opposed to
+/// panicking on malformed input). Callers translate these into
+/// operator-facing errors or fall back to the min-regret picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SynthesisError {
+    /// A name is shared across candidates but structural equivalence
+    /// says the referenced types differ. Union is unsafe.
+    SignatureConflict {
+        export_name: String,
+    },
+    /// Structural walker returned `Unknown` for a shared name — the
+    /// referenced types couldn't be resolved without cross-source
+    /// alias-target machinery (Blocker 1's remaining piece).
+    UnresolvableEquivalence {
+        export_name: String,
+    },
+    /// A construct the initial synthesizer doesn't handle (aliases,
+    /// core types, nested instances). Documented above.
+    Unhandled {
+        reason: String,
+    },
+}
+
+impl std::fmt::Display for SynthesisError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SignatureConflict { export_name } => {
+                write!(f, "signature conflict on shared export `{export_name}`")
+            }
+            Self::UnresolvableEquivalence { export_name } => {
+                write!(
+                    f,
+                    "unresolvable equivalence on shared export `{export_name}` \
+                     (Blocker 1: cross-source alias-target classifier needed)"
+                )
+            }
+            Self::Unhandled { reason } => write!(f, "unhandled: {reason}"),
+        }
+    }
+}
+
+/// Attempt to build a `wasm_encoder::InstanceType` whose exports are
+/// the union of every candidate's exports. Currently handles inline
+/// `Func`-typed exports only; every other construct returns
+/// `Unhandled`. See module comment above for the full scope of
+/// deferred cases.
+pub(crate) fn try_synthesize_union_instance_type(
+    candidates: &[&[wasmparser::InstanceTypeDeclaration<'_>]],
+) -> Result<wasm_encoder::InstanceType, SynthesisError> {
+    use wasmparser::{ComponentType as CT, InstanceTypeDeclaration as ITD};
+
+    if candidates.is_empty() {
+        return Ok(wasm_encoder::InstanceType::new());
+    }
+
+    // Bail on unhandled constructs BEFORE we start emitting anything —
+    // avoids leaving a partial InstanceType lying around.
+    for decls in candidates {
+        for decl in decls.iter() {
+            match decl {
+                ITD::Export { .. } => {}
+                ITD::Type(t) => match t {
+                    CT::Func(_) => {}
+                    _ => {
+                        return Err(SynthesisError::Unhandled {
+                            reason: "non-Func nested type declaration".into(),
+                        });
+                    }
+                },
+                ITD::Alias(_) => {
+                    return Err(SynthesisError::Unhandled {
+                        reason: "Alias declaration (Blocker 1)".into(),
+                    });
+                }
+                ITD::CoreType(_) => {
+                    return Err(SynthesisError::Unhandled {
+                        reason: "CoreType declaration".into(),
+                    });
+                }
+            }
+        }
+    }
+
+    // Per-candidate local type table (Type declarations only —
+    // Alias/CoreType would have bailed above). `Option` wrapper
+    // aligns with `instance_type_equivalent`'s helper signature so
+    // `export_decl_equivalent` can be called directly.
+    let candidate_types: Vec<Vec<Option<&wasmparser::ComponentType<'_>>>> = candidates
+        .iter()
+        .map(|decls| {
+            decls
+                .iter()
+                .filter_map(|d| match d {
+                    ITD::Type(t) => Some(Some(t)),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect();
+    // Parallel non-optional table for straight resolution below.
+    let candidate_func_types: Vec<Vec<&wasmparser::ComponentType<'_>>> = candidate_types
+        .iter()
+        .map(|ts| ts.iter().copied().flatten().collect())
+        .collect();
+
+    // Union of exports: name → (candidate index, export decl).
+    // First-writer-wins for the source; subsequent same-name entries
+    // must pass structural equivalence.
+    let mut union_order: Vec<String> = Vec::new();
+    let mut union_owner: std::collections::BTreeMap<String, (usize, &ITD<'_>)> =
+        std::collections::BTreeMap::new();
+
+    for (cand_idx, decls) in candidates.iter().enumerate() {
+        for decl in decls.iter() {
+            if let ITD::Export { name, .. } = decl {
+                let name_str = name.name.to_string();
+                if let Some((owner_idx, owner_decl)) = union_owner.get(&name_str) {
+                    let owner_types = &candidate_types[*owner_idx];
+                    let this_types = &candidate_types[cand_idx];
+                    let eq = export_decl_equivalent(owner_decl, decl, owner_types, this_types);
+                    match eq {
+                        StructuralEquivalence::Equivalent => {
+                            // Safe fold — same shape, keep the owner.
+                        }
+                        StructuralEquivalence::Distinct => {
+                            return Err(SynthesisError::SignatureConflict {
+                                export_name: name_str,
+                            });
+                        }
+                        StructuralEquivalence::Unknown => {
+                            return Err(SynthesisError::UnresolvableEquivalence {
+                                export_name: name_str,
+                            });
+                        }
+                    }
+                } else {
+                    union_owner.insert(name_str.clone(), (cand_idx, decl));
+                    union_order.push(name_str);
+                }
+            }
+        }
+    }
+
+    // Now emit: for each name in insertion order, look up its owner,
+    // resolve the export's ComponentTypeRef against the owner's local
+    // Type table, translate the referenced ComponentType into
+    // wasm_encoder form, then emit `export`.
+    let mut out = wasm_encoder::InstanceType::new();
+    // Track how many types we've emitted so far — used as the next
+    // wasm_encoder-local type index.
+    let mut next_type_idx: u32 = 0;
+    for name in &union_order {
+        let (owner_idx, owner_decl) = union_owner[name];
+        let ITD::Export { ty, .. } = owner_decl else {
+            unreachable!("union_owner only holds Export decls");
+        };
+        // Resolve the referenced type from the owner's local table.
+        let resolved: &wasmparser::ComponentType<'_> = match ty {
+            wasmparser::ComponentTypeRef::Func(idx) => {
+                candidate_func_types[owner_idx][*idx as usize]
+            }
+            _ => {
+                return Err(SynthesisError::Unhandled {
+                    reason: "non-Func export ComponentTypeRef".into(),
+                });
+            }
+        };
+        // Translate the referenced ComponentType (must be Func here).
+        let CT::Func(func_ty) = resolved else {
+            return Err(SynthesisError::Unhandled {
+                reason: "resolved export type is not Func".into(),
+            });
+        };
+        // Emit the func type into the union's local type table.
+        let mut ty_enc = out.ty();
+        let mut func_enc = ty_enc.function();
+        // wasm_encoder ComponentFuncTypeEncoder expects (name, ty)
+        // params + a single result. Translate primitives; anything
+        // else is Unhandled for this initial landing.
+        // The `params` API on ComponentFuncTypeEncoder is
+        // `params<'a, P, T>(&mut self, params: P)` where `P: IntoIterator<Item = (&'a str, T)>`
+        // and `T: Into<ComponentValType>`. We convert once and pass.
+        let params: Vec<(&str, wasm_encoder::ComponentValType)> = func_ty
+            .params
+            .iter()
+            .map(|(n, t)| Ok::<_, SynthesisError>((*n, translate_val_type(t)?)))
+            .collect::<Result<Vec<_>, _>>()?;
+        func_enc.params(params);
+        let result = match &func_ty.result {
+            Some(r) => Some(translate_val_type(r)?),
+            None => None,
+        };
+        func_enc.result(result);
+        // Now export the freshly-declared type at the union's outer
+        // export namespace.
+        out.export(
+            name,
+            wasm_encoder::ComponentTypeRef::Func(next_type_idx),
+        );
+        next_type_idx += 1;
+    }
+
+    Ok(out)
+}
+
+/// Translate a `wasmparser::ComponentValType` into the wasm_encoder
+/// equivalent. Only primitives handled; type references fall out to
+/// `SynthesisError::Unhandled`.
+fn translate_val_type(
+    v: &wasmparser::ComponentValType,
+) -> Result<wasm_encoder::ComponentValType, SynthesisError> {
+    use wasmparser::ComponentValType as VP;
+    match v {
+        VP::Primitive(p) => Ok(wasm_encoder::ComponentValType::Primitive(translate_primitive(*p))),
+        VP::Type(_) => Err(SynthesisError::Unhandled {
+            reason: "ComponentValType::Type (type reference)".into(),
+        }),
+    }
+}
+
+fn translate_primitive(
+    p: wasmparser::PrimitiveValType,
+) -> wasm_encoder::PrimitiveValType {
+    use wasmparser::PrimitiveValType as WP;
+    use wasm_encoder::PrimitiveValType as EP;
+    match p {
+        WP::Bool => EP::Bool,
+        WP::S8 => EP::S8,
+        WP::U8 => EP::U8,
+        WP::S16 => EP::S16,
+        WP::U16 => EP::U16,
+        WP::S32 => EP::S32,
+        WP::U32 => EP::U32,
+        WP::S64 => EP::S64,
+        WP::U64 => EP::U64,
+        WP::F32 => EP::F32,
+        WP::F64 => EP::F64,
+        WP::Char => EP::Char,
+        WP::String => EP::String,
+        WP::ErrorContext => EP::ErrorContext,
     }
 }
 
@@ -5631,5 +5915,146 @@ mod tests {
         let ta = parse_nth_component_type(&a, 0);
         let tb = parse_nth_component_type(&b, 0);
         assert!(component_types_equivalent(&ta, &tb).is_equivalent());
+    }
+
+    // ─── Slice-2b Blocker 1 (partial): union synthesizer ───────────
+
+    /// Extract the InstanceTypeDeclaration list from the first
+    /// `ComponentType::Instance` in `bytes`.
+    fn parse_instance_decls(bytes: &[u8]) -> Box<[wasmparser::InstanceTypeDeclaration<'_>]> {
+        for payload in wasmparser::Parser::new(0).parse_all(bytes) {
+            let payload = payload.expect("valid component");
+            if let wasmparser::Payload::ComponentTypeSection(reader) = payload {
+                for ty in reader {
+                    let ty = ty.expect("valid component type");
+                    if let wasmparser::ComponentType::Instance(decls) = ty {
+                        return decls;
+                    }
+                }
+            }
+        }
+        panic!("no ComponentType::Instance in the parsed component");
+    }
+
+    /// Wrap a synthesized `wasm_encoder::InstanceType` inside a
+    /// component + type section so we can round-trip it through
+    /// wasmparser and inspect the exports the union produced.
+    fn synth_to_component_bytes(inst: wasm_encoder::InstanceType) -> Vec<u8> {
+        let mut c = wasm_encoder::Component::new();
+        let mut ty_section = wasm_encoder::ComponentTypeSection::new();
+        ty_section.instance(&inst);
+        c.section(&ty_section);
+        c.finish()
+    }
+
+    fn export_names_in_synth(inst: wasm_encoder::InstanceType) -> Vec<String> {
+        let bytes = synth_to_component_bytes(inst);
+        let decls = parse_instance_decls(&bytes);
+        let mut names: Vec<String> = decls
+            .iter()
+            .filter_map(|d| match d {
+                wasmparser::InstanceTypeDeclaration::Export { name, .. } => {
+                    Some(name.name.to_string())
+                }
+                _ => None,
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn synth_union_of_two_disjoint_shapes() {
+        let a = wat::parse_str(
+            r#"(component (type (instance (export "alpha" (func)))))"#,
+        )
+        .expect("valid");
+        let b = wat::parse_str(
+            r#"(component (type (instance (export "beta" (func)))))"#,
+        )
+        .expect("valid");
+        let decls_a = parse_instance_decls(&a);
+        let decls_b = parse_instance_decls(&b);
+        let synth = try_synthesize_union_instance_type(&[&decls_a, &decls_b])
+            .expect("synthesis succeeds");
+        assert_eq!(export_names_in_synth(synth), vec!["alpha", "beta"]);
+    }
+
+    #[test]
+    fn synth_fold_of_shared_name_with_equivalent_signatures() {
+        // Both candidates declare `curtime` with the same signature.
+        // The synthesizer must fold to ONE export, not two.
+        let a = wat::parse_str(
+            r#"(component (type (instance (export "curtime" (func (result u64))))))"#,
+        )
+        .expect("valid");
+        let b = wat::parse_str(
+            r#"(component (type (instance (export "curtime" (func (result u64))))))"#,
+        )
+        .expect("valid");
+        let decls_a = parse_instance_decls(&a);
+        let decls_b = parse_instance_decls(&b);
+        let synth = try_synthesize_union_instance_type(&[&decls_a, &decls_b])
+            .expect("synthesis succeeds");
+        assert_eq!(export_names_in_synth(synth), vec!["curtime"]);
+    }
+
+    #[test]
+    fn synth_rejects_shared_name_with_conflicting_signatures() {
+        let a = wat::parse_str(
+            r#"(component (type (instance (export "curtime" (func (result u64))))))"#,
+        )
+        .expect("valid");
+        let b = wat::parse_str(
+            r#"(component (type (instance (export "curtime" (func (result u32))))))"#,
+        )
+        .expect("valid");
+        let decls_a = parse_instance_decls(&a);
+        let decls_b = parse_instance_decls(&b);
+        let err = try_synthesize_union_instance_type(&[&decls_a, &decls_b])
+            .expect_err("synthesis must refuse a signature conflict");
+        assert!(
+            matches!(err, SynthesisError::SignatureConflict { .. }),
+            "expected SignatureConflict, got {err:?}",
+        );
+    }
+
+    #[test]
+    fn synth_kanidm_shape_asymmetric_methods_fold_into_union() {
+        // Analogue of the kanidm-wasm case: two candidates share
+        // some func exports and each carries a distinct extra export
+        // that the other lacks. Union should contain the merged set.
+        let a = wat::parse_str(
+            r#"(component (type (instance
+                (export "shared-one" (func))
+                (export "shared-two" (func (result u32)))
+                (export "core-only" (func))
+             )))"#,
+        )
+        .expect("valid");
+        let b = wat::parse_str(
+            r#"(component (type (instance
+                (export "shared-one" (func))
+                (export "shared-two" (func (result u32)))
+                (export "plugin-only-a" (func))
+                (export "plugin-only-b" (func (result u64)))
+             )))"#,
+        )
+        .expect("valid");
+        let decls_a = parse_instance_decls(&a);
+        let decls_b = parse_instance_decls(&b);
+        let synth = try_synthesize_union_instance_type(&[&decls_a, &decls_b])
+            .expect("synthesis succeeds");
+        assert_eq!(
+            export_names_in_synth(synth),
+            vec![
+                "core-only",
+                "plugin-only-a",
+                "plugin-only-b",
+                "shared-one",
+                "shared-two"
+            ],
+            "union merges shared exports and preserves each side's unique ones",
+        );
     }
 }
