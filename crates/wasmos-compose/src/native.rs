@@ -3559,6 +3559,332 @@ impl PackageTypes {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Slice-2b Blocker 2: structural type-body equivalence
+// ---------------------------------------------------------------------------
+//
+// Union synthesis over `ComponentType::Instance` bodies requires knowing
+// when a shared export name resolves to structurally equivalent types
+// across candidates. If kanidm-core declares `curtime-ms` with signature
+// `func() -> u64` and kanidm-plugin-noop declares the same name with
+// `func() -> u32`, we cannot union them — they mean different things.
+// If both declare `func() -> u64`, we can safely emit a single entry in
+// the synthesized union type.
+//
+// This module implements the "pure utility" step from the doc comment
+// on [`select_canonical_sources`]: a recursive equivalence walker over
+// `wasmparser::ComponentType` variants. It does NOT touch the emit path
+// yet — the emit-path wiring is a follow-up. Landing this first with
+// its own unit tests unblocks the union-synthesis effort in the
+// documented order.
+//
+// Scope of "equivalence":
+//   - Two `ComponentType::Instance` bodies are equivalent if their
+//     export lists have the same names and each name's inner type is
+//     equivalent.
+//   - Two nested `Type` declarations are equivalent by structural
+//     match on `ComponentDefinedType` (record fields, variant cases,
+//     etc.) recursively.
+//   - Two `Alias` declarations are equivalent when they target
+//     equivalent things — an `alias outer N M` reference is treated
+//     as equivalent-to-another-outer-alias by *depth + kind* only.
+//     A cross-source alias-target equivalence classifier (Blocker 1)
+//     is out of scope for this utility; the emit path will fall back
+//     to the min-regret picker whenever aliases are involved.
+
+/// Result of comparing two `ComponentType` variants for structural
+/// equivalence. `Equivalent` means the two types can safely fold into
+/// one entry in a union-synthesized instance type; anything else must
+/// be treated as distinct.
+///
+/// The `Unknown` variant is deliberate: it covers cases where the
+/// walker can't decide without cross-source alias-target resolution
+/// (Blocker 1). Callers should treat `Unknown` as non-equivalent for
+/// correctness — synthesis MUST NOT collapse types the walker
+/// couldn't prove equal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StructuralEquivalence {
+    Equivalent,
+    Distinct,
+    /// Walker hit a construct it can't compare without cross-source
+    /// alias-target resolution. Treated as non-equivalent for
+    /// synthesis correctness.
+    Unknown,
+}
+
+impl StructuralEquivalence {
+    /// True only when the walker proved equivalence.
+    pub(crate) fn is_equivalent(self) -> bool {
+        matches!(self, StructuralEquivalence::Equivalent)
+    }
+}
+
+/// Compare two `wasmparser::ComponentType` values for structural
+/// equivalence. Recursive walker; see module comment above for scope.
+pub(crate) fn component_types_equivalent(
+    a: &wasmparser::ComponentType<'_>,
+    b: &wasmparser::ComponentType<'_>,
+) -> StructuralEquivalence {
+    use wasmparser::ComponentType as CT;
+    match (a, b) {
+        (CT::Defined(x), CT::Defined(y)) => component_defined_equivalent(x, y),
+        (CT::Func(x), CT::Func(y)) => component_func_type_equivalent(x, y),
+        (CT::Instance(x), CT::Instance(y)) => instance_type_equivalent(x, y),
+        (CT::Component(_), CT::Component(_)) => {
+            // Component-level equivalence would recurse into full
+            // world definitions — out of scope for the shared-import
+            // synthesis problem, which only ever unions Instance
+            // bodies. Report Unknown so callers don't silently
+            // collapse Component types.
+            StructuralEquivalence::Unknown
+        }
+        (CT::Resource { rep: rep_a, dtor: dtor_a }, CT::Resource { rep: rep_b, dtor: dtor_b }) => {
+            if rep_a == rep_b && dtor_a == dtor_b {
+                StructuralEquivalence::Equivalent
+            } else {
+                StructuralEquivalence::Distinct
+            }
+        }
+        _ => StructuralEquivalence::Distinct,
+    }
+}
+
+/// Compare two `InstanceTypeDeclaration` lists — the body of a
+/// `ComponentType::Instance`.
+///
+/// Builds a per-side local type table from any `Type(...)` declarations
+/// so that `Export { ty: Func(idx), ... }` references can be resolved
+/// against the same instance's inline type declarations. This handles
+/// the common case where inline func exports appear as
+/// `Type(ComponentType::Func(...))` followed by
+/// `Export { ty: Func(idx) }` — the walker resolves idx locally and
+/// then compares the referenced ComponentType structurally.
+fn instance_type_equivalent(
+    a: &[wasmparser::InstanceTypeDeclaration<'_>],
+    b: &[wasmparser::InstanceTypeDeclaration<'_>],
+) -> StructuralEquivalence {
+    use wasmparser::InstanceTypeDeclaration as ITD;
+
+    // Per-side local type tables. Each `Type(t)` declaration
+    // occupies the next index in this instance's local type space;
+    // aliases and core types also advance the index but we don't
+    // resolve those here (Blocker 1).
+    let types_a: Vec<Option<&wasmparser::ComponentType<'_>>> = a
+        .iter()
+        .filter_map(|d| match d {
+            ITD::Type(t) => Some(Some(t)),
+            ITD::Alias(_) | ITD::CoreType(_) => Some(None),
+            ITD::Export { .. } => None,
+        })
+        .collect();
+    let types_b: Vec<Option<&wasmparser::ComponentType<'_>>> = b
+        .iter()
+        .filter_map(|d| match d {
+            ITD::Type(t) => Some(Some(t)),
+            ITD::Alias(_) | ITD::CoreType(_) => Some(None),
+            ITD::Export { .. } => None,
+        })
+        .collect();
+
+    // Collect exports keyed by name. Order-independent because
+    // Instance-type export order is not observable at the subtyping
+    // boundary.
+    let exports_a: std::collections::BTreeMap<&str, &ITD<'_>> = a
+        .iter()
+        .filter_map(|d| match d {
+            ITD::Export { name, .. } => Some((name.name, d)),
+            _ => None,
+        })
+        .collect();
+    let exports_b: std::collections::BTreeMap<&str, &ITD<'_>> = b
+        .iter()
+        .filter_map(|d| match d {
+            ITD::Export { name, .. } => Some((name.name, d)),
+            _ => None,
+        })
+        .collect();
+    if exports_a.keys().collect::<Vec<_>>() != exports_b.keys().collect::<Vec<_>>() {
+        return StructuralEquivalence::Distinct;
+    }
+    for (name, decl_a) in &exports_a {
+        let decl_b = exports_b.get(name).expect("keys checked above");
+        match export_decl_equivalent(decl_a, decl_b, &types_a, &types_b) {
+            StructuralEquivalence::Equivalent => continue,
+            other => return other,
+        }
+    }
+    StructuralEquivalence::Equivalent
+}
+
+fn export_decl_equivalent(
+    a: &wasmparser::InstanceTypeDeclaration<'_>,
+    b: &wasmparser::InstanceTypeDeclaration<'_>,
+    types_a: &[Option<&wasmparser::ComponentType<'_>>],
+    types_b: &[Option<&wasmparser::ComponentType<'_>>],
+) -> StructuralEquivalence {
+    use wasmparser::InstanceTypeDeclaration as ITD;
+    match (a, b) {
+        (
+            ITD::Export { ty: ta, .. },
+            ITD::Export { ty: tb, .. },
+        ) => component_type_ref_equivalent(ta, tb, types_a, types_b),
+        _ => StructuralEquivalence::Distinct,
+    }
+}
+
+/// Resolve `Func`/`Instance`/`Component`/`Module` type references
+/// against each side's local type table (if available) before
+/// falling back to Unknown. This is what lets the walker compare
+/// two `Export { ty: Func(0), ... }` declarations when both sides'
+/// index-0 is an inline `Type(ComponentType::Func(_))` — a common
+/// shape emitted by wat.
+fn component_type_ref_equivalent(
+    a: &wasmparser::ComponentTypeRef,
+    b: &wasmparser::ComponentTypeRef,
+    types_a: &[Option<&wasmparser::ComponentType<'_>>],
+    types_b: &[Option<&wasmparser::ComponentType<'_>>],
+) -> StructuralEquivalence {
+    use wasmparser::ComponentTypeRef as CTR;
+    match (a, b) {
+        (CTR::Type(a), CTR::Type(b)) => {
+            if a == b {
+                StructuralEquivalence::Unknown
+            } else {
+                StructuralEquivalence::Distinct
+            }
+        }
+        (CTR::Func(i), CTR::Func(j))
+        | (CTR::Instance(i), CTR::Instance(j))
+        | (CTR::Component(i), CTR::Component(j))
+        | (CTR::Module(i), CTR::Module(j)) => {
+            let ta = types_a.get(*i as usize).copied().flatten();
+            let tb = types_b.get(*j as usize).copied().flatten();
+            match (ta, tb) {
+                (Some(ta), Some(tb)) => component_types_equivalent(ta, tb),
+                _ => {
+                    // Referenced type not resolvable in this instance's
+                    // local table (points into an outer alias or was
+                    // shadowed by an alias slot). Blocker 1 territory —
+                    // fall back to Unknown for correctness.
+                    StructuralEquivalence::Unknown
+                }
+            }
+        }
+        (CTR::Value(a), CTR::Value(b)) => component_val_type_equivalent(a, b),
+        _ => StructuralEquivalence::Distinct,
+    }
+}
+
+fn component_func_type_equivalent(
+    a: &wasmparser::ComponentFuncType<'_>,
+    b: &wasmparser::ComponentFuncType<'_>,
+) -> StructuralEquivalence {
+    if a.params.len() != b.params.len() {
+        return StructuralEquivalence::Distinct;
+    }
+    for ((name_a, ty_a), (name_b, ty_b)) in a.params.iter().zip(b.params.iter()) {
+        if name_a != name_b {
+            return StructuralEquivalence::Distinct;
+        }
+        match component_val_type_equivalent(ty_a, ty_b) {
+            StructuralEquivalence::Equivalent => continue,
+            other => return other,
+        }
+    }
+    if a.async_ != b.async_ {
+        return StructuralEquivalence::Distinct;
+    }
+    match (&a.result, &b.result) {
+        (None, None) => StructuralEquivalence::Equivalent,
+        (Some(ra), Some(rb)) => component_val_type_equivalent(ra, rb),
+        _ => StructuralEquivalence::Distinct,
+    }
+}
+
+fn component_val_type_equivalent(
+    a: &wasmparser::ComponentValType,
+    b: &wasmparser::ComponentValType,
+) -> StructuralEquivalence {
+    use wasmparser::ComponentValType as CVT;
+    match (a, b) {
+        (CVT::Primitive(x), CVT::Primitive(y)) => {
+            if x == y {
+                StructuralEquivalence::Equivalent
+            } else {
+                StructuralEquivalence::Distinct
+            }
+        }
+        // Type references need alias-target resolution; report
+        // Unknown so callers don't silently collapse them.
+        (CVT::Type(_), CVT::Type(_)) => StructuralEquivalence::Unknown,
+        _ => StructuralEquivalence::Distinct,
+    }
+}
+
+fn component_defined_equivalent(
+    a: &wasmparser::ComponentDefinedType<'_>,
+    b: &wasmparser::ComponentDefinedType<'_>,
+) -> StructuralEquivalence {
+    use wasmparser::ComponentDefinedType as CDT;
+    match (a, b) {
+        (CDT::Primitive(x), CDT::Primitive(y)) => {
+            if x == y {
+                StructuralEquivalence::Equivalent
+            } else {
+                StructuralEquivalence::Distinct
+            }
+        }
+        (CDT::Record(x), CDT::Record(y)) => {
+            if x.len() != y.len() {
+                return StructuralEquivalence::Distinct;
+            }
+            for ((n_a, t_a), (n_b, t_b)) in x.iter().zip(y.iter()) {
+                if n_a != n_b {
+                    return StructuralEquivalence::Distinct;
+                }
+                match component_val_type_equivalent(t_a, t_b) {
+                    StructuralEquivalence::Equivalent => continue,
+                    other => return other,
+                }
+            }
+            StructuralEquivalence::Equivalent
+        }
+        (CDT::Tuple(x), CDT::Tuple(y)) => {
+            if x.len() != y.len() {
+                return StructuralEquivalence::Distinct;
+            }
+            for (t_a, t_b) in x.iter().zip(y.iter()) {
+                match component_val_type_equivalent(t_a, t_b) {
+                    StructuralEquivalence::Equivalent => continue,
+                    other => return other,
+                }
+            }
+            StructuralEquivalence::Equivalent
+        }
+        (CDT::List(a), CDT::List(b)) | (CDT::Option(a), CDT::Option(b)) => {
+            component_val_type_equivalent(a, b)
+        }
+        (CDT::Flags(x), CDT::Flags(y)) => {
+            if x.iter().collect::<Vec<_>>() == y.iter().collect::<Vec<_>>() {
+                StructuralEquivalence::Equivalent
+            } else {
+                StructuralEquivalence::Distinct
+            }
+        }
+        (CDT::Enum(x), CDT::Enum(y)) => {
+            if x.iter().collect::<Vec<_>>() == y.iter().collect::<Vec<_>>() {
+                StructuralEquivalence::Equivalent
+            } else {
+                StructuralEquivalence::Distinct
+            }
+        }
+        // Variant / Result / Own / Borrow / Stream / Future involve
+        // type references — punt to Unknown until Blocker 1 has an
+        // alias-target classifier.
+        _ => StructuralEquivalence::Unknown,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5218,5 +5544,92 @@ mod tests {
         }
         assert!(got_type, "reencoded output must retain a type section");
         assert!(got_import, "reencoded output must retain an import section");
+    }
+
+    // ─── Slice-2b Blocker 2: structural equivalence walker ─────────
+
+    /// Extract the first (or Nth) top-level `ComponentType` from a
+    /// wasm-component blob so tests can compare hand-built type
+    /// sections without ferrying borrowed lifetimes across function
+    /// boundaries.
+    fn parse_nth_component_type(bytes: &[u8], nth: usize) -> wasmparser::ComponentType<'_> {
+        let mut idx = 0usize;
+        for payload in wasmparser::Parser::new(0).parse_all(bytes) {
+            let payload = payload.expect("valid component");
+            if let wasmparser::Payload::ComponentTypeSection(reader) = payload {
+                for ty in reader {
+                    let ty = ty.expect("valid component type");
+                    if idx == nth {
+                        return ty;
+                    }
+                    idx += 1;
+                }
+            }
+        }
+        panic!("no ComponentType at index {nth} in the parsed component");
+    }
+
+    #[test]
+    fn equivalence_empty_instance_types_match() {
+        let bytes = wat::parse_str("(component (type (instance)))").expect("valid");
+        let ty_a = parse_nth_component_type(&bytes, 0);
+        let ty_b = parse_nth_component_type(&bytes, 0);
+        assert!(component_types_equivalent(&ty_a, &ty_b).is_equivalent());
+    }
+
+    #[test]
+    fn equivalence_disjoint_export_names_are_distinct() {
+        let a = wat::parse_str(
+            r#"(component (type (instance (export "foo" (func)))))"#,
+        )
+        .expect("valid");
+        let b = wat::parse_str(
+            r#"(component (type (instance (export "bar" (func)))))"#,
+        )
+        .expect("valid");
+        let ta = parse_nth_component_type(&a, 0);
+        let tb = parse_nth_component_type(&b, 0);
+        assert_eq!(
+            component_types_equivalent(&ta, &tb),
+            StructuralEquivalence::Distinct,
+            "disjoint export names must not fold"
+        );
+    }
+
+    #[test]
+    fn equivalence_same_export_shape_but_different_signature_is_distinct() {
+        // Both instances export `f`, but one is `func` (nullary) and
+        // the other is `func (result u32)`. The walker's function-
+        // type comparison must reject this.
+        let a = wat::parse_str(
+            r#"(component (type (instance (export "f" (func)))))"#,
+        )
+        .expect("valid");
+        let b = wat::parse_str(
+            r#"(component (type (instance (export "f" (func (result u32))))))"#,
+        )
+        .expect("valid");
+        let ta = parse_nth_component_type(&a, 0);
+        let tb = parse_nth_component_type(&b, 0);
+        let result = component_types_equivalent(&ta, &tb);
+        assert!(
+            matches!(result, StructuralEquivalence::Distinct),
+            "distinct func signatures must fail equivalence, got {result:?}",
+        );
+    }
+
+    #[test]
+    fn equivalence_same_primitive_result_folds() {
+        let a = wat::parse_str(
+            r#"(component (type (instance (export "f" (func (result u64))))))"#,
+        )
+        .expect("valid");
+        let b = wat::parse_str(
+            r#"(component (type (instance (export "f" (func (result u64))))))"#,
+        )
+        .expect("valid");
+        let ta = parse_nth_component_type(&a, 0);
+        let tb = parse_nth_component_type(&b, 0);
+        assert!(component_types_equivalent(&ta, &tb).is_equivalent());
     }
 }
