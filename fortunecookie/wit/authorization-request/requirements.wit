@@ -1,0 +1,80 @@
+package fortunecookie:authorization-request@0.1.0;
+
+/// Requirement schema — what an unsatisfied fact looks like on the
+/// wire. FC-0029 §18. Consumers of `authorization.authorize()` fetch
+/// the full requirement records via `requests.get(id)`; the returned
+/// `request-snapshot` embeds a `list<requirement>` shaped by this
+/// interface.
+///
+/// Resolver kinds are open at the trait level (FC-0029 §3.4 —
+/// resolvers as peers, extensible), but the WIT variant enumerates
+/// the four Phase 3 flavours the reference runtime ships with. Adding
+/// a new resolver kind is an additive WIT bump (0.1 → 0.2).
+interface requirements {
+    use types.{requirement-id, principal, unix-ms};
+
+    /// Per-requirement status. §18. `unsatisfied` is the initial
+    /// state a resolver sees; `resolving` marks in-flight resolvers;
+    /// `satisfied` / `rejected` / `expired` are terminal per §46.
+    enum requirement-status {
+        unsatisfied,
+        resolving,
+        satisfied,
+        rejected,
+        expired,
+    }
+
+    /// Which resolver flavour is responsible for satisfying this
+    /// requirement. §18 — the runtime routes based on this tag.
+    variant resolver-kind {
+        human(human-resolver),
+        credential(credential-resolver),
+        external(external-resolver),
+        time(time-resolver),
+    }
+
+    /// A single unsatisfied fact the request is waiting on. §18.
+    /// `id` is unique within the parent request; `target-principal`
+    /// (FC-0030 companion) names the principal or role expected to
+    /// satisfy the requirement — the human resolver reads this to
+    /// select contact endpoints.
+    record requirement {
+        id: requirement-id,
+        name: string,
+        description: option<string>,
+        status: requirement-status,
+        resolver: resolver-kind,
+        target-principal: option<principal>,
+    }
+
+    /// Human-resolver payload: the challenge that a UI will render.
+    /// The full challenge record lives in the `human` interface;
+    /// bindgen-friendliness keeps this record referencing only the
+    /// challenge-id + an expiry timestamp so the requirement can be
+    /// enumerated without loading the challenge body.
+    record human-resolver {
+        %challenge: string,
+        expires-at-unix-ms: option<unix-ms>,
+    }
+
+    /// Credential-resolver payload. The runtime asks a credential
+    /// broker for a credential of this type; the returned credential
+    /// becomes the satisfying fact. §18.
+    record credential-resolver {
+        credential-type: string,
+    }
+
+    /// External-resolver payload. Names a registered resolver by
+    /// string tag; the runtime dispatches to that resolver's
+    /// implementation. §18.
+    record external-resolver {
+        resolver-name: string,
+    }
+
+    /// Time-resolver payload. The requirement becomes satisfied at
+    /// or after `not-before-unix-ms`. Used for "reveal at time X" +
+    /// deferred-execution windows. §18.
+    record time-resolver {
+        not-before-unix-ms: unix-ms,
+    }
+}

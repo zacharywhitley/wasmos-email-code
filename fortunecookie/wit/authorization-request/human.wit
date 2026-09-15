@@ -1,0 +1,81 @@
+package fortunecookie:authorization-request@0.1.0;
+
+/// Human challenge + response schema. FC-0029 §19. Kept in the
+/// `authorization-request` package (not `human-contact` /
+/// `human-response`) because the shape is normative for the
+/// authorization request itself — a request's challenge is a fact
+/// the store persists, independent of which transport delivered it.
+///
+/// FC-0030 §4.1 (`human-contact`) and §4.2 (`human-response`) `use`
+/// these types by importing this interface.
+interface human {
+    use types.{challenge-id, request-id, unix-ms, %value};
+
+    /// The typed shape of a single response field a challenge is
+    /// asking for. §19. A UI dispatches on this tag to render the
+    /// right control (checkbox for `boolean`, textbox for `string`,
+    /// select for `choice`, ...).
+    enum field-kind {
+        %boolean,
+        %string,
+        signed,
+        unsigned,
+        %choice,
+        multi-choice,
+        duration,
+        confirmation,
+    }
+
+    /// One option in a `choice` or `multi-choice` field. `value` is
+    /// what the responder sends back; `label` is what the UI shows.
+    record choice-option {
+        %value: string,
+        label: string,
+    }
+
+    /// A single field in a challenge form. §19. `required = true`
+    /// means the responder MUST supply a value; `options` is populated
+    /// only for `choice` / `multi-choice` kinds and MUST be empty for
+    /// every other kind; `default-value` (if present) MUST typecheck
+    /// against `kind`.
+    record field {
+        name: string,
+        label: string,
+        description: option<string>,
+        kind: field-kind,
+        required: bool,
+        options: list<choice-option>,
+        default-value: option<%value>,
+    }
+
+    /// The full challenge shape. §19. `id` is unique across all
+    /// challenges (not just per-request); `request` links back to the
+    /// authorization request the challenge is satisfying;
+    /// `expires-at-unix-ms` bounds how long the challenge is
+    /// answerable — past the deadline the request transitions to
+    /// `Expired`.
+    record challenge {
+        id: challenge-id,
+        request: request-id,
+        title: string,
+        description: option<string>,
+        fields: list<field>,
+        expires-at-unix-ms: option<unix-ms>,
+    }
+
+    /// A (field-name, value) pair inside a `response`. §19. `name`
+    /// MUST match a field name declared in the corresponding
+    /// challenge; `value` MUST typecheck against that field's kind.
+    record response-value {
+        name: string,
+        %value: %value,
+    }
+
+    /// The complete response payload the human's UI submits. §19,
+    /// §25. Idempotent per §26 — a duplicate submission for the same
+    /// `challenge` id is a no-op that returns the current outcome.
+    record %response {
+        %challenge: challenge-id,
+        values: list<response-value>,
+    }
+}

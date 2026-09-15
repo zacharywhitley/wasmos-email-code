@@ -1,0 +1,31 @@
+[package]
+name        = "fc-authz-request-wit"
+version     = "0.1.0"
+description = "WIT drift-guard + shipping crate for the `fortunecookie:authorization-request@0.1.0` package (FC-0029 §16-§25). Copies the canonical `wit/authorization-request/` package into this crate so downstream cargo-component guests can depend on it via a path dep without reaching outside the runtime workspace, and asserts at test time that every Rust type in `fc-authz-request` has a matching wire-shape in the WIT so the two vocabularies cannot drift silently."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# Native-side crate. No wasm target — a downstream cargo-component
+# guest crate that wants Rust bindings for the authorization-request
+# world consumes this crate as a source of WIT files (via
+# `[package.metadata.component.target]`), not as a runtime dependency.
+# The actual bindgen'd Rust lives in the guest crate that opts in.
+
+[dependencies]
+# No runtime dependencies — the WIT files are the payload, and we
+# expose them via `WIT_DIR` + a `wit_files()` iterator that a guest
+# crate can point cargo-component at.
+
+[dev-dependencies]
+# wit-parser: parses the shipped WIT to prove it round-trips through
+# the same parser wasmtime + cargo-component embed. Same 0.251 pin as
+# the rest of the workspace so cargo dedupes and the resolved graph
+# stays identical.
+wit-parser = "0.251"
+# fc-authz-request: source of truth for the Rust vocabulary the WIT
+# mirrors. The drift-guard test in tests/drift.rs compares field
+# names + variant arms across the two.
+fc-authz-request = { path = "../fc-authz-request" }

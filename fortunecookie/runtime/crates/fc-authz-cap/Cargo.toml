@@ -1,0 +1,19 @@
+[package]
+name        = "fc-authz-cap"
+version     = "0.1.0"
+description = "FortuneCookie hash-bound capability derivation (FC-0029 Phase 5, §30 / §32 / §33). Derives operation hashes over canonical CBOR, mints capabilities bound to (operation_hash, policy_version, scope, use_count), and verifies bindings at invocation time."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-authz-request = { path = "../fc-authz-request" }
+sha2.workspace     = true
+ciborium.workspace = true
+serde.workspace    = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

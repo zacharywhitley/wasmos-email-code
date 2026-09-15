@@ -142,6 +142,16 @@ Total after FC-0030 lands: **10 FC-0029 crates + 9 FC-0030 crates = 19 new crate
 
 ## 4. WIT interface changes
 
+**Status: LANDED 2026-09-14.** The `fortunecookie:authorization-request@0.1.0`
+package is materialised at `fortunecookie/wit/authorization-request/` and
+shipped as a Rust crate via `fc-authz-request-wit` (WIT-drift-guard test
+covers records, variants, worlds, and function signatures). The
+wasmtime `bindgen!` host-trait layer is stubbed pending stable wasmtime
+support for the WASI-0.3 async/future/stream syntax; `fc-authz-wasi`
+ships the wake-registry primitive (`requests.wait` semantics) as an
+async native future today so a follow-up can wire wasmtime on top with
+zero contract change.
+
 **New package:** `fortunecookie:authorization-request@0.1.0` (sibling to
 `fortunecookie:authorization@0.1.0`). Sibling — not a version bump on
 `authorization` — because §7 mandates the request API not require Continuity;

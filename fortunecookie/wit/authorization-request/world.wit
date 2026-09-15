@@ -1,0 +1,30 @@
+package fortunecookie:authorization-request@0.1.0;
+
+/// Client-facing world for the FC-0029 authorization-request surface.
+///
+/// A component targeting this world can:
+///   * Call `authorize(op)` to make an authorization decision.
+///   * Poll (`requests.get`), await (`requests.wait`), or cancel
+///     (`requests.cancel`) a durable request.
+///   * Subscribe to a live event stream (`events.subscribe`).
+///   * Submit a validated response internally (`responses.submit-human-response`).
+///
+/// Human-facing components additionally target
+/// `fortunecookie:human-response/client` (FC-0030 §4.2), which layers
+/// authentication + eligibility on top of the `responses` interface.
+world client {
+    import authorization;
+    import requests;
+    import events;
+    import responses;
+}
+
+/// Host-facing world — the runtime that PROVIDES the four interfaces
+/// above. Kept as a separate world so a host bindgen! macro doesn't
+/// have to invert the import/export polarity of `client`.
+world host {
+    export authorization;
+    export requests;
+    export events;
+    export responses;
+}

@@ -1,0 +1,43 @@
+package fortunecookie:contact-registry@0.1.0;
+
+/// Value types for the identity → contact-endpoint indirection.
+/// FC-0030 §4.3.
+///
+/// The registry maps a principal to a rank-ordered list of endpoints
+/// a delivery adapter can reach that principal through. FortuneCookie
+/// never parses the endpoint address — the transport adapter owns
+/// that.
+interface types {
+    /// A single endpoint capable of receiving challenge deliveries.
+    /// §4.3. `transport` is an opaque scheme identifier ("wasmos",
+    /// "webpush", "email", "slack", ...); `address` is the
+    /// transport's own addressing (a WasmOS session id, a WebPush
+    /// subscription blob, an email address in bytes, ...).
+    /// FortuneCookie never parses `address` — that is the delivery
+    /// adapter's job.
+    record contact-endpoint {
+        transport: string,
+        address: list<u8>,
+        /// Optional caller-facing label. UI hint only.
+        label: option<string>,
+    }
+
+    /// A principal identifier or a role/group name. §4.3, §6.3.
+    /// Role expansion is a two-step lookup: `resolve-eligible` first
+    /// returns the concrete principal set, then `list-endpoints` is
+    /// called for each.
+    variant principal-reference {
+        %principal(string),
+        role(string),
+    }
+
+    /// Registry-side failure modes. §4.3.
+    variant registry-error {
+        /// No entry for the requested principal or role.
+        not-found(string),
+        /// The registry backend is temporarily unavailable.
+        unavailable(string),
+        /// Registry-side resolution failed for an internal reason.
+        %internal(string),
+    }
+}

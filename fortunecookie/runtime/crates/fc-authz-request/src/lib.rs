@@ -100,26 +100,113 @@ impl std::fmt::Display for RequirementId {
 /// Kept opaque bytes so the MVP does not commit to a hash function
 /// choice (SHA-256 is the FC-0004 default; other slots may pick
 /// SHA-3 per FC-0006 § IANA hash-name table).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct OperationHash(pub Vec<u8>);
 
-/// Placeholder capability reference. FC-0029 §33 defines the real
-/// `Capability` shape (hash-bound / scoped / time-bounded /
-/// session-bounded); MVP returns this stub in the
-/// [`AuthorizationOutcome::Allowed`] arm so the acceptance test can
-/// prove the `Waiting → Allowed` transition without pulling in
-/// `fc-broker`. Real capability derivation lands in Phase 3+.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// FC-0029 §33 hash-bound capability reference — the structured
+/// envelope returned in [`AuthorizationOutcome::Allowed`]. Phase 5
+/// grows the shape with `policy_version`, `scope`, `use_count`,
+/// `expires_at` while keeping the old `{id, operation_hash}` wire
+/// form deserialisable via `#[serde(default)]` so persisted MVP
+/// snapshots still restore. Hash-derivation, issuance, and
+/// verification live in `fc-authz-cap`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapabilityReference {
     /// Opaque id the manager assigns when transitioning
-    /// [`RequestState::Waiting`] → [`RequestState::Allowed`]. The
-    /// Phase 3 `fc-authz-cap` crate will replace this with a
-    /// structured capability envelope.
+    /// [`RequestState::Waiting`] → [`RequestState::Allowed`].
     pub id: String,
-    /// The operation this capability authorizes. Present on every
-    /// capability derived from an authorization request — FC-0029
-    /// §30 requires hash-binding.
+    /// The operation this capability authorizes. FC-0029 §30 pins
+    /// this as the binding target — invocations with different hash
+    /// MUST fail via `fc-authz-cap::verify_binding`.
     pub operation_hash: OperationHash,
+    /// FC-0029 §32 — policy version at issuance. `0` is the
+    /// pre-Phase-5 sentinel.
+    #[serde(default)]
+    pub policy_version: u32,
+    /// FC-0029 §33 — invocation-scope constraints.
+    #[serde(default)]
+    pub scope: Scope,
+    /// FC-0029 §33 — invocation budget.
+    #[serde(default)]
+    pub use_count: UseCount,
+    /// Optional POSIX-time expiry.
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+}
+
+/// FC-0029 §33 scope variants. Default: [`Scope::OneShot`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "kebab-case")]
+pub enum Scope {
+    /// Single invocation.
+    OneShot,
+    /// Bound to a repository / project identifier.
+    Repository(String),
+    /// Bound to an authenticated session id.
+    Session(String),
+    /// Bound to a wall-clock deadline (POSIX epoch seconds).
+    TimeBounded {
+        /// Deadline; invocations at or after this instant MUST fail.
+        until: i64,
+    },
+}
+
+impl Default for Scope {
+    fn default() -> Self {
+        Scope::OneShot
+    }
+}
+
+/// FC-0029 §33 use-count variants. Default: [`UseCount::OneShot`].
+///
+/// Advisory — `fc-authz-cap::UseTracker` provides atomic stateful
+/// tracking on top.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "kebab-case")]
+pub enum UseCount {
+    /// Exactly one invocation.
+    OneShot,
+    /// Finite invocation budget.
+    Bounded {
+        /// Remaining invocations. `0` is exhausted.
+        remaining: u32,
+    },
+    /// Unbounded invocations (should always be paired with a tight
+    /// scope or `expires_at`).
+    Unlimited,
+}
+
+impl Default for UseCount {
+    fn default() -> Self {
+        UseCount::OneShot
+    }
+}
+
+/// FC-0029 §30 — a broker's input to the hash-bound issuance path.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestBinding {
+    /// The authorization request this capability derives from.
+    pub request_id: RequestId,
+    /// The operation the capability is bound to.
+    pub operation_hash: OperationHash,
+    /// Policy version at issuance.
+    pub policy_version: u32,
+}
+
+/// FC-0029 §30 — the concrete operation being authorized. Distinct
+/// from [`OperationHash`] so the vocabulary can round-trip through
+/// serde without pre-hashing. `fc-authz-cap` hashes this via
+/// canonical CBOR; field order is significant.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Operation {
+    /// WIT interface identifier.
+    pub interface: String,
+    /// Method within the interface.
+    pub method: String,
+    /// Optional resource / path / target.
+    pub resource: Option<String>,
+    /// Canonical argument encoding.
+    pub arguments: Vec<u8>,
 }
 
 /// Where a satisfied value came from. FC-0029 §12 requires every

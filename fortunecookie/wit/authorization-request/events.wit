@@ -1,0 +1,98 @@
+package fortunecookie:authorization-request@0.1.0;
+
+/// Live event subscription. FC-0029 §23-§24, §58.
+///
+/// This is a live view — the event stream is NOT the audit store.
+/// Dropping the returned stream MUST NOT alter the request. Missed
+/// events (subscription started after `sequence: N`) MAY be replayed
+/// from the audit store by a future API; see §24 for the sketch of
+/// `subscribe(id, after_sequence)`.
+interface events {
+    use types.{request-id, request-state, unix-ms};
+    use requirements.{requirement-id, requirement-status};
+    use requests.{request-error};
+
+    /// The FC-0029 §58 event vocabulary. Every state-changing
+    /// transition emits one event. `sequence` is monotonically
+    /// increasing per request (see §24); a subscriber that observes
+    /// sequences `[3, 5]` KNOWS event 4 was emitted (they missed it)
+    /// and can query the audit store for the gap.
+    ///
+    /// The variant is a closed enum — new event types land as an
+    /// additive minor bump (0.1 → 0.2). Consumers MUST handle
+    /// unknown-variant defensively per the WIT ABI, but the reference
+    /// runtime commits to bumping the version whenever the set grows.
+    variant request-event {
+        /// The request was just created and enqueued for evaluation.
+        /// §58.
+        request-created(event-header),
+        /// Policy evaluation started. §58.
+        evaluation-started(event-header),
+        /// Policy evaluation ended with unsatisfied requirements. §58.
+        evaluation-waiting(event-header),
+        /// A new requirement was attached to the request. §58.
+        requirement-created(requirement-transition),
+        /// A resolver started work on a requirement. §58.
+        resolver-started(requirement-transition),
+        /// The human resolver produced a challenge for a requirement.
+        /// §58. `challenge` is the challenge id — full record via
+        /// `human-response.get-challenge`.
+        human-challenge-created(challenge-event),
+        /// A human submitted a response for a challenge. §58.
+        human-response-submitted(challenge-event),
+        /// A human's response was rejected (validation, replay,
+        /// wrong-caller). §58.
+        human-response-rejected(challenge-event),
+        /// A requirement flipped to `satisfied` (or `rejected` /
+        /// `expired`) via any resolver. §58.
+        requirement-satisfied(requirement-transition),
+        /// Reevaluation started after a requirement was satisfied.
+        /// §58.
+        reevaluation-started(event-header),
+        /// Terminal `Allow`. §58.
+        decision-allowed(event-header),
+        /// Terminal `Deny`. §58.
+        decision-denied(event-header),
+        /// A capability was issued after an `Allow`. §30-§33 shape.
+        capability-issued(event-header),
+        /// The request timed out on its `expires-at-unix-ms`. §58.
+        request-expired(event-header),
+        /// The request was cancelled by the caller. §58.
+        request-cancelled(event-header),
+        /// A resolver failed with a taxonomy error. §58.
+        resolver-failed(requirement-transition),
+    }
+
+    /// Fields common to every event. `sequence` is per-request
+    /// monotonic (§24); `at-unix-ms` is wall-clock; `actor` is the
+    /// principal that caused the transition when identifiable
+    /// (usually the runtime itself for evaluation events).
+    record event-header {
+        request: request-id,
+        sequence: u64,
+        at-unix-ms: unix-ms,
+        actor: option<string>,
+    }
+
+    /// Header extended with the affected requirement's id + new
+    /// status. Emitted for every requirement-scoped event.
+    record requirement-transition {
+        %header: event-header,
+        requirement: requirement-id,
+        status: requirement-status,
+    }
+
+    /// Header extended with the affected challenge's id. Emitted for
+    /// every challenge-scoped event.
+    record challenge-event {
+        %header: event-header,
+        %challenge: string,
+    }
+
+    /// Subscribe to the request's event stream. §23. Returns a live
+    /// stream that emits every subsequent event until the request
+    /// terminates or the caller drops the stream. Backfill is out of
+    /// scope for this API — see §24 for the `after_sequence` sketch.
+    subscribe: async func(id: request-id)
+        -> result<stream<request-event>, request-error>;
+}

@@ -1,0 +1,63 @@
+package fortunecookie:authorization-request@0.1.0;
+
+/// The FC-0029 §25 response-submission surface. This is the internal
+/// dispatch API for the authorization-request package — human-facing
+/// components use the `fortunecookie:human-response` package (FC-0030
+/// §4.2), which authenticates the caller and delegates here.
+///
+/// A response's twelve-step processing (§25) is:
+///
+///   1. authenticate the responding principal
+///   2. resolve the challenge
+///   3. verify challenge is active
+///   4. verify request is non-terminal
+///   5. validate response schema
+///   6. validate authorization of responder
+///   7. canonicalize values
+///   8. persist response atomically
+///   9. attach provenance
+///  10. satisfy relevant facts
+///  11. append audit event
+///  12. trigger reevaluation
+///
+/// Steps 1 and 6 happen at the `human-response` boundary; steps 2-12
+/// happen here.
+interface responses {
+    use human.{response};
+    use types.{request-id};
+
+    /// Outcome of a `submit-human-response` call. §25. `request` is
+    /// the id of the parent authorization request; `accepted` is true
+    /// iff the response passed validation and satisfied a
+    /// requirement.
+    record response-result {
+        request: request-id,
+        accepted: bool,
+    }
+
+    /// Failures unique to response submission. §25.
+    variant response-error {
+        /// The response references a challenge id the runtime does
+        /// not know. Callers SHOULD refresh via
+        /// `human-response.get-challenge`.
+        unknown-challenge(string),
+        /// The challenge is past its expiry deadline.
+        challenge-expired(string),
+        /// The parent request is in a terminal state.
+        request-terminal(request-id),
+        /// Response values failed schema validation (missing
+        /// required field, wrong kind for a field, unknown field
+        /// name, choice value not in the option set).
+        invalid-response(string),
+        /// The runtime is not in a state to accept responses.
+        unavailable(string),
+        /// Store write failed. Internal.
+        %internal(string),
+    }
+
+    /// Submit a validated response. §25. The `human-response`
+    /// package's `respond` operation calls this after authenticating
+    /// the caller and confirming eligibility.
+    submit-human-response: async func(response: response)
+        -> result<response-result, response-error>;
+}

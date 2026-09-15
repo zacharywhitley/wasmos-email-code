@@ -1,0 +1,43 @@
+[package]
+name        = "fc-authz-wasi"
+version     = "0.1.0"
+description = "WASI host bindings + wake-registry for the FC-0029 authorization-request surface (Phase 2). Ships the wake-registry primitive that `authorization.authorize` / `requests.wait` / `events.subscribe` sit on top of, plus a plain-Rust `wait_for_terminal` async future. The wasmtime `bindgen!` layer that turns the WIT surface into host-trait polarity is deferred until wasmtime's stable release accepts the WASI-0.3 async/future/stream WIT syntax verbatim — the registry contract here is designed to be that layer's foundation with zero API churn."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# fc-authz-manager: the authoritative source of request state. The
+# wake registry sits on TOP of the manager — a manager mutation
+# (submit_fact) fires wake-registry notifications to any awaiting
+# host future. Not the reverse: the manager never touches wasmtime.
+fc-authz-manager = { path = "../fc-authz-manager" }
+fc-authz-request = { path = "../fc-authz-request" }
+# thiserror: consistent with the rest of fortunecookie.
+thiserror = { workspace = true }
+
+# NOTE — wasmtime bindings deferred.
+#
+# The FC-0029 §22-§23 WIT surface uses `async func` +
+# `future<result<..>>` + `stream<request-event>` — WASI-0.3 shapes
+# that wasmtime 48.0.1's stable `bindgen!` does not accept in the
+# exact form the WIT declares. Rather than pin an unstable /
+# pre-release wasmtime here (which would force a workspace-wide bump
+# per the RFC-gated wasmtime pin), this crate ships the WAKE
+# REGISTRY primitive today as a std-only future. When wasmtime
+# supports the async-WIT shape in a stable release, a follow-up
+# lands the `bindgen!` macro + the wasmtime host-trait impls on top
+# of the same wake-registry contract with no API churn.
+#
+# See tests/wake_registry.rs for the async wait() → wake path this
+# crate covers today.
+
+[dev-dependencies]
+# fc-resolver + fc-resolver-test — needed to build a manager with a
+# deterministic resolver so the integration test can force a Waiting
+# → Allowed transition without touching a human resolver.
+fc-resolver      = { path = "../fc-resolver" }
+fc-resolver-test = { path = "../fc-resolver-test" }
+fc-authz-store   = { path = "../fc-authz-store" }

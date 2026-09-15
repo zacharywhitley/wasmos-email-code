@@ -1,0 +1,67 @@
+package fortunecookie:human-response@0.1.0;
+
+/// Response-side WIT surface. FC-0030 §4.2.
+///
+/// A human-facing client component (Vela UI, browser client, CLI
+/// responder) imports this interface. The runtime exports it. Every
+/// call MUST be authenticated at the transport boundary (WasmOS
+/// session, WebAuthn attestation, CLI keypair) BEFORE the runtime
+/// consults `contact-registry.resolve-eligible` to check whether the
+/// authenticated principal may answer the request.
+///
+/// The bootstrap (§5): the CAPABILITY to invoke `respond(HC-522)` is
+/// itself issued by FortuneCookie's own authorization machinery,
+/// hash-bound to the specific challenge. A stolen capability grants
+/// the ability to answer ONE challenge, not arbitrary future ones.
+interface human-response {
+    use fortunecookie:authorization-request/human@0.1.0.{challenge, challenge-id, response};
+    use fortunecookie:authorization-request/types@0.1.0.{request-id};
+
+    /// Error taxonomy for the response surface. §4.2 + §5.
+    variant response-error {
+        /// Caller failed the transport-boundary auth or is not in
+        /// the request's eligible-responders set. §8.2. Do NOT leak
+        /// which of the two failed — audit stores the discrimination.
+        not-authorized,
+        /// No such challenge id in the durable store.
+        challenge-not-found(challenge-id),
+        /// Challenge is past its expiry deadline. §19
+        /// `expires-at-unix-ms`.
+        challenge-expired(challenge-id),
+        /// The response payload failed schema validation. §25 step 5.
+        response-invalid(string),
+        /// The parent request is in a terminal state; response cannot
+        /// be applied.
+        request-terminal(request-id),
+        /// Runtime is not currently accepting responses. Retryable.
+        unavailable(string),
+        /// Store or runtime internal error.
+        %internal(string),
+    }
+
+    /// Positive outcome of a `respond` call. §4.2.
+    record response-result {
+        request: request-id,
+        /// True on the first successful acceptance; true also on a
+        /// replay of the same response (§8.5 idempotency), with
+        /// `was-replay = true` distinguishing the two.
+        accepted: bool,
+        was-replay: bool,
+    }
+
+    /// Fetch the typed challenge for a request the caller is
+    /// authorized to answer. §4.2. The runtime enforces eligibility
+    /// (§5) before returning; on failure returns `not-authorized`
+    /// WITHOUT distinguishing "unknown challenge" from "not
+    /// eligible" — audit captures the discrimination.
+    get-challenge: async func(id: challenge-id)
+        -> result<challenge, response-error>;
+
+    /// Submit an authenticated response. §4.2. Runs the FC-0029 §25
+    /// twelve-step pipeline (authenticate, validate, persist, facts,
+    /// satisfy, reevaluate). The returned `response-result` carries
+    /// the reevaluation outcome so a UI can update in a single
+    /// round-trip.
+    respond: async func(%response: response)
+        -> result<response-result, response-error>;
+}

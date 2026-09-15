@@ -227,6 +227,7 @@ impl AuthorizationRequestManager {
             let cap = CapabilityReference {
                 id: format!("cap-{}", snapshot.id),
                 operation_hash: operation_hash.clone(),
+                ..Default::default()
             };
             let outcome = AuthorizationOutcome::Allowed(cap.clone());
             self.store

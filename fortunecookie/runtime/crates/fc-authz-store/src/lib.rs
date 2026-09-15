@@ -513,6 +513,7 @@ mod tests {
                 Some(AuthorizationOutcome::Allowed(CapabilityReference {
                     id: "cap-1".into(),
                     operation_hash: OperationHash(vec![1]),
+                    ..Default::default()
                 })),
                 102,
             )
@@ -552,6 +553,7 @@ mod tests {
                 Some(AuthorizationOutcome::Allowed(CapabilityReference {
                     id: "cap-1".into(),
                     operation_hash: OperationHash(vec![1]),
+                    ..Default::default()
                 })),
                 102,
             )
@@ -600,6 +602,7 @@ mod tests {
                 Some(AuthorizationOutcome::Allowed(CapabilityReference {
                     id: "cap-1".into(),
                     operation_hash: OperationHash(vec![1]),
+                    ..Default::default()
                 })),
                 102,
             )

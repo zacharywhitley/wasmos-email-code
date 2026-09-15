@@ -182,6 +182,18 @@ The asymmetry is intentional: outgoing notifications tolerate loss, incoming res
 
 # 4. WIT interfaces
 
+**Status: LANDED 2026-09-14.** All three packages
+(`fortunecookie:human-contact@0.1.0`,
+`fortunecookie:human-response@0.1.0`,
+`fortunecookie:contact-registry@0.1.0`) are materialised under
+`fortunecookie/wit/{human-contact,human-response,contact-registry}/`.
+Each parses standalone via `wasm-tools component wit`; cross-package
+`use` references pin the `@0.1.0` version. The `wit-deps-link`
+Makefile target materialises the symlinks each package needs under
+its `deps/` directory. Wasmtime host-trait plumbing for these
+interfaces is deferred alongside the FC-0029 authorization-request
+surface — see FC-0029 implementation plan §4 for the current status.
+
 ## 4.1. `fortunecookie:human-contact` — delivery-side
 
 ```wit

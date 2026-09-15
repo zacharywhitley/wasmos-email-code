@@ -1,0 +1,16 @@
+package fortunecookie:human-contact@0.1.0;
+
+/// World for a delivery adapter component. The adapter EXPORTS
+/// `human-contact` (that's the trait implementation callers reach
+/// through) and IMPORTS the shared challenge type from
+/// `fortunecookie:authorization-request/human` so its `deliver`
+/// signature agrees with the runtime's challenge shape.
+///
+/// Adapters that also need transport-specific host imports (e.g.
+/// wasi:http for a WebPush adapter, wasi:sockets for a bespoke SMTP
+/// adapter) target a widened variant of this world; the baseline
+/// `adapter` world here is the minimum.
+world adapter {
+    import fortunecookie:authorization-request/human@0.1.0;
+    export human-contact;
+}

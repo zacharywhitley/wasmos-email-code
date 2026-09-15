@@ -1,0 +1,61 @@
+package fortunecookie:human-contact@0.1.0;
+
+/// Delivery-side WIT surface. FC-0030 §4.1.
+///
+/// A transport adapter exports this interface; the runtime imports
+/// it. Every delivery adapter (`fc-contact-adapter-*`) implements a
+/// single `endpoint` resource per contact target — a `CliContactEndpoint`
+/// for a CLI notification adapter, one per WasmOS session, one per
+/// WebPush subscription, and so on.
+///
+/// Delivery success (`ok(delivery-receipt)`) means the notification
+/// was successfully handed to a transport mechanism. It does NOT
+/// mean the human has responded — that flows through the separate
+/// `fortunecookie:human-response` channel (§2.1: delivery is not
+/// authorization).
+///
+/// FC-0030 §8 constrains what the notification body may contain: no
+/// bearer tokens, no capabilities, no full challenge body. The
+/// `challenge` here is the reference the runtime hands the adapter;
+/// per §8.1 the adapter's rendering step MUST project only the
+/// safe subset (request id, action class, requester, expiry).
+interface human-contact {
+    use fortunecookie:authorization-request/human@0.1.0.{challenge};
+
+    /// A single addressable delivery target. `deliver` is
+    /// per-endpoint (not per-adapter) because a single adapter
+    /// process typically fans out to many principals — one endpoint
+    /// resource per principal keeps state (rate-limit counters,
+    /// quiet-hours) scoped correctly.
+    resource endpoint {
+        /// Deliver a challenge notification to a contact endpoint.
+        /// Success means the challenge was successfully handed to
+        /// a transport mechanism, NOT that the human has responded.
+        deliver: async func(%challenge: challenge)
+            -> result<delivery-receipt, delivery-error>;
+    }
+
+    /// Successful-delivery record. §4.1.
+    record delivery-receipt {
+        /// Transport-assigned identifier for this delivery attempt.
+        /// Used to correlate delivery-side observability with the
+        /// authorization request. Opaque to FortuneCookie.
+        delivery-id: string,
+        /// Wall-clock timestamp the transport reports as the moment
+        /// the notification was accepted. May be earlier than the
+        /// moment the human actually sees it.
+        delivered-at: u64,
+    }
+
+    /// Delivery-failure taxonomy. §4.1. The three arms map to
+    /// different retry policies in `fc-delivery-strategy`:
+    ///   * `unreachable`  — retry against the same endpoint later.
+    ///   * `rejected`     — retry against a different endpoint;
+    ///                      operator intervention needed for THIS one.
+    ///   * `malformed`    — do not retry; the caller has a bug.
+    variant delivery-error {
+        unreachable(string),
+        rejected(string),
+        malformed(string),
+    }
+}

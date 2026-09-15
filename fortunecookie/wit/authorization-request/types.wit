@@ -1,0 +1,133 @@
+package fortunecookie:authorization-request@0.1.0;
+
+/// Core value types for the FC-0029 deferred-authorization surface.
+///
+/// Normative reference: FC-0029 §17 (Core WIT types). Semantic
+/// grounding: §7 (durable-request-as-first-class-object), §10
+/// (`Wait` outcome), §12 (fact provenance).
+///
+/// The Rust vocabulary in `fc-authz-request` is the source of truth
+/// for the shape; this WIT surface mirrors that shape one-for-one so
+/// bindgen'd guest bindings and the native host agree by construction.
+/// A change here MUST land alongside the corresponding change in
+/// `fc-authz-request` and vice versa — the drift-guard test in
+/// `fc-authz-request-wit` asserts the round-trip.
+interface types {
+    /// Durable id for an authorization request. Opaque to callers —
+    /// a store implementation picks its own id scheme (monotonic,
+    /// ULID, ...). Never parse this. §17 Rust newtype:
+    /// `fc_authz_request::RequestId`.
+    type request-id = string;
+
+    /// Unique id (per-request) for a single requirement. §17 Rust
+    /// newtype: `fc_authz_request::RequirementId`.
+    type requirement-id = string;
+
+    /// Unique id for a challenge attached to a requirement. §17 Rust
+    /// newtype: `fc_human_contact::ChallengeId`.
+    type challenge-id = string;
+
+    /// Opaque handle to a capability the runtime issued on `Allowed`
+    /// (§30 hash-bound capabilities). Phase 5 concept — MVP treats
+    /// this as an opaque placeholder id.
+    type capability-id = string;
+
+    /// The operation the caller is asking to be authorized. §17
+    /// `Operation`. `namespace + action` is the routing key; `resource`
+    /// scopes the action; `parameters` carry per-call inputs the
+    /// policy may inspect.
+    record operation {
+        namespace: string,
+        action: string,
+        %resource: option<string>,
+        parameters: list<named-value>,
+    }
+
+    /// (name, value) pair used inside `operation.parameters`. Kept
+    /// symmetric with `human-response.response-value` so a caller can
+    /// reflect challenge fields back into an operation without
+    /// re-marshaling. §17.
+    record named-value {
+        name: string,
+        %value: %value,
+    }
+
+    /// The value variant carried by operation parameters and human
+    /// responses alike. §17 lists these arms; the Rust
+    /// `fc_authz_request::Value` matches. Kebab-case wire tags per
+    /// the FC-0004 §Types convention.
+    variant %value {
+        %boolean(bool),
+        signed(s64),
+        unsigned(u64),
+        %string(string),
+        duration-ms(u64),
+        strings(list<string>),
+    }
+
+    /// The request state machine. §17 enumerates every state the
+    /// store enforces. Terminal states (`allowed`, `denied`,
+    /// `expired`, `cancelled`) MUST NOT transition further per §46.
+    enum request-state {
+        created,
+        evaluating,
+        waiting,
+        allowed,
+        denied,
+        expired,
+        cancelled,
+    }
+
+    /// Denial explanation returned inside `authorization-outcome`.
+    /// `code` is a stable machine-readable tag; `message` is human-
+    /// readable and MAY be omitted (`code` alone suffices for audit).
+    record denial {
+        code: string,
+        message: option<string>,
+    }
+
+    /// The result of a call to `authorization.authorize()`. §10, §20.
+    /// Three shapes: immediate allow (with a capability), immediate
+    /// deny (with a reason), or waiting-on-facts (with the durable
+    /// request id + the list of unsatisfied requirements).
+    variant authorization-outcome {
+        %allowed(capability-reference),
+        %denied(denial),
+        waiting(waiting-state),
+    }
+
+    /// Reference to an issued capability. §30 will grow this record
+    /// (operation_hash, policy_version, scope). MVP keeps it minimal
+    /// so Phase 5 can widen without a WIT break — additive fields
+    /// only.
+    record capability-reference {
+        id: capability-id,
+    }
+
+    /// The `Waiting` arm's payload. §10 defines the two fields; the
+    /// `requirement` type lives in the `requirements` interface which
+    /// this interface does not import (the caller of `authorize`
+    /// imports both together). Kept as an inline record so bindgen'd
+    /// Rust doesn't need forward-references between interfaces.
+    record waiting-state {
+        request: request-id,
+        // Requirement ids only, not the full requirement records —
+        // callers who need the full shape call `requests.get(id)` and
+        // read the returned snapshot. Keeps this record cheap to
+        // encode across the ABI.
+        requirements: list<requirement-id>,
+    }
+
+    /// A subject principal reference — the actor whose authorization
+    /// is being decided. String-typed rather than a resource so an
+    /// audit sink can capture the value verbatim. Format follows
+    /// FC-0009 principal conventions (`principal:zach`, `role:admin`,
+    /// `did:web:...`).
+    type principal = string;
+
+    /// Timestamps use unsigned Unix milliseconds throughout the
+    /// authorization-request surface — matches §22 `request-snapshot`
+    /// and §19 `challenge.expires-at-unix-ms`. Separate alias makes
+    /// the intent explicit at call sites.
+    type unix-ms = u64;
+}

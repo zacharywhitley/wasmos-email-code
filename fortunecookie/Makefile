@@ -91,3 +91,21 @@ wit-deps-link: ## Materialise wit/{core,authorization,broker,revocation}/deps sy
 	@ln -sfn ../../deps/sockets    wit/broker/deps/sockets
 	@mkdir -p wit/revocation/deps
 	@ln -sfn ../../types           wit/revocation/deps/types
+	# FC-0029 authorization-request package. Self-contained apart from
+	# needing no external WIT — every type it uses lives in the same
+	# package. Kept for completeness so a `deps/` dir exists even if
+	# empty (future imports of wasi:clocks/monotonic-clock or similar
+	# land under this dir).
+	@mkdir -p wit/authorization-request/deps
+	# FC-0030 human-contact package imports the shared `challenge`
+	# record from `fortunecookie:authorization-request/human`.
+	@mkdir -p wit/human-contact/deps
+	@ln -sfn ../../authorization-request wit/human-contact/deps/authorization-request
+	# FC-0030 human-response package imports the shared challenge +
+	# response vocabulary and the `request-id` alias.
+	@mkdir -p wit/human-response/deps
+	@ln -sfn ../../authorization-request wit/human-response/deps/authorization-request
+	# FC-0030 contact-registry package imports the shared `principal`
+	# alias from authorization-request/types.
+	@mkdir -p wit/contact-registry/deps
+	@ln -sfn ../../authorization-request wit/contact-registry/deps/authorization-request

@@ -1,0 +1,39 @@
+package fortunecookie:contact-registry@0.1.0;
+
+/// The identity → contact-endpoint lookup surface. FC-0030 §4.3.
+/// A registry adapter EXPORTS this; the human resolver
+/// (`fc-resolver-human`) imports it.
+///
+/// The registry is a service, not a static file — real deployments
+/// back it with WasmOS's identity store, an external directory, or
+/// Continuity storage. The reference `MemoryContactRegistry` in
+/// `fc-contact-registry` implements this trait for tests and
+/// bootstrapping.
+///
+/// Registry writes are themselves an authorization decision (§8.4).
+/// A stolen registry-write capability lets an attacker redirect
+/// challenge notifications, which is a lateral-movement primitive
+/// worth denying at the source. Write-side WIT is deliberately not
+/// standardised here — deployments plug in their own admin surface.
+interface contact-registry {
+    use types.{contact-endpoint, principal-reference, registry-error};
+    use fortunecookie:authorization-request/types@0.1.0.{principal};
+
+    /// Enumerate a principal's endpoints in preference order. §4.3.
+    /// The resolver picks whichever policy dictates — primary,
+    /// broadcast-all, first-that-accepts, or challenge-class-
+    /// specific overrides. Returned list ordering IS meaningful —
+    /// the registry is stating a preference.
+    list-endpoints: async func(%principal: principal)
+        -> result<list<contact-endpoint>, registry-error>;
+
+    /// Expand a role or group reference into the concrete set of
+    /// principals eligible to satisfy a role-based challenge. §4.3.
+    /// Called before endpoint enumeration when the challenge requires
+    /// `role:release-manager` rather than `principal:zach`. Ordering
+    /// is NOT preference-significant — the resolver's quorum /
+    /// broadcast strategy decides who to contact from the returned
+    /// set.
+    resolve-eligible: async func(reference: principal-reference)
+        -> result<list<principal>, registry-error>;
+}

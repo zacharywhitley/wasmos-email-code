@@ -1155,6 +1155,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-authz-cap"
+version = "0.1.0"
+dependencies = [
+ "ciborium",
+ "fc-authz-request",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "fc-authz-manager"
 version = "0.1.0"
 dependencies = [
@@ -1175,12 +1187,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-authz-request-wit"
+version = "0.1.0"
+dependencies = [
+ "fc-authz-request",
+ "wit-parser 0.251.0",
+]
+
+[[package]]
 name = "fc-authz-store"
 version = "0.1.0"
 dependencies = [
  "fc-authz-request",
  "serde",
  "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "fc-authz-wasi"
+version = "0.1.0"
+dependencies = [
+ "fc-authz-manager",
+ "fc-authz-request",
+ "fc-authz-store",
+ "fc-resolver",
+ "fc-resolver-test",
  "thiserror 1.0.69",
 ]
 
@@ -1398,6 +1430,46 @@ dependencies = [
 
 [[package]]
 name = "fc-contact-adapter-cli"
+version = "0.1.0"
+dependencies = [
+ "fc-authz-request",
+ "fc-human-contact",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fc-contact-adapter-email"
+version = "0.1.0"
+dependencies = [
+ "fc-authz-request",
+ "fc-human-contact",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fc-contact-adapter-slack"
+version = "0.1.0"
+dependencies = [
+ "fc-authz-request",
+ "fc-human-contact",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fc-contact-adapter-wasmos"
+version = "0.1.0"
+dependencies = [
+ "fc-authz-request",
+ "fc-human-contact",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fc-contact-adapter-webpush"
 version = "0.1.0"
 dependencies = [
  "fc-authz-request",

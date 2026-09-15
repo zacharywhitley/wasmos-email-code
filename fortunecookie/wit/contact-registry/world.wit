@@ -1,0 +1,16 @@
+package fortunecookie:contact-registry@0.1.0;
+
+/// World for a registry adapter component. Exports the registry
+/// interface; imports the shared `principal` alias from
+/// `authorization-request/types`.
+world registry {
+    import fortunecookie:authorization-request/types@0.1.0;
+    export contact-registry;
+}
+
+/// World for a registry consumer (the human resolver). Imports the
+/// registry interface + the shared principal alias.
+world consumer {
+    import fortunecookie:authorization-request/types@0.1.0;
+    import contact-registry;
+}

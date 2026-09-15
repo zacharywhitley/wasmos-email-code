@@ -1,0 +1,45 @@
+package fortunecookie:authorization-request@0.1.0;
+
+/// The FC-0029 §20 authorization entry point. Guests call
+/// `authorize(op)`; the runtime evaluates policy synchronously and
+/// returns one of the three outcomes:
+///
+///   * `allowed(cap)` — immediate positive decision + issued capability.
+///   * `denied(reason)` — immediate negative decision.
+///   * `waiting(state)` — decision cannot be made now; a durable request
+///     is created and its id + open requirements are returned so the
+///     caller can poll (`requests.get`), await (`requests.wait`), or
+///     stream events (`events.subscribe`).
+///
+/// §21 explains why this cannot be a bare `future<decision>`: an
+/// approval may take hours/days, the guest may terminate, the host
+/// may restart. Durable-request-id is authoritative; the future is a
+/// convenience view.
+interface authorization {
+    use types.{operation, authorization-outcome};
+
+    /// Kinds of authorization failure the runtime may signal that are
+    /// distinct from a policy `deny`. `deny` is a normal decision;
+    /// these are call-site errors.
+    variant authorization-error {
+        /// The runtime is not in a state to accept new authorization
+        /// requests (shutdown, capacity, admission gate). Retryable.
+        unavailable(string),
+        /// The `operation` payload failed schema validation before
+        /// policy evaluation. Bug in the caller.
+        invalid-operation(string),
+        /// Policy evaluator is not configured for this operation
+        /// namespace. §11.
+        no-policy(string),
+        /// The runtime hit a resolver-registration error before it
+        /// could create the request. §35 taxonomy.
+        resolver-error(string),
+    }
+
+    /// Ask the runtime to authorize `op`. See interface doc for the
+    /// three outcomes. `async` per §20 — the runtime MAY perform
+    /// synchronous policy work + resolver dispatch before returning.
+    /// It MUST NOT block waiting on a human response — §21.
+    authorize: async func(op: operation)
+        -> result<authorization-outcome, authorization-error>;
+}

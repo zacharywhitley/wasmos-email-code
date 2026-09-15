@@ -1,0 +1,66 @@
+package fortunecookie:authorization-request@0.1.0;
+
+/// The FC-0029 §22 request-management surface. Every operation here
+/// observes the same durable request state — polling via `get`, live
+/// awaiting via `wait`, and cancellation via `cancel` agree by
+/// construction with each other and with the event stream in
+/// `events`.
+interface requests {
+    use types.{request-id, request-state, authorization-outcome, unix-ms};
+    use requirements.{requirement};
+
+    /// A point-in-time snapshot of a durable request. §22. `outcome`
+    /// is populated only when `state` is terminal (`allowed` /
+    /// `denied`); non-terminal snapshots MUST have `outcome` = none.
+    /// `updated-at-unix-ms` advances on every state or requirement
+    /// change so callers can detect staleness cheaply.
+    record request-snapshot {
+        id: request-id,
+        state: request-state,
+        outcome: option<authorization-outcome>,
+        requirements: list<requirement>,
+        created-at-unix-ms: unix-ms,
+        updated-at-unix-ms: unix-ms,
+        expires-at-unix-ms: option<unix-ms>,
+    }
+
+    /// Error taxonomy for request-lookup operations.
+    variant request-error {
+        /// No such request id in the durable store.
+        not-found(request-id),
+        /// The caller is not permitted to observe this request.
+        /// §12 — provenance guards the visibility of a request.
+        not-authorized(string),
+        /// The store is temporarily unavailable (Continuity replica
+        /// catching up, backend restart). Retryable.
+        unavailable(string),
+        /// The request was cancelled between the caller's lookup and
+        /// their action. Not retryable; the caller should re-fetch.
+        cancelled(request-id),
+        /// Internal error — a request-shaped bug in the runtime.
+        %internal(string),
+    }
+
+    /// Fetch the current snapshot for a request. §22. Cheap poll —
+    /// backed by an in-memory read from the store's index. Callers
+    /// SHOULD prefer `wait` or `events.subscribe` for change
+    /// notifications rather than looping on `get`.
+    get: async func(id: request-id) -> result<request-snapshot, request-error>;
+
+    /// Live-await the request's terminal outcome. §22. Returns
+    /// `Allowed` / `Denied` / `Expired` / `Cancelled` when the
+    /// request transitions to that state; the outer `result` reflects
+    /// a lookup failure (not-found, not-authorized) that prevented
+    /// the wait from ever starting.
+    ///
+    /// The `future<...>` shape is a live view — dropping the returned
+    /// future MUST NOT alter the durable request (§23).
+    wait: async func(id: request-id)
+        -> result<authorization-outcome, request-error>;
+
+    /// Cancel a non-terminal request. §22. Idempotent — cancelling an
+    /// already-cancelled request returns Ok; cancelling a terminal
+    /// (`allowed` / `denied` / `expired`) request returns a
+    /// `cancelled`-flavoured error naming the current state.
+    cancel: async func(id: request-id) -> result<_, request-error>;
+}

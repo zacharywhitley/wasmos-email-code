@@ -1,0 +1,17 @@
+package fortunecookie:human-response@0.1.0;
+
+/// World for a human-facing response client. Imports the interface
+/// the runtime exports; imports the shared challenge/response
+/// vocabulary from `authorization-request` (transitively pulled in
+/// via `use` inside `human-response`).
+world client {
+    import human-response;
+}
+
+/// Host-facing world — the runtime that EXPORTS the response
+/// interface. Kept separate from `client` so the wasmtime bindgen!
+/// macro can generate host-trait polarity without inverting the
+/// client world.
+world host {
+    export human-response;
+}
