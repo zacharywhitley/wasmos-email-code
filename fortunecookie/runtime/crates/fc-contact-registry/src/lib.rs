@@ -30,6 +30,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub mod file;
+
+pub use file::{FILE_FORMAT_VERSION, FileContactRegistry, PersistenceError};
+
 /// FC-0030 §4.3 — a single endpoint capable of receiving challenge
 /// deliveries.
 ///
