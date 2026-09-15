@@ -119,7 +119,9 @@ use crate::issue::{
 use crate::json_constraints::{
     build_delegation_constraints, build_static_grants, JsonDelegationConstraint, JsonStaticGrant,
 };
-use crate::signing_common::{load_signer, read_manifest_bytes, resolve_manifest_cap};
+use crate::signing_common::{
+    load_signer, parse_security_model_id, read_manifest_bytes, resolve_manifest_cap,
+};
 use crate::{DelegateArgs, ExitCode};
 
 /// Run `fc delegate`. Returns the exit code.
@@ -190,6 +192,23 @@ pub fn run(args: &DelegateArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) 
     // Apply --issued-at (explicit override wins over JSON default).
     if let Some(ts) = args.issued_at {
         manifest.issued = ts;
+    }
+
+    // FC-0031 §6 — apply --security-model when set. The
+    // fc-issuer delegation-time check will reject a value that
+    // differs from the parent's declared id; passing this flag is
+    // the operator's way of asserting the model binding
+    // explicitly instead of relying on inheritance. A malformed
+    // hex value surfaces as Config (65) before the signer is
+    // touched.
+    if let Some(raw) = args.security_model.as_deref() {
+        match parse_security_model_id(raw) {
+            Ok(id) => manifest.security_model_id = Some(id),
+            Err(e) => {
+                let _ = writeln!(stderr, "fc delegate: --security-model: {e}");
+                return ExitCode::Config;
+            }
+        }
     }
 
     // 4. Attenuation-on-expires. Root cookies (parent_expires=None)

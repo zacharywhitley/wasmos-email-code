@@ -340,6 +340,17 @@ pub struct IssueArgs {
     /// failure.
     #[arg(long = "dry-run", action = ArgAction::SetTrue)]
     pub dry_run: bool,
+    /// FC-0031 §6 — bind the manifest to a specific compiled
+    /// security model.
+    ///
+    /// Accepts a 64-character hex string (the SHA-256 digest surfaced
+    /// as `Manifest.security_model_id`). Overrides any value carried
+    /// on the JSON manifest. Omitting the flag leaves
+    /// `security_model_id` at whatever the JSON declared (typically
+    /// `None`). An invalid-length or non-hex value surfaces as
+    /// [`ExitCode::Config`] (65).
+    #[arg(long = "security-model", value_name = "HEX_ID")]
+    pub security_model: Option<String>,
 }
 
 /// Subcommands nested under `fc issue`.
@@ -484,6 +495,15 @@ pub struct DelegateArgs {
     /// failure, a JSON parse failure, or a widening rejection.
     #[arg(long = "dry-run", action = ArgAction::SetTrue)]
     pub dry_run: bool,
+    /// FC-0031 §6 — bind the delegate manifest to a specific compiled
+    /// security model.
+    ///
+    /// Same shape as `fc issue --security-model`: a 64-character hex
+    /// ModelId. Fc-issuer's delegation-time check will reject a value
+    /// that differs from the parent's declared id; omit the flag to
+    /// inherit the parent's id (or `None` on a pre-FC-0031 chain).
+    #[arg(long = "security-model", value_name = "HEX_ID")]
+    pub security_model: Option<String>,
 }
 
 /// FC-0006 registered algorithm chosen by `--algorithm`.

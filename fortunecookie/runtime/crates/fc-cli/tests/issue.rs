@@ -209,6 +209,87 @@ fn issue_issued_at_flag_overrides_json() {
 }
 
 #[test]
+fn issue_security_model_flag_populates_manifest_field() {
+    // FC-0031 §6: `--security-model <hex>` overrides whatever the
+    // JSON declared and lands on `Manifest.security_model_id`.
+    // Round-trips through envelope framing back to the same 32
+    // bytes.
+    let dir = tempdir("fc-cli-issue-security-model");
+    let manifest_json = dir.join("manifest.json");
+    let output = dir.join("cookie.fc");
+    write_file(
+        &manifest_json,
+        r#"{
+            "issuer": { "kind": "did-web", "value": "a.example.com" },
+            "issued": 0,
+            "components": []
+        }"#,
+    );
+    let seed_hex = hex::encode(TEST_SEED);
+    let model_hex = "ab".repeat(32);
+
+    Command::cargo_bin("fc")
+        .unwrap()
+        .arg("issue")
+        .arg("--manifest")
+        .arg(&manifest_json)
+        .arg("--signer")
+        .arg(&seed_hex)
+        .arg("--output")
+        .arg(&output)
+        .arg("--security-model")
+        .arg(&model_hex)
+        .assert()
+        .code(0);
+
+    let bytes = std::fs::read(&output).unwrap();
+    let env = Envelope::parse(&bytes).unwrap();
+    let table = SignatureTable::parse(&env.cose_sign_bytes).unwrap();
+    let m = Manifest::parse_canonical(&table.payload).unwrap();
+    let id = m.security_model_id.expect("id was set by --security-model");
+    assert_eq!(id.0, [0xab; 32]);
+
+    let _ = std::fs::remove_file(&manifest_json);
+    let _ = std::fs::remove_file(&output);
+    let _ = std::fs::remove_dir(&dir);
+}
+
+#[test]
+fn issue_security_model_bad_length_maps_to_config() {
+    // A 30-char hex value is neither the 64-char id shape nor a
+    // valid path. Must surface as Config (65).
+    let dir = tempdir("fc-cli-issue-security-model-bad");
+    let manifest_json = dir.join("manifest.json");
+    let output = dir.join("cookie.fc");
+    write_file(
+        &manifest_json,
+        r#"{
+            "issuer": { "kind": "did-web", "value": "a.example.com" },
+            "issued": 0,
+            "components": []
+        }"#,
+    );
+    let seed_hex = hex::encode(TEST_SEED);
+
+    Command::cargo_bin("fc")
+        .unwrap()
+        .arg("issue")
+        .arg("--manifest")
+        .arg(&manifest_json)
+        .arg("--signer")
+        .arg(&seed_hex)
+        .arg("--output")
+        .arg(&output)
+        .arg("--security-model")
+        .arg("abcd")
+        .assert()
+        .code(65);
+
+    let _ = std::fs::remove_file(&manifest_json);
+    let _ = std::fs::remove_dir(&dir);
+}
+
+#[test]
 fn issue_missing_manifest_flag_is_a_clap_usage_error() {
     // clap's own argument parser rejects the invocation before `run`
     // ever sees it. clap uses exit code 2 for usage errors by

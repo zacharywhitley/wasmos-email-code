@@ -192,6 +192,37 @@ const P384_SCALAR_LEN: usize = 48;
 /// than 3072 bits so operators cannot silently downgrade themselves.
 const RSA_MIN_MODULUS_BITS: usize = 3072;
 
+/// Parse the `--security-model <HEX_ID>` argument into a
+/// [`security_model_core::ModelId`].
+///
+/// FC-0031 §6 fixes the id at the full SHA-256 output width — 32
+/// bytes, encoded here as exactly 64 lowercase-or-uppercase hex
+/// digits. A different length OR any non-hex byte returns a
+/// [`SecurityModelIdError`] which `fc issue` and `fc delegate` map
+/// to [`crate::ExitCode::Config`] (65).
+pub(crate) fn parse_security_model_id(
+    raw: &str,
+) -> Result<security_model_core::ModelId, SecurityModelIdError> {
+    let trimmed = raw.trim();
+    if trimmed.len() != security_model_core::MODEL_ID_LEN * 2 {
+        return Err(SecurityModelIdError::WrongLength(trimmed.len()));
+    }
+    let mut buf = [0u8; security_model_core::MODEL_ID_LEN];
+    hex::decode_to_slice(trimmed, &mut buf).map_err(SecurityModelIdError::Hex)?;
+    Ok(security_model_core::ModelId(buf))
+}
+
+/// Errors produced by [`parse_security_model_id`].
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SecurityModelIdError {
+    /// The argument was not exactly 64 hex characters.
+    #[error("--security-model must be exactly 64 hex characters, got {0}")]
+    WrongLength(usize),
+    /// A byte in the argument was not a valid hex digit.
+    #[error("--security-model contains non-hex bytes: {0}")]
+    Hex(hex::FromHexError),
+}
+
 /// Dispatch to the algorithm-specific loader. The signer is returned
 /// as a [`Box<dyn Signer>`] so [`fc_issuer::issue`] and
 /// [`fc_issuer::issue_delegate`] can drive it polymorphically.
@@ -760,5 +791,44 @@ mod tests {
         let missing = Path::new("./fc-cli-manifest-that-should-not-exist");
         let err = read_manifest_bytes(missing, STDIN_MANIFEST_CAP).unwrap_err();
         assert!(matches!(err, ManifestReadError::Io { .. }), "got {err:?}");
+    }
+
+    // ── FC-0031 §6 --security-model parsing ────────────────────
+
+    #[test]
+    fn parse_security_model_id_accepts_64_lower_hex() {
+        let s = "ab".repeat(security_model_core::MODEL_ID_LEN);
+        let id = parse_security_model_id(&s).expect("valid");
+        assert_eq!(id.0, [0xab; security_model_core::MODEL_ID_LEN]);
+    }
+
+    #[test]
+    fn parse_security_model_id_accepts_upper_hex() {
+        let s = "CD".repeat(security_model_core::MODEL_ID_LEN);
+        let id = parse_security_model_id(&s).expect("valid");
+        assert_eq!(id.0, [0xcd; security_model_core::MODEL_ID_LEN]);
+    }
+
+    #[test]
+    fn parse_security_model_id_trims_whitespace() {
+        // Trailing newline is common when the caller passes
+        // `$(cat model.id)` in a shell; the parser should be
+        // forgiving.
+        let s = format!("  {}\n", "ff".repeat(security_model_core::MODEL_ID_LEN));
+        parse_security_model_id(&s).expect("valid after trim");
+    }
+
+    #[test]
+    fn parse_security_model_id_rejects_wrong_length() {
+        let short = "ab".repeat(4);
+        let err = parse_security_model_id(&short).unwrap_err();
+        assert!(matches!(err, SecurityModelIdError::WrongLength(8)));
+    }
+
+    #[test]
+    fn parse_security_model_id_rejects_non_hex() {
+        let s = format!("g{}", "0".repeat(63));
+        let err = parse_security_model_id(&s).unwrap_err();
+        assert!(matches!(err, SecurityModelIdError::Hex(_)));
     }
 }

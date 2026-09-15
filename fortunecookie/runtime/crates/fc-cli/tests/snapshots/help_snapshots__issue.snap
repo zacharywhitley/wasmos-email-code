@@ -47,5 +47,10 @@ Options:
           
           No envelope is assembled and no bytes are written. If `--output` is also supplied, a diagnostic naming the ignored path is printed to stderr (not an error). Exit codes match the non-dry-run path: 0 on success, [`ExitCode::Config`] (65) for a signer parse failure, [`ExitCode::Framing`] (64) for a JSON parse or schema failure.
 
+      --security-model <HEX_ID>
+          FC-0031 §6 — bind the manifest to a specific compiled security model.
+          
+          Accepts a 64-character hex string (the SHA-256 digest surfaced as `Manifest.security_model_id`). Overrides any value carried on the JSON manifest. Omitting the flag leaves `security_model_id` at whatever the JSON declared (typically `None`). An invalid-length or non-hex value surfaces as [`ExitCode::Config`] (65).
+
   -h, --help
           Print help (see a summary with '-h')

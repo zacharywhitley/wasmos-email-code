@@ -148,7 +148,9 @@ use thiserror::Error;
 use crate::json_constraints::{
     build_delegation_constraints, build_static_grants, JsonDelegationConstraint, JsonStaticGrant,
 };
-use crate::signing_common::{load_signer, read_manifest_bytes, resolve_manifest_cap};
+use crate::signing_common::{
+    load_signer, parse_security_model_id, read_manifest_bytes, resolve_manifest_cap,
+};
 use crate::{ExitCode, IssueArgs, SignerAlgorithm};
 
 /// Run `fc issue`. Returns the exit code.
@@ -218,6 +220,20 @@ pub fn run(args: &IssueArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) -> 
     //    JSON manifest that also supplies `issued` loses.
     if let Some(ts) = args.issued_at {
         manifest.issued = ts;
+    }
+
+    // 3b. FC-0031 §6 — apply --security-model when set. Overrides
+    //     whatever the JSON manifest declared. A malformed hex value
+    //     surfaces as Config (65) here, before the signer is
+    //     touched, so a CI misconfiguration fails fast.
+    if let Some(raw) = args.security_model.as_deref() {
+        match parse_security_model_id(raw) {
+            Ok(id) => manifest.security_model_id = Some(id),
+            Err(e) => {
+                let _ = writeln!(stderr, "fc issue: --security-model: {e}");
+                return ExitCode::Config;
+            }
+        }
     }
 
     // 4. Load the signing key from --signer. The dispatch is one
