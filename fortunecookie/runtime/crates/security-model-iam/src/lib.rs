@@ -42,13 +42,22 @@ use security_model_core::{AttributeType, CompiledModel};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub mod approval;
 pub mod delegation;
 pub mod eval;
+pub mod predicate;
+pub use approval::{
+    ApprovalDecision, ApprovalError, ApprovalRegistry, MemoryApprovalRegistry, NoApprovals,
+};
 pub use delegation::{
     verify_attenuation, AttenuationError, AttenuationSummary, AuthorityGrant, AuthoritySet,
     GrantBinding,
 };
 pub use eval::{evaluate, Decision, EvalError, NoHooks, RuleHooks};
+pub use predicate::{
+    NoPredicates, PredicateError, PredicateFn, PredicateInput, PredicateRegistry,
+    ReferenceRegistry, RegistryHooks,
+};
 
 // ─── Principal references ────────────────────────────────────────────
 
