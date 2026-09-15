@@ -29,8 +29,10 @@ use thiserror::Error;
 
 use fc_authz_manager::{AuthorizationRequestManager, ManagerError};
 use fc_authz_request::{
-    AuthorizationOutcome, RequestId, RequirementId, RequestState, SatisfiedValue,
+    AuthorizationOutcome, RequestState, RequirementId, SatisfiedValue,
 };
+#[cfg(test)]
+use fc_authz_request::RequestId;
 use fc_authz_store::StoreError;
 use fc_contact_registry::{ContactRegistry, PrincipalReference, RegistryError};
 use fc_human_contact::{Challenge, ChallengeId, Response};

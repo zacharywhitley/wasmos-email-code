@@ -310,7 +310,7 @@ mod tests {
 
     use fc_authz_manager::{AuthorizationRequestManager, AuthorizeInput};
     use fc_authz_request::{
-        AuthorizationOutcome, OperationHash, Requirement, RequirementId, SatisfiedValue,
+        AuthorizationOutcome, OperationHash, Requirement, RequirementId,
     };
     use fc_authz_store::{AuthorizationStore, MemoryAuthorizationStore};
     use fc_contact_adapter_cli::{CliContactEndpoint, CliNotification};

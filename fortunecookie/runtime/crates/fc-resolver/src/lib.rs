@@ -252,9 +252,10 @@ mod tests {
         let reg = ResolverRegistry::new();
         // `get` returns `Arc<dyn Resolver>` on the Ok side, which is
         // not `Debug`; use pattern-match rather than `unwrap_err`.
+        // RegistryError has one variant, so the exhaustive match
+        // handles the enum with no unreachable arm.
         match reg.get("missing") {
             Err(RegistryError::UnknownKind(kind)) => assert_eq!(kind, "missing"),
-            Err(other) => panic!("wrong error variant: {other:?}"),
             Ok(_) => panic!("expected an error"),
         }
     }
