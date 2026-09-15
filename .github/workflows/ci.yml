@@ -656,6 +656,43 @@ jobs:
         # obligation intersection — landed with the expected Allow.
         run: cargo run --release
 
+  fortunecookie:
+    # `fortunecookie/runtime/` is a nested workspace consolidated
+    # in-tree (see fortunecookie/README.md). It has 40 crates + two
+    # cargo-component guest crates (`fc-admission-component`,
+    # `fc-opa-bridge`) whose wasm outputs must exist on disk before
+    # the sibling `-tests` crates will run — those tests read the
+    # pre-built .wasm from a well-known path and panic (with a
+    # friendly build-me-first message) otherwise. The top-level
+    # `just test-fortunecookie` recipe encodes the build-then-test
+    # sequence exactly the way an author would run it locally, so
+    # CI just calls that recipe. Regressions in the FC crates
+    # (schema drift, policy compilation, wit-boundary mismatches)
+    # show up as a red status here without needing a bespoke CI
+    # step per test crate.
+    name: fortunecookie (nested workspace)
+    if: ${{ github.event.repository.private != true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (stable) with wasm32-unknown-unknown
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: fortunecookie
+          workspaces: fortunecookie/runtime
+      - name: Install cargo-binstall
+        uses: cargo-bins/cargo-binstall@main
+      - name: Install cargo-component
+        run: cargo binstall --no-confirm --force cargo-component@0.21.1
+      - name: Install just
+        uses: taiki-e/install-action@just
+      - name: Run test-fortunecookie
+        run: just test-fortunecookie
+
   wasip3-target-smoke:
     # docs/wasip3-plan.md §Phase 3.5 — wasm32-wasip3 landed as an
     # installable rustup target on nightly (1.100.0-nightly 2026-09-07

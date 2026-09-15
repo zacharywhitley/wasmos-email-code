@@ -43,24 +43,16 @@ daemon-serve *ARGS:
 # `fortunecookie/runtime/`. Two of its test crates depend on
 # pre-built wasm components — `fc-admission-component-tests` needs
 # `fc_admission_component.wasm` and `fc-opa-bridge-tests` needs
-# `fc_opa_bridge.wasm`. Without those artefacts, the first fails
+# `fc_opa_bridge.wasm`. Without those artefacts the first fails
 # with a clear "wasm not found" panic and the second silently loads
-# no wasm and returns generic `policy denied` for every case.
-#
-# fc-opa-bridge-tests must run BEFORE the rest of the workspace tests.
-# `fc-opa-bridge-compile`'s `roundtrip.rs` test swaps
-# `fc-opa-bridge/policy.rego` with a trivial test policy, rebuilds
-# fc-opa-bridge via `cargo component build --release`, and copies the
-# result elsewhere. Its Drop guard restores `policy.rego` but does not
-# restore the built `.wasm`, so `target/wasm32-unknown-unknown/release/
-# fc_opa_bridge.wasm` is left carrying the test policy. If
-# fc-opa-bridge-tests runs after that, it loads the corrupted wasm and
-# every allow rule fails.
+# no wasm and returns generic `policy denied` for every case. This
+# recipe builds both wasms via `cargo component build --release`
+# (cargo-component is the right build path for these — they use
+# `include!("bindings.rs")` codegen), then runs the workspace tests.
 test-fortunecookie:
     cd fortunecookie/runtime/crates/fc-opa-bridge && cargo component build --release
     cd fortunecookie/runtime/crates/fc-admission-component && cargo component build --release
-    cd fortunecookie/runtime && cargo test -p fc-opa-bridge-tests
-    cd fortunecookie/runtime && cargo test --workspace --exclude fc-opa-bridge-tests
+    cd fortunecookie/runtime && cargo test --workspace
 
 # Vendored wasm-tools 1.254.0 component-model .wast files, driven
 # through our wasmtime dep. Green means our stack parses+validates

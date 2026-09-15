@@ -105,6 +105,52 @@ impl Drop for PolicyGuard {
     }
 }
 
+/// RAII guard that restores the bridge crate's built wasm artifact
+/// on drop.
+///
+/// Sibling to [`PolicyGuard`] with the same rationale: the compile
+/// path necessarily overwrites `target/.../fc_opa_bridge.wasm` with
+/// the caller-policy build, and any concurrent consumer of that path
+/// (notably `fc-opa-bridge-tests`, which loads the default-policy
+/// wasm from exactly this location) will see the wrong bytes if we
+/// leave it that way. Snapshot on entry, restore on exit.
+///
+/// `original` is `None` when no prior wasm existed (a fresh checkout
+/// without a build); in that case Drop removes the newly-produced
+/// wasm so the tree is left in the pre-compile state either way.
+struct BuildArtifactGuard {
+    path: PathBuf,
+    original: Option<Vec<u8>>,
+}
+
+impl BuildArtifactGuard {
+    fn snapshot(path: PathBuf) -> Self {
+        let original = fs::read(&path).ok();
+        Self { path, original }
+    }
+}
+
+impl Drop for BuildArtifactGuard {
+    fn drop(&mut self) {
+        let result = match &self.original {
+            Some(bytes) => fs::write(&self.path, bytes),
+            None => match fs::remove_file(&self.path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                other => other,
+            },
+        };
+        if let Err(e) = result {
+            eprintln!(
+                "fc-opa-bridge-compile: FAILED to restore {}: {e}. \
+                 The bridge crate's built wasm may carry a stale test \
+                 policy; run `cargo component build --release` in \
+                 fc-opa-bridge to regenerate.",
+                self.path.display()
+            );
+        }
+    }
+}
+
 /// Compile a per-policy `fc-opa-bridge` wasm.
 ///
 /// Steps executed in order:
@@ -137,6 +183,15 @@ pub fn compile(policy_src: &str, bridge_crate_path: &Path, output_path: &Path) -
             bridge_policy_path.display()
         )
     })?;
+
+    // Snapshot the built wasm too. The build below will replace it
+    // with the caller-policy wasm, and step 4 copies that to
+    // `output_path`; once the copy is done we no longer need the
+    // caller-policy wasm at the bridge crate's target path, and any
+    // consumer that reads `fc_opa_bridge.wasm` directly (see
+    // `fc-opa-bridge-tests`) must see the pre-invocation bytes.
+    let bridge_wasm_path = bridge_crate_path.join(BRIDGE_WASM_RELATIVE);
+    let _wasm_guard = BuildArtifactGuard::snapshot(bridge_wasm_path.clone());
 
     // ─── 3. Invoke cargo-component ────────────────────────────────
     //
@@ -258,6 +313,37 @@ mod tests {
         // Guard has dropped — original bytes should be back.
         let restored = fs::read(&path).expect("read restored");
         assert_eq!(restored, original);
+    }
+
+    #[test]
+    fn build_artifact_guard_restores_existing_bytes_on_drop() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("fc_opa_bridge.wasm");
+        let original = b"\x00\x61\x73\x6d\x01\x00\x00\x00original".to_vec();
+        fs::write(&path, &original).expect("seed original");
+
+        {
+            let _guard = BuildArtifactGuard::snapshot(path.clone());
+            fs::write(&path, b"\x00\x61\x73\x6d\x01\x00\x00\x00replacement").expect("overwrite");
+        }
+        let restored = fs::read(&path).expect("read restored");
+        assert_eq!(restored, original);
+    }
+
+    #[test]
+    fn build_artifact_guard_removes_produced_file_when_none_existed() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("fc_opa_bridge.wasm");
+        assert!(!path.exists(), "precondition: no artifact yet");
+
+        {
+            let _guard = BuildArtifactGuard::snapshot(path.clone());
+            fs::write(&path, b"produced-during-compile").expect("simulate build output");
+        }
+        assert!(
+            !path.exists(),
+            "guard should remove artifacts that did not pre-exist"
+        );
     }
 
     #[test]
