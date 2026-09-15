@@ -76,3 +76,18 @@ tokio      = { version = "1", features = ["rt-multi-thread", "macros"] }
 # HTTP mocking for adapter tests. Only touches dev-dependencies —
 # never a runtime dep.
 wiremock   = "0.6"
+# FC-0030 email contact adapter. `lettre` handles SMTP submission
+# (port 587 STARTTLS) and implicit-TLS (port 465), plus MIME message
+# building. `tokio1-rustls-tls` + `webpki-roots` keep the TLS stack
+# on rustls/ring — no OpenSSL — and `ring` provides the rustls
+# crypto provider explicitly so the tokio1-rustls-tls transport
+# does not require a runtime-installed default provider.
+lettre     = { version = "=0.11.23", default-features = false, features = [
+    "smtp-transport",
+    "tokio1",
+    "tokio1-rustls-tls",
+    "builder",
+    "webpki-roots",
+    "ring",
+    "pool",
+] }
