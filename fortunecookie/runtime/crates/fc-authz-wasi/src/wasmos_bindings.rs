@@ -44,8 +44,6 @@
 //!   //       engine, linker, component, imports)?;
 //! ```
 
-use std::sync::Arc;
-
 use wasmos_runtime_api::{host_iface, HostCallContext, RuntimeError, RuntimeResult};
 
 use crate::{WaitError, WakingManager};
@@ -110,6 +108,82 @@ impl RequestsHost {
         self.waking
             .expire(&request_id)
             .map_err(|e| RuntimeError::msg(format!("expire failed: {e}")))
+    }
+
+    /// FC-0029 §22 partial `get` — returns the request's current
+    /// state as a string discriminant (`"waiting"`, `"allowed"`,
+    /// `"denied"`, `"expired"`, `"cancelled"`). This is the
+    /// derive-free slice of the full `get -> request-snapshot`
+    /// surface; the record-returning slice lands alongside the
+    /// WitRecord derive for `request-snapshot`.
+    ///
+    /// Auto-kebab: `get_state` → `get-state`.
+    fn get_state(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        request_id: String,
+    ) -> RuntimeResult<String> {
+        let id = fc_authz_request::RequestId::new(request_id);
+        let snap = self
+            .waking
+            .poll_snapshot(&id)
+            .map_err(|e| RuntimeError::msg(format!("get_state: {e}")))?;
+        Ok(format!("{:?}", snap.state).to_lowercase())
+    }
+
+    /// Convenience — reports whether the request has reached a
+    /// terminal state. Same information as `get_state`, but avoids
+    /// the round-trip discriminant parsing on the caller side.
+    ///
+    /// Auto-kebab: `is_terminal` → `is-terminal`.
+    fn is_terminal(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        request_id: String,
+    ) -> RuntimeResult<bool> {
+        let id = fc_authz_request::RequestId::new(request_id);
+        let snap = self
+            .waking
+            .poll_snapshot(&id)
+            .map_err(|e| RuntimeError::msg(format!("is_terminal: {e}")))?;
+        Ok(!matches!(
+            snap.state,
+            fc_authz_request::RequestState::Waiting
+        ))
+    }
+
+    /// FC-0029 §22 `add-requirement` — post-hoc adds a requirement
+    /// to a live request. The manager rejects on terminal requests.
+    /// Fires the wake registry so a pending waiter sees the state
+    /// bump; note the request stays `Waiting` (adding a requirement
+    /// never drives a terminal transition on its own).
+    ///
+    /// Takes flat scalar args instead of a `requirement` record so
+    /// this slice stays free of the WitRecord derive; the
+    /// record-taking slice lands alongside `requirement`'s derive.
+    ///
+    /// Auto-kebab: `add_requirement` → `add-requirement`.
+    fn add_requirement(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        request_id: String,
+        requirement_id: String,
+        resolver_kind: String,
+        attribute: String,
+    ) -> RuntimeResult<()> {
+        let id = fc_authz_request::RequestId::new(request_id);
+        let requirement = fc_authz_request::Requirement {
+            id: fc_authz_request::RequirementId::new(requirement_id),
+            resolver_kind,
+            attribute,
+            details: None,
+            satisfied: None,
+            provenance: None,
+            target_principal: None,
+        };
+        self.waking
+            .add_requirement(&id, requirement)
+            .map_err(|e| RuntimeError::msg(format!("add_requirement: {e}")))
     }
 }
 
@@ -191,6 +265,7 @@ mod tests {
     use fc_authz_request::{OperationHash, RequestState, Requirement, RequirementId};
     use fc_authz_store::MemoryAuthorizationStore;
     use fc_resolver::{ResolutionStatus, Resolver, ResolverRegistry, RetryPolicy};
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicI64, Ordering};
     use wasmos_runtime_api::{HostCallCtxImpl, HostImports, Value};
 
@@ -371,6 +446,135 @@ mod tests {
 
         let out = wait_task.await.expect("join").expect("handler resolves");
         assert_eq!(out, vec![Value::String("cancelled".into())]);
+    }
+
+    #[tokio::test]
+    async fn requests_get_state_returns_kebab_discriminant() {
+        let waking = build_waking();
+        let (id, _) = waking
+            .authorize(AuthorizeInput {
+                operation_hash: OperationHash(b"get-state".to_vec()),
+                requirements: vec![require("R1")],
+                audit_context: None,
+                capability_policy: None,
+            })
+            .expect("authorize");
+        let host = RequestsHost::new(waking.clone());
+        let imports = HostImports::new().register_sync(
+            "fortunecookie:authorization-request/requests@0.1.0",
+            host,
+        );
+        let handler = imports
+            .get("fortunecookie:authorization-request/requests@0.1.0")
+            .unwrap();
+        let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx));
+        let mut ctx = HostCallContext::new(boxed);
+
+        let out = handler
+            .call(&mut ctx, "get-state", vec![Value::String(id.as_str().into())])
+            .await
+            .expect("get-state");
+        assert_eq!(out, vec![Value::String("waiting".into())]);
+
+        // Transition to Cancelled and verify the discriminant flips.
+        waking.cancel(&id).unwrap();
+        let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx));
+        let mut ctx = HostCallContext::new(boxed);
+        let out = handler
+            .call(&mut ctx, "get-state", vec![Value::String(id.as_str().into())])
+            .await
+            .unwrap();
+        assert_eq!(out, vec![Value::String("cancelled".into())]);
+    }
+
+    #[tokio::test]
+    async fn requests_is_terminal_reports_state_flip() {
+        let waking = build_waking();
+        let (id, _) = waking
+            .authorize(AuthorizeInput {
+                operation_hash: OperationHash(b"is-terminal".to_vec()),
+                requirements: vec![require("R1")],
+                audit_context: None,
+                capability_policy: None,
+            })
+            .expect("authorize");
+        let host = RequestsHost::new(waking.clone());
+        let imports = HostImports::new().register_sync(
+            "fortunecookie:authorization-request/requests@0.1.0",
+            host,
+        );
+        let handler = imports
+            .get("fortunecookie:authorization-request/requests@0.1.0")
+            .unwrap();
+
+        let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx));
+        let mut ctx = HostCallContext::new(boxed);
+        let out = handler
+            .call(
+                &mut ctx,
+                "is-terminal",
+                vec![Value::String(id.as_str().into())],
+            )
+            .await
+            .unwrap();
+        assert_eq!(out, vec![Value::Bool(false)]);
+
+        waking.expire(&id).unwrap();
+
+        let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx));
+        let mut ctx = HostCallContext::new(boxed);
+        let out = handler
+            .call(
+                &mut ctx,
+                "is-terminal",
+                vec![Value::String(id.as_str().into())],
+            )
+            .await
+            .unwrap();
+        assert_eq!(out, vec![Value::Bool(true)]);
+    }
+
+    #[tokio::test]
+    async fn requests_add_requirement_appends_and_stays_waiting() {
+        let waking = build_waking();
+        let (id, _) = waking
+            .authorize(AuthorizeInput {
+                operation_hash: OperationHash(b"add-req".to_vec()),
+                requirements: vec![require("R1")],
+                audit_context: None,
+                capability_policy: None,
+            })
+            .expect("authorize");
+        let host = RequestsHost::new(waking.clone());
+        let imports = HostImports::new().register_sync(
+            "fortunecookie:authorization-request/requests@0.1.0",
+            host,
+        );
+        let handler = imports
+            .get("fortunecookie:authorization-request/requests@0.1.0")
+            .unwrap();
+        let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx));
+        let mut ctx = HostCallContext::new(boxed);
+
+        handler
+            .call(
+                &mut ctx,
+                "add-requirement",
+                vec![
+                    Value::String(id.as_str().into()),
+                    Value::String("R2".into()),
+                    Value::String("static-pending".into()),
+                    Value::String("extra-check".into()),
+                ],
+            )
+            .await
+            .expect("add-requirement");
+
+        let snap = waking.poll_snapshot(&id).unwrap();
+        assert_eq!(snap.state, RequestState::Waiting);
+        assert_eq!(snap.requirements.len(), 2);
+        assert_eq!(snap.requirements[1].id.as_str(), "R2");
+        assert_eq!(snap.requirements[1].attribute, "extra-check");
     }
 
     #[tokio::test]
