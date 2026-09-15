@@ -46,6 +46,15 @@ use fc_authz_request::{
 };
 use thiserror::Error;
 
+// Re-export the Continuity-backed store from the sibling crate when
+// the feature is enabled, so downstream callers can name the type
+// through `fc_authz_wasi::ContinuityAuthorizationStore` without
+// adding a direct dep on `fc-authz-store-continuity`. The two module
+// paths point at the same type — the re-export is just a convenience
+// for the factory constructor below.
+#[cfg(feature = "continuity-store")]
+pub use fc_authz_store_continuity::ContinuityAuthorizationStore;
+
 /// Shared wake-registry state. See module doc.
 #[derive(Default)]
 pub struct WakeRegistry {
@@ -111,6 +120,44 @@ impl WakingManager {
     /// registry.
     pub fn new(manager: Arc<AuthorizationRequestManager>, registry: Arc<WakeRegistry>) -> Self {
         Self { manager, registry }
+    }
+
+    /// Factory: build a `WakingManager` backed by a
+    /// [`ContinuityAuthorizationStore`], for callers that want the
+    /// FC-0029 §75 restart-and-recover story wired end-to-end.
+    ///
+    /// Only compiled when the `continuity-store` feature is on — the
+    /// default no-feature build stays free of the sibling
+    /// wasm-continuity workspace's crate graph. The caller owns the
+    /// `Arc<ContinuityAuthorizationStore>` so they can drive
+    /// `to_bytes` / `from_bytes` (which the `AuthorizationStore`
+    /// trait does not expose — snapshot/restore is a
+    /// Continuity-specific affordance) independently of the manager.
+    ///
+    /// Callers rehydrating from
+    /// [`ContinuityAuthorizationStore::from_bytes`] should wrap the
+    /// restored value in an `Arc` and pass it here the same way —
+    /// the factory does not care whether the store is fresh or
+    /// restored.
+    #[cfg(feature = "continuity-store")]
+    pub fn with_continuity_store(
+        store: Arc<ContinuityAuthorizationStore>,
+        resolvers: fc_resolver::ResolverRegistry,
+        now: Arc<dyn Fn() -> i64 + Send + Sync>,
+    ) -> Self {
+        // `Arc<ContinuityAuthorizationStore>` coerces to
+        // `Arc<dyn AuthorizationStore>` at the argument site because
+        // `ContinuityAuthorizationStore` implements
+        // `fc_authz_store::AuthorizationStore` unconditionally — the
+        // stub build panics on construction, so the trait impl is
+        // never reached without the feature.
+        let manager = Arc::new(AuthorizationRequestManager::new(
+            store as Arc<dyn fc_authz_store::AuthorizationStore>,
+            resolvers,
+            now,
+        ));
+        let registry = WakeRegistry::new();
+        Self::new(manager, registry)
     }
 
     /// Underlying manager handle. Callers that need direct access

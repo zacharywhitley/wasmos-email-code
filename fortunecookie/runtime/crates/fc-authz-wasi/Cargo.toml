@@ -8,6 +8,26 @@ repository.workspace   = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# Off by default. When on, pulls in `fc-authz-store-continuity` with
+# its own `continuity` feature — the wasm-continuity-kv-backend-backed
+# durable [`AuthorizationStore`] — and exposes a factory constructor
+# ([`WakingManager::with_continuity_store`]) that hands callers a
+# waking manager pre-wired to a `ContinuityAuthorizationStore`.
+#
+# Off, `fc-authz-wasi` compiles against the same trait shape without
+# reaching across the wasmos umbrella into the sibling
+# wasm-continuity workspace — standalone FortuneCookie builds keep
+# working. See `fc-authz-store-continuity` for the sibling-path
+# rationale.
+default          = []
+continuity-store = [
+    "dep:fc-authz-store-continuity",
+    "fc-authz-store-continuity/continuity",
+    "dep:fc-authz-store",
+    "dep:fc-resolver",
+]
+
 [dependencies]
 # fc-authz-manager: the authoritative source of request state. The
 # wake registry sits on TOP of the manager — a manager mutation
@@ -15,6 +35,17 @@ publish = false
 # host future. Not the reverse: the manager never touches wasmtime.
 fc-authz-manager = { path = "../fc-authz-manager" }
 fc-authz-request = { path = "../fc-authz-request" }
+# fc-authz-store-continuity: only pulled in behind the
+# `continuity-store` feature; without it, this crate stays free of
+# the sibling wasm-continuity workspace's crate graph.
+fc-authz-store-continuity = { path = "../fc-authz-store-continuity", optional = true }
+# fc-authz-store + fc-resolver: only pulled into the main dep tree
+# when `continuity-store` is on, so the factory constructor can name
+# `AuthorizationStore` (for the `Arc<dyn _>` coercion site) and
+# `ResolverRegistry` (which the manager takes verbatim). Without the
+# feature these stay dev-only.
+fc-authz-store = { path = "../fc-authz-store", optional = true }
+fc-resolver    = { path = "../fc-resolver",    optional = true }
 # thiserror: consistent with the rest of fortunecookie.
 thiserror = { workspace = true }
 
