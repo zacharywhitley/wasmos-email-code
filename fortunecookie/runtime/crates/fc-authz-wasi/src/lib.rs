@@ -41,9 +41,10 @@ use std::task::{Context, Poll, Waker};
 
 use fc_authz_manager::{AuthorizationRequestManager, AuthorizeInput};
 use fc_authz_request::{
-    AuthorizationOutcome, RequestId, RequestSnapshot, RequestState, RequirementId,
-    SatisfiedValue,
+    AuthorizationEvent, AuthorizationOutcome, RequestId, RequestSnapshot, RequestState,
+    RequirementId, SatisfiedValue,
 };
+use fc_authz_store::AuthorizationStore;
 use thiserror::Error;
 
 // Re-export the Continuity-backed store from the sibling crate when
@@ -218,6 +219,41 @@ impl WakingManager {
         Ok(outcome)
     }
 
+    /// `cancel` wrapper — the FC-0029 §17 `Waiting → Cancelled`
+    /// transition. Fires the wake registry so a
+    /// [`WaitForTerminal`] future waiting on this request resolves
+    /// with the store's persisted outcome (which is `None` for
+    /// Cancelled — the future surfaces a
+    /// [`WaitError::TerminalWithoutOutcome`] until §46 grows a
+    /// cancel-outcome variant).
+    ///
+    /// A future subscribe stream sees a
+    /// [`fc_authz_request::AuthorizationEventKind::DecisionDenied`]
+    /// analogue only if the store chooses to persist one; the MVP
+    /// stores the state transition without a distinct event, so a
+    /// subscribe stream will simply reach terminal state and end.
+    pub fn cancel(&self, request_id: &RequestId) -> Result<(), WaitError> {
+        self.manager
+            .cancel(request_id)
+            .map_err(|e| WaitError::Manager(e.to_string()))?;
+        self.registry.notify(request_id);
+        Ok(())
+    }
+
+    /// `expire` wrapper — the FC-0029 §17 `Waiting → Expired`
+    /// transition. Same wake semantics as [`Self::cancel`].
+    ///
+    /// The MVP exposes this as a caller-driven poke; a future
+    /// async manager (Phase 2+) will schedule it off the request's
+    /// deadline.
+    pub fn expire(&self, request_id: &RequestId) -> Result<(), WaitError> {
+        self.manager
+            .expire(request_id)
+            .map_err(|e| WaitError::Manager(e.to_string()))?;
+        self.registry.notify(request_id);
+        Ok(())
+    }
+
     /// Async future that resolves when `request_id` transitions to
     /// a terminal state. Cancellation-safe — dropping the future
     /// before completion is a no-op (any registered waker is left
@@ -227,6 +263,40 @@ impl WakingManager {
             manager: self.manager.clone(),
             registry: self.registry.clone(),
             request_id,
+        }
+    }
+
+    /// FC-0029 §23/§24 — live subscription to the durable event
+    /// log for `request_id`. Yields
+    /// [`AuthorizationEvent`]s with `sequence >= from_sequence`,
+    /// oldest first. Ends when the request reaches a terminal
+    /// state AND every event through that terminal transition has
+    /// been yielded.
+    ///
+    /// `from_sequence = 0` yields the full log from the start.
+    /// A reconnecting subscriber that persisted the last-seen
+    /// sequence `N` resumes with `from_sequence = N + 1` to skip
+    /// what it already saw.
+    ///
+    /// Cancellation-safe — dropping the stream before completion
+    /// leaves any registered waker as a stale entry the registry
+    /// clears on the next `notify`.
+    ///
+    /// # Performance note
+    ///
+    /// The MVP re-reads `store.events(request_id)` on every
+    /// poll — a full journal walk each time. A production
+    /// implementation SHOULD hand out a cached slice + delta;
+    /// this keeps the trait surface simple and the volumes each
+    /// test drives are small.
+    pub fn subscribe(&self, request_id: RequestId, from_sequence: u64) -> EventStream {
+        EventStream {
+            manager: self.manager.clone(),
+            registry: self.registry.clone(),
+            store: self.manager.store(),
+            request_id,
+            next_expected: from_sequence,
+            terminated: false,
         }
     }
 }
@@ -264,6 +334,92 @@ impl Future for WaitForTerminal {
             self.registry.register(&self.request_id, cx.waker());
             Poll::Pending
         }
+    }
+}
+
+/// FC-0029 §23/§24 event stream. Poll-based to avoid a
+/// [`futures-core`] dependency; the caller drives it via
+/// [`Self::next`] or the raw [`Self::poll_next`].
+///
+/// The stream ends (returns `Ok(None)` from `next`) when the
+/// request has reached a terminal state AND every event through
+/// that terminal transition has been yielded. A reconnecting
+/// subscriber can restart from the last sequence it durably saw;
+/// the store's event journal is the authoritative source
+/// (FC-0029 §24).
+pub struct EventStream {
+    manager: Arc<AuthorizationRequestManager>,
+    registry: Arc<WakeRegistry>,
+    /// Snapshot the store handle at construction time so a
+    /// terminated request's journal remains readable even after
+    /// the manager's own store handle rotates.
+    store: Arc<dyn AuthorizationStore>,
+    request_id: RequestId,
+    /// Yield the next event with `sequence >= next_expected`.
+    /// Advanced to `event.sequence + 1` (saturating) after every
+    /// yield, so a repeat poll never re-yields the same event.
+    next_expected: u64,
+    /// Once the terminal state has been reached AND every event
+    /// through it has been yielded, the stream ends.
+    terminated: bool,
+}
+
+impl EventStream {
+    /// Yield the next event, awaiting more if the request is
+    /// still live. `Ok(None)` marks end-of-stream — the request
+    /// reached a terminal state and every event through that
+    /// terminal transition was yielded.
+    pub fn next(&mut self) -> NextEvent<'_> {
+        NextEvent { stream: self }
+    }
+
+    /// Advance the stream by one event. See [`Future::poll`] on
+    /// [`NextEvent`] for the semantics.
+    pub fn poll_next(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<Option<AuthorizationEvent>, WaitError>> {
+        if self.terminated {
+            return Poll::Ready(Ok(None));
+        }
+        let events = match self.store.events(&self.request_id) {
+            Ok(v) => v,
+            Err(e) => return Poll::Ready(Err(WaitError::Manager(e.to_string()))),
+        };
+        // Find the first event at or past our watermark.
+        if let Some(next) = events.iter().find(|e| e.sequence >= self.next_expected) {
+            self.next_expected = next.sequence.saturating_add(1);
+            return Poll::Ready(Ok(Some(next.clone())));
+        }
+        // No new events. Check terminal state.
+        let snapshot = match self.manager.get(&self.request_id) {
+            Ok(s) => s,
+            Err(e) => return Poll::Ready(Err(WaitError::Manager(e.to_string()))),
+        };
+        if is_terminal(&snapshot.state) {
+            // Terminal + no more events = end-of-stream.
+            self.terminated = true;
+            return Poll::Ready(Ok(None));
+        }
+        // Still live; register a waker and wait.
+        self.registry.register(&self.request_id, cx.waker());
+        Poll::Pending
+    }
+}
+
+/// Future returned by [`EventStream::next`]. Resolves to the next
+/// event, or `None` on end-of-stream.
+pub struct NextEvent<'a> {
+    stream: &'a mut EventStream,
+}
+
+impl Future for NextEvent<'_> {
+    type Output = Result<Option<AuthorizationEvent>, WaitError>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        // `&mut EventStream` reborrow — the struct is not pinned.
+        let stream: &mut EventStream = self.stream;
+        stream.poll_next(cx)
     }
 }
 

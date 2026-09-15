@@ -24,7 +24,6 @@ default          = []
 continuity-store = [
     "dep:fc-authz-store-continuity",
     "fc-authz-store-continuity/continuity",
-    "dep:fc-authz-store",
     "dep:fc-resolver",
 ]
 
@@ -39,12 +38,15 @@ fc-authz-request = { path = "../fc-authz-request" }
 # `continuity-store` feature; without it, this crate stays free of
 # the sibling wasm-continuity workspace's crate graph.
 fc-authz-store-continuity = { path = "../fc-authz-store-continuity", optional = true }
-# fc-authz-store + fc-resolver: only pulled into the main dep tree
-# when `continuity-store` is on, so the factory constructor can name
-# `AuthorizationStore` (for the `Arc<dyn _>` coercion site) and
-# `ResolverRegistry` (which the manager takes verbatim). Without the
-# feature these stay dev-only.
-fc-authz-store = { path = "../fc-authz-store", optional = true }
+# fc-authz-store: needed unconditionally by the Phase 2 EventStream
+# primitive (§23/§24 subscribe) which walks the store's event log
+# through the `AuthorizationStore` trait. Was previously optional
+# because only the continuity factory named the trait.
+fc-authz-store = { path = "../fc-authz-store" }
+# fc-resolver: only pulled into the main dep tree when
+# `continuity-store` is on so the factory constructor can name
+# `ResolverRegistry` (which the manager takes verbatim). Without
+# the feature stays dev-only.
 fc-resolver    = { path = "../fc-resolver",    optional = true }
 # thiserror: consistent with the rest of fortunecookie.
 thiserror = { workspace = true }
