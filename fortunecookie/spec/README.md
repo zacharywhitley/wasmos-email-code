@@ -39,6 +39,7 @@ Each RFC is a Markdown file in this directory, numbered `FC-NNNN`.
 | FC-0028 | [OPA / Rego Bridge](./FC-0028-opa-rego-bridge.md) — v0.1                            | Reference |
 | FC-0029 | [Deferred Authorization and Human Response](./FC-0029-deferred-authorization-and-human-response.md) — v0.1 | Proposed |
 | FC-0030 | [Human Resolution Transport](./FC-0030-human-resolution-transport.md) — v0.1 | Draft |
+| FC-0031 | [Application Security Model](./FC-0031-application-security-model.md) — v0.1 | Draft |
 
 ## Statuses
 
