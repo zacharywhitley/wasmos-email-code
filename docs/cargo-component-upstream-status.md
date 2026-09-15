@@ -184,9 +184,77 @@ rather than maintaining a fork.
 
 ### Signals to watch
 
+The original list below was written when the `wasm32-wasip3` target
+was still a nightly promise. The **recheck appendix (§5)** below
+supersedes the ordering; the primary signal is now cargo-component's
+own `main` branch or a new tracking issue there.
+
 - cargo-component release notes past 0.21.1
   (`https://github.com/bytecodealliance/cargo-component/releases`).
 - cargo-component issue #405, and any successor issue.
 - wasm-pkg-client releases past 0.16.1 (2026-08-19 dropped the
   warg-client transitive that pinned wasm-tools 0.219, so the
   wasm-pkg-common chain is no longer the bottleneck).
+
+## 5. Recheck appendix (2026-09-15)
+
+The precondition pchickey named in §1 has been satisfied — the
+`wasm32-wasip3` target was promoted to **tier 2** in
+[rust-lang/rust #161940](https://github.com/rust-lang/rust/pull/161940),
+merged 2026-09-10. Release-notes tracking is
+[#162588](https://github.com/rust-lang/rust/issues/162588); a std-side
+build failure (`target_env = "p3"` mapping) is tracked open in
+[#161479](https://github.com/rust-lang/rust/issues/161479). The
+"async component model isn't stable" objection is no longer live.
+
+**Upstream cargo-component has not reacted.** As of 2026-09-15:
+
+- Latest release: still **v0.21.1** (2025-04-07). No new tag.
+- `main` HEAD: still **`1495f614`** (2025-07-14). Zero commits since.
+- Issue #405: still closed, no follow-up comments, no successor
+  tracking issue.
+- Open PRs (#316, #348, #400): still do not touch the wit-bindgen /
+  wasm-tools pins.
+
+Meanwhile the port target has drifted further. §2's budget was
+written against wit-bindgen 0.60 (August 2026); the current stable
+is **wit-bindgen 0.62.0** (2026-09-10), with wasm-tools now at
+**1.259.0** (2026-09-10). The 0.62 release added three more `Opts`
+fields on `RustWasm` (`additional_type_attributes`,
+`additional_member_attributes`, `chainable_methods`) — §2.3's
+"treadmill" note continues to apply.
+
+### Updated recommendation
+
+Same as §4: keep the workaround. The bottleneck is upstream
+willingness, not our tooling.
+
+### Updated next-check signal
+
+Not calendar-based. The primary signal is now event-based:
+
+- **Any commit on `bytecodealliance/cargo-component` `main` past
+  `1495f614`.** Cheap poll:
+  `gh api repos/bytecodealliance/cargo-component/commits?per_page=1 | jq '.[0].sha'`
+  compared against `1495f614`.
+- Or a new issue / PR on that repo referencing WASI 0.3 / async
+  component model / wit-bindgen 0.60+ tracking.
+
+Given the tier 2 landing, upstream movement is now plausible but
+has not started — the ball is upstream.
+
+### Corrections to earlier sections
+
+- **§1**'s "aligns with the nightly wasm32-wasip3 target date of
+  2026-09-08" is historical; the target actually landed as tier 2
+  via PR #161940 on 2026-09-10.
+- **§2** was written against wit-bindgen 0.60; the current stable
+  is 0.62.0. Any future port must account for the additional Opts
+  fields.
+- **§4**'s in-repo workaround remains authoritative. Line-number
+  references to `wasmos/justfile`, `wasi-rs/justfile`, and
+  `wasi-rs/docs/cm-async-intrinsics.md` are still valid; no
+  workaround has been dropped or evolved.
+- **§4 "Signals to watch"** — the wasip3 target signal has fired,
+  so the primary signal is now cargo-component's own `main` branch
+  or a new tracking issue there.
