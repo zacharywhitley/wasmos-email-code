@@ -1,0 +1,21 @@
+[package]
+name        = "fc-human-contact"
+version     = "0.1.0"
+description = "FortuneCookie human-contact vocabulary + ContactEndpoint trait (FC-0030 §4.1). Runtime-agnostic — the trait is sync-return-Boxed so callers can back it with tokio, async-std, or a bare futures executor without dictating a choice here. Every FC-0030 delivery adapter (`fc-contact-adapter-*`) impls this trait; `fc-delivery-strategy` dispatches over dyn ContactEndpoint. Also owns the Challenge / Response / ChallengeId vocabulary the WIT interfaces in FC-0030 §4.1-§4.2 share via `use fortunecookie:human/human.{...}`."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# Same deliberate leanness as `fc-authz-request` — this is the shared
+# vocabulary crate. No wasmtime, no tokio, no async_trait; a
+# hand-rolled `Pin<Box<dyn Future>>` return keeps the trait
+# object-safe across any executor.
+[dependencies]
+fc-authz-request = { path = "../fc-authz-request" }
+serde.workspace     = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

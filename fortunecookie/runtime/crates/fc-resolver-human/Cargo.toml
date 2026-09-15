@@ -1,0 +1,24 @@
+[package]
+name        = "fc-resolver-human"
+version     = "0.1.0"
+description = "FortuneCookie HumanResolver — implementation of fc-resolver::Resolver that dispatches a challenge to a caller via fc-delivery-strategy and returns Pending until an authenticated human response arrives on the fc-human-response channel. Bridges FC-0029's resolver protocol to FC-0030's delivery/response separation."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-authz-request      = { path = "../fc-authz-request" }
+fc-resolver           = { path = "../fc-resolver" }
+fc-human-contact      = { path = "../fc-human-contact" }
+fc-contact-registry   = { path = "../fc-contact-registry" }
+fc-delivery-strategy  = { path = "../fc-delivery-strategy" }
+fc-human-response     = { path = "../fc-human-response" }
+thiserror.workspace   = true
+
+[dev-dependencies]
+fc-authz-manager        = { path = "../fc-authz-manager" }
+fc-authz-store          = { path = "../fc-authz-store" }
+fc-contact-adapter-cli  = { path = "../fc-contact-adapter-cli" }
+serde_json.workspace    = true

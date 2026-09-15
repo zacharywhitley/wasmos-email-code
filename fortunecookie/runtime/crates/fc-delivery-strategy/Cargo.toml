@@ -1,0 +1,15 @@
+[package]
+name        = "fc-delivery-strategy"
+version     = "0.1.0"
+description = "FortuneCookie delivery strategies (FC-0030 §6.2). Primary-only + broadcast-all impls; Quorum reserved. Dispatches Challenge deliveries across a slice of dyn ContactEndpoint per the caller-picked strategy."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-authz-request  = { path = "../fc-authz-request" }
+fc-human-contact  = { path = "../fc-human-contact" }
+serde.workspace     = true
+thiserror.workspace = true

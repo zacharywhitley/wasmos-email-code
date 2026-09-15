@@ -44,6 +44,7 @@ fn dangerous_action_requirement() -> Requirement {
         details: Some("please confirm the dangerous action".into()),
         satisfied: None,
         provenance: None,
+        target_principal: None,
     }
 }
 
@@ -196,6 +197,7 @@ fn missing_resolver_kind_surfaces_missing_resolver_error() {
                 details: None,
                 satisfied: None,
                 provenance: None,
+                target_principal: None,
             }],
         })
         .expect_err("expected MissingResolver error");

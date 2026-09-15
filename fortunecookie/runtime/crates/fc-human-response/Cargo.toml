@@ -1,0 +1,22 @@
+[package]
+name        = "fc-human-response"
+version     = "0.1.0"
+description = "FortuneCookie host-side response dispatcher (FC-0030 §4.2). Bridges an authenticated human response to fc-authz-manager's submit_fact — the response-side of the delivery/response split. Enforces the FC-0030 §5 bootstrap (eligible-responders check) and the §8.5 replay-idempotency invariant."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-authz-request     = { path = "../fc-authz-request" }
+fc-authz-manager     = { path = "../fc-authz-manager" }
+fc-authz-store       = { path = "../fc-authz-store" }
+fc-human-contact     = { path = "../fc-human-contact" }
+fc-contact-registry  = { path = "../fc-contact-registry" }
+thiserror.workspace  = true
+
+[dev-dependencies]
+fc-resolver          = { path = "../fc-resolver" }
+fc-resolver-test     = { path = "../fc-resolver-test" }
+serde_json.workspace = true

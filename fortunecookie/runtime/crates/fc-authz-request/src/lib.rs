@@ -188,6 +188,19 @@ pub struct Requirement {
     /// Provenance of `satisfied`. `None` until satisfied.
     #[serde(default)]
     pub provenance: Option<Provenance>,
+    /// FC-0030 §2.2 — which principal(s) are eligible to satisfy
+    /// this requirement. `None` means "any authenticated responder"
+    /// (used by non-human resolvers like Deterministic/Time). Human
+    /// resolvers set this to constrain who may respond; `fc-human-
+    /// response::respond` uses it to reject wrong-caller submissions.
+    /// The field is a raw string here so FC-0029 stays independent
+    /// of the `PrincipalReference` shape (which lives in
+    /// `fc-contact-registry` under FC-0030). Callers encode
+    /// `principal:alice` or `role:release-manager` as the string
+    /// form; `fc-contact-registry::PrincipalReference::parse` is the
+    /// canonical parser.
+    #[serde(default)]
+    pub target_principal: Option<String>,
 }
 
 /// Live-view snapshot of what a caller is currently waiting on.
@@ -415,6 +428,7 @@ mod tests {
                 details: None,
                 satisfied: None,
                 provenance: None,
+                target_principal: None,
             }],
         });
         let bytes = serde_json::to_vec(&outcome).unwrap();

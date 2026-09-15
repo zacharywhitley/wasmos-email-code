@@ -1397,6 +1397,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-contact-adapter-cli"
+version = "0.1.0"
+dependencies = [
+ "fc-authz-request",
+ "fc-human-contact",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fc-contact-registry"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "fc-context"
 version = "0.1.0"
 dependencies = [
@@ -1406,10 +1425,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-delivery-strategy"
+version = "0.1.0"
+dependencies = [
+ "fc-authz-request",
+ "fc-human-contact",
+ "serde",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "fc-graph"
 version = "0.1.0"
 dependencies = [
  "fc-manifest",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "fc-human-contact"
+version = "0.1.0"
+dependencies = [
+ "fc-authz-request",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "fc-human-response"
+version = "0.1.0"
+dependencies = [
+ "fc-authz-manager",
+ "fc-authz-request",
+ "fc-authz-store",
+ "fc-contact-registry",
+ "fc-human-contact",
+ "fc-resolver",
+ "fc-resolver-test",
+ "serde_json",
  "thiserror 1.0.69",
 ]
 
@@ -1568,6 +1622,23 @@ version = "0.1.0"
 dependencies = [
  "fc-authz-request",
  "serde",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "fc-resolver-human"
+version = "0.1.0"
+dependencies = [
+ "fc-authz-manager",
+ "fc-authz-request",
+ "fc-authz-store",
+ "fc-contact-adapter-cli",
+ "fc-contact-registry",
+ "fc-delivery-strategy",
+ "fc-human-contact",
+ "fc-human-response",
+ "fc-resolver",
+ "serde_json",
  "thiserror 1.0.69",
 ]
 

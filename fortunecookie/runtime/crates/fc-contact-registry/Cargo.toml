@@ -1,0 +1,16 @@
+[package]
+name        = "fc-contact-registry"
+version     = "0.1.0"
+description = "FortuneCookie contact registry — identity → endpoint indirection (FC-0030 §4.3, §6). Owns the ContactRegistry trait, the PrincipalReference vocabulary, and the reference MemoryContactRegistry backed by BTreeMap for deterministic iteration. Serde-derived throughout so a future Continuity-backed store can persist the registry with the same shape."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace     = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

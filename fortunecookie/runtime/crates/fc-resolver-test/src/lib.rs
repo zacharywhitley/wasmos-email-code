@@ -108,6 +108,7 @@ mod tests {
             details: None,
             satisfied: None,
             provenance: None,
+            target_principal: None,
         }
     }
 

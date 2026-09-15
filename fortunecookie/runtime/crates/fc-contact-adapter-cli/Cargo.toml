@@ -1,0 +1,17 @@
+[package]
+name        = "fc-contact-adapter-cli"
+version     = "0.1.0"
+description = "Reference CLI ContactEndpoint adapter (FC-0030 §7.1). Writes sanitized notifications to an in-memory sink so the FC-0030 acceptance flow can prove the delivery/response split end-to-end without external infrastructure. Production CLI adapters replace the sink with a control-socket write + desktop-notify emission."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-authz-request  = { path = "../fc-authz-request" }
+fc-human-contact  = { path = "../fc-human-contact" }
+serde.workspace     = true
+
+[dev-dependencies]
+serde_json.workspace = true

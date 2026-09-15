@@ -68,6 +68,19 @@ test-authz:
         -p fc-authz-request -p fc-authz-store -p fc-authz-manager \
         -p fc-resolver -p fc-resolver-test
 
+# FC-0030 MVP — the 6 new human-resolution-transport crates. Same
+# fast-path shape as `test-authz`: skips the wasm-component build.
+# See `fortunecookie/spec/FC-0030-human-resolution-transport.md` §7.1.
+build-human:
+    cd fortunecookie/runtime && cargo build \
+        -p fc-human-contact -p fc-contact-registry -p fc-delivery-strategy \
+        -p fc-contact-adapter-cli -p fc-human-response -p fc-resolver-human
+
+test-human:
+    cd fortunecookie/runtime && cargo test \
+        -p fc-human-contact -p fc-contact-registry -p fc-delivery-strategy \
+        -p fc-contact-adapter-cli -p fc-human-response -p fc-resolver-human
+
 # Vendored wasm-tools 1.254.0 component-model .wast files, driven
 # through our wasmtime dep. Green means our stack parses+validates
 # every CM syntactic form these tests cover; red means either a real
