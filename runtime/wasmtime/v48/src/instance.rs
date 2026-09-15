@@ -562,6 +562,126 @@ impl ModuleInstanceImpl for WasmtimeModuleInstance {
         // Marshal results back.
         results.iter().map(wasmtime_val_to_core).collect()
     }
+
+    async fn read_memory(
+        &mut self,
+        name: &str,
+        offset: u64,
+        dest: &mut [u8],
+    ) -> RuntimeResult<()> {
+        let mem = self.export_memory(name)?;
+        let src = mem.data(&self.store);
+        let start = offset as usize;
+        let end = start
+            .checked_add(dest.len())
+            .ok_or_else(|| RuntimeError::msg("read_memory: offset+len overflow"))?;
+        if end > src.len() {
+            return Err(RuntimeError::msg(format!(
+                "read_memory({name:?}): range {start}..{end} exceeds memory size {}",
+                src.len()
+            )));
+        }
+        dest.copy_from_slice(&src[start..end]);
+        Ok(())
+    }
+
+    async fn write_memory(
+        &mut self,
+        name: &str,
+        offset: u64,
+        src: &[u8],
+    ) -> RuntimeResult<()> {
+        let mem = self.export_memory(name)?;
+        let dest = mem.data_mut(&mut self.store);
+        let start = offset as usize;
+        let end = start
+            .checked_add(src.len())
+            .ok_or_else(|| RuntimeError::msg("write_memory: offset+len overflow"))?;
+        if end > dest.len() {
+            return Err(RuntimeError::msg(format!(
+                "write_memory({name:?}): range {start}..{end} exceeds memory size {}",
+                dest.len()
+            )));
+        }
+        dest[start..end].copy_from_slice(src);
+        Ok(())
+    }
+
+    async fn memory_size(&mut self, name: &str) -> RuntimeResult<u64> {
+        let mem = self.export_memory(name)?;
+        Ok(mem.data_size(&self.store) as u64)
+    }
+
+    async fn grow_memory(&mut self, name: &str, delta_pages: u64) -> RuntimeResult<u64> {
+        let mem = self.export_memory(name)?;
+        mem.grow(&mut self.store, delta_pages)
+            .map_err(|e| internal(e, Some("grow_memory")))
+    }
+
+    async fn call_indirect(
+        &mut self,
+        table_name: &str,
+        slot: u32,
+        args: &[CoreValue],
+    ) -> RuntimeResult<Vec<CoreValue>> {
+        let table = self.export_table(table_name)?;
+        let val = table
+            .get(&mut self.store, slot as u64)
+            .ok_or_else(|| {
+                RuntimeError::msg(format!(
+                    "call_indirect({table_name:?}, {slot}): out-of-bounds table slot"
+                ))
+            })?;
+        let func = val
+            .unwrap_func()
+            .ok_or_else(|| {
+                RuntimeError::msg(format!(
+                    "call_indirect({table_name:?}, {slot}): table entry is not a funcref (or is null)"
+                ))
+            })?
+            .clone();
+
+        let params: Vec<wasmtime::Val> = args.iter().map(core_value_to_wasmtime).collect();
+        let ty = func.ty(&self.store);
+        if params.len() != ty.params().len() {
+            return Err(RuntimeError::msg(format!(
+                "call_indirect({table_name:?}, {slot}): func expects {} args, got {}",
+                ty.params().len(),
+                params.len(),
+            )));
+        }
+        let mut results: Vec<wasmtime::Val> = ty.results().map(|vt| default_val_for(vt)).collect();
+        func.call_async(&mut self.store, &params, &mut results)
+            .await
+            .map_err(|e| internal(e, Some("call_indirect")))?;
+        results.iter().map(wasmtime_val_to_core).collect()
+    }
+}
+
+impl WasmtimeModuleInstance {
+    fn export_memory(&mut self, name: &str) -> RuntimeResult<wasmtime::Memory> {
+        match self.instance.get_export(&mut self.store, name) {
+            Some(wasmtime::Extern::Memory(m)) => Ok(m),
+            Some(_) => Err(RuntimeError::msg(format!(
+                "ModuleInstance: export {name:?} exists but is not a memory"
+            ))),
+            None => Err(RuntimeError::msg(format!(
+                "ModuleInstance: no exported memory named {name:?}"
+            ))),
+        }
+    }
+
+    fn export_table(&mut self, name: &str) -> RuntimeResult<wasmtime::Table> {
+        match self.instance.get_export(&mut self.store, name) {
+            Some(wasmtime::Extern::Table(t)) => Ok(t),
+            Some(_) => Err(RuntimeError::msg(format!(
+                "ModuleInstance: export {name:?} exists but is not a table"
+            ))),
+            None => Err(RuntimeError::msg(format!(
+                "ModuleInstance: no exported table named {name:?}"
+            ))),
+        }
+    }
 }
 
 pub(crate) fn core_value_to_wasmtime(v: &CoreValue) -> wasmtime::Val {

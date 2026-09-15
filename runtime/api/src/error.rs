@@ -87,6 +87,20 @@ pub enum RuntimeError {
     /// that doing so couples them to a runtime implementation.
     #[error("runtime-internal error [{}]: {}", .0.runtime, .0.message)]
     Internal(#[from] RuntimeInternalError),
+
+    /// The guest called `wasi:cli/exit.exit` (or the legacy
+    /// `wasi_snapshot_preview1::proc_exit`) with the given status
+    /// code. This is a NORMAL termination for a wasip1/wasip2 CLI
+    /// module — not a trap that indicates broken guest state.
+    /// Adapters that observe wasi's I32Exit trap classification
+    /// surface it here so consumers can recover the exit code
+    /// without downcasting a runtime-specific error type.
+    ///
+    /// Motivating workload: fiji-shell's `execute_via_start`, which
+    /// calls the libjvm `_start` export and needs to catch the JVM's
+    /// `System.exit(rc)` → wasi proc_exit(rc) trap.
+    #[error("wasi exit: {0}")]
+    WasiExit(i32),
 }
 
 impl RuntimeError {

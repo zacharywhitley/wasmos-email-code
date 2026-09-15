@@ -635,6 +635,62 @@ impl ModuleInstance {
     ) -> RuntimeResult<Vec<CoreValue>> {
         self.inner.call_function(name, args).await
     }
+
+    /// Read from a guest-exported memory. Same shape as the
+    /// core-import-side [`crate::CoreImportContext::guest_memory_read`]
+    /// but at the consumer surface (outside a handler). Motivating
+    /// workload: fiji-shell's JNI dispatch walks the guest's env
+    /// function-table and needs to read u32 pointers out of guest
+    /// memory from the consumer side.
+    pub async fn read_memory(
+        &mut self,
+        name: &str,
+        offset: u64,
+        dest: &mut [u8],
+    ) -> RuntimeResult<()> {
+        self.inner.read_memory(name, offset, dest).await
+    }
+
+    /// Write into a guest-exported memory. Sibling to [`Self::read_memory`].
+    pub async fn write_memory(
+        &mut self,
+        name: &str,
+        offset: u64,
+        src: &[u8],
+    ) -> RuntimeResult<()> {
+        self.inner.write_memory(name, offset, src).await
+    }
+
+    /// Current byte size of a guest-exported memory.
+    pub async fn memory_size(&mut self, name: &str) -> RuntimeResult<u64> {
+        self.inner.memory_size(name).await
+    }
+
+    /// Grow a guest-exported memory by `delta_pages` (64 KiB
+    /// each). Returns previous page count (matches the wasm
+    /// `memory.grow` opcode semantics + wasmtime's `Memory::grow`).
+    pub async fn grow_memory(&mut self, name: &str, delta_pages: u64) -> RuntimeResult<u64> {
+        self.inner.grow_memory(name, delta_pages).await
+    }
+
+    /// Call an exported function via a guest-exported function-
+    /// table slot, in a `call_indirect`-shaped pattern. Consumer-
+    /// side analogue to the wasm `call_indirect` opcode.
+    ///
+    /// Adapter looks up `table_name` on the instance, reads the
+    /// funcref at `slot`, and calls it with `args`. Motivating
+    /// workload: fiji-shell's JNI dispatch walks the guest's env
+    /// jvalue-table (reading the u32 func-pointer out of guest
+    /// memory) and calls it via `__indirect_function_table` +
+    /// slot.
+    pub async fn call_indirect(
+        &mut self,
+        table_name: &str,
+        slot: u32,
+        args: &[CoreValue],
+    ) -> RuntimeResult<Vec<CoreValue>> {
+        self.inner.call_indirect(table_name, slot, args).await
+    }
 }
 
 impl std::fmt::Debug for ModuleInstance {
@@ -658,4 +714,73 @@ pub trait ModuleInstanceImpl: Send + 'static {
         name: &str,
         args: &[CoreValue],
     ) -> RuntimeResult<Vec<CoreValue>>;
+
+    /// Read from a guest-exported memory. Default returns
+    /// `CapabilityUnavailable`; adapters implement this for the
+    /// consumer-side memory-access workloads (fiji-shell's JNI
+    /// dispatch, per-actor state peek/poke).
+    async fn read_memory(
+        &mut self,
+        _name: &str,
+        _offset: u64,
+        _dest: &mut [u8],
+    ) -> RuntimeResult<()> {
+        Err(crate::error::RuntimeError::CapabilityUnavailable(
+            crate::error::CapabilityError::new(
+                crate::capability::CapabilityId::from("wasmos:module-instance-memory"),
+                Vec::new(),
+            ),
+        ))
+    }
+
+    /// Write to a guest-exported memory.
+    async fn write_memory(
+        &mut self,
+        _name: &str,
+        _offset: u64,
+        _src: &[u8],
+    ) -> RuntimeResult<()> {
+        Err(crate::error::RuntimeError::CapabilityUnavailable(
+            crate::error::CapabilityError::new(
+                crate::capability::CapabilityId::from("wasmos:module-instance-memory"),
+                Vec::new(),
+            ),
+        ))
+    }
+
+    /// Current byte size of a guest-exported memory.
+    async fn memory_size(&mut self, _name: &str) -> RuntimeResult<u64> {
+        Err(crate::error::RuntimeError::CapabilityUnavailable(
+            crate::error::CapabilityError::new(
+                crate::capability::CapabilityId::from("wasmos:module-instance-memory"),
+                Vec::new(),
+            ),
+        ))
+    }
+
+    /// Grow a guest-exported memory. Returns previous page count.
+    async fn grow_memory(&mut self, _name: &str, _delta_pages: u64) -> RuntimeResult<u64> {
+        Err(crate::error::RuntimeError::CapabilityUnavailable(
+            crate::error::CapabilityError::new(
+                crate::capability::CapabilityId::from("wasmos:module-instance-memory"),
+                Vec::new(),
+            ),
+        ))
+    }
+
+    /// Call a guest-exported function-table slot with the given
+    /// args (`call_indirect` shape).
+    async fn call_indirect(
+        &mut self,
+        _table_name: &str,
+        _slot: u32,
+        _args: &[CoreValue],
+    ) -> RuntimeResult<Vec<CoreValue>> {
+        Err(crate::error::RuntimeError::CapabilityUnavailable(
+            crate::error::CapabilityError::new(
+                crate::capability::CapabilityId::from("wasmos:module-instance-call-indirect"),
+                Vec::new(),
+            ),
+        ))
+    }
 }

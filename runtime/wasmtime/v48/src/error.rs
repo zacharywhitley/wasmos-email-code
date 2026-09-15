@@ -40,6 +40,15 @@ pub(crate) fn instantiation(err: wasmtime::Error) -> RuntimeError {
 /// unexpected internal), map here — this preserves the wasmtime error
 /// message and codes without leaking the type.
 pub(crate) fn internal(err: wasmtime::Error, code: Option<&'static str>) -> RuntimeError {
+    // Trap-classification pre-pass: wasi:cli/exit.exit (and legacy
+    // wasi_snapshot_preview1::proc_exit) surface as an `I32Exit`
+    // wasmtime error. That's NOT a real trap — it's how wasip1/p2
+    // signal normal termination. Recover the exit code and route it
+    // to the `RuntimeError::WasiExit` variant so consumers can catch
+    // it without downcasting a wasmtime-specific type.
+    if let Some(exit) = err.downcast_ref::<wasmtime_wasi::I32Exit>() {
+        return RuntimeError::WasiExit(exit.0);
+    }
     // ADR-0029 Phase 6.5.e Session D refresh (2026-09-02):
     // format alt (`{:#}`) walks the anyhow-style source chain,
     // preserving epoch-deadline-callback trap messages and other
