@@ -4035,13 +4035,16 @@ fn try_synthesize_all_shared_unions(
             .collect();
         source_owned.sort_by_key(|(sid, _)| sid.to_string());
 
-        // Extract InstanceTypeDeclaration lists per source.
+        // Extract InstanceTypeDeclaration lists per source. Outer
+        // types per source are collected but not yet threaded to the
+        // synthesizer — that's the classifier extension. For now the
+        // synthesizer sees only the body decls.
         let mut candidate_decls: Vec<Box<[wasmparser::InstanceTypeDeclaration<'_>]>> =
             Vec::with_capacity(source_owned.len());
         let mut extract_error: Option<String> = None;
         for (_sid, bytes) in &source_owned {
             match extract_named_import_instance_body(bytes, &name) {
-                Ok(Some(decls)) => candidate_decls.push(decls),
+                Ok(Some((decls, _outer_types))) => candidate_decls.push(decls),
                 Ok(None) => {
                     // The shape map said this source has this name,
                     // but we couldn't find its InstanceType body —
@@ -4062,8 +4065,8 @@ fn try_synthesize_all_shared_unions(
         let candidate_refs: Vec<&[wasmparser::InstanceTypeDeclaration<'_>]> =
             candidate_decls.iter().map(|b| b.as_ref()).collect();
         match try_synthesize_union_instance_type(&candidate_refs) {
-            Ok(synth) => {
-                out.insert(name.clone(), synth);
+            Ok(inst) => {
+                out.insert(name.clone(), inst);
             }
             Err(_) => {
                 // Synthesizer refused this name — bail so the caller
@@ -4079,13 +4082,25 @@ fn try_synthesize_all_shared_unions(
 }
 
 /// Walk `bytes` and return the top-level `ComponentType::Instance`
-/// declarations attached to the import named `import_name` in the
-/// source's ComponentImportSection. Returns `None` when the import
-/// is not present or is not typed as an inline Instance reference.
+/// declarations attached to the import named `import_name` PLUS the
+/// full outer-type table (indexed 0..N) so the caller can resolve
+/// alias-outer refs by index. Returns `None` when the import is not
+/// present or is not typed as an inline Instance reference.
+///
+/// Second return value: the parallel outer type table. `outer[i]` is
+/// the source-component-outer-type at index i; used by the cross-
+/// source alias-target classifier to resolve `alias outer 1 N` refs
+/// in the returned instance body.
 fn extract_named_import_instance_body<'a>(
     bytes: &'a [u8],
     import_name: &str,
-) -> Result<Option<Box<[wasmparser::InstanceTypeDeclaration<'a>]>>, Error> {
+) -> Result<
+    Option<(
+        Box<[wasmparser::InstanceTypeDeclaration<'a>]>,
+        Vec<wasmparser::ComponentType<'a>>,
+    )>,
+    Error,
+> {
     use wasmparser::{Parser, Payload};
     // Collect all top-level ComponentType entries first; each import
     // then references one by index.
@@ -4131,11 +4146,13 @@ fn extract_named_import_instance_body<'a>(
     let Some(idx) = import_type_idx else {
         return Ok(None);
     };
-    let Some(ty) = collected_types.into_iter().nth(idx as usize) else {
-        return Ok(None);
+    let outer_types = collected_types.clone();
+    let ty = match collected_types.into_iter().nth(idx as usize) {
+        Some(t) => t,
+        None => return Ok(None),
     };
     match ty {
-        wasmparser::ComponentType::Instance(decls) => Ok(Some(decls)),
+        wasmparser::ComponentType::Instance(decls) => Ok(Some((decls, outer_types))),
         _ => Ok(None),
     }
 }
