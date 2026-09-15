@@ -59,16 +59,72 @@
 //!                    (as above — Allowed / Denied / Waiting)
 //! ```
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 use thiserror::Error;
 
+use fc_audit::{AuditEvent, AuditSink, EventKind, InterfaceId};
 use fc_authz_request::{
     AuthorizationOutcome, CapabilityReference, Denial, OperationHash, Provenance, RequestId,
     RequestSnapshot, RequestState, Requirement, RequirementId, SatisfiedValue, WaitingState,
 };
 use fc_authz_store::{AuthorizationStore, StoreError};
 use fc_resolver::{RegistryError, ResolutionStatus, ResolverRegistry};
+
+/// FC-0029 §58 → FC-0010 § Audit bridge context.
+///
+/// The FC-0029 authorization-request event stream is keyed by
+/// `request_id` + `sequence`, whereas the FC-0010 [`AuditEvent`] is
+/// keyed by `cookie_id` + WIT interface. The two vocabularies are
+/// deliberately separate — pre-materialization request events have no
+/// cookie yet — so bridging into a single audit sink requires the
+/// caller to supply a stable `cookie_id` (an authorization-request
+/// synthetic id, or all-zero sentinel), the target WIT interface, and
+/// a runtime instance label. The bridge stamps every emitted
+/// [`AuditEvent`] with this triple.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuditContext {
+    /// Stable 32-byte id for this authorization-request thread. The
+    /// FortuneCookie broker path uses the issued cookie's SHA-256 as
+    /// `cookie_id`; the authz-request bridge accepts any 32-byte
+    /// value — an operator can hash the request id, use an all-zero
+    /// sentinel for pre-materialization, or reuse the eventual
+    /// capability id if it is known ahead of time.
+    pub cookie_id: [u8; 32],
+    /// The WIT interface the authorization request pertains to.
+    pub interface: InterfaceId,
+    /// Free-form runtime instance label (component identity +
+    /// instantiation counter). Mirrors [`AuditEvent::instance`].
+    pub instance: String,
+}
+
+/// State the manager carries per outstanding request to keep the
+/// audit bridge stateless from the caller's perspective. Populated
+/// on [`AuthorizationRequestManager::authorize`], cleared when the
+/// request reaches a terminal state.
+#[derive(Default)]
+struct AuditBridgeState {
+    contexts: Mutex<BTreeMap<RequestId, AuditContext>>,
+}
+
+impl AuditBridgeState {
+    fn remember(&self, id: RequestId, ctx: AuditContext) {
+        if let Ok(mut guard) = self.contexts.lock() {
+            guard.insert(id, ctx);
+        }
+    }
+
+    fn get(&self, id: &RequestId) -> Option<AuditContext> {
+        self.contexts.lock().ok().and_then(|g| g.get(id).cloned())
+    }
+
+    fn forget(&self, id: &RequestId) {
+        if let Ok(mut guard) = self.contexts.lock() {
+            guard.remove(id);
+        }
+    }
+}
 
 /// FC-0029 §62 orchestrator.
 ///
@@ -82,6 +138,16 @@ pub struct AuthorizationRequestManager {
     resolvers: ResolverRegistry,
     /// Injectable clock — tests pin `now` for determinism.
     now: Arc<dyn Fn() -> i64 + Send + Sync>,
+    /// Optional FC-0010 audit sink. When present, the manager
+    /// cross-posts FC-0029 §58 lifecycle events into the audit
+    /// stream. The bridge is fire-and-forget — a failing sink is
+    /// tracked on `AuditSink::dropped` but never blocks the
+    /// authorization path.
+    audit_sink: Option<Arc<dyn AuditSink>>,
+    /// Per-request context needed by the bridge. Populated on
+    /// `authorize`, drained on terminal transitions. Shared via
+    /// `Arc` so clones of the manager see the same table.
+    audit_state: Arc<AuditBridgeState>,
 }
 
 impl AuthorizationRequestManager {
@@ -101,6 +167,33 @@ impl AuthorizationRequestManager {
             store,
             resolvers,
             now,
+            audit_sink: None,
+            audit_state: Arc::new(AuditBridgeState::default()),
+        }
+    }
+
+    /// Attach an FC-0010 audit sink so the manager cross-posts
+    /// FC-0029 §58 request-lifecycle events into it. Returns the
+    /// manager for chaining. Callers who also want events emitted
+    /// must supply an [`AuditContext`] on the corresponding
+    /// [`AuthorizeInput`].
+    pub fn with_audit_sink(mut self, sink: Arc<dyn AuditSink>) -> Self {
+        self.audit_sink = Some(sink);
+        self
+    }
+
+    fn emit_audit(&self, ctx: &AuditContext, kind: EventKind, details: String, at: i64) {
+        if let Some(sink) = &self.audit_sink {
+            let event = AuditEvent {
+                kind,
+                at,
+                cookie_id: ctx.cookie_id,
+                instance: ctx.instance.clone(),
+                interface: ctx.interface.clone(),
+                grant: None,
+                details,
+            };
+            sink.emit(&event);
         }
     }
 
@@ -117,6 +210,18 @@ impl AuthorizationRequestManager {
             input.requirements.clone(),
             now,
         )?;
+        // Bridge the FC-0029 §58 `Created` event to the audit sink
+        // before evaluation runs, so operators see the request even
+        // if a resolver panics.
+        if let Some(ctx) = input.audit_context.clone() {
+            self.emit_audit(
+                &ctx,
+                EventKind::RequestCreated,
+                format!("request-id={id} sequence=0"),
+                now,
+            );
+            self.audit_state.remember(id.clone(), ctx);
+        }
         let outcome = self.evaluate(&id, &input.operation_hash)?;
         Ok((id, outcome))
     }
@@ -148,6 +253,16 @@ impl AuthorizationRequestManager {
         };
         self.store
             .submit_value(request_id, requirement_id, value, provenance, now)?;
+        if let Some(ctx) = self.audit_state.get(request_id) {
+            self.emit_audit(
+                &ctx,
+                EventKind::RequirementSatisfied,
+                format!(
+                    "request-id={request_id} requirement-id={requirement_id} resolver={resolver_kind}"
+                ),
+                now,
+            );
+        }
         // Look up the operation_hash from the snapshot — the manager
         // does not carry per-request state, only what the store
         // persists.
@@ -189,6 +304,17 @@ impl AuthorizationRequestManager {
                     };
                     self.store
                         .submit_value(request_id, &req.id, value, provenance, now)?;
+                    if let Some(ctx) = self.audit_state.get(request_id) {
+                        self.emit_audit(
+                            &ctx,
+                            EventKind::RequirementSatisfied,
+                            format!(
+                                "request-id={} requirement-id={} resolver={}",
+                                request_id, req.id, req.resolver_kind
+                            ),
+                            now,
+                        );
+                    }
                 }
                 ResolutionStatus::Pending => {
                     // Leave the requirement unsatisfied; the
@@ -203,12 +329,22 @@ impl AuthorizationRequestManager {
                             req.resolver_kind, req.id, reason
                         ),
                     };
+                    let denial_code = denial.code.clone();
                     self.store.set_state(
                         request_id,
                         RequestState::Denied,
                         Some(AuthorizationOutcome::Denied(denial.clone())),
                         now,
                     )?;
+                    if let Some(ctx) = self.audit_state.get(request_id) {
+                        self.emit_audit(
+                            &ctx,
+                            EventKind::DecisionDenied,
+                            format!("request-id={request_id} code={denial_code}"),
+                            now,
+                        );
+                        self.audit_state.forget(request_id);
+                    }
                     return Ok(AuthorizationOutcome::Denied(denial));
                 }
             }
@@ -232,6 +368,15 @@ impl AuthorizationRequestManager {
             let outcome = AuthorizationOutcome::Allowed(cap.clone());
             self.store
                 .set_state(request_id, RequestState::Allowed, Some(outcome.clone()), now)?;
+            if let Some(ctx) = self.audit_state.get(request_id) {
+                self.emit_audit(
+                    &ctx,
+                    EventKind::DecisionAllowed,
+                    format!("request-id={request_id} cap-id={}", cap.id),
+                    now,
+                );
+                self.audit_state.forget(request_id);
+            }
             Ok(outcome)
         } else {
             Ok(AuthorizationOutcome::Waiting(WaitingState {
@@ -261,6 +406,16 @@ pub struct AuthorizeInput {
     /// production these come from a `verify` component's `Wait`
     /// output; the MVP acceptance test supplies them directly.
     pub requirements: Vec<Requirement>,
+    /// Optional FC-0029 §58 → FC-0010 audit bridge context. When
+    /// present, and the manager was built with
+    /// [`AuthorizationRequestManager::with_audit_sink`], the manager
+    /// cross-posts lifecycle events into the configured sink using
+    /// this context for `cookie_id`, `interface`, and `instance`. A
+    /// present context on a manager without a sink is a no-op; a
+    /// sink without a context is a no-op. Both must be wired for
+    /// events to flow.
+    #[allow(clippy::missing_docs_in_private_items)]
+    pub audit_context: Option<AuditContext>,
 }
 
 /// Errors the manager surfaces. Wraps the store + registry errors

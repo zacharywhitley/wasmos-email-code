@@ -88,10 +88,14 @@ pub struct AuditEvent {
 
 /// The kinds of audit event a runtime can emit.
 ///
-/// The first five are the FC-0010 baseline; the remaining two are
+/// The first five are the FC-0010 baseline; the next two are
 /// referenced by later specs (FC-0005 aggregation, FC-0013 revocation
-/// freshness) and included here so a single sink can carry every
-/// event a conforming runtime produces.
+/// freshness); the final four bridge FC-0029 §58 authorization-request
+/// lifecycle events into the same audit stream so a single sink can
+/// carry every event a conforming runtime produces. When a bridge
+/// emits one of the FC-0029 variants, [`AuditEvent::details`] SHOULD
+/// carry the `request-id` (and, for requirement-satisfied /
+/// decision-denied, the `requirement-id` or deny `code`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EventKind {
@@ -115,6 +119,18 @@ pub enum EventKind {
     /// The verifier proceeded with a stale local revocation cache in
     /// permissive-revocation mode. See FC-0013 § Freshness modes.
     RevocationStale,
+    /// FC-0029 §58 — a durable authorization request was created.
+    /// Emitted by the authz-request → audit bridge.
+    RequestCreated,
+    /// FC-0029 §58 — a requirement under an authorization request
+    /// was satisfied by a resolver.
+    RequirementSatisfied,
+    /// FC-0029 §58 — an authorization request reached the `Allowed`
+    /// terminal state.
+    DecisionAllowed,
+    /// FC-0029 §58 — an authorization request reached the `Denied`
+    /// terminal state.
+    DecisionDenied,
 }
 
 /// The canonical WIT-interface identity carried in a grant or an
@@ -843,17 +859,23 @@ mod tests {
         );
     }
 
+    const ALL_KINDS: [EventKind; 11] = [
+        EventKind::Materialised,
+        EventKind::Denied,
+        EventKind::Rejected,
+        EventKind::Revoked,
+        EventKind::Expired,
+        EventKind::AuthorizerConflict,
+        EventKind::RevocationStale,
+        EventKind::RequestCreated,
+        EventKind::RequirementSatisfied,
+        EventKind::DecisionAllowed,
+        EventKind::DecisionDenied,
+    ];
+
     #[test]
     fn json_roundtrip() {
-        for kind in [
-            EventKind::Materialised,
-            EventKind::Denied,
-            EventKind::Rejected,
-            EventKind::Revoked,
-            EventKind::Expired,
-            EventKind::AuthorizerConflict,
-            EventKind::RevocationStale,
-        ] {
+        for kind in ALL_KINDS {
             let e = sample_event(kind, 7);
             let bytes = encode_event(&e, SinkFormat::Json).expect("encode");
             let decoded = decode_event(&bytes, SinkFormat::Json).expect("decode");
@@ -863,19 +885,35 @@ mod tests {
 
     #[test]
     fn cbor_roundtrip() {
-        for kind in [
-            EventKind::Materialised,
-            EventKind::Denied,
-            EventKind::Rejected,
-            EventKind::Revoked,
-            EventKind::Expired,
-            EventKind::AuthorizerConflict,
-            EventKind::RevocationStale,
-        ] {
+        for kind in ALL_KINDS {
             let e = sample_event(kind, 42);
             let bytes = encode_event(&e, SinkFormat::Cbor).expect("encode");
             let decoded = decode_event(&bytes, SinkFormat::Cbor).expect("decode");
             assert_eq!(e, decoded, "cbor roundtrip failed for {kind:?}");
+        }
+    }
+
+    #[test]
+    fn authz_request_kinds_kebab_case_on_wire() {
+        // FC-0029 §58 kinds serialise using the same kebab-case
+        // convention as the FC-0010 baseline so a single downstream
+        // consumer can match on `kind` alone.
+        for (kind, expected) in [
+            (EventKind::RequestCreated, "request-created"),
+            (
+                EventKind::RequirementSatisfied,
+                "requirement-satisfied",
+            ),
+            (EventKind::DecisionAllowed, "decision-allowed"),
+            (EventKind::DecisionDenied, "decision-denied"),
+        ] {
+            let e = sample_event(kind, 0);
+            let json = serde_json::to_string(&e).unwrap();
+            let needle = format!("\"{expected}\"");
+            assert!(
+                json.contains(&needle),
+                "missing kebab-case kind `{expected}`: {json}"
+            );
         }
     }
 

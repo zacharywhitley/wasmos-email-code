@@ -113,6 +113,7 @@ fn fc_0030_end_to_end_flow() {
         .authorize(AuthorizeInput {
             operation_hash: OperationHash(b"test:human-review".to_vec()),
             requirements: vec![requirement],
+            audit_context: None,
         })
         .expect("authorize");
     assert!(

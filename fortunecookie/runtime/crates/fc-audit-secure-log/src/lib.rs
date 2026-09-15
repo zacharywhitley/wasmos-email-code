@@ -219,6 +219,11 @@ pub fn event_kind_wire(kind: &EventKind) -> &'static str {
         EventKind::Expired => "expired",
         EventKind::AuthorizerConflict => "authorizer-conflict",
         EventKind::RevocationStale => "revocation-stale",
+        // FC-0029 §58 request-lifecycle events.
+        EventKind::RequestCreated => "request-created",
+        EventKind::RequirementSatisfied => "requirement-satisfied",
+        EventKind::DecisionAllowed => "decision-allowed",
+        EventKind::DecisionDenied => "decision-denied",
     }
 }
 
@@ -227,15 +232,25 @@ pub fn event_kind_wire(kind: &EventKind) -> &'static str {
 /// (`authorizer-conflict`, `revocation-stale`) carry `error`; the
 /// rest carry `info`.
 ///
+/// FC-0029 §58 authz-request events map onto the same three
+/// severities: `decision-denied` is a warning (parallels
+/// capability-level `denied`); the remaining three are informational
+/// state transitions.
+///
 /// This mapping keeps log filters aligned with operational
 /// expectations (a warning on every deny is chatty; a warning on
 /// every allow is not useful).
 pub fn severity_for_kind(kind: &EventKind) -> Severity {
     match kind {
-        EventKind::Materialised => Severity::Info,
-        EventKind::Denied | EventKind::Rejected | EventKind::Revoked | EventKind::Expired => {
-            Severity::Warning
-        }
+        EventKind::Materialised
+        | EventKind::RequestCreated
+        | EventKind::RequirementSatisfied
+        | EventKind::DecisionAllowed => Severity::Info,
+        EventKind::Denied
+        | EventKind::Rejected
+        | EventKind::Revoked
+        | EventKind::Expired
+        | EventKind::DecisionDenied => Severity::Warning,
         EventKind::AuthorizerConflict | EventKind::RevocationStale => Severity::Error,
     }
 }
@@ -254,6 +269,10 @@ mod tests {
             EventKind::Expired,
             EventKind::AuthorizerConflict,
             EventKind::RevocationStale,
+            EventKind::RequestCreated,
+            EventKind::RequirementSatisfied,
+            EventKind::DecisionAllowed,
+            EventKind::DecisionDenied,
         ] {
             let s = event_kind_wire(&k);
             assert!(!s.is_empty());
@@ -275,6 +294,23 @@ mod tests {
         assert_eq!(
             severity_for_kind(&EventKind::RevocationStale),
             Severity::Error
+        );
+        // FC-0029 §58 lifecycle events: three infos + one warning.
+        assert_eq!(
+            severity_for_kind(&EventKind::RequestCreated),
+            Severity::Info
+        );
+        assert_eq!(
+            severity_for_kind(&EventKind::RequirementSatisfied),
+            Severity::Info
+        );
+        assert_eq!(
+            severity_for_kind(&EventKind::DecisionAllowed),
+            Severity::Info
+        );
+        assert_eq!(
+            severity_for_kind(&EventKind::DecisionDenied),
+            Severity::Warning
         );
     }
 }

@@ -61,6 +61,7 @@ fn waiting_then_satisfied_transitions_to_allowed() {
     let input = AuthorizeInput {
         operation_hash: OperationHash(b"test:dangerous-action".to_vec()),
         requirements: vec![dangerous_action_requirement()],
+        audit_context: None,
     };
     let (request_id, outcome) = manager.authorize(input).expect("authorize");
 
@@ -126,6 +127,7 @@ fn restart_recovers_waiting_state_via_store_bytes() {
         .authorize(AuthorizeInput {
             operation_hash: OperationHash(b"test:dangerous-action".to_vec()),
             requirements: vec![dangerous_action_requirement()],
+            audit_context: None,
         })
         .expect("authorize");
     assert!(matches!(outcome, AuthorizationOutcome::Waiting(_)));
@@ -199,6 +201,7 @@ fn missing_resolver_kind_surfaces_missing_resolver_error() {
                 provenance: None,
                 target_principal: None,
             }],
+            audit_context: None,
         })
         .expect_err("expected MissingResolver error");
     let msg = err.to_string();

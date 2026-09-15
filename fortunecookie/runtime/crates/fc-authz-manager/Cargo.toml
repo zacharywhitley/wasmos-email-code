@@ -13,6 +13,9 @@ thiserror.workspace     = true
 fc-authz-request = { path = "../fc-authz-request" }
 fc-authz-store   = { path = "../fc-authz-store" }
 fc-resolver      = { path = "../fc-resolver" }
+# FC-0029 §58 request-lifecycle events cross-post into the runtime's
+# audit stream through the optional `AuditSink` wired on the manager.
+fc-audit         = { path = "../fc-audit" }
 
 [dev-dependencies]
 fc-resolver-test = { path = "../fc-resolver-test" }

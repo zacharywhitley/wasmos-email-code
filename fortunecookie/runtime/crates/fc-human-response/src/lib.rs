@@ -412,6 +412,7 @@ mod tests {
             .authorize(fc_authz_manager::AuthorizeInput {
                 operation_hash: OperationHash(b"test:human-review".to_vec()),
                 requirements: vec![requirement],
+                audit_context: None,
             })
             .expect("authorize");
         assert!(matches!(outcome, AuthorizationOutcome::Waiting(_)));

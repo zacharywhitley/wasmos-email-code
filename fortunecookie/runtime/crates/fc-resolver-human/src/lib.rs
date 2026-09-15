@@ -394,6 +394,7 @@ mod tests {
             .authorize(AuthorizeInput {
                 operation_hash: OperationHash(b"op".to_vec()),
                 requirements: vec![requirement],
+                audit_context: None,
             })
             .expect("authorize");
         assert!(matches!(outcome, AuthorizationOutcome::Waiting(_)));
