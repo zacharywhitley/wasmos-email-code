@@ -4054,7 +4054,7 @@ fn try_synthesize_all_shared_unions(
         // type into the union body as a `Type(...)` declaration.
         let mut candidate_decls: Vec<Box<[wasmparser::InstanceTypeDeclaration<'_>]>> =
             Vec::with_capacity(source_owned.len());
-        let mut candidate_outer_types: Vec<Vec<wasmparser::ComponentType<'_>>> =
+        let mut candidate_outer_types: Vec<Vec<Option<wasmparser::ComponentType<'_>>>> =
             Vec::with_capacity(source_owned.len());
         let mut extract_error: Option<String> = None;
         for (_sid, bytes) in &source_owned {
@@ -4082,7 +4082,7 @@ fn try_synthesize_all_shared_unions(
         }
         let candidate_refs: Vec<&[wasmparser::InstanceTypeDeclaration<'_>]> =
             candidate_decls.iter().map(|b| b.as_ref()).collect();
-        let candidate_outer_refs: Vec<&[wasmparser::ComponentType<'_>]> =
+        let candidate_outer_refs: Vec<&[Option<wasmparser::ComponentType<'_>>]> =
             candidate_outer_types.iter().map(|v| v.as_slice()).collect();
         match try_synthesize_union_instance_type_with_outer(&candidate_refs, &candidate_outer_refs) {
             Ok(inst) => {
@@ -4117,14 +4117,19 @@ fn extract_named_import_instance_body<'a>(
 ) -> Result<
     Option<(
         Box<[wasmparser::InstanceTypeDeclaration<'a>]>,
-        Vec<wasmparser::ComponentType<'a>>,
+        Vec<Option<wasmparser::ComponentType<'a>>>,
     )>,
     Error,
 > {
     use wasmparser::{Parser, Payload};
-    // Collect all top-level ComponentType entries first; each import
-    // then references one by index.
-    let mut collected_types: Vec<wasmparser::ComponentType<'a>> = Vec::new();
+    // The component's type namespace is a SINGLE index space that
+    // interleaves entries from ComponentTypeSection AND top-level
+    // Alias sections (both `alias outer` and `alias export` produce
+    // type entries). Import type-refs use indices into this combined
+    // space, so `outer_types` must have the same indexing — with
+    // `None` for slots that came from aliases (we don't need their
+    // full body, only the ability to index-align).
+    let mut combined_types: Vec<Option<wasmparser::ComponentType<'a>>> = Vec::new();
     let mut import_type_idx: Option<u32> = None;
     for payload in Parser::new(0).parse_all(bytes) {
         let payload = payload.map_err(|e| {
@@ -4142,7 +4147,7 @@ fn extract_named_import_instance_body<'a>(
                             format!("extract_named_import_instance_body type: {e}"),
                         )
                     })?;
-                    collected_types.push(ty);
+                    combined_types.push(Some(ty));
                 }
             }
             Payload::ComponentImportSection(reader) => {
@@ -4160,20 +4165,47 @@ fn extract_named_import_instance_body<'a>(
                     }
                 }
             }
+            Payload::ComponentAliasSection(reader) => {
+                // Each alias declaration adds one entry to the type
+                // namespace (assuming its kind is Type). We store
+                // None because we don't have the full ComponentType
+                // body — the alias points into an outer scope we
+                // can't easily resolve. But the SLOT must be kept
+                // so subsequent indices stay aligned.
+                for alias in reader {
+                    let alias = alias.map_err(|e| {
+                        Error::new(
+                            ErrorCode::EmitCompositionFailed,
+                            format!("extract_named_import_instance_body alias: {e}"),
+                        )
+                    })?;
+                    if is_type_kind_alias(&alias) {
+                        combined_types.push(None);
+                    }
+                }
+            }
             _ => {}
         }
     }
     let Some(idx) = import_type_idx else {
         return Ok(None);
     };
-    let outer_types = collected_types.clone();
-    let ty = match collected_types.into_iter().nth(idx as usize) {
-        Some(t) => t,
-        None => return Ok(None),
+    let ty = match combined_types.get(idx as usize) {
+        Some(Some(t)) => t.clone(),
+        _ => return Ok(None),
     };
     match ty {
-        wasmparser::ComponentType::Instance(decls) => Ok(Some((decls, outer_types))),
+        wasmparser::ComponentType::Instance(decls) => Ok(Some((decls, combined_types))),
         _ => Ok(None),
+    }
+}
+
+fn is_type_kind_alias(alias: &wasmparser::ComponentAlias<'_>) -> bool {
+    use wasmparser::{ComponentAlias, ComponentExternalKind, ComponentOuterAliasKind};
+    match alias {
+        ComponentAlias::InstanceExport { kind, .. } => matches!(kind, ComponentExternalKind::Type),
+        ComponentAlias::CoreInstanceExport { .. } => false,
+        ComponentAlias::Outer { kind, .. } => matches!(kind, ComponentOuterAliasKind::Type),
     }
 }
 
@@ -4192,7 +4224,7 @@ fn extract_named_import_instance_body<'a>(
 /// (nothing to inline).
 fn try_synthesize_union_instance_type_with_outer(
     candidates: &[&[wasmparser::InstanceTypeDeclaration<'_>]],
-    outer: &[&[wasmparser::ComponentType<'_>]],
+    outer: &[&[Option<wasmparser::ComponentType<'_>>]],
 ) -> Result<wasm_encoder::InstanceType, SynthesisError> {
     use wasmparser::InstanceTypeDeclaration as ITD;
     // Quick check: any aliases anywhere?
@@ -4300,7 +4332,7 @@ fn try_synthesize_union_instance_type_with_outer(
 /// declarations with their own alias-outer refs; each such ref gets
 /// resolved against the source's top-level types at its own depth.
 struct RecursiveInliner<'a> {
-    outer_types: &'a [wasmparser::ComponentType<'a>],
+    outer_types: &'a [Option<wasmparser::ComponentType<'a>>],
     /// Current instance-type nesting depth. Starts at 0 before
     /// `component_instance_type` is invoked; that helper calls
     /// `push_depth` bumping to 1 before iterating decls of the
@@ -4340,7 +4372,7 @@ impl<'a> wasm_encoder::reencode::ReencodeComponent for RecursiveInliner<'a> {
                 // reconstructed identically; verbatim-emitting is
                 // caught by the outer `has_any_alias_recursive`
                 // guard so no invalid bytes reach wasmparser.
-                if let Some(target) = self.outer_types.get(*index as usize) {
+                if let Some(Some(target)) = self.outer_types.get(*index as usize) {
                     return self.parse_component_type(instance.ty(), target.clone());
                 }
             }
@@ -4358,7 +4390,7 @@ impl<'a> wasm_encoder::reencode::ReencodeComponent for RecursiveInliner<'a> {
 /// containing further aliases are handled uniformly.
 fn translate_instance_body_with_alias_inlining(
     decls: &[wasmparser::InstanceTypeDeclaration<'_>],
-    outer_types: &[wasmparser::ComponentType<'_>],
+    outer_types: &[Option<wasmparser::ComponentType<'_>>],
 ) -> Result<wasm_encoder::InstanceType, SynthesisError> {
     use wasm_encoder::reencode::ReencodeComponent;
 
