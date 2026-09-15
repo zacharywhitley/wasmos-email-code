@@ -242,6 +242,155 @@ pub struct PrincipalType {
     pub name: String,
 }
 
+// ─── Issuance-rule AST (FC-0031 §43.1) ────────────────────────────────
+//
+// Phase 5 grammar — kept intentionally narrow per the spec's
+// "do not expand the language without a demonstrated requirement."
+// The AST lives in core so it can eventually feed the ModelId hash;
+// today it is not yet folded into [`SecurityModel`]'s canonical CBOR
+// (issuance-rule → ModelId binding is a follow-on decision). The
+// evaluator lives in `security-model-iam` because it consumes an
+// `IssuanceContext`.
+
+/// Comparison operator used by [`IssuanceRule::Attribute`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CompareOp {
+    /// Equal.
+    Eq,
+    /// Not equal.
+    Ne,
+    /// Strictly less than. Meaningful for `U64`, `S64`, and
+    /// [`RuleLiteral::Datetime`] pairs; every other pairing is an
+    /// evaluator-side type error.
+    Lt,
+    /// Less than or equal.
+    Le,
+    /// Strictly greater than.
+    Gt,
+    /// Greater than or equal.
+    Ge,
+}
+
+/// A rule-side literal. The variants are a narrow subset of what
+/// [`AttributeType`] permits — the extras (Bytes, Principal,
+/// Resource) grow on demand per the FC-0031 Phase 5 guidance.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum RuleLiteral {
+    /// Boolean literal — compares against `AttributeValue::Bool`.
+    Bool(bool),
+    /// UTF-8 string literal — compares against
+    /// `AttributeValue::String`.
+    String(String),
+    /// Unsigned 64-bit literal — compares against
+    /// `AttributeValue::U64`.
+    U64(u64),
+    /// Signed 64-bit literal — compares against
+    /// `AttributeValue::S64`.
+    S64(i64),
+    /// RFC-3339 datetime literal, string-encoded. Order comparisons
+    /// (`Lt`/`Le`/`Gt`/`Ge`) are lexicographic on the string, which
+    /// matches RFC-3339 ordering for well-formed values.
+    Datetime(String),
+}
+
+impl RuleLiteral {
+    /// The [`AttributeType`] the literal is comparable with.
+    pub fn ty(&self) -> AttributeType {
+        match self {
+            RuleLiteral::Bool(_) => AttributeType::Bool,
+            RuleLiteral::String(_) => AttributeType::String,
+            RuleLiteral::U64(_) => AttributeType::U64,
+            RuleLiteral::S64(_) => AttributeType::S64,
+            RuleLiteral::Datetime(_) => AttributeType::Datetime,
+        }
+    }
+}
+
+/// FC-0031 §Phase 5 — an issuance-rule AST node.
+///
+/// The initial grammar covers `all`, `any`, `not`, attribute
+/// comparison, relationship, predicate, and approval. Predicate
+/// and approval carry only an opaque id in this phase; the
+/// corresponding runtime hooks land in Phase 6 (Wasm predicate) and
+/// Phase 9 (async approval). An evaluator that sees them without a
+/// hook wired up SHOULD refuse the rule rather than silently accept
+/// or deny.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum IssuanceRule {
+    /// Conjunction — every child rule must evaluate to `true`.
+    All {
+        /// The child rules.
+        children: Vec<IssuanceRule>,
+    },
+    /// Disjunction — at least one child rule must evaluate to `true`.
+    Any {
+        /// The child rules.
+        children: Vec<IssuanceRule>,
+    },
+    /// Negation of the wrapped rule.
+    Not {
+        /// The inner rule.
+        rule: Box<IssuanceRule>,
+    },
+    /// Attribute-vs-literal comparison. `attribute` is the attribute
+    /// name on the principal being evaluated; the evaluator looks it
+    /// up on the identity context and applies `op` between the
+    /// resolved value and `value`.
+    Attribute {
+        /// The attribute name — resolved on the identity context's
+        /// principal at evaluation time.
+        attribute: String,
+        /// Comparison operator.
+        op: CompareOp,
+        /// Right-hand-side literal.
+        value: RuleLiteral,
+    },
+    /// Relationship claim — `name(current-principal, to)` must be
+    /// present in the identity context. Currently only outgoing
+    /// edges from the current principal are supported (matches
+    /// [`security_model_iam::IdentityContext::has_relationship_to`]).
+    Relationship {
+        /// Relationship name — MUST match a model
+        /// [`RelationshipDef`].
+        name: String,
+        /// The `to` endpoint (canonical `type:id` string).
+        to: String,
+    },
+    /// Wasm-predicate reference. Opaque id in Phase 5; resolved by
+    /// the Phase 6 predicate registry.
+    Predicate {
+        /// Predicate identifier — opaque at this layer.
+        id: String,
+    },
+    /// Async-approval reference. Opaque id in Phase 5; resolved by
+    /// the Phase 9 approval infrastructure.
+    Approval {
+        /// Approval identifier — opaque at this layer.
+        id: String,
+    },
+}
+
+impl IssuanceRule {
+    /// Convenience — wrap the rule in a `Not`.
+    pub fn not(self) -> Self {
+        IssuanceRule::Not {
+            rule: Box::new(self),
+        }
+    }
+
+    /// Convenience — build an attribute-equality rule.
+    pub fn attr_eq(attribute: impl Into<String>, value: RuleLiteral) -> Self {
+        IssuanceRule::Attribute {
+            attribute: attribute.into(),
+            op: CompareOp::Eq,
+            value,
+        }
+    }
+}
+
 /// A typed attribute on a principal category (FC-0031 §8).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttributeDef {
