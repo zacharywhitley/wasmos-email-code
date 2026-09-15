@@ -391,6 +391,136 @@ impl IssuanceRule {
     }
 }
 
+// ─── Predicate specs (FC-0031 Phase 6) ────────────────────────────────
+//
+// A predicate is a Wasm component (or, in test / reference builds, a
+// closure) that answers a single yes/no question about an issuance
+// context. The specification below is deliberately runtime-agnostic:
+// it carries just enough to identify a predicate, declare its
+// import surface, and (optionally) authenticate its provenance.
+// Actual execution lives in `security-model-iam::predicate` and,
+// eventually, a `security-model-predicate-wasmos` adapter.
+
+/// Length of a predicate content hash. SHA-256 output width — same
+/// as [`MODEL_ID_LEN`], but the newtype is distinct so a caller
+/// cannot accidentally cross the two.
+pub const PREDICATE_CONTENT_HASH_LEN: usize = 32;
+
+/// SHA-256 digest of a predicate component's canonical byte
+/// representation. Provides the content-addressed identity FC-0031
+/// §Phase 6 (`content identity`) requires — a runtime that resolves
+/// a predicate by id checks the fetched bytes' hash matches this
+/// value before executing.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PredicateContentHash(pub [u8; PREDICATE_CONTENT_HASH_LEN]);
+
+impl fmt::Display for PredicateContentHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for byte in &self.0 {
+            write!(f, "{:02x}", byte)?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for PredicateContentHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PredicateContentHash({})", self)
+    }
+}
+
+impl Serialize for PredicateContentHash {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for PredicateContentHash {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        let mut buf = [0u8; PREDICATE_CONTENT_HASH_LEN];
+        hex::decode_to_slice(&s, &mut buf).map_err(serde::de::Error::custom)?;
+        Ok(PredicateContentHash(buf))
+    }
+}
+
+/// A COSE-style signature over a predicate's canonical bytes.
+///
+/// Kept as an opaque `(algorithm, signature)` pair so the model
+/// layer never needs to know how a signer is materialised —
+/// upstream verification code (fc-signature, fc-verify) does the
+/// crypto. FC-0031 §Phase 6 `signature verification` is exactly this
+/// upstream check.
+///
+/// A predicate MAY omit its signature only if the caller is running
+/// in a test / fixture context (the reference registry in
+/// `security-model-iam` accepts unsigned predicates). Production
+/// registries MUST require a signature and reject unsigned specs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PredicateSignature {
+    /// The COSE algorithm identifier (`EdDSA`, `ES256`, `ES384`,
+    /// `PS256`). Named as text rather than as an enum so this
+    /// crate stays free of the fc-signature dep.
+    pub algorithm: String,
+    /// The signer principal in canonical `type:id` form (e.g.
+    /// `did:web:auth.example.com`).
+    pub signer: String,
+    /// Signature bytes.
+    pub signature: Vec<u8>,
+}
+
+/// Declaration of a single predicate.
+///
+/// Serves three roles at once:
+///
+/// 1. **Identity** — `id` is the model-facing name; `content_hash`
+///    is the content-addressed hash a runtime uses to verify the
+///    bytes it fetched match this declaration.
+/// 2. **Import declaration** — `imports` names every WIT interface
+///    the predicate is allowed to import. A component whose actual
+///    imports exceed this list MUST be rejected by the runtime
+///    before it runs — this is the FC-0031 §Phase 6 `import
+///    declaration` guarantee, and the reason a security-model
+///    author can audit "what does this predicate consult" without
+///    reading the Wasm.
+/// 3. **Provenance** — optional signature; see [`PredicateSignature`].
+///
+/// The predicate WIT surface itself is fixed by FC-0031 §Phase 6
+/// (documented in `security-model-iam::predicate`); this spec does
+/// not re-declare it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PredicateSpec {
+    /// Model-facing identifier. This is what an
+    /// [`IssuanceRule::Predicate`] refers to.
+    pub id: String,
+    /// SHA-256 of the predicate component's canonical bytes.
+    pub content_hash: PredicateContentHash,
+    /// Import declaration — the WIT interfaces the predicate is
+    /// allowed to consult. An empty list means "pure computation
+    /// over the [`IssuanceContext`] alone."
+    pub imports: Vec<String>,
+    /// Optional signature over the predicate bytes.
+    pub signature: Option<PredicateSignature>,
+}
+
+impl PredicateSpec {
+    /// Convenience — an unsigned pure-computation spec.
+    pub fn pure(id: impl Into<String>, content_hash: PredicateContentHash) -> Self {
+        Self {
+            id: id.into(),
+            content_hash,
+            imports: Vec::new(),
+            signature: None,
+        }
+    }
+
+    /// True iff the spec declares a signature. Registries in
+    /// production mode should reject specs where this is `false`.
+    pub fn is_signed(&self) -> bool {
+        self.signature.is_some()
+    }
+}
+
 /// A typed attribute on a principal category (FC-0031 §8).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttributeDef {
