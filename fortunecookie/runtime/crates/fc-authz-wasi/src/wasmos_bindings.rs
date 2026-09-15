@@ -44,10 +44,44 @@
 //!   //       engine, linker, component, imports)?;
 //! ```
 
-use wasmos_runtime_api::{host_iface, HostCallContext, RuntimeError, RuntimeResult};
+use wasmos_runtime_api::{host_iface, HostCallContext, RuntimeError, RuntimeResult, WitRecord};
 
 use crate::{WaitError, WakingManager};
 use fc_authz_request::AuthorizationOutcome;
+
+/// FC-0029 §22 request-snapshot summary — a WitRecord-derived
+/// mirror that carries the small, telemetry-shaped subset of the
+/// full `request-snapshot` WIT record. The full spec shape
+/// additionally carries the nested `requirements: list<requirement>`
+/// and `outcome: option<authorization-outcome>` (a variant); those
+/// need their own WitRecord / WitVariant derives on the associated
+/// mirror types and land as follow-on slices.
+///
+/// Field names snake→kebab automatically per the wasmos WitRecord
+/// derive; the wire form is
+/// `record { id, state, is-terminal, requirement-count,
+/// created-at-ms, updated-at-ms }`.
+#[derive(Debug, Clone, PartialEq, WitRecord)]
+pub struct RequestSnapshotView {
+    /// Opaque request id — stringified per FC-0029 §7.
+    pub id: String,
+    /// State discriminant as a kebab-lower string
+    /// (`"waiting"` / `"allowed"` / `"denied"` / `"expired"` /
+    /// `"cancelled"`).
+    pub state: String,
+    /// Whether `state` is one of the terminal variants.
+    pub is_terminal: bool,
+    /// Number of requirements currently attached to the request.
+    /// A live-view caller can decide whether to fetch the full list
+    /// separately.
+    pub requirement_count: u32,
+    /// FC-0029 §7 `created_at` — POSIX epoch seconds, mirrored
+    /// verbatim from the store.
+    pub created_at_ms: i64,
+    /// FC-0029 §7 `updated_at` — advances on every state or
+    /// requirement change.
+    pub updated_at_ms: i64,
+}
 
 /// FC-0029 §22 sync host bindings over a [`WakingManager`].
 ///
@@ -150,6 +184,37 @@ impl RequestsHost {
             snap.state,
             fc_authz_request::RequestState::Waiting
         ))
+    }
+
+    /// FC-0029 §22 `get` — telemetry-shaped snapshot summary.
+    /// Returns a [`RequestSnapshotView`] WitRecord (id + state +
+    /// is-terminal + requirement-count + timestamps). The full
+    /// spec surface with nested requirements + outcome variant
+    /// lands as a separate slice.
+    ///
+    /// Auto-kebab: `get_snapshot` → `get-snapshot`.
+    fn get_snapshot(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        request_id: String,
+    ) -> RuntimeResult<RequestSnapshotView> {
+        let id = fc_authz_request::RequestId::new(request_id);
+        let snap = self
+            .waking
+            .poll_snapshot(&id)
+            .map_err(|e| RuntimeError::msg(format!("get_snapshot: {e}")))?;
+        let state = format!("{:?}", snap.state).to_lowercase();
+        let is_terminal =
+            !matches!(snap.state, fc_authz_request::RequestState::Waiting);
+        Ok(RequestSnapshotView {
+            id: snap.id.as_str().to_owned(),
+            state,
+            is_terminal,
+            requirement_count: u32::try_from(snap.requirements.len())
+                .unwrap_or(u32::MAX),
+            created_at_ms: snap.created_at,
+            updated_at_ms: snap.updated_at,
+        })
     }
 
     /// FC-0029 §22 `add-requirement` — post-hoc adds a requirement
@@ -532,6 +597,57 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(out, vec![Value::Bool(true)]);
+    }
+
+    #[tokio::test]
+    async fn requests_get_snapshot_returns_witrecord_view() {
+        // First WitRecord-derived slice: verify the returned
+        // Value matches the WitRecord's field-wise shape, and
+        // that from_value round-trips it back into the mirror
+        // type.
+        use wasmos_runtime_api::WitBridge;
+
+        let waking = build_waking();
+        let (id, _) = waking
+            .authorize(AuthorizeInput {
+                operation_hash: OperationHash(b"snap-view".to_vec()),
+                requirements: vec![require("R1"), require("R2")],
+                audit_context: None,
+                capability_policy: None,
+            })
+            .expect("authorize");
+        let host = RequestsHost::new(waking.clone());
+        let imports = HostImports::new().register_sync(
+            "fortunecookie:authorization-request/requests@0.1.0",
+            host,
+        );
+        let handler = imports
+            .get("fortunecookie:authorization-request/requests@0.1.0")
+            .unwrap();
+        let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx));
+        let mut ctx = HostCallContext::new(boxed);
+
+        let mut out = handler
+            .call(
+                &mut ctx,
+                "get-snapshot",
+                vec![Value::String(id.as_str().into())],
+            )
+            .await
+            .expect("get-snapshot");
+        assert_eq!(out.len(), 1, "single record return");
+        let record_val = out.pop().unwrap();
+
+        // Decode the Value back into RequestSnapshotView through
+        // the WitRecord derive — proves both directions.
+        let view = RequestSnapshotView::from_value(record_val)
+            .expect("WitRecord round-trip");
+        assert_eq!(view.id, id.as_str());
+        assert_eq!(view.state, "waiting");
+        assert!(!view.is_terminal);
+        assert_eq!(view.requirement_count, 2);
+        assert!(view.created_at_ms > 0);
+        assert!(view.updated_at_ms >= view.created_at_ms);
     }
 
     #[tokio::test]
