@@ -2220,25 +2220,54 @@ fn emit_outer_import_wrapper_component(
     }
     let canonical_source_of = select_canonical_sources(&source_shapes, &plan_order);
 
-    // Pre-emit diagnostic: when no single source is a strict superset
-    // for a shared import (kanidm-wasm slice-2b's `plugin-context`),
-    // the min-regret picker still assigns a canonical, but wasmparser
-    // will reject the composition later with "type mismatch for
-    // import" — a generic error that doesn't name which import + which
-    // exports are missing. Short-circuit with a specific diagnostic
-    // here so operators see exactly what union-synthesis would need
-    // to bridge. See doc comment on `select_canonical_sources` for
-    // the full-fix roadmap (union of every candidate's export set,
-    // with remapped outer-alias references).
-    if let Some(gaps) = detect_shape_divergence_gaps(&source_shapes, &plan_order) {
-        return Err(Error::new(
-            ErrorCode::EmitCompositionFailed,
-            format!(
-                "native_v2 pass-4 wrapper (slice 2b): shape divergence in shared imports \
-                 requires union-synthesis of instance types — {gaps}"
-            ),
-        ));
-    }
+    // Slice-2b Blocker 3 (partial wiring): when the min-regret picker
+    // can't find a strict-superset canonical, TRY to synthesize a
+    // union instance type for each divergent import name via
+    // `try_synthesize_union_instance_type`. If synthesis succeeds
+    // for every divergent name AND the synthesizer can handle the
+    // constructs (currently: inline Func exports only), emit the
+    // synthesized union as the wrapper's outer type + import BEFORE
+    // the reencode loop. That gives every source's alias-outer
+    // reference a supertype to resolve against; the reencode's
+    // filter drops each source's own re-declaration of the same
+    // name via first-emit-wins in `outer_import_by_name`.
+    //
+    // When synthesis returns Unhandled / SignatureConflict /
+    // UnresolvableEquivalence for ANY name, fall back to the
+    // pre-existing actionable diagnostic — the operator sees which
+    // name blocked synthesis and why. This lets partial synthesis
+    // still surface a good error rather than emit an invalid wrapper.
+    let synthesized_unions: HashMap<String, wasm_encoder::InstanceType> =
+        match try_synthesize_all_shared_unions(&source_shapes, &plan_order, blob_bytes) {
+            Ok(m) => m,
+            Err(unsynthesizable) => {
+                // Fall back to the pre-existing diagnostic — it
+                // enumerates per-source missing exports the operator
+                // can act on.
+                if let Some(gaps) =
+                    detect_shape_divergence_gaps(&source_shapes, &plan_order)
+                {
+                    return Err(Error::new(
+                        ErrorCode::EmitCompositionFailed,
+                        format!(
+                            "native_v2 pass-4 wrapper (slice 2b): union-synthesis \
+                             refused for {} — {gaps}",
+                            unsynthesizable,
+                        ),
+                    ));
+                }
+                // No divergence but synthesis still refused — should
+                // not happen in practice; surface the error verbatim.
+                return Err(Error::new(
+                    ErrorCode::EmitCompositionFailed,
+                    format!(
+                        "native_v2 pass-4 wrapper (slice 2b): union-synthesis \
+                         refused for {} but no shape divergence detected",
+                        unsynthesizable,
+                    ),
+                ));
+            }
+        };
 
     // Reencode order: topological order over PRECISE canonical
     // dependencies.  Source S depends on source T iff S has a
@@ -2278,6 +2307,44 @@ fn emit_outer_import_wrapper_component(
         (String, String),
         (ComponentExportKind, u32),
     > = HashMap::new();
+
+    // Slice-2b Blocker 3 (partial wiring): pre-emit synthesized union
+    // types + their imports as the wrapper's FIRST type/import
+    // sections. Each entry populates `outer_import_by_name` so that
+    // the reencode filter drops each source's own re-declaration of
+    // the same name via first-emit-wins. Downstream sources' alias-
+    // outer references resolve against the wrapper's supertype.
+    //
+    // Sorted iteration keeps the emit-key deterministic — the same
+    // plan produces the same wrapper bytes.
+    if !synthesized_unions.is_empty() {
+        let mut sorted_names: Vec<&String> = synthesized_unions.keys().collect();
+        sorted_names.sort();
+        for name in sorted_names {
+            let inst = synthesized_unions.get(name).expect("key iterated above");
+            // Emit a ComponentType section declaring the union
+            // instance type. Its index in the wrapper's type space
+            // becomes `kind_counters.type_`.
+            let mut ty_section = ComponentTypeSection::new();
+            ty_section.instance(inst);
+            out.section(&ty_section);
+            let declared_type_idx = kind_counters.type_;
+            kind_counters.type_ = kind_counters.type_.saturating_add(1);
+            // Emit an import referencing the just-declared type.
+            let mut import_section = ComponentImportSection::new();
+            import_section.import(
+                name.as_str(),
+                wasm_encoder::ComponentTypeRef::Instance(declared_type_idx),
+            );
+            out.section(&import_section);
+            let imported_instance_idx = kind_counters.instance;
+            kind_counters.instance = kind_counters.instance.saturating_add(1);
+            outer_import_by_name.insert(
+                name.clone(),
+                (ComponentExportKind::Instance, imported_instance_idx),
+            );
+        }
+    }
 
     for source_id in &reencode_order {
         let source_bytes = blob_bytes.get(source_id).ok_or_else(|| {
@@ -3900,6 +3967,175 @@ impl std::fmt::Display for SynthesisError {
             }
             Self::Unhandled { reason } => write!(f, "unhandled: {reason}"),
         }
+    }
+}
+
+/// Try to synthesize a union `InstanceType` for every shared import
+/// where no candidate is a strict superset (the mixed-shape case).
+/// Returns `Ok(map)` with an entry per divergent name that
+/// synthesized successfully. Returns `Err(name)` on the first name
+/// synthesis refused — the caller reports it via the existing
+/// diagnostic path.
+///
+/// Names with a strict-superset canonical do NOT appear in the
+/// returned map (the pre-existing canonical machinery handles those
+/// correctly). All-equal-shape names also do not appear (no
+/// synthesis needed; first-emit-wins is safe).
+fn try_synthesize_all_shared_unions(
+    source_shapes: &HashMap<String, HashMap<String, HashSet<String>>>,
+    plan_order: &[String],
+    blob_bytes: &HashMap<String, Vec<u8>>,
+) -> Result<HashMap<String, wasm_encoder::InstanceType>, String> {
+    // Enumerate names that are shared across ≥2 sources AND have no
+    // strict-superset canonical (the "mixed-shape" case from
+    // select_canonical_sources' doc).
+    let mut all_names: HashSet<String> = HashSet::new();
+    for shape in source_shapes.values() {
+        for name in shape.keys() {
+            all_names.insert(name.clone());
+        }
+    }
+    let mut mixed_shape_names: Vec<String> = Vec::new();
+    for name in &all_names {
+        let candidates: Vec<&HashSet<String>> = plan_order
+            .iter()
+            .filter_map(|sid| source_shapes.get(sid).and_then(|s| s.get(name)))
+            .collect();
+        if candidates.len() < 2 {
+            continue;
+        }
+        let has_superset = candidates.iter().any(|a| {
+            candidates.iter().all(|b| a.is_superset(b))
+        });
+        if has_superset {
+            continue;
+        }
+        if candidates.windows(2).all(|w| w[0] == w[1]) {
+            continue;
+        }
+        mixed_shape_names.push(name.clone());
+    }
+    mixed_shape_names.sort();
+
+    let mut out: HashMap<String, wasm_encoder::InstanceType> = HashMap::new();
+    for name in mixed_shape_names {
+        // Load each source's InstanceTypeDeclaration list for this
+        // import name in one bytes-owning scope so the borrowed
+        // wasmparser data stays valid across the synth call.
+        // We collect owned candidate bytes references first, then
+        // walk them.
+        let mut source_owned: Vec<(&str, &Vec<u8>)> = plan_order
+            .iter()
+            .filter_map(|sid| {
+                let shape = source_shapes.get(sid)?;
+                shape.get(&name)?;
+                blob_bytes.get(sid).map(|b| (sid.as_str(), b))
+            })
+            .collect();
+        source_owned.sort_by_key(|(sid, _)| sid.to_string());
+
+        // Extract InstanceTypeDeclaration lists per source.
+        let mut candidate_decls: Vec<Box<[wasmparser::InstanceTypeDeclaration<'_>]>> =
+            Vec::with_capacity(source_owned.len());
+        let mut extract_error: Option<String> = None;
+        for (_sid, bytes) in &source_owned {
+            match extract_named_import_instance_body(bytes, &name) {
+                Ok(Some(decls)) => candidate_decls.push(decls),
+                Ok(None) => {
+                    // The shape map said this source has this name,
+                    // but we couldn't find its InstanceType body —
+                    // fallback territory. Bail with the name so the
+                    // caller reports via the diagnostic path.
+                    extract_error = Some(name.clone());
+                    break;
+                }
+                Err(_) => {
+                    extract_error = Some(name.clone());
+                    break;
+                }
+            }
+        }
+        if let Some(bad) = extract_error {
+            return Err(bad);
+        }
+        let candidate_refs: Vec<&[wasmparser::InstanceTypeDeclaration<'_>]> =
+            candidate_decls.iter().map(|b| b.as_ref()).collect();
+        match try_synthesize_union_instance_type(&candidate_refs) {
+            Ok(synth) => {
+                out.insert(name.clone(), synth);
+            }
+            Err(_) => {
+                // Synthesizer refused this name — bail so the caller
+                // uses the diagnostic path. Naming the specific
+                // import + the synthesizer's reason would improve
+                // observability; keep it terse here and let the
+                // diagnostic message do the enumeration.
+                return Err(name);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Walk `bytes` and return the top-level `ComponentType::Instance`
+/// declarations attached to the import named `import_name` in the
+/// source's ComponentImportSection. Returns `None` when the import
+/// is not present or is not typed as an inline Instance reference.
+fn extract_named_import_instance_body<'a>(
+    bytes: &'a [u8],
+    import_name: &str,
+) -> Result<Option<Box<[wasmparser::InstanceTypeDeclaration<'a>]>>, Error> {
+    use wasmparser::{Parser, Payload};
+    // Collect all top-level ComponentType entries first; each import
+    // then references one by index.
+    let mut collected_types: Vec<wasmparser::ComponentType<'a>> = Vec::new();
+    let mut import_type_idx: Option<u32> = None;
+    for payload in Parser::new(0).parse_all(bytes) {
+        let payload = payload.map_err(|e| {
+            Error::new(
+                ErrorCode::EmitCompositionFailed,
+                format!("extract_named_import_instance_body: {e}"),
+            )
+        })?;
+        match payload {
+            Payload::ComponentTypeSection(reader) => {
+                for ty in reader {
+                    let ty = ty.map_err(|e| {
+                        Error::new(
+                            ErrorCode::EmitCompositionFailed,
+                            format!("extract_named_import_instance_body type: {e}"),
+                        )
+                    })?;
+                    collected_types.push(ty);
+                }
+            }
+            Payload::ComponentImportSection(reader) => {
+                for import in reader {
+                    let import = import.map_err(|e| {
+                        Error::new(
+                            ErrorCode::EmitCompositionFailed,
+                            format!("extract_named_import_instance_body import: {e}"),
+                        )
+                    })?;
+                    if import.name.name == import_name {
+                        if let wasmparser::ComponentTypeRef::Instance(idx) = import.ty {
+                            import_type_idx = Some(idx);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(idx) = import_type_idx else {
+        return Ok(None);
+    };
+    let Some(ty) = collected_types.into_iter().nth(idx as usize) else {
+        return Ok(None);
+    };
+    match ty {
+        wasmparser::ComponentType::Instance(decls) => Ok(Some(decls)),
+        _ => Ok(None),
     }
 }
 
