@@ -44,10 +44,52 @@
 //!   //       engine, linker, component, imports)?;
 //! ```
 
-use wasmos_runtime_api::{host_iface, HostCallContext, RuntimeError, RuntimeResult, WitRecord};
+use wasmos_runtime_api::{
+    host_iface, HostCallContext, RuntimeError, RuntimeResult, WitRecord, WitVariant,
+};
 
 use crate::{WaitError, WakingManager};
 use fc_authz_request::AuthorizationOutcome;
+
+/// FC-0029 §10 authorization-outcome — WitVariant-derived mirror of
+/// the WIT `authorization-outcome` variant with **simplified**
+/// payloads: each case carries the smallest string / u32 field
+/// that identifies it without dragging in nested WitRecord derives
+/// for `capability-reference`, `denial`, and `waiting-state`. The
+/// full-payload slice lands alongside those companion derives.
+///
+/// The wasmos derive auto-kebabs case names, so the wire form is:
+/// `variant { allowed(string) | denied(string) | waiting(u32) }`.
+#[derive(Debug, Clone, PartialEq, WitVariant)]
+pub enum AuthorizationOutcomeView {
+    /// Terminal `Allowed`. Payload: the minted capability id
+    /// (matches [`fc_authz_request::CapabilityReference::id`]).
+    Allowed(String),
+    /// Terminal `Denied`. Payload: the deny reason code
+    /// (matches [`fc_authz_request::Denial::code`]).
+    Denied(String),
+    /// Non-terminal `Waiting`. Payload: current requirement count
+    /// (matches [`fc_authz_request::WaitingState::requirements.len`]).
+    Waiting(u32),
+}
+
+impl AuthorizationOutcomeView {
+    fn from_outcome(outcome: AuthorizationOutcome) -> Self {
+        match outcome {
+            AuthorizationOutcome::Allowed(cap) => {
+                AuthorizationOutcomeView::Allowed(cap.id)
+            }
+            AuthorizationOutcome::Denied(denial) => {
+                AuthorizationOutcomeView::Denied(denial.code)
+            }
+            AuthorizationOutcome::Waiting(state) => {
+                AuthorizationOutcomeView::Waiting(
+                    u32::try_from(state.requirements.len()).unwrap_or(u32::MAX),
+                )
+            }
+        }
+    }
+}
 
 /// FC-0029 §22 request-snapshot summary — a WitRecord-derived
 /// mirror that carries the small, telemetry-shaped subset of the
@@ -318,6 +360,42 @@ impl RequestsHostAsync {
                 Ok(format!("{:?}", snap.state).to_lowercase())
             }
             Err(e) => Err(RuntimeError::msg(format!("wait failed: {e}"))),
+        }
+    }
+
+    /// FC-0029 §22 `wait` — resolve when the request reaches a
+    /// terminal state and return the full
+    /// [`AuthorizationOutcomeView`] variant. Companion to
+    /// [`Self::wait_terminal_kind`] — this slice exercises the
+    /// WitVariant derive on the wire form, with simplified
+    /// payloads (case + string/u32) rather than the full nested
+    /// records. The record-payload slice lands alongside those
+    /// companion derives.
+    ///
+    /// Auto-kebab: `wait_outcome` → `wait-outcome`.
+    async fn wait_outcome(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        request_id: String,
+    ) -> RuntimeResult<AuthorizationOutcomeView> {
+        let id = fc_authz_request::RequestId::new(request_id);
+        match self.waking.wait_for_terminal(id).await {
+            Ok(outcome) => Ok(AuthorizationOutcomeView::from_outcome(outcome)),
+            // Cancelled / Expired: no outcome on the store. Surface
+            // as `Denied(<state>)` to keep the variant total —
+            // richer semantics wait for §46's cancel/expire outcome
+            // variants.
+            Err(WaitError::TerminalWithoutOutcome(id)) => {
+                let snap = self
+                    .waking
+                    .poll_snapshot(&id)
+                    .map_err(|e| RuntimeError::msg(format!("snapshot: {e}")))?;
+                let code = format!("{:?}", snap.state).to_lowercase();
+                Ok(AuthorizationOutcomeView::Denied(format!(
+                    "terminal-without-outcome:{code}"
+                )))
+            }
+            Err(e) => Err(RuntimeError::msg(format!("wait_outcome: {e}"))),
         }
     }
 }
@@ -648,6 +726,70 @@ mod tests {
         assert_eq!(view.requirement_count, 2);
         assert!(view.created_at_ms > 0);
         assert!(view.updated_at_ms >= view.created_at_ms);
+    }
+
+    #[tokio::test]
+    async fn requests_async_wait_outcome_yields_witvariant() {
+        // First WitVariant slice: wait_outcome awaits terminal and
+        // returns the AuthorizationOutcomeView variant. Cancelled
+        // maps through the "terminal-without-outcome" bridge into
+        // Denied. Downstream can decode the wire Value back into
+        // the mirror type via WitVariant::from_value.
+        use wasmos_runtime_api::WitBridge;
+
+        let waking = build_waking();
+        let (id, _) = waking
+            .authorize(AuthorizeInput {
+                operation_hash: OperationHash(b"wait-outcome".to_vec()),
+                requirements: vec![require("R1")],
+                audit_context: None,
+                capability_policy: None,
+            })
+            .expect("authorize");
+        let async_host = RequestsHostAsync::new(waking.clone());
+        let imports = HostImports::new().register(
+            "fortunecookie:authorization-request/requests@0.1.0",
+            std::sync::Arc::new(async_host),
+        );
+        let handler = imports
+            .get("fortunecookie:authorization-request/requests@0.1.0")
+            .expect("registered");
+
+        let request_id_str = id.as_str().to_owned();
+        let handler_clone = handler.clone();
+        let wait_task = tokio::spawn(async move {
+            let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx));
+            let mut ctx = HostCallContext::new(boxed);
+            handler_clone
+                .call(
+                    &mut ctx,
+                    "wait-outcome",
+                    vec![Value::String(request_id_str)],
+                )
+                .await
+        });
+
+        tokio::task::yield_now().await;
+        waking.cancel(&id).expect("cancel");
+
+        let mut out = wait_task.await.expect("join").expect("handler resolves");
+        assert_eq!(out.len(), 1, "single variant return");
+        let variant_val = out.pop().unwrap();
+
+        let view = AuthorizationOutcomeView::from_value(variant_val)
+            .expect("WitVariant round-trip");
+        // Cancelled produces the "terminal-without-outcome:cancelled"
+        // synthetic Denied code — proves the variant decodes AND
+        // the string payload is preserved.
+        match view {
+            AuthorizationOutcomeView::Denied(code) => {
+                assert!(
+                    code.contains("cancelled"),
+                    "expected cancelled payload: {code}"
+                );
+            }
+            other => panic!("expected Denied variant, got {other:?}"),
+        }
     }
 
     #[tokio::test]
