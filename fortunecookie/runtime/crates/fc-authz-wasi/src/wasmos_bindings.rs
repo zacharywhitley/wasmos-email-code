@@ -341,12 +341,36 @@ impl From<RequestState> for RequestStateView {
     }
 }
 
+/// FC-0029 §12 provenance — WitRecord mirror of
+/// [`fc_authz_request::Provenance`]. Wire form:
+/// `record { resolver-kind, authenticated-principal, at-unix-ms }`.
+#[derive(Debug, Clone, PartialEq, WitRecord)]
+pub struct ProvenanceView {
+    /// The resolver kind that produced this value.
+    pub resolver_kind: String,
+    /// Optional authenticated principal (populated by human
+    /// resolvers; empty for deterministic / time / external).
+    pub authenticated_principal: Option<String>,
+    /// POSIX epoch seconds at which the resolver produced the
+    /// value.
+    pub at_unix_ms: i64,
+}
+
+impl From<fc_authz_request::Provenance> for ProvenanceView {
+    fn from(p: fc_authz_request::Provenance) -> Self {
+        Self {
+            resolver_kind: p.resolver_kind,
+            authenticated_principal: p.authenticated_principal,
+            at_unix_ms: p.at,
+        }
+    }
+}
+
 /// FC-0029 §15 requirement — WitRecord mirror of
-/// [`fc_authz_request::Requirement`] with **simplified** satisfied
-/// state: `is_satisfied: bool` instead of the full
-/// `option<satisfied-value>` variant. The full-shape mirror lands
-/// alongside the SatisfiedValue WitVariant + Provenance WitRecord
-/// derives.
+/// [`fc_authz_request::Requirement`] in spec-shape parity: carries
+/// the full `satisfied: option<satisfied-value>` +
+/// `provenance: option<provenance>` fields via [`SatisfiedValueView`]
+/// and [`ProvenanceView`] derives.
 ///
 /// Wire form:
 /// ```text
@@ -355,7 +379,8 @@ impl From<RequestState> for RequestStateView {
 ///     resolver-kind: string,
 ///     attribute: string,
 ///     details: option<string>,
-///     is-satisfied: bool,
+///     satisfied: option<satisfied-value-view>,
+///     provenance: option<provenance-view>,
 ///     target-principal: option<string>,
 /// }
 /// ```
@@ -370,11 +395,10 @@ pub struct RequirementView {
     pub attribute: String,
     /// Free-form details the resolver may inspect.
     pub details: Option<String>,
-    /// Whether a resolver has provided a value for this
-    /// requirement. Boolean-flattened from the internal
-    /// `option<satisfied-value>` field; the full variant mirror
-    /// lands with the SatisfiedValue WitVariant derive.
-    pub is_satisfied: bool,
+    /// Value provided by the resolver, if satisfied.
+    pub satisfied: Option<SatisfiedValueView>,
+    /// Provenance of `satisfied`, if satisfied.
+    pub provenance: Option<ProvenanceView>,
     /// FC-0030 §2.2 — the principal (or role) eligible to satisfy
     /// this requirement, if the policy constrained the responder.
     pub target_principal: Option<String>,
@@ -387,7 +411,8 @@ impl From<InternalRequirement> for RequirementView {
             resolver_kind: r.resolver_kind,
             attribute: r.attribute,
             details: r.details,
-            is_satisfied: r.satisfied.is_some(),
+            satisfied: r.satisfied.map(Into::into),
+            provenance: r.provenance.map(Into::into),
             target_principal: r.target_principal,
         }
     }
@@ -1533,8 +1558,96 @@ mod tests {
         assert_eq!(views[0].id, "R1");
         assert_eq!(views[0].resolver_kind, "static-pending");
         assert_eq!(views[0].attribute, "x");
-        assert!(!views[0].is_satisfied);
+        assert!(views[0].satisfied.is_none());
+        assert!(views[0].provenance.is_none());
         assert_eq!(views[1].id, "R2");
+    }
+
+    #[tokio::test]
+    async fn requests_get_requirements_shows_satisfied_and_provenance() {
+        // Satisfied-path check: after submit_fact, RequirementView
+        // carries the full satisfied: option<satisfied-value-view>
+        // plus provenance: option<provenance-view>. Proves both
+        // Options + the nested WitVariant/WitRecord derive.
+        use fc_authz_manager::AuthorizationRequestManager;
+        use fc_resolver_test::DeterministicResolver;
+        use wasmos_runtime_api::WitBridge;
+
+        let store = Arc::new(MemoryAuthorizationStore::new());
+        let resolver = Arc::new(DeterministicResolver::new());
+        let mut registry = ResolverRegistry::new();
+        registry.register(resolver.clone());
+        let manager = Arc::new(AuthorizationRequestManager::new(
+            store,
+            registry,
+            ticking_clock(),
+        ));
+        let waking = WakingManager::new(manager, WakeRegistry::new());
+
+        let req = Requirement {
+            id: RequirementId::new("R1"),
+            resolver_kind: "deterministic".into(),
+            attribute: "human.confirmed".into(),
+            details: None,
+            satisfied: None,
+            provenance: None,
+            target_principal: None,
+        };
+        let (id, _) = waking
+            .authorize(AuthorizeInput {
+                operation_hash: OperationHash(b"satisfied-req".to_vec()),
+                requirements: vec![req],
+                audit_context: None,
+                capability_policy: None,
+            })
+            .expect("authorize");
+        // Drive to Allowed with a specific SatisfiedValue.
+        resolver.set_response(
+            id.clone(),
+            RequirementId::new("R1"),
+            SatisfiedValue::Boolean(true),
+        );
+        waking
+            .submit_fact(
+                &id,
+                &RequirementId::new("R1"),
+                SatisfiedValue::Boolean(true),
+                "deterministic",
+            )
+            .expect("submit");
+
+        let host = RequestsHost::new(waking);
+        let imports = HostImports::new().register_sync(
+            "fortunecookie:authorization-request/requests@0.1.0",
+            host,
+        );
+        let handler = imports
+            .get("fortunecookie:authorization-request/requests@0.1.0")
+            .unwrap();
+        let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx));
+        let mut ctx = HostCallContext::new(boxed);
+        let mut out = handler
+            .call(
+                &mut ctx,
+                "get-requirements",
+                vec![Value::String(id.as_str().into())],
+            )
+            .await
+            .expect("get-requirements");
+        let list_val = out.pop().unwrap();
+        let list = match list_val {
+            Value::List(items) => items,
+            other => panic!("expected list: {other:?}"),
+        };
+        let view = RequirementView::from_value(list.into_iter().next().unwrap())
+            .expect("requirement view");
+        assert_eq!(view.id, "R1");
+        assert!(matches!(
+            view.satisfied,
+            Some(SatisfiedValueView::Boolean(true))
+        ));
+        let provenance = view.provenance.expect("provenance populated");
+        assert_eq!(provenance.resolver_kind, "deterministic");
     }
 
     #[tokio::test]
