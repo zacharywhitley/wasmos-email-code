@@ -1038,6 +1038,67 @@ impl Runtime for WasmtimeV48Runtime {
                     )
                     .map_err(instantiation)?;
             }
+
+            // ADR-0029 D2 follow-up — install typed-args registrations
+            // (`register_typed`). Sync dispatch, no `Vec<CoreValue>` boxing,
+            // no `Pin<Box<Future>>` construction. Mirrors the typed loop in
+            // `core_import_bridge::install_core_imports`; installed here so
+            // consumers on the wasmos-native `Runtime::instantiate_module`
+            // path get typed handlers alongside dynamic + static ones. Sync
+            // `func_new` composes with `async_support(true)` because typed
+            // dispatch never blocks (CPU-only lift + handler + lower).
+            for ((mod_name, fn_name), typed) in context.core_imports.iter_typed() {
+                let Some(ft) = module_imports.get(&(mod_name.clone(), fn_name.clone())) else {
+                    continue;
+                };
+                let typed = typed.clone();
+                let mod_name_owned = mod_name.clone();
+                let fn_name_owned = fn_name.clone();
+                linker
+                    .func_new(
+                        mod_name,
+                        fn_name,
+                        ft.clone(),
+                        move |mut caller: wasmtime::Caller<'_, ()>,
+                              wt_args: &[wasmtime::Val],
+                              wt_results: &mut [wasmtime::Val]|
+                              -> Result<(), wasmtime::Error> {
+                            let args: Vec<wasmos_runtime_api::CoreValue> = wt_args
+                                .iter()
+                                .map(crate::instance::wasmtime_val_to_core)
+                                .collect::<Result<Vec<_>, wasmos_runtime_api::RuntimeError>>()
+                                .map_err(|e| {
+                                    wasmtime::Error::msg(format!(
+                                        "typed core import ({mod_name_owned}, {fn_name_owned}) \
+                                         arg lift: {e}"
+                                    ))
+                                })?;
+                            let mut adapter_ctx =
+                                crate::core_import_ctx::WasmtimeCoreImportCtx::new(&mut caller);
+                            let mut ctx =
+                                wasmos_runtime_api::CoreImportContext::new(&mut adapter_ctx);
+                            let out = typed.call(&mut ctx, args).map_err(|e| {
+                                wasmtime::Error::msg(format!(
+                                    "typed core import ({mod_name_owned}, {fn_name_owned}) \
+                                     failed: {e}"
+                                ))
+                            })?;
+                            if out.len() != wt_results.len() {
+                                return Err(wasmtime::Error::msg(format!(
+                                    "typed core import ({mod_name_owned}, {fn_name_owned}) \
+                                     returned {} values, module expects {}",
+                                    out.len(),
+                                    wt_results.len(),
+                                )));
+                            }
+                            for (i, v) in out.iter().enumerate() {
+                                wt_results[i] = crate::instance::core_value_to_wasmtime(v);
+                            }
+                            Ok(())
+                        },
+                    )
+                    .map_err(instantiation)?;
+            }
         }
 
         // Phase 6.5.b — install every registered shared-memory
