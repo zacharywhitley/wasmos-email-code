@@ -64,6 +64,11 @@ ureq = { version = "2", default-features = false, features = ["tls"] }
 # with the real check.
 fc-constraints      = { path = "../fc-constraints" }
 fc-broker           = { path = "../fc-broker" }
+# FC-0031 §6: the `--security-model` flag on `fc issue` / `fc delegate`
+# accepts a 64-hex ModelId and threads it into `Manifest.security_model_id`;
+# `fc inspect` renders the same id back out. Only ModelId parsing/rendering
+# is used from this leaf crate.
+security-model-core = { path = "../security-model-core" }
 # secure-log is currently a sibling repository. When it publishes to
 # crates.io the path dep can flip to a version pin. The assumed layout
 # is /path/to/fortunecookie/ and /path/to/secure-log/ side-by-side; if

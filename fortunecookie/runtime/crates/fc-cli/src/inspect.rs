@@ -94,6 +94,11 @@ pub struct Report {
     pub components: Vec<ComponentRepr>,
     /// True iff the artifact carries a delegation record.
     pub delegated: bool,
+    /// FC-0031 §6 — the compiled security-model id the manifest is
+    /// bound to, hex-encoded. `None` on pre-FC-0031 cookies (the
+    /// field is optional in the schema).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub security_model_id: Option<String>,
 }
 
 impl Report {
@@ -117,6 +122,7 @@ impl Report {
                 .map(ComponentRepr::from)
                 .collect(),
             delegated: manifest.delegation.is_some(),
+            security_model_id: manifest.security_model_id.map(|id| id.to_string()),
         }
     }
 }
@@ -264,6 +270,9 @@ fn write_human(w: &mut dyn Write, r: &Report) -> std::io::Result<()> {
         writeln!(w, "expires          : {exp}")?;
     }
     writeln!(w, "delegated        : {}", r.delegated)?;
+    if let Some(id) = &r.security_model_id {
+        writeln!(w, "security-model-id: {id}")?;
+    }
     writeln!(w, "signers ({}):", r.signers.len())?;
     for s in &r.signers {
         write!(
@@ -356,5 +365,94 @@ mod tests {
             Err(InspectError::Artifact(_)) => {}
             other => panic!("expected artifact framing error, got {other:?}"),
         }
+    }
+
+    // Helpers to end-to-end an envelope through `inspect_bytes`.
+
+    fn make_manifest(smi: Option<security_model_core::ModelId>) -> fc_manifest::Manifest {
+        use fc_manifest::{Manifest, Principal as ManifestPrincipal, MANIFEST_VERSION};
+        Manifest {
+            version: MANIFEST_VERSION,
+            issuer: ManifestPrincipal::did_web("auth.example.com"),
+            issued: 0,
+            not_before: None,
+            expires: None,
+            nonce: None,
+            components: Vec::new(),
+            graph: None,
+            delegation: None,
+            metadata: Default::default(),
+            delegation_constraints: Default::default(),
+            static_grants: None,
+            security_model_id: smi,
+        }
+    }
+
+    struct StubSigner;
+
+    impl fc_issuer::Signer for StubSigner {
+        fn algorithm(&self) -> Algorithm {
+            Algorithm::EdDSA
+        }
+        fn kid(&self) -> Vec<u8> {
+            b"kid".to_vec()
+        }
+        fn signer_principal(&self) -> Principal {
+            Principal::did_web("test")
+        }
+        fn sign(&self, _: &[u8]) -> Result<Vec<u8>, fc_issuer::SignerError> {
+            Ok(vec![0x00; 64])
+        }
+    }
+
+    fn envelope_for(smi: Option<security_model_core::ModelId>) -> Vec<u8> {
+        use std::collections::BTreeMap;
+        let manifest = make_manifest(smi);
+        fc_issuer::issue(&manifest, &BTreeMap::new(), &StubSigner).expect("issue")
+    }
+
+    #[test]
+    fn report_omits_security_model_id_when_absent() {
+        // The struct field defaults to None; that value must be
+        // skipped in JSON serialisation and left off the human
+        // rendering. Guards against a report accidentally emitting
+        // "null" for the field.
+        let bytes = envelope_for(None);
+        let report = inspect_bytes(&bytes).expect("inspect");
+        assert!(report.security_model_id.is_none());
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(
+            !json.contains("security_model_id"),
+            "absent security-model-id must be omitted from JSON, got: {json}"
+        );
+
+        let mut buf: Vec<u8> = Vec::new();
+        write_human(&mut buf, &report).unwrap();
+        let s = String::from_utf8(buf).unwrap();
+        assert!(
+            !s.contains("security-model-id"),
+            "human render must omit the line, got:\n{s}"
+        );
+    }
+
+    #[test]
+    fn report_carries_security_model_id_when_present() {
+        use security_model_core::{ModelId, MODEL_ID_LEN};
+        let id = ModelId([0xab; MODEL_ID_LEN]);
+        let expected_hex: String = id.to_string();
+
+        let bytes = envelope_for(Some(id));
+        let report = inspect_bytes(&bytes).expect("inspect");
+        assert_eq!(report.security_model_id.as_deref(), Some(expected_hex.as_str()));
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(json.contains(&expected_hex));
+
+        let mut buf: Vec<u8> = Vec::new();
+        write_human(&mut buf, &report).unwrap();
+        let s = String::from_utf8(buf).unwrap();
+        assert!(
+            s.contains(&format!("security-model-id: {expected_hex}")),
+            "human render must include the id, got:\n{s}"
+        );
     }
 }

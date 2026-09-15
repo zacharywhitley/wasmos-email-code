@@ -1705,6 +1705,7 @@ dependencies = [
  "rsa",
  "secure-log",
  "secure-log-sqlite",
+ "security-model-core",
  "serde",
  "serde_json",
  "sha2",
