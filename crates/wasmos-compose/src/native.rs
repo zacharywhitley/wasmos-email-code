@@ -4111,6 +4111,22 @@ fn try_synthesize_all_shared_unions(
 /// the source-component-outer-type at index i; used by the cross-
 /// source alias-target classifier to resolve `alias outer 1 N` refs
 /// in the returned instance body.
+/// Slot in the source's top-level type namespace.
+#[derive(Clone)]
+enum TopLevelTypeSlot<'a> {
+    /// Direct type declaration.
+    Concrete(wasmparser::ComponentType<'a>),
+    /// Alias projecting an export from an instantiated instance.
+    /// `instance_local_idx` is the instance namespace index.
+    /// `export_name` is the name to project.
+    InstanceExport {
+        instance_local_idx: u32,
+        export_name: String,
+    },
+    /// Alias-outer or other unresolvable — treat as opaque.
+    Opaque,
+}
+
 fn extract_named_import_instance_body<'a>(
     bytes: &'a [u8],
     import_name: &str,
@@ -4121,15 +4137,14 @@ fn extract_named_import_instance_body<'a>(
     )>,
     Error,
 > {
-    use wasmparser::{Parser, Payload};
-    // The component's type namespace is a SINGLE index space that
-    // interleaves entries from ComponentTypeSection AND top-level
-    // Alias sections (both `alias outer` and `alias export` produce
-    // type entries). Import type-refs use indices into this combined
-    // space, so `outer_types` must have the same indexing — with
-    // `None` for slots that came from aliases (we don't need their
-    // full body, only the ability to index-align).
-    let mut combined_types: Vec<Option<wasmparser::ComponentType<'a>>> = Vec::new();
+    use wasmparser::{ComponentAlias, ComponentExternalKind, Parser, Payload};
+    // Walk once, collecting type slots (both concrete + alias),
+    // imports (which add to the instance namespace), and the
+    // requested import's type index.
+    let mut slots: Vec<TopLevelTypeSlot<'a>> = Vec::new();
+    // instance namespace: each ComponentImport with an Instance type
+    // adds one entry, storing (name, type_idx).
+    let mut import_instance_type_idx: Vec<u32> = Vec::new();
     let mut import_type_idx: Option<u32> = None;
     for payload in Parser::new(0).parse_all(bytes) {
         let payload = payload.map_err(|e| {
@@ -4147,7 +4162,7 @@ fn extract_named_import_instance_body<'a>(
                             format!("extract_named_import_instance_body type: {e}"),
                         )
                     })?;
-                    combined_types.push(Some(ty));
+                    slots.push(TopLevelTypeSlot::Concrete(ty));
                 }
             }
             Payload::ComponentImportSection(reader) => {
@@ -4158,20 +4173,15 @@ fn extract_named_import_instance_body<'a>(
                             format!("extract_named_import_instance_body import: {e}"),
                         )
                     })?;
-                    if import.name.name == import_name {
-                        if let wasmparser::ComponentTypeRef::Instance(idx) = import.ty {
+                    if let wasmparser::ComponentTypeRef::Instance(idx) = import.ty {
+                        if import.name.name == import_name {
                             import_type_idx = Some(idx);
                         }
+                        import_instance_type_idx.push(idx);
                     }
                 }
             }
             Payload::ComponentAliasSection(reader) => {
-                // Each alias declaration adds one entry to the type
-                // namespace (assuming its kind is Type). We store
-                // None because we don't have the full ComponentType
-                // body — the alias points into an outer scope we
-                // can't easily resolve. But the SLOT must be kept
-                // so subsequent indices stay aligned.
                 for alias in reader {
                     let alias = alias.map_err(|e| {
                         Error::new(
@@ -4179,8 +4189,24 @@ fn extract_named_import_instance_body<'a>(
                             format!("extract_named_import_instance_body alias: {e}"),
                         )
                     })?;
-                    if is_type_kind_alias(&alias) {
-                        combined_types.push(None);
+                    match alias {
+                        ComponentAlias::InstanceExport {
+                            kind: ComponentExternalKind::Type,
+                            instance_index,
+                            name,
+                        } => {
+                            slots.push(TopLevelTypeSlot::InstanceExport {
+                                instance_local_idx: instance_index,
+                                export_name: name.to_string(),
+                            });
+                        }
+                        ComponentAlias::Outer {
+                            kind: wasmparser::ComponentOuterAliasKind::Type,
+                            ..
+                        } => {
+                            slots.push(TopLevelTypeSlot::Opaque);
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -4190,13 +4216,115 @@ fn extract_named_import_instance_body<'a>(
     let Some(idx) = import_type_idx else {
         return Ok(None);
     };
-    let ty = match combined_types.get(idx as usize) {
-        Some(Some(t)) => t.clone(),
-        _ => return Ok(None),
+    let root_slot = match slots.get(idx as usize) {
+        Some(s) => s.clone(),
+        None => return Ok(None),
     };
-    match ty {
+    let root_ty = match resolve_slot(&root_slot, &slots, &import_instance_type_idx) {
+        Some(t) => t,
+        None => return Ok(None),
+    };
+    // Resolve each slot to Option<ComponentType> — chains fold into
+    // concrete types where possible; opaque slots stay None.
+    let combined_types: Vec<Option<wasmparser::ComponentType<'a>>> = slots
+        .iter()
+        .map(|s| resolve_slot(s, &slots, &import_instance_type_idx))
+        .collect();
+    match root_ty {
         wasmparser::ComponentType::Instance(decls) => Ok(Some((decls, combined_types))),
         _ => Ok(None),
+    }
+}
+
+/// Resolve a `TopLevelTypeSlot` to a concrete `ComponentType`,
+/// following one level of `InstanceExport` alias by projecting the
+/// named export out of the referenced import's instance body.
+///
+/// Returns None if the alias points at an instance we don't have
+/// concrete info for, or if the referenced export's type is itself
+/// opaque.
+fn resolve_slot<'a>(
+    slot: &TopLevelTypeSlot<'a>,
+    slots: &[TopLevelTypeSlot<'a>],
+    import_instance_type_idx: &[u32],
+) -> Option<wasmparser::ComponentType<'a>> {
+    use wasmparser::{ComponentType as CT, InstanceTypeDeclaration as ITD};
+    match slot {
+        TopLevelTypeSlot::Concrete(t) => Some(t.clone()),
+        TopLevelTypeSlot::Opaque => None,
+        TopLevelTypeSlot::InstanceExport {
+            instance_local_idx,
+            export_name,
+        } => {
+            // Instance namespace: instances 0..import_count come from
+            // ComponentImports with Instance types. Instantiated
+            // instances (from `instance` sections) also add to this
+            // namespace but we don't resolve those here.
+            let inst_type_idx = *import_instance_type_idx.get(*instance_local_idx as usize)?;
+            let inst_ty_slot = slots.get(inst_type_idx as usize)?;
+            let inst_ty = match inst_ty_slot {
+                TopLevelTypeSlot::Concrete(t) => t.clone(),
+                _ => return None,
+            };
+            let decls = match inst_ty {
+                CT::Instance(d) => d,
+                _ => return None,
+            };
+            // Walk the instance body's declarations, building a
+            // local type table + finding the export by name.
+            let mut local_types: Vec<Option<wasmparser::ComponentType<'a>>> = Vec::new();
+            for d in decls.iter() {
+                match d {
+                    ITD::Type(t) => local_types.push(Some(t.clone())),
+                    ITD::Alias(_) | ITD::CoreType(_) => local_types.push(None),
+                    ITD::Export { name, ty } => {
+                        if name.name == export_name {
+                            // Resolve this export's type reference.
+                            match ty {
+                                wasmparser::ComponentTypeRef::Type(_) => {
+                                    // Type with bounds — we need the
+                                    // referenced local type. The bound
+                                    // wraps an index; drill into it.
+                                    // For simplicity, look up the
+                                    // export's declared local slot: the
+                                    // most recent Type or Alias decl
+                                    // preceding this Export in the body
+                                    // that matches. That's the previous
+                                    // pattern: `Type(...) Export("name",
+                                    // Type(Eq(N)))` OR
+                                    // `Alias(...) Export("name",
+                                    // Type(Eq(N)))`. The local index N
+                                    // is embedded in the TypeBounds
+                                    // variant — Sub or Eq. Extract via
+                                    // wasmparser::TypeBounds::Eq(N).
+                                    if let Some(bound_idx) =
+                                        extract_type_bound_index(ty)
+                                    {
+                                        if let Some(Some(target)) =
+                                            local_types.get(bound_idx as usize)
+                                        {
+                                            return Some(target.clone());
+                                        }
+                                    }
+                                    return None;
+                                }
+                                _ => return None,
+                            }
+                        }
+                    }
+                }
+            }
+            None
+        }
+    }
+}
+
+fn extract_type_bound_index(ty: &wasmparser::ComponentTypeRef) -> Option<u32> {
+    use wasmparser::{ComponentTypeRef as CTR, TypeBounds};
+    match ty {
+        CTR::Type(TypeBounds::Eq(idx)) => Some(*idx),
+        CTR::Type(TypeBounds::SubResource) => None,
+        _ => None,
     }
 }
 
