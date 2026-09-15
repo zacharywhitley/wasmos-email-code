@@ -1,0 +1,31 @@
+[package]
+name        = "security-model-approval-fc"
+version     = "0.1.0"
+description = "FC-0031 Phase 9 bridge — impls the `security-model-iam::ApprovalRegistry` trait over `fc-authz-manager`'s pending-request store. Maps an issuance-rule approval id to a FortuneCookie AuthorizationRequest and lifts the request's current state into an ApprovalDecision."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# Bridge shape (same pattern as security-model-fc-verify):
+#   security-model-iam  ←  ApprovalRegistry trait
+#          ↑
+#          |  bridge
+#          v
+#   fc-authz-manager    ←  AuthorizationRequestManager + RequestState
+#
+# No FortuneCookie envelope surface, no wasmtime dep. Kept as its
+# own crate so `security-model-iam` stays free of fc-authz-manager
+# deps and `fc-authz-manager` stays free of security-model deps.
+[dependencies]
+security-model-iam = { path = "../security-model-iam" }
+fc-authz-manager   = { path = "../fc-authz-manager" }
+fc-authz-request   = { path = "../fc-authz-request" }
+fc-authz-store     = { path = "../fc-authz-store" }
+thiserror.workspace = true
+
+[dev-dependencies]
+fc-resolver     = { path = "../fc-resolver" }
+fc-authz-cap    = { path = "../fc-authz-cap" }
+security-model-core = { path = "../security-model-core" }

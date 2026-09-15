@@ -4465,6 +4465,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "security-model-approval-fc"
+version = "0.1.0"
+dependencies = [
+ "fc-authz-cap",
+ "fc-authz-manager",
+ "fc-authz-request",
+ "fc-authz-store",
+ "fc-resolver",
+ "security-model-core",
+ "security-model-iam",
+ "thiserror 2.0.19",
+]
+
+[[package]]
 name = "security-model-compiler"
 version = "0.1.0"
 dependencies = [
