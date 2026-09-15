@@ -45,14 +45,46 @@
 //! ```
 
 use wasmos_runtime_api::{
-    host_iface, HostCallContext, RuntimeError, RuntimeResult, WitRecord, WitVariant,
+    host_iface, HostCallContext, RuntimeError, RuntimeResult, WitEnum, WitRecord, WitVariant,
 };
 
 use crate::{WaitError, WakingManager};
 use fc_authz_request::{
-    AuthorizationOutcome, CapabilityReference, Requirement as InternalRequirement, Scope,
-    UseCount,
+    AuthorizationOutcome, CapabilityReference, Requirement as InternalRequirement, RequestState,
+    Scope, UseCount,
 };
+
+/// FC-0029 §17 request state — WitEnum mirror of
+/// [`fc_authz_request::RequestState`]. Payload-free discriminants,
+/// so this is the smallest of the wasmos derives (a plain string
+/// enum on the wire).
+///
+/// Wire form: `enum { waiting | allowed | denied | expired | cancelled }`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, WitEnum)]
+pub enum RequestStateView {
+    /// New request, awaiting resolver satisfaction.
+    Waiting,
+    /// Authorization succeeded.
+    Allowed,
+    /// Authorization failed.
+    Denied,
+    /// Request timed out before all requirements were satisfied.
+    Expired,
+    /// Request was cancelled by the caller.
+    Cancelled,
+}
+
+impl From<RequestState> for RequestStateView {
+    fn from(s: RequestState) -> Self {
+        match s {
+            RequestState::Waiting => RequestStateView::Waiting,
+            RequestState::Allowed => RequestStateView::Allowed,
+            RequestState::Denied => RequestStateView::Denied,
+            RequestState::Expired => RequestStateView::Expired,
+            RequestState::Cancelled => RequestStateView::Cancelled,
+        }
+    }
+}
 
 /// FC-0029 §15 requirement — WitRecord mirror of
 /// [`fc_authz_request::Requirement`] with **simplified** satisfied
@@ -388,6 +420,26 @@ impl RequestsHost {
             .poll_snapshot(&id)
             .map_err(|e| RuntimeError::msg(format!("get_state: {e}")))?;
         Ok(format!("{:?}", snap.state).to_lowercase())
+    }
+
+    /// FC-0029 §17 typed state — returns the [`RequestStateView`]
+    /// WitEnum directly. Companion to [`Self::get_state`] (which
+    /// returns a stringified discriminant); guests using the wasmos
+    /// derive path prefer this over the string form for exhaustive
+    /// pattern matches.
+    ///
+    /// Auto-kebab: `get_state_typed` → `get-state-typed`.
+    fn get_state_typed(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        request_id: String,
+    ) -> RuntimeResult<RequestStateView> {
+        let id = fc_authz_request::RequestId::new(request_id);
+        let snap = self
+            .waking
+            .poll_snapshot(&id)
+            .map_err(|e| RuntimeError::msg(format!("get_state_typed: {e}")))?;
+        Ok(snap.state.into())
     }
 
     /// Convenience — reports whether the request has reached a
@@ -1140,6 +1192,58 @@ mod tests {
         assert_eq!(views[0].attribute, "x");
         assert!(!views[0].is_satisfied);
         assert_eq!(views[1].id, "R2");
+    }
+
+    #[tokio::test]
+    async fn requests_get_state_typed_returns_witenum() {
+        use wasmos_runtime_api::WitBridge;
+
+        let waking = build_waking();
+        let (id, _) = waking
+            .authorize(AuthorizeInput {
+                operation_hash: OperationHash(b"typed-state".to_vec()),
+                requirements: vec![require("R1")],
+                audit_context: None,
+                capability_policy: None,
+            })
+            .expect("authorize");
+        let host = RequestsHost::new(waking.clone());
+        let imports = HostImports::new().register_sync(
+            "fortunecookie:authorization-request/requests@0.1.0",
+            host,
+        );
+        let handler = imports
+            .get("fortunecookie:authorization-request/requests@0.1.0")
+            .unwrap();
+        let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx));
+        let mut ctx = HostCallContext::new(boxed);
+
+        let mut out = handler
+            .call(
+                &mut ctx,
+                "get-state-typed",
+                vec![Value::String(id.as_str().into())],
+            )
+            .await
+            .expect("get-state-typed");
+        let enum_val = out.pop().unwrap();
+        let view = RequestStateView::from_value(enum_val).expect("enum decode");
+        assert_eq!(view, RequestStateView::Waiting);
+
+        // Transition to Expired and re-fetch.
+        waking.expire(&id).unwrap();
+        let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx));
+        let mut ctx = HostCallContext::new(boxed);
+        let mut out = handler
+            .call(
+                &mut ctx,
+                "get-state-typed",
+                vec![Value::String(id.as_str().into())],
+            )
+            .await
+            .unwrap();
+        let view = RequestStateView::from_value(out.pop().unwrap()).unwrap();
+        assert_eq!(view, RequestStateView::Expired);
     }
 
     #[tokio::test]
