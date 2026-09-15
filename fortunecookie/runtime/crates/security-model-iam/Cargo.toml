@@ -1,0 +1,18 @@
+[package]
+name        = "security-model-iam"
+version     = "0.1.0"
+description = "FC-0031 §43.4 — TegmentumIAM integration. Principal resolution, attribute queries, relationship queries, and the identity/issuance context that FC-0031 §2.2 anchors on. No wasmtime / no runtime dependency; the resolver seam is a trait every backend implements."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# Per FC-0031 §43.4 / §44, this crate MUST NOT depend on FortuneCookie
+# nor on a WebAssembly runtime. Its whole job is to describe the
+# identity-facts shape the compiler consumes; how identity gets
+# resolved from a real IdP is a backend concern that lives elsewhere.
+[dependencies]
+security-model-core = { path = "../security-model-core" }
+serde.workspace     = true
+thiserror.workspace = true

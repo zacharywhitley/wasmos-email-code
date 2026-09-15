@@ -4472,6 +4472,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "security-model-iam"
+version = "0.1.0"
+dependencies = [
+ "security-model-core",
+ "serde",
+ "thiserror 2.0.19",
+]
+
+[[package]]
 name = "security-model-wit"
 version = "0.1.0"
 dependencies = [
