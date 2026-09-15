@@ -66,9 +66,51 @@ use thiserror::Error;
 
 use fc_audit::{AuditEvent, AuditSink, EventKind, InterfaceId};
 use fc_authz_request::{
-    AuthorizationOutcome, CapabilityReference, Denial, OperationHash, Provenance, RequestId,
-    RequestSnapshot, RequestState, Requirement, RequirementId, SatisfiedValue, WaitingState,
+    AuthorizationOutcome, CapabilityReference, Denial, OperationHash, Provenance, RequestBinding,
+    RequestId, RequestSnapshot, RequestState, Requirement, RequirementId, SatisfiedValue, Scope,
+    UseCount, WaitingState,
 };
+
+/// FC-0029 Phase 3 issuance policy — the invocation-scope shape the
+/// caller wants a materialised capability to carry. Passed on
+/// [`AuthorizeInput::capability_policy`]; when absent, the manager
+/// mints the pre-Phase-3 stub capability (`cap-<request-id>`,
+/// `policy_version = 0`, `Scope::OneShot`, `UseCount::OneShot`, no
+/// expiry) — the shape earlier callers already depend on.
+///
+/// FC-0029 §32 ("policy version at issuance") and §33 ("scope +
+/// use-count taxonomy") define the semantics of each field.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CapabilityPolicy {
+    /// FC-0029 §32 — policy version at issuance. `0` continues to
+    /// be the pre-Phase-3 sentinel; a real policy version starts at
+    /// `1`.
+    pub policy_version: u32,
+    /// FC-0029 §33 — invocation scope. `Scope::OneShot` is the
+    /// safe default; `Scope::Repository` / `Scope::Session` /
+    /// `Scope::TimeBounded` narrow further.
+    pub scope: Scope,
+    /// FC-0029 §33 — invocation budget. Pair `UseCount::Unlimited`
+    /// with a tight `scope` or `expires_at` (advisory — the
+    /// `fc-authz-cap::UseTracker` provides atomic enforcement on
+    /// top).
+    pub use_count: UseCount,
+    /// Optional POSIX-time expiry (seconds). Invocations at or
+    /// after this instant MUST fail the `fc-authz-cap::verify_binding`
+    /// gate.
+    pub expires_at: Option<i64>,
+}
+
+impl Default for CapabilityPolicy {
+    fn default() -> Self {
+        Self {
+            policy_version: 0,
+            scope: Scope::OneShot,
+            use_count: UseCount::OneShot,
+            expires_at: None,
+        }
+    }
+}
 use fc_authz_store::{AuthorizationStore, StoreError};
 use fc_resolver::{RegistryError, ResolutionStatus, ResolverRegistry};
 
@@ -126,6 +168,32 @@ impl AuditBridgeState {
     }
 }
 
+/// Per-request capability-issuance policy, kept alongside the audit
+/// context so `submit_fact` can drive the same policy the original
+/// `authorize` call chose. Cleared on terminal transition.
+#[derive(Default)]
+struct CapabilityPolicyState {
+    policies: Mutex<BTreeMap<RequestId, CapabilityPolicy>>,
+}
+
+impl CapabilityPolicyState {
+    fn remember(&self, id: RequestId, policy: CapabilityPolicy) {
+        if let Ok(mut guard) = self.policies.lock() {
+            guard.insert(id, policy);
+        }
+    }
+
+    fn get(&self, id: &RequestId) -> Option<CapabilityPolicy> {
+        self.policies.lock().ok().and_then(|g| g.get(id).cloned())
+    }
+
+    fn forget(&self, id: &RequestId) {
+        if let Ok(mut guard) = self.policies.lock() {
+            guard.remove(id);
+        }
+    }
+}
+
 /// FC-0029 §62 orchestrator.
 ///
 /// Cloneable — the underlying store handle is an `Arc` and the
@@ -148,6 +216,10 @@ pub struct AuthorizationRequestManager {
     /// `authorize`, drained on terminal transitions. Shared via
     /// `Arc` so clones of the manager see the same table.
     audit_state: Arc<AuditBridgeState>,
+    /// Per-request capability-issuance policy, remembered so
+    /// `submit_fact`-driven terminal transitions mint the shape
+    /// the original `authorize` call requested.
+    policy_state: Arc<CapabilityPolicyState>,
 }
 
 impl AuthorizationRequestManager {
@@ -169,6 +241,7 @@ impl AuthorizationRequestManager {
             now,
             audit_sink: None,
             audit_state: Arc::new(AuditBridgeState::default()),
+            policy_state: Arc::new(CapabilityPolicyState::default()),
         }
     }
 
@@ -221,6 +294,12 @@ impl AuthorizationRequestManager {
                 now,
             );
             self.audit_state.remember(id.clone(), ctx);
+        }
+        // Remember the caller's capability policy so a
+        // `submit_fact`-driven Allowed transition mints the same
+        // shape the original request asked for.
+        if let Some(policy) = input.capability_policy.clone() {
+            self.policy_state.remember(id.clone(), policy);
         }
         let outcome = self.evaluate(&id, &input.operation_hash)?;
         Ok((id, outcome))
@@ -345,6 +424,7 @@ impl AuthorizationRequestManager {
                         );
                         self.audit_state.forget(request_id);
                     }
+                    self.policy_state.forget(request_id);
                     return Ok(AuthorizationOutcome::Denied(denial));
                 }
             }
@@ -356,14 +436,39 @@ impl AuthorizationRequestManager {
         let snapshot = self.store.get(request_id)?;
         let all_satisfied = snapshot.requirements.iter().all(|r| r.satisfied.is_some());
         if all_satisfied {
-            // MVP capability derivation: use the request id as the
-            // stub cap id. Phase 3 replaces this with a signed
-            // capability envelope carrying operation_hash +
-            // policy_version.
-            let cap = CapabilityReference {
-                id: format!("cap-{}", snapshot.id),
-                operation_hash: operation_hash.clone(),
-                ..Default::default()
+            // Phase 3 capability derivation. When the caller passed
+            // a `CapabilityPolicy` on `AuthorizeInput`, mint a
+            // hash-bound envelope through `fc-authz-cap` — the
+            // resulting `CapabilityReference` carries
+            // `operation_hash`, `policy_version`, `scope`,
+            // `use_count`, and `expires_at`, and can be verified at
+            // invocation time via `fc_authz_cap::verify_binding`.
+            //
+            // Without a policy the manager falls back to the
+            // pre-Phase-3 stub (`cap-<request-id>`, policy_version
+            // = 0, one-shot scope + use, no expiry) so existing
+            // callers see no shape change.
+            let cap_id = format!("cap-{}", snapshot.id);
+            let cap = match self.policy_state.get(request_id) {
+                Some(policy) => {
+                    let binding = RequestBinding {
+                        request_id: snapshot.id.clone(),
+                        operation_hash: operation_hash.clone(),
+                        policy_version: policy.policy_version,
+                    };
+                    fc_authz_cap::issue_from_binding(
+                        &binding,
+                        cap_id,
+                        policy.scope,
+                        policy.expires_at,
+                        policy.use_count,
+                    )
+                }
+                None => CapabilityReference {
+                    id: cap_id,
+                    operation_hash: operation_hash.clone(),
+                    ..Default::default()
+                },
             };
             let outcome = AuthorizationOutcome::Allowed(cap.clone());
             self.store
@@ -372,11 +477,15 @@ impl AuthorizationRequestManager {
                 self.emit_audit(
                     &ctx,
                     EventKind::DecisionAllowed,
-                    format!("request-id={request_id} cap-id={}", cap.id),
+                    format!(
+                        "request-id={request_id} cap-id={} policy-version={}",
+                        cap.id, cap.policy_version
+                    ),
                     now,
                 );
                 self.audit_state.forget(request_id);
             }
+            self.policy_state.forget(request_id);
             Ok(outcome)
         } else {
             Ok(AuthorizationOutcome::Waiting(WaitingState {
@@ -416,6 +525,17 @@ pub struct AuthorizeInput {
     /// events to flow.
     #[allow(clippy::missing_docs_in_private_items)]
     pub audit_context: Option<AuditContext>,
+    /// Optional FC-0029 Phase 3 capability-issuance policy. When
+    /// present, a successful terminal transition mints a hash-bound
+    /// [`CapabilityReference`] carrying `policy_version`, `scope`,
+    /// `use_count`, and `expires_at` — the shape
+    /// `fc_authz_cap::verify_binding` gates at invocation time.
+    /// When absent, the manager falls back to the pre-Phase-3 stub
+    /// (`Scope::OneShot`, `UseCount::OneShot`, `policy_version =
+    /// 0`, no expiry) so pre-existing callers see no behavioural
+    /// change.
+    #[allow(clippy::missing_docs_in_private_items)]
+    pub capability_policy: Option<CapabilityPolicy>,
 }
 
 /// Errors the manager surfaces. Wraps the store + registry errors

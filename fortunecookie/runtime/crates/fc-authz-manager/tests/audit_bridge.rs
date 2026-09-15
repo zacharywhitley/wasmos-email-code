@@ -134,6 +134,7 @@ fn bridge_no_op_when_sink_missing_but_context_present() {
             operation_hash: OperationHash(b"noop-sink".to_vec()),
             requirements: vec![],
             audit_context: Some(ctx_for("noop-sink")),
+            capability_policy: None,
         })
         .expect("authorize");
     assert!(matches!(outcome, AuthorizationOutcome::Allowed(_)));
@@ -151,6 +152,7 @@ fn bridge_no_op_when_sink_present_but_context_missing() {
             operation_hash: OperationHash(b"noop-ctx".to_vec()),
             requirements: vec![],
             audit_context: None,
+            capability_policy: None,
         })
         .expect("authorize");
     assert!(matches!(outcome, AuthorizationOutcome::Allowed(_)));
@@ -169,6 +171,7 @@ fn bridge_emits_created_and_allowed_for_immediate_authorize() {
             operation_hash: OperationHash(b"immediate-allow".to_vec()),
             requirements: vec![],
             audit_context: Some(ctx_for("immediate-allow")),
+            capability_policy: None,
         })
         .expect("authorize");
     assert!(matches!(outcome, AuthorizationOutcome::Allowed(_)));
@@ -198,6 +201,7 @@ fn bridge_emits_created_satisfied_allowed_for_sync_success() {
             operation_hash: OperationHash(b"sync-satisfy".to_vec()),
             requirements: vec![requirement("R1", "static-success")],
             audit_context: Some(ctx_for("sync-satisfy")),
+            capability_policy: None,
         })
         .expect("authorize");
     assert!(matches!(outcome, AuthorizationOutcome::Allowed(_)));
@@ -227,6 +231,7 @@ fn bridge_emits_created_then_denied_when_resolver_fails() {
             operation_hash: OperationHash(b"deny".to_vec()),
             requirements: vec![requirement("R1", "static-fail")],
             audit_context: Some(ctx_for("deny")),
+            capability_policy: None,
         })
         .expect("authorize");
     assert!(matches!(outcome, AuthorizationOutcome::Denied(_)));
@@ -252,6 +257,7 @@ fn bridge_emits_satisfied_and_allowed_across_submit_fact() {
             operation_hash: OperationHash(b"deferred".to_vec()),
             requirements: vec![requirement("R1", "static-pending")],
             audit_context: Some(ctx_for("deferred")),
+            capability_policy: None,
         })
         .expect("authorize");
     assert!(matches!(outcome, AuthorizationOutcome::Waiting(_)));
@@ -297,6 +303,7 @@ fn bridge_forgets_context_after_terminal_transition() {
             operation_hash: OperationHash(b"terminal".to_vec()),
             requirements: vec![],
             audit_context: Some(ctx_for("terminal")),
+            capability_policy: None,
         })
         .expect("authorize");
     let before = sink.snapshot().len();

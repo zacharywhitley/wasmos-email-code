@@ -413,6 +413,7 @@ mod tests {
                 operation_hash: OperationHash(b"test:human-review".to_vec()),
                 requirements: vec![requirement],
                 audit_context: None,
+                capability_policy: None,
             })
             .expect("authorize");
         assert!(matches!(outcome, AuthorizationOutcome::Waiting(_)));

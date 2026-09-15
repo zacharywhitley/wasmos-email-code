@@ -103,6 +103,7 @@ fn wake_registry_wakes_pending_wait_future_on_terminal_transition() {
             operation_hash: OperationHash(b"test:dangerous-action".to_vec()),
             requirements: vec![require_deterministic_confirm()],
             audit_context: None,
+            capability_policy: None,
         })
         .expect("authorize");
     matches!(outcome, AuthorizationOutcome::Waiting(_));
@@ -177,6 +178,7 @@ fn dropped_wait_future_is_cleaned_up_by_next_notify() {
             operation_hash: OperationHash(b"test:dropped-wait".to_vec()),
             requirements: vec![require_deterministic_confirm()],
             audit_context: None,
+            capability_policy: None,
         })
         .expect("authorize");
 
@@ -221,6 +223,7 @@ fn wait_for_already_terminal_request_resolves_immediately() {
             operation_hash: OperationHash(b"test:immediate-allow".to_vec()),
             requirements: vec![],
             audit_context: None,
+            capability_policy: None,
         })
         .expect("authorize");
     assert!(matches!(outcome, AuthorizationOutcome::Allowed(_)));

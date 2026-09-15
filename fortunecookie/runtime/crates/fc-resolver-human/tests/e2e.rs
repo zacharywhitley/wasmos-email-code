@@ -114,6 +114,7 @@ fn fc_0030_end_to_end_flow() {
             operation_hash: OperationHash(b"test:human-review".to_vec()),
             requirements: vec![requirement],
             audit_context: None,
+            capability_policy: None,
         })
         .expect("authorize");
     assert!(

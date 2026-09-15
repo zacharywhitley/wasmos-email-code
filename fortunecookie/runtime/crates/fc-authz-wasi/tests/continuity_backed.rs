@@ -92,6 +92,7 @@ fn continuity_store_happy_path_matches_memory_store_shape() {
             operation_hash: OperationHash(b"test:continuity-dangerous".to_vec()),
             requirements: vec![require_deterministic_confirm()],
             audit_context: None,
+            capability_policy: None,
         })
         .expect("authorize");
     assert!(
@@ -151,6 +152,7 @@ fn restart_and_recover_preserves_terminal_and_waiting_requests() {
             operation_hash: OperationHash(b"test:restart:terminal".to_vec()),
             requirements: vec![require_deterministic_confirm()],
             audit_context: None,
+            capability_policy: None,
         })
         .expect("authorize terminal_id");
     assert!(matches!(initial_outcome, AuthorizationOutcome::Waiting(_)));
@@ -176,6 +178,7 @@ fn restart_and_recover_preserves_terminal_and_waiting_requests() {
             operation_hash: OperationHash(b"test:restart:waiting".to_vec()),
             requirements: vec![require_deterministic_confirm()],
             audit_context: None,
+            capability_policy: None,
         })
         .expect("authorize waiting_id");
     assert!(matches!(waiting_outcome, AuthorizationOutcome::Waiting(_)));
@@ -263,6 +266,7 @@ fn wake_registry_still_fires_after_restore() {
                 operation_hash: OperationHash(b"test:sacrificial".to_vec()),
                 requirements: vec![],
                 audit_context: None,
+                capability_policy: None,
             })
             .expect("authorize sacrificial");
     }
@@ -292,6 +296,7 @@ fn wake_registry_still_fires_after_restore() {
             operation_hash: OperationHash(b"test:post-restore".to_vec()),
             requirements: vec![require_deterministic_confirm()],
             audit_context: None,
+            capability_policy: None,
         })
         .expect("authorize post-restore");
     assert!(matches!(outcome, AuthorizationOutcome::Waiting(_)));

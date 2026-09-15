@@ -16,6 +16,18 @@ fc-resolver      = { path = "../fc-resolver" }
 # FC-0029 §58 request-lifecycle events cross-post into the runtime's
 # audit stream through the optional `AuditSink` wired on the manager.
 fc-audit         = { path = "../fc-audit" }
+# FC-0029 Phase 3 real capability derivation. The manager consults
+# `fc-authz-cap::issue_from_binding` when the caller supplies a
+# `CapabilityPolicy` on `AuthorizeInput`; the stub path (cap-id =
+# `cap-<request-id>`, policy_version = 0, one-shot scope + use)
+# still runs when no policy is provided so pre-Phase-3 callers see
+# no behavioural change.
+fc-authz-cap     = { path = "../fc-authz-cap" }
 
 [dev-dependencies]
 fc-resolver-test = { path = "../fc-resolver-test" }
+# Phase 3 capability_policy tests exercise `verify_binding` against
+# the minted capability; already a runtime dep, redeclared here for
+# clarity so a reader knows the test file's `fc_authz_cap::…` calls
+# resolve.
+fc-authz-cap     = { path = "../fc-authz-cap" }
