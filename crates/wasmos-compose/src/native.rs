@@ -3273,19 +3273,74 @@ fn compute_source_import_shapes(
 /// **Known limitation — mixed-shape can still surface "type mismatch
 /// for import".** The minimum-regret candidate is only the least-bad
 /// pick; it does not cover a peer's expected exports that no single
-/// source declares in one place. A true fix requires SYNTHESISING
-/// the wrapper's outer-import type as the union of every candidate's
-/// export set, rather than copying one source's declaration. That
-/// means generating new component-type bytes at the wrapper (a new
-/// `ComponentType::Instance` with the merged export list, and
-/// remapping resource/type aliases so the union references resolve),
-/// rather than routing type-refs through
-/// `canonical_type_remap`/`canonical_instance_remap`. Non-trivial —
-/// each merged export must have a compatible signature across
-/// sources, and outer-alias references inside the type body need
-/// their own union pass. Deferred; the kanidm-wasm slice-2b
-/// reproducer still exits via the pass-4 wasmparser guard with the
-/// "type mismatch" diagnostic when this fires.
+/// source declares in one place. The fix requires SYNTHESISING the
+/// wrapper's outer-import type as the union of every candidate's
+/// export set, but architectural work is needed first.
+///
+/// ## Concrete blockers to full union synthesis
+///
+/// Investigated 2026-09-14. The synthesis is not a small patch on
+/// this function; it needs new primitives elsewhere in the module.
+/// Documenting so the next attempt starts from a testable next step
+/// rather than a blank page.
+///
+/// **Blocker 1 — no cross-source type-space unification.** Every
+/// candidate's inline `ComponentType::Instance` body has its OWN
+/// internal type-index space: types built via nested `type`
+/// declarations, plus `alias outer` references into the enclosing
+/// source component's outer world. Merging two candidates' bodies
+/// into one requires:
+///   * assigning a fresh index to every nested type from either
+///     candidate, keyed by structural identity so equivalent types
+///     collapse to one entry
+///   * remapping every candidate-local index reference into that
+///     unified space
+///   * rebuilding every `alias outer N M` reference — the outer
+///     target is source-local, so what one source calls "outer 1
+///     type 3" and another calls "outer 1 type 7" may or may not
+///     refer to the same wrapper-level thing. Resolving equivalence
+///     requires a cross-source alias-target equivalence classifier
+///     that the current per-source `analyze_source_drops` does not
+///     provide.
+///
+/// **Blocker 2 — no structural type-body equivalence check.** Union
+/// synthesis only preserves correctness when a shared export name
+/// (e.g. `curtime-ms` present in both kanidm-core and kanidm-plugin-
+/// noop) resolves to structurally equivalent function/resource types
+/// across candidates. That's a deep recursive walk over
+/// `wasmparser::ComponentType` variants (function param/result
+/// lists, resource borrows, type aliases, nested instances). The
+/// codebase has no such utility today; adapter synthesis (slice-11)
+/// side-steps it via runtime forwarding, but union synthesis has to
+/// solve equivalence at compose time.
+///
+/// **Blocker 3 — the emit path bypasses per-import type
+/// construction.** `reencode_top_level_types_and_imports_with_
+/// options` forwards each source's ComponentTypeSection entries
+/// verbatim through `wasm_encoder::reencode::component_utils::
+/// parse_component_type`. There is no hook for substituting a
+/// synthesized `wasm_encoder::InstanceType` for a specific import
+/// name. Adding one means either (a) a pre-pass that produces
+/// synthesized bytes for shared-import types + an in-line
+/// substitution filter, or (b) rewriting the reencode function to
+/// route through a `TypeSource` enum with `FromSource(bytes) |
+/// Synthesized(InstanceType)` variants.
+///
+/// **Testable next step.** Land structural equivalence FIRST, as a
+/// pure utility over `wasmparser::ComponentType` with its own unit
+/// tests over hand-built type pairs. That unblocks (2), and (1)
+/// falls out of the equivalence classifier's alias-target table.
+/// (3) is a mechanical refactor once the union types are available.
+/// Rough cost: 2 focused sessions for equivalence + unification, 1
+/// session for the emit-path wiring.
+///
+/// **Current fallback.** `detect_shape_divergence_gaps` (called from
+/// `emit_outer_import_wrapper_component` right after
+/// `select_canonical_sources`) enumerates the per-source missing
+/// exports and returns an actionable error. Callers see exactly
+/// which import + which methods each source lacks — precisely the
+/// input a synthesizer would need. The kanidm-wasm slice-2b
+/// reproducer currently exits via this diagnostic.
 /// Slice-2b diagnostic: enumerate shared imports where NO candidate
 /// source is a strict superset of every other, formatting the
 /// per-import gap in a form an operator can act on.
