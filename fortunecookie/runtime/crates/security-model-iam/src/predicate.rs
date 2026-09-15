@@ -89,10 +89,14 @@ pub struct PredicateInput<'a, 'm> {
 
 /// The abstract predicate registry.
 ///
-/// `resolve(id)` returns the declared [`PredicateSpec`] for `id`,
-/// so a caller can inspect a predicate's imports / signature
-/// without executing it. `evaluate(id, input)` runs the predicate
-/// and returns the [`Decision`].
+/// `resolve(id)` returns an owned clone of the declared
+/// [`PredicateSpec`] for `id`, so a caller can inspect a
+/// predicate's imports / signature without executing it. The owned
+/// return keeps backends that store specs behind synchronisation
+/// (a Mutex-guarded registry, a remote lookup) as honest
+/// implementations without a leaked-reference workaround.
+/// `evaluate(id, input)` runs the predicate and returns the
+/// [`Decision`].
 ///
 /// Both operations are fallible — a runtime backend may report
 /// missing bytes, a content-hash mismatch, an unsigned spec in
@@ -100,8 +104,9 @@ pub struct PredicateInput<'a, 'm> {
 /// [`PredicateError`] variants are exhaustive on the failure modes
 /// FC-0031 §Phase 6 flags.
 pub trait PredicateRegistry {
-    /// Return the declared spec for `id`, or `Err(NotFound)`.
-    fn resolve(&self, id: &str) -> Result<&PredicateSpec, PredicateError>;
+    /// Return an owned clone of the declared spec for `id`, or
+    /// `Err(NotFound)`.
+    fn resolve(&self, id: &str) -> Result<PredicateSpec, PredicateError>;
 
     /// Evaluate the predicate at `id` against `input`.
     fn evaluate(
@@ -239,10 +244,10 @@ impl ReferenceRegistry {
 }
 
 impl PredicateRegistry for ReferenceRegistry {
-    fn resolve(&self, id: &str) -> Result<&PredicateSpec, PredicateError> {
+    fn resolve(&self, id: &str) -> Result<PredicateSpec, PredicateError> {
         self.entries
             .get(id)
-            .map(|e| &e.spec)
+            .map(|e| e.spec.clone())
             .ok_or_else(|| PredicateError::NotFound(id.to_string()))
     }
 
@@ -325,7 +330,7 @@ impl<'r, P: PredicateRegistry, A: ApprovalRegistry> RuleHooks for RegistryHooks<
 pub struct NoPredicates;
 
 impl PredicateRegistry for NoPredicates {
-    fn resolve(&self, id: &str) -> Result<&PredicateSpec, PredicateError> {
+    fn resolve(&self, id: &str) -> Result<PredicateSpec, PredicateError> {
         Err(PredicateError::NotFound(id.to_string()))
     }
     fn evaluate(
