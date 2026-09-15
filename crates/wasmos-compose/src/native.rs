@@ -4287,59 +4287,101 @@ fn try_synthesize_union_instance_type_with_outer(
     try_synthesize_union_instance_type(&alias_free_refs)
 }
 
+/// Recursive alias-inlining reencoder. Tracks the current instance-
+/// type nesting depth via push_depth / pop_depth. When it encounters
+/// an `Alias(Outer{kind:Type, count:D, index:N})` at depth D — the
+/// count that escapes exactly to the source's top-level type table —
+/// it inlines `outer_types[N]` as a `Type(...)` declaration at the
+/// current instance body's position. Other alias variants pass
+/// through to the default reencoder.
+///
+/// This handles the pattern where a source's shared-import instance
+/// body contains inline outer types that themselves nest instance
+/// declarations with their own alias-outer refs; each such ref gets
+/// resolved against the source's top-level types at its own depth.
+struct RecursiveInliner<'a> {
+    outer_types: &'a [wasmparser::ComponentType<'a>],
+    /// Current instance-type nesting depth. Starts at 0 before
+    /// `component_instance_type` is invoked; that helper calls
+    /// `push_depth` bumping to 1 before iterating decls of the
+    /// outermost body, and recursion into nested Instance types
+    /// bumps further.
+    depth: usize,
+}
+
+impl<'a> wasm_encoder::reencode::Reencode for RecursiveInliner<'a> {
+    type Error = std::convert::Infallible;
+}
+
+impl<'a> wasm_encoder::reencode::ReencodeComponent for RecursiveInliner<'a> {
+    fn push_depth(&mut self) {
+        self.depth += 1;
+    }
+    fn pop_depth(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+    fn parse_component_instance_type_declaration(
+        &mut self,
+        instance: &mut wasm_encoder::InstanceType,
+        decl: wasmparser::InstanceTypeDeclaration<'_>,
+    ) -> Result<(), wasm_encoder::reencode::Error<Self::Error>> {
+        use wasmparser::{ComponentAlias, ComponentOuterAliasKind, InstanceTypeDeclaration as ITD};
+        if let ITD::Alias(ComponentAlias::Outer {
+            kind: ComponentOuterAliasKind::Type,
+            count,
+            index,
+        }) = &decl
+        {
+            if *count as usize == self.depth {
+                // This alias escapes all nested scopes and lands
+                // at the source's top-level type table. Inline the
+                // referenced type as a `Type(...)` declaration
+                // instead of emitting the alias.
+                if let Some(target) = self.outer_types.get(*index as usize) {
+                    // parse_component_type recurses back through us,
+                    // so nested aliases inside `target` continue to
+                    // be inlined too (depth stays the same because
+                    // parse_component_type doesn't push_depth for
+                    // the outermost type, only for its contents).
+                    return self.parse_component_type(instance.ty(), target.clone());
+                }
+                // Out-of-range index → let the default path emit
+                // the alias verbatim (wasmparser will complain, but
+                // that's a clearer diagnostic than swallowing the
+                // reference silently).
+            }
+        }
+        wasm_encoder::reencode::component_utils::parse_component_instance_type_declaration(
+            self, instance, decl,
+        )
+    }
+}
+
 /// Translate an InstanceType body from wasmparser to wasm_encoder,
-/// converting each `Alias(Outer{kind:Type, count:1, index:N})` into
-/// an inline `Type(outer_types[N])` declaration at the same position
-/// in the union's local type space. Non-alias declarations pass
-/// through the standard reencoder.
+/// converting each `alias outer count=depth index=N` (at any nesting
+/// depth) into an inline `Type(outer_types[N])` declaration at the
+/// current level. Uses `RecursiveInliner` so nested outer types
+/// containing further aliases are handled uniformly.
 fn translate_instance_body_with_alias_inlining(
     decls: &[wasmparser::InstanceTypeDeclaration<'_>],
     outer_types: &[wasmparser::ComponentType<'_>],
 ) -> Result<wasm_encoder::InstanceType, SynthesisError> {
-    use wasmparser::{ComponentAlias, ComponentOuterAliasKind, InstanceTypeDeclaration as ITD};
     use wasm_encoder::reencode::ReencodeComponent;
 
-    let mut inst = wasm_encoder::InstanceType::new();
-    let mut reencoder = wasm_encoder::reencode::RoundtripReencoder;
-    for decl in decls {
-        match decl {
-            ITD::Alias(ComponentAlias::Outer {
-                kind: ComponentOuterAliasKind::Type,
-                count: 1,
-                index,
-            }) => {
-                let Some(target) = outer_types.get(*index as usize) else {
-                    return Err(SynthesisError::Unhandled {
-                        reason: format!(
-                            "alias-outer index {index} out of range (source has {} outer types)",
-                            outer_types.len()
-                        ),
-                    });
-                };
-                // Inline the referenced outer type as a `Type(...)`
-                // declaration in the union's body. `parse_component_type`
-                // does the wasmparser→wasm_encoder translation.
-                reencoder
-                    .parse_component_type(inst.ty(), target.clone())
-                    .map_err(|e| SynthesisError::Unhandled {
-                        reason: format!("inline outer type failed: {e:?}"),
-                    })?;
-            }
-            ITD::Alias(_) => {
-                return Err(SynthesisError::Unhandled {
-                    reason: "non-count-1 or non-Type alias declaration".into(),
-                });
-            }
-            other => {
-                reencoder
-                    .parse_component_instance_type_declaration(&mut inst, other.clone())
-                    .map_err(|e| SynthesisError::Unhandled {
-                        reason: format!("decl translation failed: {e:?}"),
-                    })?;
-            }
-        }
-    }
-    Ok(inst)
+    let boxed: Box<[wasmparser::InstanceTypeDeclaration<'_>]> = decls
+        .iter()
+        .cloned()
+        .collect::<Vec<_>>()
+        .into_boxed_slice();
+    let mut inliner = RecursiveInliner {
+        outer_types,
+        depth: 0,
+    };
+    inliner
+        .component_instance_type(boxed)
+        .map_err(|e| SynthesisError::Unhandled {
+            reason: format!("recursive alias-inlining translation failed: {e:?}"),
+        })
 }
 
 /// Attempt to build a `wasm_encoder::InstanceType` whose exports are
