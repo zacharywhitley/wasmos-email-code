@@ -3414,20 +3414,20 @@ fn compute_source_import_shapes(
 ///   type + import as the wrapper's first sections, seeds
 ///   `outer_import_by_name` for first-emit-wins dedup.
 ///
-/// **Remaining — recursive alias inlining at every depth.** The
-/// current alias-target classifier handles TOP-LEVEL aliases in the
-/// candidate's instance body. Aliases nested inside inline
-/// `Type(...)` declarations (e.g. an outer-world type that itself
-/// contains an `alias outer 1 N` ref to yet another outer type)
-/// are copied verbatim by `parse_component_type` and leave dangling
-/// refs in the union output. Fixing requires a depth-tracking
-/// custom `ReencodeComponent` that overrides
-/// `parse_component_instance_type_declaration` at every recursion
-/// level and inlines aliases whose `count` matches the current
-/// depth — a mechanical extension but genuine additional
-/// implementation code. Until it lands, plans with deeply-nested
-/// alias-outer refs (kanidm-wasm slice-2b in particular) exit via
-/// the pass-4 wasmparser guard with "unknown type N".
+/// **Remaining — outer-type resolution for aliased top-level types.**
+/// When a source component's top-level type namespace includes
+/// entries produced by ComponentAliasSection (e.g. `alias export`
+/// pulling a type from an instantiated instance), those entries are
+/// carried as `None` in the `outer_types` table extracted by
+/// `extract_named_import_instance_body`. `RecursiveInliner`
+/// therefore can't inline them and falls through to emitting the
+/// original `alias outer 1 N` ref verbatim — which
+/// `has_any_alias_recursive` catches upstream, so the composition
+/// safely falls back to the diagnostic path rather than emitting
+/// invalid bytes. Fully resolving the aliased top-level entries
+/// requires tracking instantiated instances at the top level and
+/// projecting their exports — a bigger cross-source resolver than
+/// the current classifier implements.
 ///
 /// **Current fallback.** `detect_shape_divergence_gaps` (called from
 /// `emit_outer_import_wrapper_component` right after
