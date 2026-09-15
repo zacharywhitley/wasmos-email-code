@@ -35,7 +35,7 @@ continuity-store = [
 # runtime. See the module for the initial slice (cancel + expire);
 # async surfaces (authorize / wait / subscribe / respond) are a
 # multi-session follow-up in the same shape.
-wasmos-host-bindings = ["dep:wasmos-runtime-api", "dep:async-trait"]
+wasmos-host-bindings = ["dep:wasmos-runtime-api", "dep:async-trait", "dep:fc-authz-cap"]
 
 [dependencies]
 # fc-authz-manager: the authoritative source of request state. The
@@ -70,6 +70,11 @@ wasmos-runtime-api = { path = "../../../../runtime/api", optional = true }
 # Consumers using the async variant need the crate in scope. The
 # sync variant `#[host_iface(sync)]` doesn't require this.
 async-trait        = { version = "0.1", optional = true }
+# fc-authz-cap: only pulled in behind the wasmos-host-bindings
+# feature. Exposes canonical-CBOR + SHA-256 operation hashing so
+# the host_iface diagnostic surface can round-trip the FC-0029
+# §30 hash-derivation without recomputing it.
+fc-authz-cap       = { path = "../fc-authz-cap", optional = true }
 # thiserror: consistent with the rest of fortunecookie.
 thiserror = { workspace = true }
 

@@ -1528,6 +1528,7 @@ name = "fc-authz-wasi"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "fc-authz-cap",
  "fc-authz-manager",
  "fc-authz-request",
  "fc-authz-store",

@@ -50,9 +50,46 @@ use wasmos_runtime_api::{
 
 use crate::{WaitError, WakingManager};
 use fc_authz_request::{
-    AuthorizationOutcome, CapabilityReference, Requirement as InternalRequirement, RequestState,
-    Scope, UseCount,
+    AuthorizationOutcome, CapabilityReference, Operation as InternalOperation,
+    Requirement as InternalRequirement, RequestState, Scope, UseCount,
 };
+
+/// FC-0029 §30 operation — WitRecord mirror of
+/// [`fc_authz_request::Operation`]. Carries the four fields that
+/// go into the canonical-CBOR + SHA-256 that `fc-authz-cap`
+/// derives the operation hash from.
+///
+/// Wire form:
+/// ```text
+/// record {
+///     interface: string,
+///     method: string,
+///     resource: option<string>,
+///     arguments: list<u8>,
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq, WitRecord)]
+pub struct OperationView {
+    /// WIT interface identifier.
+    pub interface: String,
+    /// Method within the interface.
+    pub method: String,
+    /// Optional resource / path / target.
+    pub resource: Option<String>,
+    /// Canonical argument encoding.
+    pub arguments: Vec<u8>,
+}
+
+impl From<OperationView> for InternalOperation {
+    fn from(v: OperationView) -> Self {
+        InternalOperation {
+            interface: v.interface,
+            method: v.method,
+            resource: v.resource,
+            arguments: v.arguments,
+        }
+    }
+}
 
 /// FC-0029 §17 request state — WitEnum mirror of
 /// [`fc_authz_request::RequestState`]. Payload-free discriminants,
@@ -420,6 +457,26 @@ impl RequestsHost {
             .poll_snapshot(&id)
             .map_err(|e| RuntimeError::msg(format!("get_state: {e}")))?;
         Ok(format!("{:?}", snap.state).to_lowercase())
+    }
+
+    /// FC-0029 §30 operation-hash derivation — takes an
+    /// [`OperationView`] WitRecord ARG (proving the arg-lift path
+    /// for WitRecord types) and returns the canonical-CBOR +
+    /// SHA-256 32-byte hash `fc-authz-cap` computes.
+    ///
+    /// Guest code calling `authorization.authorize(op)` needs the
+    /// same hash to correlate a later capability with the request
+    /// it derived from; exposing it as a host-side helper avoids
+    /// reimplementing canonical CBOR in every guest.
+    ///
+    /// Auto-kebab: `hash_operation` → `hash-operation`.
+    fn hash_operation(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        op: OperationView,
+    ) -> RuntimeResult<Vec<u8>> {
+        let internal: InternalOperation = op.into();
+        Ok(fc_authz_cap::derive_operation_hash(&internal).0)
     }
 
     /// FC-0029 §17 typed state — returns the [`RequestStateView`]
@@ -1244,6 +1301,58 @@ mod tests {
             .unwrap();
         let view = RequestStateView::from_value(out.pop().unwrap()).unwrap();
         assert_eq!(view, RequestStateView::Expired);
+    }
+
+    #[tokio::test]
+    async fn requests_hash_operation_takes_witrecord_arg() {
+        // WitRecord ARG-lift path — proves the wasmos derive
+        // decodes an OperationView from a Value::Record on the way
+        // in. Also verifies the returned hash matches
+        // fc_authz_cap::derive_operation_hash directly.
+        use fc_authz_request::Operation as InternalOperation;
+        use wasmos_runtime_api::WitBridge;
+
+        let waking = build_waking();
+        let host = RequestsHost::new(waking);
+        let imports = HostImports::new().register_sync(
+            "fortunecookie:authorization-request/requests@0.1.0",
+            host,
+        );
+        let handler = imports
+            .get("fortunecookie:authorization-request/requests@0.1.0")
+            .unwrap();
+        let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx));
+        let mut ctx = HostCallContext::new(boxed);
+
+        let op = OperationView {
+            interface: "wasi:filesystem/types@0.2.3".into(),
+            method: "read-file".into(),
+            resource: Some("descriptor:42".into()),
+            arguments: vec![1, 2, 3, 4],
+        };
+        let op_value = op.clone().to_value();
+
+        let mut out = handler
+            .call(&mut ctx, "hash-operation", vec![op_value])
+            .await
+            .expect("hash-operation");
+        let hash_val = out.pop().unwrap();
+
+        // wasmos auto-lifts Vec<u8> as Value::Bytes (the WIT
+        // `list<u8>` fast path) rather than a generic Value::List
+        // of u8. Extract the bytes directly.
+        let hash: Vec<u8> = match hash_val {
+            Value::Bytes(b) => b.to_vec(),
+            other => panic!("expected Value::Bytes, got {other:?}"),
+        };
+        assert_eq!(hash.len(), 32, "SHA-256 is 32 bytes");
+
+        // Compare against a direct in-process derivation — proves
+        // the arg-lift round-trip preserves the operation shape
+        // exactly.
+        let internal: InternalOperation = op.into();
+        let expected = fc_authz_cap::derive_operation_hash(&internal);
+        assert_eq!(hash, expected.0);
     }
 
     #[tokio::test]
