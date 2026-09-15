@@ -4457,6 +4457,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "security-model-fc-verify"
+version = "0.1.0"
+dependencies = [
+ "fc-authz-request",
+ "security-model-core",
+ "thiserror 2.0.19",
+]
+
+[[package]]
 name = "security-model-wit"
 version = "0.1.0"
 dependencies = [

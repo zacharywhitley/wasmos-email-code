@@ -1,0 +1,14 @@
+[package]
+name        = "security-model-fc-verify"
+version     = "0.1.0"
+description = "FC-0031 Phase 3 verification bridge. Given a compiled security model and a FortuneCookie authorization Operation, checks that the operation is grounded in the model's capability vocabulary and returns the model's stable CapabilityId. Kept as a small bridge crate so `security-model-core` stays free of FortuneCookie type deps and `fc-authz-request` stays free of security-model deps."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+security-model-core = { path = "../security-model-core" }
+fc-authz-request    = { path = "../fc-authz-request" }
+thiserror.workspace = true
