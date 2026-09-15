@@ -72,6 +72,7 @@ use thiserror::Error;
 use fc_artifact::{component_id, external_aad, Envelope, ENVELOPE_VERSION_1};
 use fc_manifest::{ComponentSource, Constraint, DelegationRecord, InterfaceId, Manifest};
 use fc_signature::{Algorithm, SignatureTable, SIGNER_LABEL};
+use security_model_core::ModelId;
 
 // Re-export the two upstream types the [`Signer`] trait signature
 // mentions so callers can pull everything they need from this crate
@@ -224,6 +225,21 @@ pub enum IssuerError {
     #[error("parent envelope manifest: {0}")]
     ParentManifest(fc_manifest::ManifestError),
 
+    /// FC-0031 §6 — the delegate manifest declared a
+    /// `security_model_id` that differs from the parent's. A delegate
+    /// MUST be grounded in the same compiled security model as its
+    /// parent; changing models would silently redefine the
+    /// vocabulary the parent's grants were interpreted against.
+    #[error(
+        "delegate security_model_id `{child}` differs from parent's `{parent}`"
+    )]
+    DelegationSecurityModelMismatch {
+        /// The child manifest's declared model id (hex).
+        child: String,
+        /// The parent envelope's declared model id (hex).
+        parent: String,
+    },
+
     /// A child-supplied `delegation_constraints` entry widens the
     /// parent's for the same `(interface_id, key)`. FC-0009 forbids
     /// widening across a delegation boundary; the diagnostic names
@@ -308,6 +324,7 @@ pub enum IssuerError {
 ///     metadata: Default::default(),
 ///     delegation_constraints: Default::default(),
 ///     static_grants: None,
+///     security_model_id: None,
 /// };
 /// let bytes = fc_issuer::issue(&manifest, &BTreeMap::new(), &MySigner).unwrap();
 /// assert!(fc_artifact::Envelope::parse(&bytes).is_ok());
@@ -382,6 +399,11 @@ struct ParentCookieInfo {
     cookie_id: [u8; 32],
     depth: Option<u64>,
     delegation_constraints: BTreeMap<InterfaceId, Vec<Constraint>>,
+    /// FC-0031 §6: the parent's declared security model id, so a
+    /// delegate that omits its own id can inherit and one that
+    /// declares a different id can be rejected before the child is
+    /// signed.
+    security_model_id: Option<ModelId>,
 }
 
 /// Parse a parent `.fc` envelope and extract the two facts a delegator
@@ -426,6 +448,7 @@ fn parent_cookie_info(parent_envelope: &[u8]) -> Result<ParentCookieInfo, Issuer
         cookie_id,
         depth,
         delegation_constraints: manifest.delegation_constraints,
+        security_model_id: manifest.security_model_id,
     })
 }
 
@@ -538,17 +561,40 @@ pub fn issue_delegate(
         &delegate_manifest.delegation_constraints,
     )?;
 
+    // FC-0031 §6 — security-model-id inheritance + mismatch check.
+    // Semantics:
+    //   parent None,  child None   → keep None (pre-FC-0031 chain)
+    //   parent None,  child Some   → allow (child upgraded to grounded model)
+    //   parent Some,  child None   → inherit parent's id
+    //   parent Some,  child Some   → require equal; mismatch is rejected
+    let inherited_model_id = match (
+        parent_info.security_model_id,
+        delegate_manifest.security_model_id,
+    ) {
+        (Some(p), Some(c)) if p != c => {
+            return Err(IssuerError::DelegationSecurityModelMismatch {
+                child: c.to_string(),
+                parent: p.to_string(),
+            });
+        }
+        (Some(p), None) => Some(p),
+        (_, other) => other,
+    };
+
     // If merge added constraints beyond what the caller provided,
     // clone the manifest and splice the merged set in before signing.
     // Skip the clone when there is nothing to do (no parent
     // constraints and no child constraints → merged is empty).
+    let needs_constraint_rewrite = merged != delegate_manifest.delegation_constraints;
+    let needs_model_id_rewrite = inherited_model_id != delegate_manifest.security_model_id;
     let signed_manifest;
-    let manifest_ref: &Manifest = if merged == delegate_manifest.delegation_constraints {
+    let manifest_ref: &Manifest = if !needs_constraint_rewrite && !needs_model_id_rewrite {
         // Common fast path — no change needed.
         delegate_manifest
     } else {
         let mut cloned = delegate_manifest.clone();
         cloned.delegation_constraints = merged;
+        cloned.security_model_id = inherited_model_id;
         signed_manifest = cloned;
         &signed_manifest
     };
@@ -836,6 +882,7 @@ mod tests {
             metadata: BTreeMap::new(),
             delegation_constraints: BTreeMap::new(),
             static_grants: None,
+            security_model_id: None,
         }
     }
 
@@ -1089,6 +1136,16 @@ mod tests {
     /// manifest issuer principal. Returns the envelope bytes plus the
     /// parent's cookie id.
     fn make_parent_envelope(parent_issuer: Principal) -> (Vec<u8>, [u8; 32]) {
+        make_parent_envelope_with_model(parent_issuer, None)
+    }
+
+    /// Build a signed root parent envelope declaring a specific
+    /// `security_model_id`. Sibling of [`make_parent_envelope`] used
+    /// by the FC-0031 §6 inheritance tests.
+    fn make_parent_envelope_with_model(
+        parent_issuer: Principal,
+        security_model_id: Option<ModelId>,
+    ) -> (Vec<u8>, [u8; 32]) {
         let manifest = Manifest {
             version: MANIFEST_VERSION,
             issuer: parent_issuer,
@@ -1102,6 +1159,7 @@ mod tests {
             metadata: BTreeMap::new(),
             delegation_constraints: BTreeMap::new(),
             static_grants: None,
+            security_model_id,
         };
         let cookie_id = manifest.cookie_id();
         let signer = StubSigner::new();
@@ -1136,6 +1194,7 @@ mod tests {
             metadata: BTreeMap::new(),
             delegation_constraints: BTreeMap::new(),
             static_grants: None,
+            security_model_id: None,
         };
         let signer = StubSigner::new();
         let delegate_bytes =
@@ -1179,6 +1238,7 @@ mod tests {
             metadata: BTreeMap::new(),
             delegation_constraints: BTreeMap::new(),
             static_grants: None,
+            security_model_id: None,
         };
         let signer = StubSigner::new();
         let err = issue_delegate(&parent_bytes, &delegate_manifest, &BTreeMap::new(), &signer)
@@ -1214,6 +1274,7 @@ mod tests {
             metadata: BTreeMap::new(),
             delegation_constraints: BTreeMap::new(),
             static_grants: None,
+            security_model_id: None,
         };
         let signer = StubSigner::new();
         let err = issue_delegate(&parent_bytes, &delegate_manifest, &BTreeMap::new(), &signer)
@@ -1249,6 +1310,7 @@ mod tests {
             metadata: BTreeMap::new(),
             delegation_constraints: BTreeMap::new(),
             static_grants: None,
+            security_model_id: None,
         };
         let signer = StubSigner::new();
         let err = issue_delegate(&parent_bytes, &delegate_manifest, &BTreeMap::new(), &signer)
@@ -1314,6 +1376,7 @@ mod tests {
             metadata: BTreeMap::new(),
             delegation_constraints: BTreeMap::new(),
             static_grants: None,
+            security_model_id: None,
         };
         let signer = StubSigner::new();
         let a_bytes =
@@ -1341,6 +1404,7 @@ mod tests {
             metadata: BTreeMap::new(),
             delegation_constraints: BTreeMap::new(),
             static_grants: None,
+            security_model_id: None,
         };
         let b_bytes =
             issue_delegate(&a_bytes, &b_manifest, &BTreeMap::new(), &signer).expect("issue B");
@@ -1387,6 +1451,7 @@ mod tests {
             metadata: BTreeMap::new(),
             delegation_constraints: parent_constraints,
             static_grants: None,
+            security_model_id: None,
         };
         let parent_id = parent_manifest.cookie_id();
         let parent_bytes =
@@ -1416,6 +1481,7 @@ mod tests {
             metadata: BTreeMap::new(),
             delegation_constraints: child_constraints,
             static_grants: None,
+            security_model_id: None,
         };
 
         let err = issue_delegate(&parent_bytes, &child_manifest, &BTreeMap::new(), &signer)
@@ -1468,6 +1534,7 @@ mod tests {
             metadata: BTreeMap::new(),
             delegation_constraints: parent_constraints,
             static_grants: None,
+            security_model_id: None,
         };
         let parent_id = parent_manifest.cookie_id();
         let parent_bytes =
@@ -1498,6 +1565,7 @@ mod tests {
             metadata: BTreeMap::new(),
             delegation_constraints: child_constraints,
             static_grants: None,
+            security_model_id: None,
         };
 
         let err = issue_delegate(&parent_bytes, &child_manifest, &BTreeMap::new(), &signer)
@@ -1649,5 +1717,132 @@ mod tests {
             bare_msg, stamped_msg,
             "protected-header extras must change the signed Sig_structure"
         );
+    }
+
+    // ── FC-0031 §6 model-id inheritance / mismatch ──────────────────
+
+    fn dummy_model_id(seed: u8) -> ModelId {
+        ModelId([seed; security_model_core::MODEL_ID_LEN])
+    }
+
+    fn delegate_manifest_with_model(
+        parent_bytes: &[u8],
+        security_model_id: Option<ModelId>,
+    ) -> Manifest {
+        let delegation = delegation_record_from_parent(parent_bytes)
+            .expect("compute delegation record from parent");
+        Manifest {
+            version: MANIFEST_VERSION,
+            issuer: Principal::did_web("delegate.example.com"),
+            issued: 1_789_430_500,
+            not_before: None,
+            expires: None,
+            nonce: None,
+            components: vec![],
+            graph: None,
+            delegation: Some(delegation),
+            metadata: BTreeMap::new(),
+            delegation_constraints: BTreeMap::new(),
+            static_grants: None,
+            security_model_id,
+        }
+    }
+
+    #[test]
+    fn delegate_inherits_parent_security_model_id_when_child_is_none() {
+        // FC-0031 §6: a delegate that omits its own security_model_id
+        // inherits the parent's. The signed delegate manifest carries
+        // the inherited id, ensuring a verifier that walks the chain
+        // sees a consistent model binding without every level having
+        // to restate it.
+        let model = dummy_model_id(0x11);
+        let (parent_bytes, _) = make_parent_envelope_with_model(
+            Principal::did_web("parent.example.com"),
+            Some(model),
+        );
+        let delegate = delegate_manifest_with_model(&parent_bytes, None);
+
+        let signer = StubSigner::new();
+        let bytes = issue_delegate(&parent_bytes, &delegate, &BTreeMap::new(), &signer)
+            .expect("issue delegate");
+
+        let env = Envelope::parse(&bytes).expect("envelope");
+        let table = SignatureTable::parse(&env.cose_sign_bytes).expect("cose");
+        let round = fc_manifest::Manifest::parse_canonical(&table.payload).expect("manifest");
+        assert_eq!(
+            round.security_model_id,
+            Some(model),
+            "delegate should inherit parent's model id"
+        );
+    }
+
+    #[test]
+    fn delegate_rejects_mismatched_security_model_id() {
+        // FC-0031 §6: a delegate declaring a *different* model than
+        // its parent is a hard error at issuance time. Rebinding to a
+        // new vocabulary must be done at a root, not silently across
+        // a delegation.
+        let parent_model = dummy_model_id(0x11);
+        let child_model = dummy_model_id(0x22);
+        let (parent_bytes, _) = make_parent_envelope_with_model(
+            Principal::did_web("parent.example.com"),
+            Some(parent_model),
+        );
+        let delegate = delegate_manifest_with_model(&parent_bytes, Some(child_model));
+
+        let signer = StubSigner::new();
+        let err = issue_delegate(&parent_bytes, &delegate, &BTreeMap::new(), &signer)
+            .expect_err("model-id mismatch must be rejected");
+        assert!(
+            matches!(
+                err,
+                IssuerError::DelegationSecurityModelMismatch { .. }
+            ),
+            "expected DelegationSecurityModelMismatch, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn delegate_may_upgrade_from_unbound_parent() {
+        // Pre-FC-0031 parents carry `security_model_id: None`. A
+        // delegate that ships an FC-0031 binding above such a parent
+        // is permitted (the child self-elects into the grounded
+        // model; nothing was declared to be inconsistent with).
+        let (parent_bytes, _) = make_parent_envelope_with_model(
+            Principal::did_web("parent.example.com"),
+            None,
+        );
+        let child_model = dummy_model_id(0x33);
+        let delegate = delegate_manifest_with_model(&parent_bytes, Some(child_model));
+
+        let signer = StubSigner::new();
+        let bytes = issue_delegate(&parent_bytes, &delegate, &BTreeMap::new(), &signer)
+            .expect("upgrade permitted");
+
+        let env = Envelope::parse(&bytes).expect("envelope");
+        let table = SignatureTable::parse(&env.cose_sign_bytes).expect("cose");
+        let round = fc_manifest::Manifest::parse_canonical(&table.payload).expect("manifest");
+        assert_eq!(round.security_model_id, Some(child_model));
+    }
+
+    #[test]
+    fn delegate_matching_parent_model_id_is_ok_and_unchanged() {
+        // parent Some(x), child Some(x) is the ground case — accepted
+        // without rewriting; the signed delegate manifest keeps the
+        // exact id the caller supplied.
+        let model = dummy_model_id(0x44);
+        let (parent_bytes, _) = make_parent_envelope_with_model(
+            Principal::did_web("parent.example.com"),
+            Some(model),
+        );
+        let delegate = delegate_manifest_with_model(&parent_bytes, Some(model));
+
+        let signer = StubSigner::new();
+        let bytes = issue_delegate(&parent_bytes, &delegate, &BTreeMap::new(), &signer)
+            .expect("matching model ok");
+        let env = Envelope::parse(&bytes).expect("envelope");
+        let table = SignatureTable::parse(&env.cose_sign_bytes).expect("cose");
+        let round = fc_manifest::Manifest::parse_canonical(&table.payload).expect("manifest");
+        assert_eq!(round.security_model_id, Some(model));
     }
 }

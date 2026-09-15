@@ -14,6 +14,7 @@ fc-broker      = { path = "../fc-broker" }
 fc-constraints = { path = "../fc-constraints" }
 fc-manifest    = { path = "../fc-manifest" }
 fc-signature   = { path = "../fc-signature" }
+security-model-core = { path = "../security-model-core" }
 ciborium.workspace  = true
 coset.workspace     = true
 sha2.workspace      = true
