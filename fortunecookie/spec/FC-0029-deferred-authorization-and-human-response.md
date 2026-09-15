@@ -8,6 +8,11 @@
   decision must wait on a human, a credential, an external
   condition, or a time constraint; safe autonomous tooling that can
   prepare an action without possessing authority to execute it.
+- **Companion:** FC-0030 (Human Resolution Transport) — separates
+  challenge *delivery* (best-effort, transport-plural) from
+  *authorization response* (authenticated, transport-singular) so
+  the `HumanResolver` introduced here stays free of transport
+  concerns.
 
 ## Change Log
 

@@ -116,6 +116,28 @@ fc-resolver ─── fc-resolver-{test,time,human} ────┘   │
 
 10 new crates. `fc-authz-request` + `fc-authz-store` + `fc-authz-manager` + `fc-resolver` + `fc-resolver-test` are the MVP set (5). Everything else lands in follow-ups.
 
+### 3.1. Transport crates (FC-0030 companion)
+
+FC-0030 (Human Resolution Transport) separates challenge delivery from
+authorization response and adds its own crate cluster. These are NOT part of
+FC-0029's MVP; they land alongside `HumanResolver` in Phase 3+. Listed here so
+the total FortuneCookie crate landscape after both specs is visible in one
+place — see FC-0030 §7.1 for scope details.
+
+| Crate                              | Purpose                                                                                          | FC-0030 phase |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------ | ------------- |
+| `fc-human-contact`                 | `human-contact` WIT + `ContactEndpoint` trait                                                    | 3             |
+| `fc-human-response`                | `human-response` WIT + host-side dispatcher into `fc-authz-manager`                              | 2             |
+| `fc-contact-registry`              | `contact-registry` WIT + reference `MemoryContactRegistry`                                        | 3             |
+| `fc-contact-adapter-wasmos`        | WasmOS-session delivery (WasmOS deployments only)                                                | 3             |
+| `fc-contact-adapter-webpush`       | WebPush RFC 8030 delivery                                                                        | 3             |
+| `fc-contact-adapter-cli`           | CLI control-socket + desktop-notification delivery                                               | 3             |
+| `fc-contact-adapter-email`         | SMTP delivery                                                                                    | 3             |
+| `fc-contact-adapter-slack`         | Slack Web API delivery                                                                           | 3             |
+| `fc-delivery-strategy`             | Primary / broadcast-all / quorum strategies                                                      | 3             |
+
+Total after FC-0030 lands: **10 FC-0029 crates + 9 FC-0030 crates = 19 new crates.**
+
 ---
 
 ## 4. WIT interface changes
