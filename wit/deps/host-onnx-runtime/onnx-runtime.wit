@@ -147,5 +147,33 @@ interface runtime {
             upload-handles: list<borrow<tensor-handle>>,
             fresh: list<named-tensor>,
         ) -> result<list<named-tensor>, runtime-error>;
+
+        /// Variant of `run-borrowed` that returns any output named
+        /// in `handle-outputs` as a `tensor-handle` instead of
+        /// materialising its payload back through the wasm
+        /// boundary.  Intended for the loopback case: outputs the
+        /// guest will feed straight back as inputs on the next
+        /// `run-borrowed` call (KV-cache self-attention state
+        /// during autoregressive decode).  The handle stays
+        /// host-side for its full round-trip; no `Vec<f32>` marshal
+        /// on the return leg either.
+        ///
+        /// Outputs NOT listed in `handle-outputs` come back inline
+        /// as `named-tensor` (same shape as `run-borrowed`) so a
+        /// caller can capture some outputs by handle and others by
+        /// value from one call.
+        ///
+        /// Returns `(fresh-outputs, captured-handles)` where
+        /// `captured-handles` is 1:1 parallel to the input
+        /// `handle-outputs` list — the i-th handle corresponds to
+        /// the i-th requested name.  Names in `handle-outputs` the
+        /// graph doesn't declare surface as
+        /// `runtime-error::invalid-input`.
+        run-borrowed-into-handles: func(
+            upload-names: list<string>,
+            upload-handles: list<borrow<tensor-handle>>,
+            fresh: list<named-tensor>,
+            handle-outputs: list<string>,
+        ) -> result<tuple<list<named-tensor>, list<tensor-handle>>, runtime-error>;
     }
 }
