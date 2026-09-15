@@ -1,0 +1,17 @@
+[package]
+name        = "security-model-interposer"
+version     = "0.1.0"
+description = "FC-0031 §43.6 — WIT-boundary interposition. Pure-Rust decision core: given a compiled security model, a caller AuthoritySet, and a WIT operation invocation, decide allow/deny. The actual WIT-boundary wiring lives in a wasmos-runtime-api adapter."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# Per FC-0031 §43.6 / §44, the decision layer is a pure Rust core;
+# runtime binding is a separate concern. NO wasmtime dep here.
+[dependencies]
+security-model-core = { path = "../security-model-core" }
+security-model-iam  = { path = "../security-model-iam" }
+serde.workspace     = true
+thiserror.workspace = true
