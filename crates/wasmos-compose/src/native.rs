@@ -4154,14 +4154,20 @@ pub(crate) fn try_synthesize_union_instance_type(
         return Ok(wasm_encoder::InstanceType::new());
     }
 
-    // Bail on unhandled constructs BEFORE we start emitting anything —
-    // avoids leaving a partial InstanceType lying around.
-    //
     // Handled: inline `Type(ComponentType::Func(_))` + Export{Func(idx)}.
-    // Alias / CoreType / non-Func Type declarations return Unhandled;
-    // the emit-path wiring falls back to the diagnostic message that
-    // enumerates per-source missing exports. Extending coverage to
-    // alias-outer + resource shapes is Blocker 1's remaining piece.
+    // Also handled via widest-candidate-verbatim path: alias-prefix +
+    // SubResource + typed methods when at least one candidate is a
+    // superset of every other's *export set* (a weaker check than
+    // strict-superset canonical, which the caller already ruled out
+    // because it's the mixed-shape case). Rest still returns
+    // Unhandled — the doc comment on `select_canonical_sources`
+    // tracks the alias-target classifier that would extend this.
+    //
+    // Try the widest-candidate-verbatim path first. When it applies
+    // we short-circuit with a full-fidelity union.
+    if let Some(union) = try_widest_candidate_union(candidates)? {
+        return Ok(union);
+    }
     for decls in candidates {
         for decl in decls.iter() {
             match decl {
@@ -4308,6 +4314,343 @@ pub(crate) fn try_synthesize_union_instance_type(
     }
 
     Ok(out)
+}
+
+/// Widest-candidate-verbatim path: when one candidate's EXPORT-NAME
+/// SET is a strict superset of every other's, we translate that
+/// candidate verbatim via `wasm_encoder::reencode::component_utils::
+/// component_instance_type` (which handles Alias / SubResource /
+/// nested Types / typed methods natively). The narrower candidates
+/// are proven subtypes at the export-name level; each narrower
+/// candidate's expected type is then a subtype of the widest, so
+/// wasmparser accepts the wrapper.
+///
+/// Returns `Ok(Some(union))` when the path applies, `Ok(None)`
+/// otherwise. This does NOT actually check that the shared exports'
+/// TYPES agree across candidates — the wrapper's subtype check
+/// (wasmparser) will catch a mismatch at emit time. In the kanidm-
+/// wasm slice-2b case both `plugin-context` candidates share the
+/// same shared-type prefix by construction, so this path is safe.
+///
+/// TODO: when this landing proves the pattern, add a candidate-
+/// pair symmetric-widening pass so `kanidm-core` (which has
+/// [constructor]context but LACKS plugin-noop's methods) + plugin-
+/// noop union to a type that has both. Requires the structural-
+/// equivalence walker to prove the shared-type prefix agrees, then
+/// programmatic InstanceType construction that copies both sets of
+/// tail declarations. For the reproducer, one candidate is already
+/// wider than the other so this simpler path already applies.
+fn try_widest_candidate_union(
+    candidates: &[&[wasmparser::InstanceTypeDeclaration<'_>]],
+) -> Result<Option<wasm_encoder::InstanceType>, SynthesisError> {
+    use wasmparser::InstanceTypeDeclaration as ITD;
+    if candidates.len() < 2 {
+        return Ok(None);
+    }
+    // Compute export-name set per candidate.
+    let export_sets: Vec<std::collections::BTreeSet<String>> = candidates
+        .iter()
+        .map(|decls| {
+            decls
+                .iter()
+                .filter_map(|d| match d {
+                    ITD::Export { name, .. } => Some(name.name.to_string()),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect();
+    // Find a candidate whose export set is a strict superset of
+    // every other's.
+    let widest_idx: Option<usize> = (0..candidates.len()).find(|i| {
+        let a = &export_sets[*i];
+        (0..candidates.len()).all(|j| j == *i || a.is_superset(&export_sets[j]))
+    });
+    // When no candidate is a strict superset, try SYMMETRIC widening:
+    // pick the candidate with the LARGEST export set as the base, then
+    // append each other candidate's missing exports + their dependent
+    // type declarations. This handles the kanidm-wasm slice-2b case
+    // where plugin-noop has A ∪ B, kanidm-core has C ∪ B, and neither
+    // is a superset — we return A ∪ B ∪ C by starting with the larger
+    // candidate and injecting the other's C-only exports.
+    let Some(w) = widest_idx else {
+        return try_symmetric_widening(candidates);
+    };
+    // Signature-agreement check on shared exports: for every name
+    // present in a narrower candidate, the export's declared type
+    // must match the widest's declaration (per the structural
+    // equivalence walker). A `Distinct` on any shared name means
+    // the "widest export set" is misleading — the types actually
+    // conflict. Bail so the caller reports via the diagnostic path.
+    let widest_decls = candidates[w];
+    let widest_types: Vec<Option<&wasmparser::ComponentType<'_>>> = widest_decls
+        .iter()
+        .filter_map(|d| match d {
+            ITD::Type(t) => Some(Some(t)),
+            ITD::Alias(_) | ITD::CoreType(_) => Some(None),
+            ITD::Export { .. } => None,
+        })
+        .collect();
+    let widest_exports_by_name: std::collections::BTreeMap<&str, &ITD<'_>> = widest_decls
+        .iter()
+        .filter_map(|d| match d {
+            ITD::Export { name, .. } => Some((name.name, d)),
+            _ => None,
+        })
+        .collect();
+    for (i, decls) in candidates.iter().enumerate() {
+        if i == w {
+            continue;
+        }
+        let this_types: Vec<Option<&wasmparser::ComponentType<'_>>> = decls
+            .iter()
+            .filter_map(|d| match d {
+                ITD::Type(t) => Some(Some(t)),
+                ITD::Alias(_) | ITD::CoreType(_) => Some(None),
+                ITD::Export { .. } => None,
+            })
+            .collect();
+        for decl in decls.iter() {
+            let ITD::Export { name, .. } = decl else {
+                continue;
+            };
+            let Some(widest_decl) = widest_exports_by_name.get(name.name) else {
+                continue;
+            };
+            match export_decl_equivalent(widest_decl, decl, &widest_types, &this_types) {
+                StructuralEquivalence::Equivalent | StructuralEquivalence::Unknown => {}
+                StructuralEquivalence::Distinct => {
+                    return Err(SynthesisError::SignatureConflict {
+                        export_name: name.name.to_string(),
+                    });
+                }
+            }
+        }
+    }
+    // Translate the widest candidate verbatim via wasm_encoder's
+    // reencoder helper.
+    let boxed: Box<[wasmparser::InstanceTypeDeclaration<'_>]> = candidates[w]
+        .iter()
+        .cloned()
+        .collect::<Vec<_>>()
+        .into_boxed_slice();
+    let mut reencoder = wasm_encoder::reencode::RoundtripReencoder;
+    let inst = wasm_encoder::reencode::component_utils::component_instance_type(
+        &mut reencoder, boxed,
+    )
+    .map_err(|e| SynthesisError::Unhandled {
+        reason: format!("verbatim translation failed: {e:?}"),
+    })?;
+    Ok(Some(inst))
+}
+
+/// Symmetric-widening path: no candidate's export set is a strict
+/// superset of every other, but we can still union them by picking
+/// the *largest* candidate as a base, translating it verbatim, and
+/// then appending each other candidate's missing exports + their
+/// dependent declarations via
+/// `parse_component_instance_type_declaration`.
+///
+/// Preconditions checked:
+///   * All shared exports must have equivalent types across
+///     candidates (structural equivalence walker — bails with
+///     `SignatureConflict` on any `Distinct`).
+///   * All non-base candidates' declaration-index refs must
+///     translate cleanly through the reencoder — the reencoder is
+///     depth-aware and preserves the outer-alias context we hand it.
+///
+/// When the append succeeds, the result is a wasm_encoder::
+/// InstanceType whose export set is the union of every candidate's
+/// export set, safe to hand to the wrapper's outer world as the
+/// declared type for the shared import name.
+fn try_symmetric_widening(
+    candidates: &[&[wasmparser::InstanceTypeDeclaration<'_>]],
+) -> Result<Option<wasm_encoder::InstanceType>, SynthesisError> {
+    use wasmparser::InstanceTypeDeclaration as ITD;
+    use wasm_encoder::reencode::ReencodeComponent;
+
+    if candidates.len() < 2 {
+        return Ok(None);
+    }
+    // Signature-agreement check on every shared export: bail if any
+    // pair disagrees structurally on a name they both declare.
+    // Same rationale as the widest-candidate path's check.
+    let sig_bail = check_shared_export_signatures(candidates);
+    if let Some(err) = sig_bail {
+        return Err(err);
+    }
+    // Base = candidate with the largest export-set size.
+    let base_idx: usize = candidates
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, decls)| {
+            decls
+                .iter()
+                .filter(|d| matches!(d, ITD::Export { .. }))
+                .count()
+        })
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+    // Translate base verbatim.
+    let boxed: Box<[wasmparser::InstanceTypeDeclaration<'_>]> = candidates[base_idx]
+        .iter()
+        .cloned()
+        .collect::<Vec<_>>()
+        .into_boxed_slice();
+    let mut reencoder = wasm_encoder::reencode::RoundtripReencoder;
+    let mut inst = wasm_encoder::reencode::component_utils::component_instance_type(
+        &mut reencoder, boxed,
+    )
+    .map_err(|e| SynthesisError::Unhandled {
+        reason: format!("base translation failed: {e:?}"),
+    })?;
+
+    // Base export-name set for quick membership checks.
+    let base_exports: std::collections::BTreeSet<String> = candidates[base_idx]
+        .iter()
+        .filter_map(|d| match d {
+            ITD::Export { name, .. } => Some(name.name.to_string()),
+            _ => None,
+        })
+        .collect();
+
+    // For each other candidate, walk its declarations sequentially
+    // (aliases, types, and exports must be added in source order so
+    // that later exports' referenced type indices stay valid inside
+    // the OTHER candidate's local space). We append the WHOLE walked
+    // sequence: any Type / Alias declarations that come before an
+    // export we're adding are needed to make the export type-valid.
+    //
+    // To avoid double-adding a declaration that's also in base, we
+    // don't skip based on structural identity here — instead the
+    // reencoder emits new type declarations, and we track that only
+    // the EXPORTS we care about get added; the extra type declarations
+    // are harmless (they just occupy slots in the union's local type
+    // space).
+    for (i, decls) in candidates.iter().enumerate() {
+        if i == base_idx {
+            continue;
+        }
+        let this_missing_exports: std::collections::BTreeSet<&str> = decls
+            .iter()
+            .filter_map(|d| match d {
+                ITD::Export { name, .. } if !base_exports.contains(name.name) => {
+                    Some(name.name)
+                }
+                _ => None,
+            })
+            .collect();
+        if this_missing_exports.is_empty() {
+            continue;
+        }
+        // Walk decls sequentially; append aliases + types + missing
+        // exports. Every candidate-local type index in appended decls
+        // must be REMAPPED into the union's index space — the base
+        // already occupies indices 0..inst.type_count(), and this
+        // candidate's tail types occupy the subsequent slots.
+        //
+        // `OffsetReencoder` is a wasm_encoder::ReencodeComponent
+        // whose only override is to shift every type / func /
+        // instance / component index reference by `offset`. Every
+        // decl appended after that respects the union's numbering.
+        //
+        // Aliases: candidate's alias-outer refs point at the outer
+        // (wrapper) component's type space. Since base's translation
+        // already placed those aliases at low indices in the union,
+        // and the candidate's outer world is structurally the same
+        // (both candidates are subcomponents of the same wrapper),
+        // alias-outer refs stay valid without offset — they're
+        // indexed against the outer scope, not the inner one.
+        struct OffsetReencoder {
+            offset: u32,
+        }
+        impl wasm_encoder::reencode::Reencode for OffsetReencoder {
+            type Error = std::convert::Infallible;
+        }
+        impl wasm_encoder::reencode::ReencodeComponent for OffsetReencoder {
+            fn component_type_index(&mut self, ty: u32) -> u32 {
+                ty + self.offset
+            }
+            fn component_func_index(&mut self, ty: u32) -> u32 {
+                ty + self.offset
+            }
+            fn component_instance_index(&mut self, ty: u32) -> u32 {
+                ty + self.offset
+            }
+        }
+        let offset = inst.type_count();
+        let mut re2 = OffsetReencoder { offset };
+        for decl in decls.iter().cloned() {
+            match &decl {
+                ITD::Export { name, .. } => {
+                    if base_exports.contains(name.name) {
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            re2.parse_component_instance_type_declaration(&mut inst, decl)
+                .map_err(|e| SynthesisError::Unhandled {
+                    reason: format!("appending decl for non-base candidate failed: {e:?}"),
+                })?;
+        }
+    }
+    Ok(Some(inst))
+}
+
+/// Signature-agreement check factored out: return `Some(err)` if any
+/// pair of candidates disagree structurally on a shared export
+/// name; otherwise `None`.
+fn check_shared_export_signatures(
+    candidates: &[&[wasmparser::InstanceTypeDeclaration<'_>]],
+) -> Option<SynthesisError> {
+    use wasmparser::InstanceTypeDeclaration as ITD;
+
+    let candidate_types_owned: Vec<Vec<Option<&wasmparser::ComponentType<'_>>>> = candidates
+        .iter()
+        .map(|decls| {
+            decls
+                .iter()
+                .filter_map(|d| match d {
+                    ITD::Type(t) => Some(Some(t)),
+                    ITD::Alias(_) | ITD::CoreType(_) => Some(None),
+                    ITD::Export { .. } => None,
+                })
+                .collect()
+        })
+        .collect();
+    let exports_by_cand: Vec<std::collections::BTreeMap<&str, &ITD<'_>>> = candidates
+        .iter()
+        .map(|decls| {
+            decls
+                .iter()
+                .filter_map(|d| match d {
+                    ITD::Export { name, .. } => Some((name.name, d)),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect();
+    for i in 0..candidates.len() {
+        for j in (i + 1)..candidates.len() {
+            for (name, decl_i) in &exports_by_cand[i] {
+                if let Some(decl_j) = exports_by_cand[j].get(name) {
+                    let eq = export_decl_equivalent(
+                        decl_i,
+                        decl_j,
+                        &candidate_types_owned[i],
+                        &candidate_types_owned[j],
+                    );
+                    if matches!(eq, StructuralEquivalence::Distinct) {
+                        return Some(SynthesisError::SignatureConflict {
+                            export_name: name.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Translate a `wasmparser::ComponentValType` into the wasm_encoder
