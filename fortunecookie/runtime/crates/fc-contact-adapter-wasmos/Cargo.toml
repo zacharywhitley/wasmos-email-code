@@ -1,0 +1,17 @@
+[package]
+name        = "fc-contact-adapter-wasmos"
+version     = "0.1.0"
+description = "WasmOS-session ContactEndpoint adapter (FC-0030 §7.1). MVP writes sanitized push notifications to an in-memory sink so the FC-0030 flow can be validated end-to-end without the WasmOS transport plumbing. Production impl replaces the sink with a real WasmOS session push."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-authz-request  = { path = "../fc-authz-request" }
+fc-human-contact  = { path = "../fc-human-contact" }
+serde.workspace     = true
+
+[dev-dependencies]
+serde_json.workspace = true

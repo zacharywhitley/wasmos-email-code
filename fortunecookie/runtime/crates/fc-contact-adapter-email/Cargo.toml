@@ -1,0 +1,17 @@
+[package]
+name        = "fc-contact-adapter-email"
+version     = "0.1.0"
+description = "SMTP email ContactEndpoint adapter (FC-0030 §7.1). MVP is sink-only — real SMTP delivery is deferred so this build does not pull `lettre`. Subject + body rendering follow FC-0030 §8.1 (no challenge body, no capability); a follow-up wires the sink to a real SMTP transport without changing the wire shape."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-authz-request  = { path = "../fc-authz-request" }
+fc-human-contact  = { path = "../fc-human-contact" }
+serde.workspace     = true
+
+[dev-dependencies]
+serde_json.workspace = true

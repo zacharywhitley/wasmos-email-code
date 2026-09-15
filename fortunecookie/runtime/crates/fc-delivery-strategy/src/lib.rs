@@ -3,9 +3,9 @@
 //! Normative references:
 //!
 //! * FC-0030 §6.2 — the three strategies MVP defines (Primary-only,
-//!   Broadcast-all, Quorum). Primary-only is the default; Quorum is
-//!   MVP-stubbed and returns [`StrategyError::Unimplemented`] until
-//!   Phase 3.
+//!   Broadcast-all, Quorum). Primary-only is the default. Quorum
+//!   dispatches to every endpoint and reports `satisfied` iff at
+//!   least `threshold` endpoints accepted.
 //! * FC-0030 §2.1 — a strategy's `satisfied` flag reports whether
 //!   enough endpoints accepted the delivery per the strategy's rule;
 //!   it deliberately does NOT report whether a human has responded.
@@ -44,12 +44,15 @@ pub enum DeliveryStrategy {
     /// Success if at least one accepts.
     BroadcastAll,
     /// Deliver to every endpoint, requiring at least `threshold`
-    /// acceptances. Reserved for high-severity challenges; Phase 3
-    /// wiring.
+    /// acceptances for `satisfied = true`. Used for high-severity
+    /// challenges (destructive actions, financial thresholds) that
+    /// need multi-endpoint confirmation. Attempts still run against
+    /// every endpoint even when the threshold is unsatisfiable
+    /// (`threshold > endpoints.len()`), so per-endpoint receipts
+    /// stay available for observability. A zero threshold is a
+    /// caller bug and surfaces [`StrategyError::InvalidQuorumThreshold`].
     Quorum {
-        /// Minimum acceptance count for `satisfied = true`. A
-        /// zero threshold is invalid and surfaces
-        /// [`StrategyError::InvalidQuorumThreshold`].
+        /// Minimum acceptance count for `satisfied = true`.
         threshold: usize,
     },
 }
@@ -77,10 +80,6 @@ pub enum StrategyError {
     /// A [`DeliveryStrategy::Quorum`] was constructed with `threshold = 0`.
     #[error("quorum threshold must be > 0")]
     InvalidQuorumThreshold,
-    /// The [`DeliveryStrategy::Quorum`] MVP stub was invoked. Phase 3
-    /// lands a real implementation.
-    #[error("quorum delivery strategy is not implemented in this MVP")]
-    Unimplemented,
     /// Caller passed zero endpoints. Every strategy needs at least
     /// one, so surface this rather than returning
     /// `satisfied = false` (which a caller might interpret as "the
@@ -115,7 +114,7 @@ pub async fn deliver_via_strategy(
             if *threshold == 0 {
                 Err(StrategyError::InvalidQuorumThreshold)
             } else {
-                Err(StrategyError::Unimplemented)
+                quorum(endpoints, challenge, *threshold).await
             }
         }
     }
@@ -148,6 +147,26 @@ async fn primary_only(
     Ok(DeliveryOutcome {
         receipts,
         satisfied: false,
+    })
+}
+
+/// Deliver to every endpoint, requiring at least `threshold`
+/// acceptances for `satisfied = true`. Runs every attempt even when
+/// the threshold is already unreachable so per-endpoint receipts
+/// stay available for post-hoc observability.
+async fn quorum(
+    endpoints: &[Box<dyn ContactEndpoint>],
+    challenge: &Challenge,
+    threshold: usize,
+) -> Result<DeliveryOutcome, StrategyError> {
+    let mut receipts: Vec<Result<DeliveryReceipt, DeliveryError>> = Vec::new();
+    for ep in endpoints {
+        receipts.push(ep.deliver(challenge).await);
+    }
+    let accepted = receipts.iter().filter(|r| r.is_ok()).count();
+    Ok(DeliveryOutcome {
+        receipts,
+        satisfied: accepted >= threshold,
     })
 }
 
@@ -375,19 +394,6 @@ mod tests {
     }
 
     #[test]
-    fn quorum_stub_is_unimplemented() {
-        let a = ScriptedEndpoint::new("a", vec![ok("a-1")]);
-        let endpoints = vec![as_dyn(a)];
-        let err = block_on(deliver_via_strategy(
-            &DeliveryStrategy::Quorum { threshold: 2 },
-            &endpoints,
-            &sample_challenge(),
-        ))
-        .unwrap_err();
-        assert_eq!(err, StrategyError::Unimplemented);
-    }
-
-    #[test]
     fn quorum_zero_threshold_rejected() {
         let a = ScriptedEndpoint::new("a", vec![ok("a-1")]);
         let endpoints = vec![as_dyn(a)];
@@ -398,5 +404,77 @@ mod tests {
         ))
         .unwrap_err();
         assert_eq!(err, StrategyError::InvalidQuorumThreshold);
+    }
+
+    #[test]
+    fn quorum_threshold_met_marks_satisfied() {
+        // 2 of 3 accept, threshold=2 → satisfied. Every endpoint is
+        // still dispatched to (observability).
+        let a = ScriptedEndpoint::new("a", vec![ok("a-1")]);
+        let b = ScriptedEndpoint::new(
+            "b",
+            vec![Err(DeliveryError::Unreachable("offline".into()))],
+        );
+        let c = ScriptedEndpoint::new("c", vec![ok("c-1")]);
+        let endpoints = vec![
+            as_dyn(Arc::clone(&a)),
+            as_dyn(Arc::clone(&b)),
+            as_dyn(Arc::clone(&c)),
+        ];
+        let out = block_on(deliver_via_strategy(
+            &DeliveryStrategy::Quorum { threshold: 2 },
+            &endpoints,
+            &sample_challenge(),
+        ))
+        .unwrap();
+        assert!(out.satisfied);
+        assert_eq!(out.receipts.len(), 3);
+        // Every endpoint was tried — quorum is not first-Ok-wins.
+        assert_eq!(a.cursor.load(Ordering::SeqCst), 1);
+        assert_eq!(b.cursor.load(Ordering::SeqCst), 1);
+        assert_eq!(c.cursor.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn quorum_threshold_unmet_marks_not_satisfied() {
+        // 1 of 3 accepts, threshold=2 → not satisfied.
+        let a = ScriptedEndpoint::new("a", vec![ok("a-1")]);
+        let b = ScriptedEndpoint::new(
+            "b",
+            vec![Err(DeliveryError::Rejected("quiet".into()))],
+        );
+        let c = ScriptedEndpoint::new(
+            "c",
+            vec![Err(DeliveryError::Unreachable("offline".into()))],
+        );
+        let endpoints = vec![as_dyn(a), as_dyn(b), as_dyn(c)];
+        let out = block_on(deliver_via_strategy(
+            &DeliveryStrategy::Quorum { threshold: 2 },
+            &endpoints,
+            &sample_challenge(),
+        ))
+        .unwrap();
+        assert!(!out.satisfied);
+        assert_eq!(out.receipts.len(), 3);
+    }
+
+    #[test]
+    fn quorum_unsatisfiable_threshold_still_runs_every_attempt() {
+        // threshold > endpoints.len() cannot be met, but per §6.2
+        // rationale the receipts are still needed for observability
+        // so we run every endpoint.
+        let a = ScriptedEndpoint::new("a", vec![ok("a-1")]);
+        let b = ScriptedEndpoint::new("b", vec![ok("b-1")]);
+        let endpoints = vec![as_dyn(Arc::clone(&a)), as_dyn(Arc::clone(&b))];
+        let out = block_on(deliver_via_strategy(
+            &DeliveryStrategy::Quorum { threshold: 5 },
+            &endpoints,
+            &sample_challenge(),
+        ))
+        .unwrap();
+        assert!(!out.satisfied);
+        assert_eq!(out.receipts.len(), 2);
+        assert_eq!(a.cursor.load(Ordering::SeqCst), 1);
+        assert_eq!(b.cursor.load(Ordering::SeqCst), 1);
     }
 }

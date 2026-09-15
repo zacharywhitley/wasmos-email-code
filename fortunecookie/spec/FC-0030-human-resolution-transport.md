@@ -376,17 +376,24 @@ Notably: **Phase 3's `HumanResolver` in FC-0029 gains a required dependency on F
 
 ## 7.1. New crates (additive to the FC-0029 implementation plan)
 
-| Crate                              | Purpose                                                                                                         |
-| ---------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `fc-human-contact`                 | `human-contact` WIT bindings + `ContactEndpoint` trait for adapters.                                             |
-| `fc-human-response`                | `human-response` WIT bindings + host-side implementation delegating to `fc-authz-manager` (FC-0029 §75).         |
-| `fc-contact-registry`              | `contact-registry` WIT bindings + reference `MemoryContactRegistry` for tests.                                   |
-| `fc-contact-adapter-wasmos`        | WasmOS-session delivery adapter. Ships with the WasmOS distribution; standalone FortuneCookie builds skip it.    |
-| `fc-contact-adapter-webpush`       | WebPush RFC 8030 delivery adapter (application-server side; the browser subscription is out of scope).           |
-| `fc-contact-adapter-cli`           | CLI notification adapter (writes to a control socket + emits a desktop notification).                            |
-| `fc-contact-adapter-email`         | SMTP delivery adapter. Rendering + template selection is a separate module.                                      |
-| `fc-contact-adapter-slack`         | Slack (Web API) delivery adapter. Same rendering separation.                                                     |
-| `fc-delivery-strategy`             | Primary / broadcast-all / quorum strategies. Policy-driven selection.                                            |
+| Crate                              | Purpose                                                                                                         | Status |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------ |
+| `fc-human-contact`                 | `human-contact` WIT bindings + `ContactEndpoint` trait for adapters.                                             | Phase 3 ✓ MVP |
+| `fc-human-response`                | `human-response` WIT bindings + host-side implementation delegating to `fc-authz-manager` (FC-0029 §75).         | Phase 3 ✓ MVP |
+| `fc-contact-registry`              | `contact-registry` WIT bindings + reference `MemoryContactRegistry` for tests.                                   | Phase 3 ✓ MVP |
+| `fc-contact-adapter-wasmos`        | WasmOS-session delivery adapter. Ships with the WasmOS distribution; standalone FortuneCookie builds skip it.    | Phase 3 ✓ MVP (sink) |
+| `fc-contact-adapter-webpush`       | WebPush RFC 8030 delivery adapter (application-server side; the browser subscription is out of scope).           | Phase 3 ✓ MVP (sink) |
+| `fc-contact-adapter-cli`           | CLI notification adapter (writes to a control socket + emits a desktop notification).                            | Phase 3 ✓ MVP (sink) |
+| `fc-contact-adapter-email`         | SMTP delivery adapter. Rendering + template selection is a separate module.                                      | Phase 3 ✓ MVP (sink) |
+| `fc-contact-adapter-slack`         | Slack (Web API) delivery adapter. Same rendering separation.                                                     | Phase 3 ✓ MVP (sink) |
+| `fc-delivery-strategy`             | Primary / broadcast-all / quorum strategies. Policy-driven selection.                                            | Phase 3 ✓ MVP |
+
+**MVP status legend.** "✓ MVP" means the crate compiles + tests pass in-tree with the Rust core of FC-0030's contract wired end-to-end (see the `fc-resolver-human` acceptance test). "(sink)" adapters ship with an in-memory transport variant that exercises the sanitized §8.1 payload path; a real-transport variant (`WasmosTransport::Session`, `WebPushTransport::Http`, `EmailTransport::Smtp`, `SlackTransport::Api`) is present as a marker enum returning [`DeliveryError::Unreachable`] until a follow-up wires the specific transport client:
+
+- **WebPush** needs RFC 8030 payload encryption (AES128-GCM over the ECDH-derived key). `ece` or `web-push` pull `openssl`/`ring` into the FortuneCookie build graph; deferred.
+- **Email** needs `lettre` (SMTP + TLS). Deferred for the same dependency-weight reason.
+- **Slack** needs a Web API HTTP client (`chat.postMessage`). Deferred.
+- **WasmOS** needs the WasmOS session-push SDK. Ships with the WasmOS distribution; a standalone FortuneCookie build cannot link it.
 
 The response side is a single interface with one implementation; delivery is the plural side. This mirrors the design principle that **one authenticated response channel** faces **many notification transports**.
 

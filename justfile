@@ -74,12 +74,18 @@ test-authz:
 build-human:
     cd fortunecookie/runtime && cargo build \
         -p fc-human-contact -p fc-contact-registry -p fc-delivery-strategy \
-        -p fc-contact-adapter-cli -p fc-human-response -p fc-resolver-human
+        -p fc-contact-adapter-cli -p fc-contact-adapter-wasmos \
+        -p fc-contact-adapter-webpush -p fc-contact-adapter-email \
+        -p fc-contact-adapter-slack \
+        -p fc-human-response -p fc-resolver-human
 
 test-human:
     cd fortunecookie/runtime && cargo test \
         -p fc-human-contact -p fc-contact-registry -p fc-delivery-strategy \
-        -p fc-contact-adapter-cli -p fc-human-response -p fc-resolver-human
+        -p fc-contact-adapter-cli -p fc-contact-adapter-wasmos \
+        -p fc-contact-adapter-webpush -p fc-contact-adapter-email \
+        -p fc-contact-adapter-slack \
+        -p fc-human-response -p fc-resolver-human
 
 # Vendored wasm-tools 1.254.0 component-model .wast files, driven
 # through our wasmtime dep. Green means our stack parses+validates

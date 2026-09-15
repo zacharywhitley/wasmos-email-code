@@ -1,0 +1,17 @@
+[package]
+name        = "fc-contact-adapter-webpush"
+version     = "0.1.0"
+description = "WebPush (RFC 8030) ContactEndpoint adapter (FC-0030 §7.1). MVP is sink-only — encryption + HTTP POST are deferred so this build does not pull `ece`/`web-push`/`reqwest`. The wire types (WebPushSubscription, WebPushDelivery) already match RFC 8030 so a follow-up wires the crypto without changing the trait boundary."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-authz-request  = { path = "../fc-authz-request" }
+fc-human-contact  = { path = "../fc-human-contact" }
+serde.workspace     = true
+
+[dev-dependencies]
+serde_json.workspace = true
