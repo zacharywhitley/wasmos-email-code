@@ -51,23 +51,37 @@ use wasmos_runtime_api::{
 use crate::{WaitError, WakingManager};
 use fc_authz_request::AuthorizationOutcome;
 
-/// FC-0029 §10 authorization-outcome — WitVariant-derived mirror of
-/// the WIT `authorization-outcome` variant with **simplified**
-/// payloads: each case carries the smallest string / u32 field
-/// that identifies it without dragging in nested WitRecord derives
-/// for `capability-reference`, `denial`, and `waiting-state`. The
-/// full-payload slice lands alongside those companion derives.
+/// FC-0029 §5 denial mirror — WitRecord over [`fc_authz_request::Denial`].
+/// Small enough to carry both fields verbatim; used as a nested
+/// payload inside [`AuthorizationOutcomeView::Denied`].
 ///
-/// The wasmos derive auto-kebabs case names, so the wire form is:
-/// `variant { allowed(string) | denied(string) | waiting(u32) }`.
+/// Wire form: `record { code, message }`.
+#[derive(Debug, Clone, PartialEq, WitRecord)]
+pub struct DenialView {
+    /// Stable code — matches [`fc_authz_request::Denial::code`].
+    pub code: String,
+    /// Human-readable detail.
+    pub message: String,
+}
+
+/// FC-0029 §10 authorization-outcome — WitVariant-derived mirror of
+/// the WIT `authorization-outcome` variant. The `Denied` case
+/// carries a nested [`DenialView`] WitRecord (proving
+/// WitVariant → WitRecord composition works end-to-end); the
+/// `Allowed` and `Waiting` cases still carry simplified payloads
+/// (capability id, requirement count) until their companion
+/// mirrors (`CapabilityReference`, `WaitingState`) land.
+///
+/// Wire form:
+/// `variant { allowed(string) | denied(record { code, message }) | waiting(u32) }`.
 #[derive(Debug, Clone, PartialEq, WitVariant)]
 pub enum AuthorizationOutcomeView {
     /// Terminal `Allowed`. Payload: the minted capability id
     /// (matches [`fc_authz_request::CapabilityReference::id`]).
     Allowed(String),
-    /// Terminal `Denied`. Payload: the deny reason code
-    /// (matches [`fc_authz_request::Denial::code`]).
-    Denied(String),
+    /// Terminal `Denied`. Payload: [`DenialView`] with code +
+    /// message.
+    Denied(DenialView),
     /// Non-terminal `Waiting`. Payload: current requirement count
     /// (matches [`fc_authz_request::WaitingState::requirements.len`]).
     Waiting(u32),
@@ -80,7 +94,10 @@ impl AuthorizationOutcomeView {
                 AuthorizationOutcomeView::Allowed(cap.id)
             }
             AuthorizationOutcome::Denied(denial) => {
-                AuthorizationOutcomeView::Denied(denial.code)
+                AuthorizationOutcomeView::Denied(DenialView {
+                    code: denial.code,
+                    message: denial.message,
+                })
             }
             AuthorizationOutcome::Waiting(state) => {
                 AuthorizationOutcomeView::Waiting(
@@ -391,9 +408,12 @@ impl RequestsHostAsync {
                     .poll_snapshot(&id)
                     .map_err(|e| RuntimeError::msg(format!("snapshot: {e}")))?;
                 let code = format!("{:?}", snap.state).to_lowercase();
-                Ok(AuthorizationOutcomeView::Denied(format!(
-                    "terminal-without-outcome:{code}"
-                )))
+                Ok(AuthorizationOutcomeView::Denied(DenialView {
+                    code: format!("terminal-without-outcome:{code}"),
+                    message: format!(
+                        "request {id} reached terminal state {code} without a persisted outcome"
+                    ),
+                }))
             }
             Err(e) => Err(RuntimeError::msg(format!("wait_outcome: {e}"))),
         }
@@ -779,13 +799,18 @@ mod tests {
         let view = AuthorizationOutcomeView::from_value(variant_val)
             .expect("WitVariant round-trip");
         // Cancelled produces the "terminal-without-outcome:cancelled"
-        // synthetic Denied code — proves the variant decodes AND
-        // the string payload is preserved.
+        // synthetic DenialView — proves the variant decodes AND
+        // the nested WitRecord payload decodes with it (both
+        // `code` and `message` fields survive the wire round-trip).
         match view {
-            AuthorizationOutcomeView::Denied(code) => {
+            AuthorizationOutcomeView::Denied(denial) => {
                 assert!(
-                    code.contains("cancelled"),
-                    "expected cancelled payload: {code}"
+                    denial.code.contains("cancelled"),
+                    "expected cancelled code: {denial:?}"
+                );
+                assert!(
+                    denial.message.contains("cancelled"),
+                    "expected cancelled in message: {denial:?}"
                 );
             }
             other => panic!("expected Denied variant, got {other:?}"),
