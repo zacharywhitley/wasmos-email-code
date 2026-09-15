@@ -298,6 +298,13 @@ pub fn compose_native_v2(
             .filter(|b| b.consumer_id.as_deref().unwrap_or(root_id) == root_id)
             .map(|b| b.rename.clone().unwrap_or_else(|| b.import_name.clone()))
             .collect();
+        // Slice-11 pre-pass — detect cross-import `use` resource-
+        // identity conflicts across every consumer and (bundled or
+        // runtime-synthesized) produce the adapter blobs pass-4 will
+        // embed between provider + consumer to unify the identity.
+        // Zero-cost when no consumer trips the shape (empty
+        // insertions vec, wrapper emit path unchanged).
+        let adapter_plan = crate::adapter_synth::synthesize_adapters(plan, &blob_bytes)?;
         // Emit-path selection: fall through to standard v2 only for
         // the truly empty case (no imports, no bindings, no exports),
         // so the two paths don't silently diverge on plans that add
@@ -314,6 +321,7 @@ pub fn compose_native_v2(
                 &blob_bytes,
                 &package_kinds,
                 &plugged_on_root,
+                &adapter_plan,
             );
         }
     }
@@ -2177,6 +2185,7 @@ fn emit_outer_import_wrapper_component(
     blob_bytes: &HashMap<String, Vec<u8>>,
     package_kinds: &HashMap<String, PackageKinds>,
     plugged_on_root: &HashSet<String>,
+    adapter_plan: &crate::adapter_synth::AdapterSynthPlan,
 ) -> Result<CompositionResult, Error> {
     let root_id = plan.root.as_str();
     let root_bytes = blob_bytes
@@ -2210,6 +2219,26 @@ fn emit_outer_import_wrapper_component(
         }
     }
     let canonical_source_of = select_canonical_sources(&source_shapes, &plan_order);
+
+    // Pre-emit diagnostic: when no single source is a strict superset
+    // for a shared import (kanidm-wasm slice-2b's `plugin-context`),
+    // the min-regret picker still assigns a canonical, but wasmparser
+    // will reject the composition later with "type mismatch for
+    // import" — a generic error that doesn't name which import + which
+    // exports are missing. Short-circuit with a specific diagnostic
+    // here so operators see exactly what union-synthesis would need
+    // to bridge. See doc comment on `select_canonical_sources` for
+    // the full-fix roadmap (union of every candidate's export set,
+    // with remapped outer-alias references).
+    if let Some(gaps) = detect_shape_divergence_gaps(&source_shapes, &plan_order) {
+        return Err(Error::new(
+            ErrorCode::EmitCompositionFailed,
+            format!(
+                "native_v2 pass-4 wrapper (slice 2b): shape divergence in shared imports \
+                 requires union-synthesis of instance types — {gaps}"
+            ),
+        ));
+    }
 
     // Reencode order: topological order over PRECISE canonical
     // dependencies.  Source S depends on source T iff S has a
@@ -2373,6 +2402,22 @@ fn emit_outer_import_wrapper_component(
     let root_component_idx = kind_counters.bump(ComponentExportKind::Component);
     component_indexes.insert(root_id.to_string(), root_component_idx);
 
+    // Slice-11 adapter embed. Each adapter blob from
+    // `synthesize_adapters` gets a stable component-idx AFTER root
+    // so callers referencing `component_indexes[root]` stay valid.
+    // We instantiate + alias exports below (step 5.5) once the
+    // provider instantiation loop has populated
+    // `provider_instance_idx`.
+    let mut adapter_component_indexes: HashMap<String, u32> = HashMap::new();
+    for ins in &adapter_plan.insertions {
+        out.section(&RawSection {
+            id: ComponentSectionId::Component.into(),
+            data: ins.blob_bytes.as_slice(),
+        });
+        let idx = kind_counters.bump(ComponentExportKind::Component);
+        adapter_component_indexes.insert(ins.adapter_id.clone(), idx);
+    }
+
     // 4. Instantiate each provider in topological order. For each
     //    provider P:
     //    - Gather bindings where consumer=P; emit an alias for each
@@ -2475,6 +2520,135 @@ fn emit_outer_import_wrapper_component(
         provider_instance_idx.insert(provider_id.clone(), idx);
     }
 
+    // 4.5 (slice-11). Instantiate each adapter blob and alias its
+    // exports. Each adapter's import is wired from whichever source
+    // currently satisfies the same name for the consumer: a provider
+    // instance's export when that provider's `package_kinds.exports`
+    // carries the name, otherwise the outer-world import lift via
+    // `outer_import_by_name`. Exports get alias-instance-exported and
+    // recorded in `adapter_export_alias` keyed by
+    // (consumer_id, import_name) so the consumer's instantiation
+    // args below can route through the alias instead of the raw
+    // outer/provider source.
+    let mut adapter_export_alias: HashMap<(String, String), (ComponentExportKind, u32)> =
+        HashMap::new();
+    for ins in &adapter_plan.insertions {
+        let adapter_comp_idx = adapter_component_indexes
+            .get(&ins.adapter_id)
+            .copied()
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorCode::EmitCompositionFailed,
+                    format!(
+                        "adapter-synth: adapter `{}` component idx missing",
+                        ins.adapter_id
+                    ),
+                )
+            })?;
+
+        // Build the adapter's own instantiation args. For each of its
+        // outer-world imports, find the source that currently
+        // satisfies the same name for THIS consumer. Providers first
+        // (a plugged binding overrides the outer-world import), then
+        // outer-world.
+        let mut adapter_args: Vec<(String, ComponentExportKind, u32)> = Vec::new();
+        for imp_name in &ins.imports {
+            // Provider match: any binding whose consumer is this
+            // adapter's consumer AND whose rename/import_name equals
+            // `imp_name` — take the provider's export idx via an
+            // alias emitted just below.
+            let mut wired = false;
+            for b in &plan.bindings {
+                if b.consumer_id.as_deref().unwrap_or(root_id) != ins.consumer_id.as_str() {
+                    continue;
+                }
+                let arg_name = b.rename.clone().unwrap_or_else(|| b.import_name.clone());
+                if &arg_name != imp_name {
+                    continue;
+                }
+                let provider_inst = *provider_instance_idx.get(&b.provider_id).ok_or_else(|| {
+                    Error::new(
+                        ErrorCode::EmitCompositionFailed,
+                        format!(
+                            "adapter-synth: binding {arg_name:?} references provider {:?} not yet instantiated",
+                            b.provider_id
+                        ),
+                    )
+                })?;
+                let provider_kinds = package_kinds
+                    .get(&b.provider_id)
+                    .ok_or_else(|| unreferenced_provider_err(&b.provider_id))?;
+                let kind = provider_kinds
+                    .exports
+                    .get(&b.export_name)
+                    .copied()
+                    .ok_or_else(|| {
+                        Error::new(
+                            ErrorCode::EmitCompositionFailed,
+                            format!(
+                                "adapter-synth: provider {:?} does not export {:?}",
+                                b.provider_id, b.export_name
+                            ),
+                        )
+                    })?;
+                let mut aliases = ComponentAliasSection::new();
+                aliases.alias(Alias::InstanceExport {
+                    instance: provider_inst,
+                    kind,
+                    name: &b.export_name,
+                });
+                out.section(&aliases);
+                let alias_idx = kind_counters.bump(kind);
+                adapter_args.push((imp_name.clone(), kind, alias_idx));
+                wired = true;
+                break;
+            }
+            if wired {
+                continue;
+            }
+            // Outer-world lift: reuse the summary-collected idx for
+            // this name. When absent, the adapter's import stays
+            // unsatisfied and wasmparser will reject the composition
+            // — surface a clear error now rather than emitting an
+            // incomplete instantiate.
+            let (kind, idx) = *outer_import_by_name.get(imp_name).ok_or_else(|| {
+                Error::new(
+                    ErrorCode::EmitCompositionFailed,
+                    format!(
+                        "adapter-synth: adapter `{}` import {imp_name:?} has no provider binding or outer-import lift",
+                        ins.adapter_id
+                    ),
+                )
+            })?;
+            adapter_args.push((imp_name.clone(), kind, idx));
+        }
+        let mut adapter_inst_sec = ComponentInstanceSection::new();
+        adapter_inst_sec.instantiate(
+            adapter_comp_idx,
+            adapter_args.iter().map(|(n, k, i)| (n.as_str(), *k, *i)),
+        );
+        out.section(&adapter_inst_sec);
+        let adapter_inst_idx = kind_counters.bump(ComponentExportKind::Instance);
+
+        // Alias the adapter's exports so the consumer's args below
+        // reference them as the canonical source for the pair's
+        // shared interfaces.
+        let mut aliases = ComponentAliasSection::new();
+        for exp_name in &ins.exports {
+            aliases.alias(Alias::InstanceExport {
+                instance: adapter_inst_idx,
+                kind: ComponentExportKind::Instance,
+                name: exp_name,
+            });
+            let alias_idx = kind_counters.bump(ComponentExportKind::Instance);
+            adapter_export_alias.insert(
+                (ins.consumer_id.as_str().to_string(), exp_name.clone()),
+                (ComponentExportKind::Instance, alias_idx),
+            );
+        }
+        out.section(&aliases);
+    }
+
     // 5. For root-consuming bindings, alias each provider export
     //    so the root's instantiation can reference it as an arg.
     //    Same alias-emit-then-consume pattern as step 4; separated
@@ -2528,9 +2702,23 @@ fn emit_outer_import_wrapper_component(
     //    exports via `binding_alias`).  Walk the root's declared
     //    imports in source order so the arg list is deterministic
     //    and matches the subcomponent's expected import ordering.
+    //
+    // Slice-11 rewire: when a synthesized adapter serves this import
+    // for the root consumer, use the adapter's export alias instead
+    // of the raw outer-world lift. That routes the root through the
+    // adapter's outer-alias unified resource identity — resolving
+    // the wasmparser subtype-check trap. The bindings-through-adapter
+    // path applies the same rewrite to `binding_alias` entries below.
+    let root_id_str = root_id.to_string();
     let mut args: Vec<(String, ComponentExportKind, u32)> = Vec::new();
     for (name, kind, idx) in &root_summary_imports {
-        args.push((name.clone(), *kind, *idx));
+        if let Some((a_kind, a_idx)) =
+            adapter_export_alias.get(&(root_id_str.clone(), name.clone())).copied()
+        {
+            args.push((name.clone(), a_kind, a_idx));
+        } else {
+            args.push((name.clone(), *kind, *idx));
+        }
     }
     for b in &plan.bindings {
         if b.consumer_id.as_deref().unwrap_or(root_id) != root_id {
@@ -3098,6 +3286,84 @@ fn compute_source_import_shapes(
 /// their own union pass. Deferred; the kanidm-wasm slice-2b
 /// reproducer still exits via the pass-4 wasmparser guard with the
 /// "type mismatch" diagnostic when this fires.
+/// Slice-2b diagnostic: enumerate shared imports where NO candidate
+/// source is a strict superset of every other, formatting the
+/// per-import gap in a form an operator can act on.
+///
+/// Returns `None` when every shared import has a strict-superset
+/// canonical (the compose will succeed) or when every candidate is
+/// identical (equal-shape fallback also succeeds). Returns `Some(msg)`
+/// only for the true mixed-shape case that requires union synthesis.
+///
+/// The message names each problem import with the missing exports
+/// each candidate source has that the others lack — the operator sees
+/// exactly what a union type would need to declare. Sorted output for
+/// stable diagnostics.
+fn detect_shape_divergence_gaps(
+    source_shapes: &HashMap<String, HashMap<String, HashSet<String>>>,
+    plan_order: &[String],
+) -> Option<String> {
+    let mut all_names: HashSet<String> = HashSet::new();
+    for shape in source_shapes.values() {
+        for name in shape.keys() {
+            all_names.insert(name.clone());
+        }
+    }
+    let mut sorted_names: Vec<&String> = all_names.iter().collect();
+    sorted_names.sort();
+
+    let mut gap_lines: Vec<String> = Vec::new();
+    for name in sorted_names {
+        let candidates: Vec<(&String, &HashSet<String>)> = plan_order
+            .iter()
+            .filter_map(|sid| {
+                source_shapes
+                    .get(sid)
+                    .and_then(|shape| shape.get(name).map(|s| (sid, s)))
+            })
+            .collect();
+        if candidates.len() < 2 {
+            continue;
+        }
+        // Any strict superset present? Compose will succeed.
+        let has_superset = candidates.iter().any(|(_, shape_a)| {
+            candidates
+                .iter()
+                .all(|(_, shape_b)| shape_a.is_superset(shape_b))
+        });
+        if has_superset {
+            continue;
+        }
+        // All candidates identical? First-emit-wins handles it.
+        if candidates.windows(2).all(|w| w[0].1 == w[1].1) {
+            continue;
+        }
+        // True mixed-shape: format the per-source gap.
+        let mut per_source: Vec<String> = candidates
+            .iter()
+            .map(|(sid, shape)| {
+                let mut missing: Vec<&str> = candidates
+                    .iter()
+                    .filter(|(other_sid, _)| other_sid != sid)
+                    .flat_map(|(_, other_shape)| other_shape.iter())
+                    .filter(|e| !shape.contains(e.as_str()))
+                    .map(|s| s.as_str())
+                    .collect();
+                missing.sort();
+                missing.dedup();
+                format!("{sid} lacks {{{}}}", missing.join(", "))
+            })
+            .collect();
+        per_source.sort();
+        gap_lines.push(format!("{name}: {}", per_source.join("; ")));
+    }
+    if gap_lines.is_empty() {
+        None
+    } else {
+        Some(gap_lines.join(" | "))
+    }
+}
+
 fn select_canonical_sources(
     source_shapes: &HashMap<String, HashMap<String, HashSet<String>>>,
     plan_order: &[String],
