@@ -49,7 +49,62 @@ use wasmos_runtime_api::{
 };
 
 use crate::{WaitError, WakingManager};
-use fc_authz_request::{AuthorizationOutcome, CapabilityReference, Scope, UseCount};
+use fc_authz_request::{
+    AuthorizationOutcome, CapabilityReference, Requirement as InternalRequirement, Scope,
+    UseCount,
+};
+
+/// FC-0029 §15 requirement — WitRecord mirror of
+/// [`fc_authz_request::Requirement`] with **simplified** satisfied
+/// state: `is_satisfied: bool` instead of the full
+/// `option<satisfied-value>` variant. The full-shape mirror lands
+/// alongside the SatisfiedValue WitVariant + Provenance WitRecord
+/// derives.
+///
+/// Wire form:
+/// ```text
+/// record {
+///     id: string,
+///     resolver-kind: string,
+///     attribute: string,
+///     details: option<string>,
+///     is-satisfied: bool,
+///     target-principal: option<string>,
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq, WitRecord)]
+pub struct RequirementView {
+    /// Store-unique id inside the enclosing request.
+    pub id: String,
+    /// Which resolver flavour is expected to satisfy this
+    /// requirement.
+    pub resolver_kind: String,
+    /// The attribute name the policy queried against.
+    pub attribute: String,
+    /// Free-form details the resolver may inspect.
+    pub details: Option<String>,
+    /// Whether a resolver has provided a value for this
+    /// requirement. Boolean-flattened from the internal
+    /// `option<satisfied-value>` field; the full variant mirror
+    /// lands with the SatisfiedValue WitVariant derive.
+    pub is_satisfied: bool,
+    /// FC-0030 §2.2 — the principal (or role) eligible to satisfy
+    /// this requirement, if the policy constrained the responder.
+    pub target_principal: Option<String>,
+}
+
+impl From<InternalRequirement> for RequirementView {
+    fn from(r: InternalRequirement) -> Self {
+        Self {
+            id: r.id.as_str().to_owned(),
+            resolver_kind: r.resolver_kind,
+            attribute: r.attribute,
+            details: r.details,
+            is_satisfied: r.satisfied.is_some(),
+            target_principal: r.target_principal,
+        }
+    }
+}
 
 /// FC-0029 §33 scope — WitVariant mirror of [`fc_authz_request::Scope`].
 /// Wire form: `variant { one-shot | repository(string) | session(string) | time-bounded(s64) }`.
@@ -354,6 +409,26 @@ impl RequestsHost {
             snap.state,
             fc_authz_request::RequestState::Waiting
         ))
+    }
+
+    /// FC-0029 §22 `get-requirements` — list<RequirementView>.
+    /// Returns the current set of requirements attached to the
+    /// request, each as a [`RequirementView`] WitRecord. This
+    /// exercises the `Vec<T: WitBridge>` auto-lift on the
+    /// wasmos `#[host_iface]` return path.
+    ///
+    /// Auto-kebab: `get_requirements` → `get-requirements`.
+    fn get_requirements(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        request_id: String,
+    ) -> RuntimeResult<Vec<RequirementView>> {
+        let id = fc_authz_request::RequestId::new(request_id);
+        let snap = self
+            .waking
+            .poll_snapshot(&id)
+            .map_err(|e| RuntimeError::msg(format!("get_requirements: {e}")))?;
+        Ok(snap.requirements.into_iter().map(Into::into).collect())
     }
 
     /// FC-0029 §22 `get` — telemetry-shaped snapshot summary.
@@ -1007,6 +1082,64 @@ mod tests {
             }
             other => panic!("expected Allowed variant, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn requests_get_requirements_returns_list_of_witrecords() {
+        // list<WitRecord> return path via the wasmos derive's
+        // Vec<T> auto-lift. Adds two requirements at authorize
+        // time, calls get-requirements, decodes each element
+        // back into RequirementView through WitBridge, and
+        // asserts fields survive.
+        use wasmos_runtime_api::WitBridge;
+
+        let waking = build_waking();
+        let (id, _) = waking
+            .authorize(AuthorizeInput {
+                operation_hash: OperationHash(b"get-reqs".to_vec()),
+                requirements: vec![require("R1"), require("R2")],
+                audit_context: None,
+                capability_policy: None,
+            })
+            .expect("authorize");
+        let host = RequestsHost::new(waking.clone());
+        let imports = HostImports::new().register_sync(
+            "fortunecookie:authorization-request/requests@0.1.0",
+            host,
+        );
+        let handler = imports
+            .get("fortunecookie:authorization-request/requests@0.1.0")
+            .unwrap();
+        let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx));
+        let mut ctx = HostCallContext::new(boxed);
+
+        let mut out = handler
+            .call(
+                &mut ctx,
+                "get-requirements",
+                vec![Value::String(id.as_str().into())],
+            )
+            .await
+            .expect("get-requirements");
+        assert_eq!(out.len(), 1, "single list return");
+        let list_val = out.pop().unwrap();
+
+        // The wire form is Value::List of records; decode each
+        // element through RequirementView::from_value.
+        let list = match list_val {
+            Value::List(items) => items,
+            other => panic!("expected Value::List, got {other:?}"),
+        };
+        assert_eq!(list.len(), 2);
+        let views: Vec<RequirementView> = list
+            .into_iter()
+            .map(|v| RequirementView::from_value(v).expect("record round-trip"))
+            .collect();
+        assert_eq!(views[0].id, "R1");
+        assert_eq!(views[0].resolver_kind, "static-pending");
+        assert_eq!(views[0].attribute, "x");
+        assert!(!views[0].is_satisfied);
+        assert_eq!(views[1].id, "R2");
     }
 
     #[tokio::test]
