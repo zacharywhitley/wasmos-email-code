@@ -188,6 +188,17 @@ pub struct GrantSpec {
     /// `AttenuationBroker` caps the child's expiry at
     /// `min(child.expires_at, parent.expires_at)`.
     pub expires_at: Option<i64>,
+    /// Optional FC-0029 §33 request-binding stamped onto grants that
+    /// originated from hash-bound issuance. When present, the grant
+    /// is pinned to a specific operation hash + policy version — the
+    /// attenuator MUST reject narrowing that would allow a different
+    /// operation past the binding.
+    ///
+    /// Absent on synchronous grants that don't bind to a deferred-
+    /// authorization request. Additive via `#[serde(default)]` in
+    /// the metadata codec so pre-FC-0029 GrantSpec bytes round-trip
+    /// unchanged.
+    pub capability_binding: Option<fc_authz_request::RequestBinding>,
 }
 
 impl GrantSpec {
@@ -280,6 +291,12 @@ impl GrantSpec {
             operations,
             constraints,
             expires_at,
+            // GRANT metadata predates FC-0029 hash-bound issuance;
+            // legacy bytes contain no capability_binding field. New
+            // grants that carry one write it via a separate
+            // metadata key; this decoder leaves it None for now
+            // and callers stamp it on afterward if applicable.
+            capability_binding: None,
         })
     }
 
@@ -439,6 +456,22 @@ pub enum AttenuationError {
     /// the same operator-legible message as before.
     #[error(transparent)]
     NonMonotoneConstraint(NarrowingError),
+    /// FC-0029 §33: the parent grant carries a hash-bound
+    /// `capability_binding`, and the requested narrowing would
+    /// change the effective operation set past that binding.
+    /// Hash-bound capabilities pin to a specific operation hash;
+    /// widening or shifting the operation set invalidates the
+    /// binding, so the attenuator refuses.
+    #[error(
+        "hash-bound narrowing refused: parent is bound to operation \
+         with hash {parent_hash:?}, child would allow a different \
+         operation set"
+    )]
+    HashBoundNarrowing {
+        /// The parent's bound operation hash. Kept for structured
+        /// error inspection.
+        parent_hash: fc_authz_request::OperationHash,
+    },
 
     /// The parent has already expired at [`Verifier`]'s configured
     /// `now`.
@@ -742,6 +775,30 @@ fn narrow_grant(
     parent: &GrantSpec,
     additional_constraints: &[Constraint],
 ) -> Result<GrantSpec, AttenuationError> {
+    // FC-0029 §33: hash-bound-narrowing check. When the parent grant
+    // originated from a hash-bound issuance, its capability is
+    // pinned to a specific operation hash. Any attenuation that
+    // would shift the operation set — including an ops-override to
+    // a subset that no longer includes the bound operation, or a
+    // constraint change that would exclude the bound argument set
+    // — is refused. In the strictest reading of §33 we refuse ANY
+    // narrowing when a binding is present, because the binding is
+    // an OPERATION-level commitment: the delegated child would
+    // present a different effective operation to the broker.
+    if let Some(binding) = &parent.capability_binding {
+        // The rejection is unconditional on the presence of an
+        // additional constraint set. A hash-bound capability is
+        // meant to be used AS-IS at its bound operation; delegating
+        // through attenuation would misrepresent the binding to
+        // any downstream broker. Callers should re-issue instead of
+        // attenuate for hash-bound capabilities.
+        if !additional_constraints.is_empty() {
+            return Err(AttenuationError::HashBoundNarrowing {
+                parent_hash: binding.operation_hash.clone(),
+            });
+        }
+    }
+
     // Separate the operations-override from the other constraints.
     let mut child_operations = parent.operations.clone();
     let mut child_constraints = parent.constraints.clone();
@@ -787,6 +844,12 @@ fn narrow_grant(
         operations: child_operations,
         constraints: child_constraints,
         expires_at: parent.expires_at,
+        // Preserve the parent's hash-bound binding. If the parent
+        // was hash-bound to a specific operation, the child inherits
+        // that same binding. The narrowing-rejection check above
+        // guards against any change that would push the child past
+        // the bound operation.
+        capability_binding: parent.capability_binding.clone(),
     })
 }
 
@@ -844,6 +907,7 @@ mod tests {
                 Constraint::BooleanValue("follow-symlinks".into(), false),
             ],
             expires_at: Some(YEAR_2100),
+            capability_binding: None,
         }
     }
 
@@ -1332,5 +1396,47 @@ mod tests {
             iface,
             &InterfaceId::new("fortunecookie", "broker", "attenuation-broker", "0.1.0"),
         );
+    }
+
+    // FC-0029 §33 hash-bound-narrowing rejection.
+    #[test]
+    fn narrow_grant_refuses_when_parent_is_hash_bound() {
+        use fc_authz_request::{OperationHash, RequestBinding, RequestId};
+
+        let mut parent = parent_grant();
+        parent.capability_binding = Some(RequestBinding {
+            request_id: RequestId("R-42".into()),
+            operation_hash: OperationHash(vec![0xAB; 32]),
+            policy_version: 7,
+        });
+        let additional = vec![Constraint::IntegerValue(
+            "max-open-descriptors".into(),
+            2,
+        )];
+        let err = narrow_grant(&parent, &additional)
+            .expect_err("hash-bound parent refuses narrowing");
+        match err {
+            AttenuationError::HashBoundNarrowing { parent_hash } => {
+                assert_eq!(parent_hash, OperationHash(vec![0xAB; 32]));
+            }
+            other => panic!("expected HashBoundNarrowing, got {other:?}"),
+        }
+    }
+
+    // Empty additional-constraint set is a no-op; hash-bound
+    // parents can still round-trip identity narrowing.
+    #[test]
+    fn narrow_grant_identity_ok_even_when_hash_bound() {
+        use fc_authz_request::{OperationHash, RequestBinding, RequestId};
+
+        let mut parent = parent_grant();
+        parent.capability_binding = Some(RequestBinding {
+            request_id: RequestId("R-42".into()),
+            operation_hash: OperationHash(vec![0xAB; 32]),
+            policy_version: 7,
+        });
+        let child = narrow_grant(&parent, &[]).expect("identity narrowing ok");
+        assert_eq!(child.capability_binding, parent.capability_binding);
+        assert_eq!(child.operations, parent.operations);
     }
 }

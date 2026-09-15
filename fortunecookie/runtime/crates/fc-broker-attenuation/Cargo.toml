@@ -20,6 +20,11 @@ fc-issuer          = { path = "../fc-issuer" }
 fc-verify          = { path = "../fc-verify" }
 fc-broker          = { path = "../fc-broker" }
 fc-broker-registry = { path = "../fc-broker-registry" }
+# FC-0029 §33: attenuation rejects narrowing past a hash-bound
+# capability's bound operation. `fc-authz-request` supplies the
+# `RequestBinding` shape stamped onto grants that originated from
+# hash-bound issuance.
+fc-authz-request   = { path = "../fc-authz-request" }
 fc-constraints     = { path = "../fc-constraints" }
 thiserror.workspace = true
 
