@@ -91,3 +91,10 @@ lettre     = { version = "=0.11.23", default-features = false, features = [
     "ring",
     "pool",
 ] }
+# FC-0030 WebPush contact adapter. `web-push` handles RFC 8291
+# payload encryption (ECDH over P-256 + AES-128-GCM) and VAPID JWT
+# signing. `default-features = false` disables the bundled isahc
+# HTTP client (which pulls curl → OpenSSL) — the adapter builds a
+# `WebPushMessage` and POSTs it manually through the workspace
+# `reqwest` client, keeping TLS on rustls.
+web-push   = { version = "=0.11.0", default-features = false }

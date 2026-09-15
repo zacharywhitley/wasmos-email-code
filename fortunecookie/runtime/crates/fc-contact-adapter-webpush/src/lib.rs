@@ -16,19 +16,32 @@
 //!   handed to the transport". It never means the human has
 //!   responded.
 //!
-//! # Encryption deferred
+//! # Real HTTP transport
 //!
-//! RFC 8030 §4 requires payload encryption (AES128-GCM with the
-//! ECDH-derived key over p256dh + auth secret). Doing that properly
-//! needs the `ece` or `web-push` crate, both of which pull
-//! `openssl`/`ring` into the fortunecookie build graph. The MVP
-//! sink-only variant proves the wire shape; a follow-up wraps the
-//! [`WebPushTransport::Http`] variant around a real encrypt +
-//! HTTP-POST pipeline without changing the trait boundary or the
-//! sanitized [`WebPushDelivery`] payload.
+//! [`WebPushTransport::Http`] wraps the `web-push` crate for RFC
+//! 8291 payload encryption (ECDH over P-256 + AES-128-GCM) and
+//! VAPID JWT signing, then POSTs the resulting message through the
+//! workspace `reqwest` client on rustls. The bundled `isahc`/
+//! `hyper-tls` clients that `web-push` ships are disabled at the
+//! workspace level (`default-features = false`) so no OpenSSL /
+//! curl are pulled into the tree.
+//!
+//! Payload sanitization: the encrypted body carries only the
+//! [`WebPushDelivery`] projection (challenge id, request id,
+//! action class, endpoint metadata, delivery timestamp). The
+//! challenge's prompt text, any capability material, and any
+//! bearer/response token stay out of the wire path — the browser
+//! ServiceWorker uses the challenge id to fetch the details from
+//! an authenticated response endpoint under the caller's control.
+//!
+//! [`WebPushTransport::Sink`] remains for tests + dry-run tooling
+//! and captures the same [`WebPushDelivery`] projection without
+//! any HTTP traffic.
 
 use std::sync::{Arc, Mutex};
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
 use fc_authz_request::RequestId;
@@ -72,19 +85,71 @@ pub struct WebPushDelivery {
     pub delivered_at: i64,
 }
 
+/// VAPID (Voluntary Application Server Identification) configuration
+/// for the real `Http` transport. Every push service the modern
+/// Web accepts requires the app server to prove its identity with
+/// a per-request VAPID JWT signed by an EC P-256 key; `Sink`
+/// transports do not need this.
+#[derive(Clone)]
+pub struct VapidConfig {
+    /// EC private key in either PKCS#8 PEM (`-----BEGIN PRIVATE KEY-----`)
+    /// or SEC1 PEM (`-----BEGIN EC PRIVATE KEY-----`) form. Held as
+    /// raw bytes so the key can rotate without touching this crate's
+    /// dependency graph.
+    pub private_pem: Vec<u8>,
+    /// `mailto:` URL identifying the application server operator.
+    /// Push services (FCM, Mozilla, WebPushd) log this on failure so
+    /// the operator can be contacted; RFC 8292 §2.1 mandates a
+    /// `sub` claim.
+    pub subject: String,
+}
+
 /// Where a [`WebPushContactEndpoint`] sends its payload.
 ///
-/// `Sink` is used in tests; `Http` is a marker for the real
-/// encrypt + HTTP-POST pipeline that is deferred out of the MVP.
+/// `Sink` captures every push in memory for tests and dry-run
+/// tooling. `Http` performs an actual RFC 8291 delivery: the
+/// [`WebPushDelivery`] projection is JSON-serialised, encrypted
+/// per RFC 8291 with the subscription's public key + auth secret,
+/// signed with the caller's VAPID key, and POSTed to the
+/// subscription's push service through the workspace `reqwest`
+/// client on rustls.
 #[derive(Clone)]
 pub enum WebPushTransport {
     /// In-memory sink — captures every push for test inspection.
     Sink(Arc<Mutex<Vec<WebPushDelivery>>>),
-    /// Marker for a real RFC 8030 push. Carries the caller's push
-    /// service base URL (VAPID audience). Attempting to deliver via
-    /// this variant returns [`DeliveryError::Unreachable`] in the
-    /// MVP, so a caller can spot the config mismatch.
-    Http { endpoint_url: String },
+    /// Real RFC 8030 push transport. `client` is a pre-built
+    /// `reqwest::Client` (typically shared across all endpoints);
+    /// `vapid` is the caller's identification config; `ttl_seconds`
+    /// is the push service's TTL header (how long the message may
+    /// be held while the recipient is offline).
+    Http {
+        /// Shared HTTP client. Wrapping in `Arc` keeps `Clone` cheap
+        /// so the transport can be moved into the delivery future
+        /// without a fresh connection pool per endpoint.
+        client: Arc<reqwest::Client>,
+        /// VAPID identification. `Arc` shared so the parsed PEM
+        /// isn't re-parsed on every deliver call.
+        vapid: Arc<VapidConfig>,
+        /// TTL header (seconds). Push services drop messages older
+        /// than this if the recipient is offline. A short window
+        /// (60–300s) matches FortuneCookie's freshness expectations.
+        ttl_seconds: u32,
+    },
+}
+
+impl WebPushTransport {
+    /// Convenience constructor for [`WebPushTransport::Http`] using
+    /// a default `reqwest::Client` on rustls (workspace pin).
+    pub fn http(vapid: VapidConfig, ttl_seconds: u32) -> Result<Self, DeliveryError> {
+        let client = reqwest::Client::builder()
+            .build()
+            .map_err(|e| DeliveryError::Malformed(format!("reqwest build failed: {e}")))?;
+        Ok(Self::Http {
+            client: Arc::new(client),
+            vapid: Arc::new(vapid),
+            ttl_seconds,
+        })
+    }
 }
 
 /// FC-0030 §7.1 WebPush adapter.
@@ -178,13 +243,103 @@ impl ContactEndpoint for WebPushContactEndpoint {
                         delivered_at,
                     })
                 }
-                WebPushTransport::Http { endpoint_url } => {
-                    Err(DeliveryError::Unreachable(format!(
-                        "webpush http post not wired in this build (base: {endpoint_url})"
-                    )))
-                }
+                WebPushTransport::Http {
+                    client,
+                    vapid,
+                    ttl_seconds,
+                } => http_deliver(&client, &vapid, ttl_seconds, &subscription, delivery).await,
             }
         })
+    }
+}
+
+/// RFC 8291 delivery: encrypt the sanitized [`WebPushDelivery`]
+/// projection to the subscription's key, sign with VAPID, POST to
+/// the push service. Split out so the test suite can exercise the
+/// wire path without going through the trait object.
+async fn http_deliver(
+    client: &reqwest::Client,
+    vapid: &VapidConfig,
+    ttl_seconds: u32,
+    subscription: &WebPushSubscription,
+    delivery: WebPushDelivery,
+) -> Result<DeliveryReceipt, DeliveryError> {
+    use web_push::{
+        ContentEncoding, SubscriptionInfo, VapidSignatureBuilder, WebPushMessageBuilder,
+    };
+    let delivered_at = delivery.delivered_at;
+    let delivery_id = format!("webpush-{}-{}", delivery.challenge_id, delivered_at);
+    // Serialise the sanitized projection — never the challenge
+    // prompt / capability / token — as the encrypted payload.
+    let payload = serde_json::to_vec(&delivery)
+        .map_err(|e| DeliveryError::Malformed(format!("delivery encode: {e}")))?;
+    // web-push expects base64url (no padding) strings for
+    // subscription keys; the crate's own tests use raw PushSubscription
+    // JSON, which is the same encoding.
+    let p256dh_b64 = URL_SAFE_NO_PAD.encode(&subscription.p256dh);
+    let auth_b64 = URL_SAFE_NO_PAD.encode(&subscription.auth);
+    let sub_info = SubscriptionInfo::new(&subscription.endpoint, &p256dh_b64, &auth_b64);
+
+    let mut sig_builder = VapidSignatureBuilder::from_pem(&*vapid.private_pem, &sub_info)
+        .map_err(|e| DeliveryError::Malformed(format!("vapid pem: {e}")))?;
+    sig_builder.add_claim("sub", vapid.subject.as_str());
+    let signature = sig_builder
+        .build()
+        .map_err(|e| DeliveryError::Malformed(format!("vapid sign: {e}")))?;
+
+    let mut msg_builder = WebPushMessageBuilder::new(&sub_info);
+    msg_builder.set_ttl(ttl_seconds);
+    msg_builder.set_vapid_signature(signature);
+    msg_builder.set_payload(ContentEncoding::Aes128Gcm, &payload);
+    let message = msg_builder
+        .build()
+        .map_err(|e| DeliveryError::Malformed(format!("webpush build: {e}")))?;
+
+    // web-push's `WebPushMessage` holds the endpoint, TTL, and
+    // encrypted payload. We reissue through reqwest so the
+    // rustls-tls-native-roots build stays authoritative.
+    let endpoint = message.endpoint.to_string();
+    let mut req = client
+        .post(&endpoint)
+        .header("TTL", ttl_seconds.to_string());
+    if let Some(payload) = message.payload {
+        for (name, value) in &payload.crypto_headers {
+            req = req.header(*name, value);
+        }
+        req = req
+            .header("Content-Encoding", payload.content_encoding.to_str())
+            .header("Content-Length", payload.content.len().to_string())
+            .body(payload.content);
+    }
+    // Any transport-level failure (DNS, TCP, TLS, timeout) reads
+    // as `Unreachable` — the strategy layer may retry. A push
+    // service that answered with an HTTP status maps below.
+    let response = req
+        .send()
+        .await
+        .map_err(|e| DeliveryError::Unreachable(format!("webpush transport: {e}")))?;
+    let status = response.status();
+    if status.is_success() {
+        Ok(DeliveryReceipt {
+            delivery_id,
+            delivered_at,
+        })
+    } else if status == reqwest::StatusCode::GONE {
+        // 410 Gone — the subscription is permanently invalid;
+        // the caller MUST rotate keys, no retry.
+        Err(DeliveryError::Rejected(format!(
+            "webpush subscription gone ({status})"
+        )))
+    } else if status.is_client_error() {
+        Err(DeliveryError::Rejected(format!(
+            "webpush client error {status}"
+        )))
+    } else {
+        // 5xx from the push service is transient — surface as
+        // `Unreachable` so the strategy layer can retry.
+        Err(DeliveryError::Unreachable(format!(
+            "webpush server error {status}"
+        )))
     }
 }
 
@@ -272,16 +427,121 @@ mod tests {
         assert!(matches!(err, DeliveryError::Malformed(_)));
     }
 
-    #[test]
-    fn http_variant_is_marker_only_in_mvp() {
-        let endpoint = WebPushContactEndpoint::new(
-            valid_subscription(),
-            WebPushTransport::Http {
-                endpoint_url: "https://push.example.com".into(),
+    // Known-good test VAPID EC private key (matches the one shipped
+    // in web-push's own resources/vapid_test_key.pem). Suitable only
+    // for local test signing.
+    const TEST_VAPID_PEM: &[u8] = b"-----BEGIN EC PRIVATE KEY-----\n\
+MHcCAQEEIMwug/U2ds75hkEIeou9s0kj1ziCJETswt5S9ztJ2L5SoAoGCCqGSM49\n\
+AwEHoUQDQgAEyjUeooXqyQxljKSu17126pjAEPTyYNApO6dGQl0PexMn0T7LI3qw\n\
+mU9ZOko2Gn7LYp5LqgA0cX6rfDftsKVvtQ==\n\
+-----END EC PRIVATE KEY-----\n";
+
+    // Real base64url-encoded subscription keys from web-push's own
+    // test corpus. Decoded here so the caller-facing API (raw
+    // Vec<u8>) stays honest.
+    fn real_subscription(endpoint: String) -> WebPushSubscription {
+        let p256dh = URL_SAFE_NO_PAD
+            .decode("BH1HTeKM7-NwaLGHEqxeu2IamQaVVLkcsFHPIHmsCnqxcBHPQBprF41bEMOr3O1hUQ2jU1opNEm1F_lZV_sxMP8")
+            .unwrap();
+        let auth = URL_SAFE_NO_PAD.decode("sBXU5_tIYz-5w7G2B25BEw").unwrap();
+        WebPushSubscription {
+            endpoint,
+            p256dh,
+            auth,
+        }
+    }
+
+    #[tokio::test]
+    async fn http_transport_posts_encrypted_body_with_vapid_header() {
+        use wiremock::matchers::{header_exists, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/push/abc"))
+            .and(header_exists("authorization"))
+            .and(header_exists("content-encoding"))
+            .and(header_exists("ttl"))
+            .respond_with(ResponseTemplate::new(201))
+            .mount(&server)
+            .await;
+
+        let transport = WebPushTransport::http(
+            VapidConfig {
+                private_pem: TEST_VAPID_PEM.to_vec(),
+                subject: "mailto:ops@example.com".into(),
             },
+            60,
+        )
+        .expect("http transport");
+        let endpoint = WebPushContactEndpoint::new(
+            real_subscription(format!("{}/push/abc", server.uri())),
+            transport,
             "phone",
         );
-        let err = block_on(endpoint.deliver(&sample_challenge())).unwrap_err();
-        assert!(matches!(err, DeliveryError::Unreachable(_)));
+        let receipt = endpoint
+            .deliver(&sample_challenge())
+            .await
+            .expect("push delivered");
+        assert!(receipt.delivery_id.starts_with("webpush-HC-9-"));
+
+        // §8.1 sanity: the encrypted body is opaque (proof of
+        // aes128gcm encoding). The plaintext prompt cannot appear
+        // in an encrypted payload by construction — but we also
+        // grep the raw bytes to be paranoid.
+        let requests = server.received_requests().await.expect("requests");
+        assert_eq!(requests.len(), 1);
+        let req = &requests[0];
+        assert_eq!(req.method, wiremock::http::Method::POST);
+        let auth = req
+            .headers
+            .get("authorization")
+            .expect("vapid authorization")
+            .to_str()
+            .unwrap();
+        assert!(auth.starts_with("vapid"), "not a VAPID header: {auth}");
+        let ce = req
+            .headers
+            .get("content-encoding")
+            .expect("content-encoding")
+            .to_str()
+            .unwrap();
+        assert_eq!(ce, "aes128gcm");
+        assert!(!req.body.is_empty(), "encrypted body must be non-empty");
+        assert!(!req.body.windows(b"SECRET-PROMPT-DO-NOT-LEAK".len())
+            .any(|w| w == b"SECRET-PROMPT-DO-NOT-LEAK"),
+            "sanitized push must not leak prompt in wire body");
+    }
+
+    #[tokio::test]
+    async fn http_transport_maps_410_gone_to_rejected() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/push/dead"))
+            .respond_with(ResponseTemplate::new(410))
+            .mount(&server)
+            .await;
+
+        let transport = WebPushTransport::http(
+            VapidConfig {
+                private_pem: TEST_VAPID_PEM.to_vec(),
+                subject: "mailto:ops@example.com".into(),
+            },
+            60,
+        )
+        .expect("http transport");
+        let endpoint = WebPushContactEndpoint::new(
+            real_subscription(format!("{}/push/dead", server.uri())),
+            transport,
+            "phone",
+        );
+        let err = endpoint
+            .deliver(&sample_challenge())
+            .await
+            .expect_err("410 is Rejected");
+        assert!(matches!(err, DeliveryError::Rejected(_)), "got: {err:?}");
     }
 }

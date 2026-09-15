@@ -1,7 +1,7 @@
 [package]
 name        = "fc-contact-adapter-webpush"
 version     = "0.1.0"
-description = "WebPush (RFC 8030) ContactEndpoint adapter (FC-0030 §7.1). MVP is sink-only — encryption + HTTP POST are deferred so this build does not pull `ece`/`web-push`/`reqwest`. The wire types (WebPushSubscription, WebPushDelivery) already match RFC 8030 so a follow-up wires the crypto without changing the trait boundary."
+description = "WebPush (RFC 8030) ContactEndpoint adapter (FC-0030 §7.1). `WebPushTransport::Sink` captures rendered pushes for tests; `WebPushTransport::Http` builds an RFC 8291 message (VAPID + optional AES128-GCM payload via `web-push`, isahc/curl disabled) and POSTs it through the workspace `reqwest` client on rustls. The wire body carries no prompt/token/capability material — the ServiceWorker uses the challenge id to fetch details through an authenticated response endpoint (§8.1)."
 edition.workspace      = true
 license.workspace      = true
 repository.workspace   = true
@@ -12,6 +12,27 @@ publish = false
 fc-authz-request  = { path = "../fc-authz-request" }
 fc-human-contact  = { path = "../fc-human-contact" }
 serde.workspace     = true
+# Real transport: `web-push` handles RFC 8291 payload encryption
+# (ECDH over P-256 + AES-128-GCM) and VAPID JWT signing. Default
+# features are disabled to keep out the bundled isahc client (which
+# pulls curl → OpenSSL); the adapter builds a `WebPushMessage` and
+# POSTs it manually through the workspace `reqwest` client on
+# rustls.
+web-push.workspace  = true
+reqwest.workspace   = true
+serde_json.workspace = true
+# `base64` at 0.22 is already in the workspace transitively (via
+# reqwest → hyper's cookie handling). The webpush adapter encodes
+# the caller-supplied raw `p256dh`/`auth` bytes as base64url without
+# padding — the wire form `web-push::SubscriptionInfo` expects —
+# before handing them to the RFC 8291 message builder.
+base64             = "0.22"
 
 [dev-dependencies]
 serde_json.workspace = true
+# Tests that exercise `WebPushTransport::Http` mock the RFC 8030
+# push service through wiremock; those tests are the only place a
+# tokio runtime is required, so tokio and wiremock stay in
+# dev-deps.
+tokio.workspace     = true
+wiremock.workspace  = true

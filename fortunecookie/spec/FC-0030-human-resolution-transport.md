@@ -393,19 +393,21 @@ Notably: **Phase 3's `HumanResolver` in FC-0029 gains a required dependency on F
 | `fc-human-contact`                 | `human-contact` WIT bindings + `ContactEndpoint` trait for adapters.                                             | Phase 3 ✓ MVP |
 | `fc-human-response`                | `human-response` WIT bindings + host-side implementation delegating to `fc-authz-manager` (FC-0029 §75).         | Phase 3 ✓ MVP |
 | `fc-contact-registry`              | `contact-registry` WIT bindings + reference `MemoryContactRegistry` for tests.                                   | Phase 3 ✓ MVP |
-| `fc-contact-adapter-wasmos`        | WasmOS-session delivery adapter. Ships with the WasmOS distribution; standalone FortuneCookie builds skip it.    | Phase 3 ✓ MVP (sink) |
-| `fc-contact-adapter-webpush`       | WebPush RFC 8030 delivery adapter (application-server side; the browser subscription is out of scope).           | Phase 3 ✓ MVP (sink) |
+| `fc-contact-adapter-wasmos`        | WasmOS-session delivery adapter. POSTs to a WasmOS runtime session-push endpoint via `reqwest`.                  | Phase 3 ✓ MVP (sink + `WasmosTransport::Api`) |
+| `fc-contact-adapter-webpush`       | WebPush RFC 8030 delivery adapter (application-server side; the browser subscription is out of scope).           | Phase 3 ✓ MVP (sink + `WebPushTransport::Http`) |
 | `fc-contact-adapter-cli`           | CLI notification adapter (writes to a control socket + emits a desktop notification).                            | Phase 3 ✓ MVP (sink) |
-| `fc-contact-adapter-email`         | SMTP delivery adapter. Rendering + template selection is a separate module.                                      | Phase 3 ✓ MVP (sink) |
+| `fc-contact-adapter-email`         | SMTP delivery adapter. Rendering + template selection is a separate module.                                      | Phase 3 ✓ MVP (sink + `EmailTransport::Smtp`) |
 | `fc-contact-adapter-slack`         | Slack (Web API) delivery adapter. Same rendering separation.                                                     | Phase 3 ✓ MVP (sink + Slack `chat.postMessage`) |
 | `fc-delivery-strategy`             | Primary / broadcast-all / quorum strategies. Policy-driven selection.                                            | Phase 3 ✓ MVP |
 
-**MVP status legend.** "✓ MVP" means the crate compiles + tests pass in-tree with the Rust core of FC-0030's contract wired end-to-end (see the `fc-resolver-human` acceptance test). "(sink)" adapters ship with an in-memory transport variant that exercises the sanitized §8.1 payload path; a real-transport variant (`WasmosTransport::Session`, `WebPushTransport::Http`, `EmailTransport::Smtp`) is present as a marker enum returning [`DeliveryError::Unreachable`] until a follow-up wires the specific transport client:
+**MVP status legend.** "✓ MVP" means the crate compiles + tests pass in-tree with the Rust core of FC-0030's contract wired end-to-end (see the `fc-resolver-human` acceptance test). Every adapter ships an in-memory `Sink` variant that exercises the sanitized §8.1 payload path, and — as of this pass — every network adapter also ships a real transport:
 
-- **WebPush** needs RFC 8030 payload encryption (AES128-GCM over the ECDH-derived key). `ece` or `web-push` pull `openssl`/`ring` into the FortuneCookie build graph; deferred.
-- **Email** needs `lettre` (SMTP + TLS). Deferred for the same dependency-weight reason.
-- **Slack** now ships a real transport: `SlackTransport::Api { client, base_url, token }` POSTs the sanitized Block-Kit payload to Slack `chat.postMessage` via `reqwest` (rustls-tls-native-roots + json). Adapter unit tests use `wiremock` to assert the wire body carries only `channel` + `blocks` — the challenge prompt, bearer token, and capability material stay out of it.
-- **WasmOS** needs the WasmOS session-push SDK. Ships with the WasmOS distribution; a standalone FortuneCookie build cannot link it.
+- **WebPush** — `WebPushTransport::Http` builds an RFC 8291 message via the `web-push` crate (VAPID JWT + ECDH P-256 + AES-128-GCM), then POSTs through the workspace `reqwest` client on rustls. The bundled isahc/hyper clients that ship with `web-push` are disabled via `default-features = false` so no OpenSSL / curl leak into the build graph. The encrypted body carries only the sanitized `WebPushDelivery` projection; the plaintext prompt cannot appear in the wire body by construction.
+- **Email** — `EmailTransport::Smtp` delegates to `lettre::AsyncSmtpTransport` on rustls (`tokio1-rustls-tls` + `webpki-roots` + `ring`); supports both submission (587 STARTTLS) and implicit-TLS (465). Rendered subject + body follow §8.1 (no challenge body, no capability material).
+- **Slack** — `SlackTransport::Api { client, base_url, token }` POSTs the sanitized Block-Kit payload to Slack `chat.postMessage` via `reqwest` (rustls-tls-native-roots + json). Adapter unit tests use `wiremock` to assert the wire body carries only `channel` + `blocks` — the challenge prompt, bearer token, and capability material stay out of it.
+- **WasmOS** — `WasmosTransport::Api` POSTs the sanitized delivery to a WasmOS runtime session-push endpoint via `reqwest`. Configurable URL + bearer token; ships with the WasmOS distribution.
+
+Each real transport has at least one `wiremock`-based test verifying the wire shape and one negative-path test verifying the vendor error envelope is mapped to `DeliveryError::Rejected`.
 
 The response side is a single interface with one implementation; delivery is the plural side. This mirrors the design principle that **one authenticated response channel** faces **many notification transports**.
 
