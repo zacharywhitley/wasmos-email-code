@@ -1,0 +1,23 @@
+[package]
+name        = "security-model-core"
+version     = "0.1.0"
+description = "FC-0031 §43.1 — canonical IR, deterministic IDs, canonical CBOR serialisation, and SHA-256 model hashing for application security models. No wasmtime / no runtime dependency."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+# Per FC-0031 §43.1 / §44, this crate MUST NOT depend on TegmentumIAM,
+# FortuneCookie, WasmOS, or a WebAssembly runtime. Only serialisation,
+# hashing, and error primitives are permitted.
+[dependencies]
+ciborium.workspace   = true
+# hex is needed for the Display / serde impls of `ModelId` and the
+# per-entity ID newtypes; it is otherwise a leaf dep and does not
+# introduce any runtime linkage.
+hex.workspace        = true
+sha2.workspace       = true
+serde.workspace      = true
+serde_json.workspace = true
+thiserror.workspace  = true
