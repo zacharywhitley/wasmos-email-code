@@ -3697,6 +3697,7 @@ pub(crate) enum StructuralEquivalence {
 
 impl StructuralEquivalence {
     /// True only when the walker proved equivalence.
+    #[allow(dead_code)]
     pub(crate) fn is_equivalent(self) -> bool {
         matches!(self, StructuralEquivalence::Equivalent)
     }
@@ -4155,6 +4156,12 @@ pub(crate) fn try_synthesize_union_instance_type(
 
     // Bail on unhandled constructs BEFORE we start emitting anything —
     // avoids leaving a partial InstanceType lying around.
+    //
+    // Handled: inline `Type(ComponentType::Func(_))` + Export{Func(idx)}.
+    // Alias / CoreType / non-Func Type declarations return Unhandled;
+    // the emit-path wiring falls back to the diagnostic message that
+    // enumerates per-source missing exports. Extending coverage to
+    // alias-outer + resource shapes is Blocker 1's remaining piece.
     for decls in candidates {
         for decl in decls.iter() {
             match decl {
@@ -4169,7 +4176,7 @@ pub(crate) fn try_synthesize_union_instance_type(
                 },
                 ITD::Alias(_) => {
                     return Err(SynthesisError::Unhandled {
-                        reason: "Alias declaration (Blocker 1)".into(),
+                        reason: "Alias declaration (Blocker 1 remaining piece)".into(),
                     });
                 }
                 ITD::CoreType(_) => {
