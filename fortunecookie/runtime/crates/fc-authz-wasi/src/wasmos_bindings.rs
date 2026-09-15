@@ -50,9 +50,77 @@ use wasmos_runtime_api::{
 
 use crate::{WaitError, WakingManager};
 use fc_authz_request::{
-    AuthorizationOutcome, CapabilityReference, Operation as InternalOperation,
-    Requirement as InternalRequirement, RequestState, Scope, UseCount,
+    AuthorizationEventKind, AuthorizationOutcome, CapabilityReference,
+    Operation as InternalOperation, Requirement as InternalRequirement, RequestState, Scope,
+    UseCount,
 };
+
+/// FC-0029 §23/§24 event-log entry — WitRecord mirror carrying
+/// enough of an [`fc_authz_request::AuthorizationEvent`] for a
+/// guest to reason about the request's lifecycle without decoding
+/// the full internal variant vocabulary.
+///
+/// Wire form:
+/// ```text
+/// record {
+///     sequence: u64,
+///     at-unix-ms: s64,
+///     kind: string,
+///     requirement-id: option<string>,
+///     deny-code: option<string>,
+/// }
+/// ```
+///
+/// The `kind` field is a stable kebab-lower discriminant
+/// (matching the internal `AuthorizationEventKind`'s serde tag);
+/// `requirement-id` is populated for `requirement-satisfied` and
+/// `requirement-added` kinds, `deny-code` for `decision-denied`.
+#[derive(Debug, Clone, PartialEq, WitRecord)]
+pub struct RequestEventView {
+    /// Monotonic per-request sequence number, starting at 0.
+    pub sequence: u64,
+    /// POSIX epoch seconds at which the manager stamped the event.
+    pub at_unix_ms: i64,
+    /// Kebab-lower discriminant (`"created"`,
+    /// `"requirement-satisfied"`, `"decision-allowed"`,
+    /// `"decision-denied"`, `"requirement-added"`).
+    pub kind: String,
+    /// Which requirement, when the kind carries one.
+    pub requirement_id: Option<String>,
+    /// Deny code, when the kind carries one.
+    pub deny_code: Option<String>,
+}
+
+impl RequestEventView {
+    fn from_event(event: fc_authz_request::AuthorizationEvent) -> Self {
+        let (kind_str, requirement_id, deny_code) = match event.kind {
+            AuthorizationEventKind::Created => ("created".to_owned(), None, None),
+            AuthorizationEventKind::RequirementSatisfied { requirement_id } => (
+                "requirement-satisfied".to_owned(),
+                Some(requirement_id.as_str().to_owned()),
+                None,
+            ),
+            AuthorizationEventKind::DecisionAllowed => {
+                ("decision-allowed".to_owned(), None, None)
+            }
+            AuthorizationEventKind::DecisionDenied { code } => {
+                ("decision-denied".to_owned(), None, Some(code))
+            }
+            AuthorizationEventKind::RequirementAdded { requirement_id } => (
+                "requirement-added".to_owned(),
+                Some(requirement_id.as_str().to_owned()),
+                None,
+            ),
+        };
+        Self {
+            sequence: event.sequence,
+            at_unix_ms: event.at,
+            kind: kind_str,
+            requirement_id,
+            deny_code,
+        }
+    }
+}
 
 /// FC-0029 §30 operation — WitRecord mirror of
 /// [`fc_authz_request::Operation`]. Carries the four fields that
@@ -629,6 +697,41 @@ impl RequestsHost {
         })
     }
 
+    /// FC-0029 §23/§24 `poll-next-event` — pre-stream substitute
+    /// for `events.subscribe(request-id) -> stream<request-event>`.
+    /// Returns the next event with `sequence >= from_sequence`, or
+    /// `None` when no such event exists yet.
+    ///
+    /// A guest polls this in a loop, advancing `from_sequence` past
+    /// each event it receives; the wire behaviour is identical to
+    /// a stream subscription except the guest owns pacing. This
+    /// works today with only wasmos primitives that already exist
+    /// (`option<record>` return); a true `stream<T>` binding waits
+    /// on `wasmos-runtime-api` growing a host-side stream primitive
+    /// (currently `Value::Stream` is defined but has no
+    /// `StreamWriter` / `open_stream` helper to construct one from
+    /// a Rust future).
+    ///
+    /// Auto-kebab: `poll_next_event` → `poll-next-event`.
+    fn poll_next_event(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        request_id: String,
+        from_sequence: u64,
+    ) -> RuntimeResult<Option<RequestEventView>> {
+        let id = fc_authz_request::RequestId::new(request_id);
+        let events = self
+            .waking
+            .manager()
+            .store()
+            .events(&id)
+            .map_err(|e| RuntimeError::msg(format!("poll_next_event: {e}")))?;
+        Ok(events
+            .into_iter()
+            .find(|e| e.sequence >= from_sequence)
+            .map(RequestEventView::from_event))
+    }
+
     /// FC-0029 §22 `add-requirement` — post-hoc adds a requirement
     /// to a live request. The manager rejects on terminal requests.
     /// Fires the wake registry so a pending waiter sees the state
@@ -809,7 +912,9 @@ mod tests {
     use super::*;
     use crate::WakeRegistry;
     use fc_authz_manager::{AuthorizationRequestManager, AuthorizeInput};
-    use fc_authz_request::{OperationHash, RequestState, Requirement, RequirementId};
+    use fc_authz_request::{
+        OperationHash, RequestState, Requirement, RequirementId, SatisfiedValue,
+    };
     use fc_authz_store::MemoryAuthorizationStore;
     use fc_resolver::{ResolutionStatus, Resolver, ResolverRegistry, RetryPolicy};
     use std::sync::Arc;
@@ -1548,6 +1653,111 @@ mod tests {
         match restored.outcome {
             AuthorizationOutcomeView::Allowed(c) => assert_eq!(c, cap),
             other => panic!("expected Allowed, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn requests_poll_next_event_yields_lifecycle_events() {
+        // Pre-stream substitute for events.subscribe. Guest polls
+        // with from_sequence advanced past each event; wire form
+        // is `option<record>` which the wasmos derive supports
+        // today without any new primitives.
+        use wasmos_runtime_api::WitBridge;
+
+        // Deterministic resolver so we can drive Waiting → Allowed
+        // with predictable events.
+        let store = Arc::new(MemoryAuthorizationStore::new());
+        let resolver = Arc::new(fc_resolver_test::DeterministicResolver::new());
+        let mut registry = ResolverRegistry::new();
+        registry.register(resolver.clone());
+        let manager = Arc::new(AuthorizationRequestManager::new(
+            store,
+            registry,
+            ticking_clock(),
+        ));
+        let waking = WakingManager::new(manager, WakeRegistry::new());
+
+        let (id, _) = waking
+            .authorize(AuthorizeInput {
+                operation_hash: OperationHash(b"poll-events".to_vec()),
+                requirements: vec![require_deterministic("R1")],
+                audit_context: None,
+                capability_policy: None,
+            })
+            .expect("authorize");
+        // Drive to Allowed by supplying the resolver value.
+        resolver.set_response(
+            id.clone(),
+            RequirementId::new("R1"),
+            SatisfiedValue::Boolean(true),
+        );
+        waking
+            .submit_fact(
+                &id,
+                &RequirementId::new("R1"),
+                SatisfiedValue::Boolean(true),
+                "deterministic",
+            )
+            .expect("submit");
+
+        let host = RequestsHost::new(waking);
+        let imports = HostImports::new().register_sync(
+            "fortunecookie:authorization-request/requests@0.1.0",
+            host,
+        );
+        let handler = imports
+            .get("fortunecookie:authorization-request/requests@0.1.0")
+            .unwrap();
+
+        // Drain the event log from sequence 0. Expect Created (0)
+        // → RequirementSatisfied (1) → DecisionAllowed (2) → None.
+        let mut events: Vec<RequestEventView> = Vec::new();
+        let mut next_seq: u64 = 0;
+        for _ in 0..8 {
+            let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx));
+            let mut ctx = HostCallContext::new(boxed);
+            let mut out = handler
+                .call(
+                    &mut ctx,
+                    "poll-next-event",
+                    vec![
+                        Value::String(id.as_str().into()),
+                        Value::U64(next_seq),
+                    ],
+                )
+                .await
+                .expect("poll");
+            let opt_val = out.pop().unwrap();
+            let opt: Option<RequestEventView> =
+                <Option<RequestEventView> as WitBridge>::from_value(opt_val)
+                    .expect("option round-trip");
+            match opt {
+                Some(ev) => {
+                    next_seq = ev.sequence + 1;
+                    events.push(ev);
+                }
+                None => break,
+            }
+        }
+        assert_eq!(events.len(), 3, "3 lifecycle events");
+        assert_eq!(events[0].kind, "created");
+        assert_eq!(events[1].kind, "requirement-satisfied");
+        assert_eq!(events[1].requirement_id.as_deref(), Some("R1"));
+        assert_eq!(events[2].kind, "decision-allowed");
+    }
+
+    // Helper for the poll_next_event test — needs a deterministic
+    // resolver rather than the PendingResolver the rest of the
+    // suite uses.
+    fn require_deterministic(id: &str) -> Requirement {
+        Requirement {
+            id: RequirementId::new(id),
+            resolver_kind: "deterministic".into(),
+            attribute: "x".into(),
+            details: None,
+            satisfied: None,
+            provenance: None,
+            target_principal: None,
         }
     }
 
