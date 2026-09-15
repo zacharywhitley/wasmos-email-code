@@ -64,6 +64,12 @@ use thiserror::Error;
 #[cfg(feature = "continuity-store")]
 pub use fc_authz_store_continuity::ContinuityAuthorizationStore;
 
+// FC-0029 §22 host-side bindings for the wasmos runtime abstraction.
+// See the module docstring for the wire-up pattern and the reason
+// this crate never depends on `wasmtime` directly.
+#[cfg(feature = "wasmos-host-bindings")]
+pub mod wasmos_bindings;
+
 /// Shared wake-registry state. See module doc.
 #[derive(Default)]
 pub struct WakeRegistry {

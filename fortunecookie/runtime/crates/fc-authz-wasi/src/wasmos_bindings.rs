@@ -1,0 +1,286 @@
+//! FC-0029 §22 request-management host bindings, routed through
+//! [`wasmos_runtime_api`] — the wasmos runtime abstraction that
+//! ADR-0029 shipped so FortuneCookie crates never name `wasmtime::`
+//! types directly.
+//!
+//! # What this module ships
+//!
+//! [`RequestsHost`] — a `#[host_iface(sync)]` impl over
+//! [`Arc<WakingManager>`] that dispatches the two sync FC-0029 §22
+//! entry points a runtime can serve today:
+//!
+//! * `cancel(request-id)` — the FC-0029 §17 `Waiting → Cancelled`
+//!   transition.
+//! * `expire(request-id)` — the FC-0029 §17 `Waiting → Expired`
+//!   transition.
+//!
+//! Both dispatch synchronously through the manager and, on success,
+//! fire the wake registry so any pending `wait_for_terminal` future
+//! resolves.
+//!
+//! # What's deferred
+//!
+//! The full §22-§23 surface (`authorization.authorize`,
+//! `requests.get`, `requests.wait`, `events.subscribe`, and the
+//! §4.2 `responses` interface) requires async-mode `#[host_iface]`
+//! plus WIT record derives (`request-snapshot`, `authorization-
+//! outcome`, `request-event`, ...) plus stream/future
+//! serialisation. Each additional interface is a distinct slice on
+//! this same substrate. This module lands the pattern; follow-on
+//! slices grow from here without churning `Cargo.toml` or the
+//! feature gate.
+//!
+//! # Install path
+//!
+//! ```text
+//!   let host = RequestsHost::new(waking);
+//!   let imports = HostImports::new()
+//!       .register_sync(
+//!           "fortunecookie:authorization-request/requests@0.1.0",
+//!           host,
+//!       );
+//!   // In an adapter crate (never in this crate):
+//!   //   wasmos_runtime_wasmtime_v48::async_bridge::install_host_imports(
+//!   //       engine, linker, component, imports)?;
+//! ```
+
+use std::sync::Arc;
+
+use wasmos_runtime_api::{host_iface, HostCallContext, RuntimeError, RuntimeResult};
+
+use crate::WakingManager;
+
+/// FC-0029 §22 sync host bindings over a [`WakingManager`].
+///
+/// Constructed once, registered under the interface name
+/// `fortunecookie:authorization-request/requests@0.1.0`. Cheap to
+/// clone — `WakingManager` is `Arc` internally.
+#[derive(Clone)]
+pub struct RequestsHost {
+    waking: WakingManager,
+}
+
+impl RequestsHost {
+    /// Wrap `waking` so a wasmos adapter can install it as a host
+    /// import into a component instance.
+    pub fn new(waking: WakingManager) -> Self {
+        Self { waking }
+    }
+
+    /// Underlying [`WakingManager`], for tests or callers that
+    /// want to drive the same wake registry a guest reaches.
+    pub fn waking(&self) -> &WakingManager {
+        &self.waking
+    }
+}
+
+#[host_iface(sync)]
+impl RequestsHost {
+    /// FC-0029 §17 caller cancel — `Waiting → Cancelled`. The
+    /// manager transitions the request and fires the wake registry;
+    /// any pending `wait_for_terminal` future resolves with the
+    /// stored outcome (which for Cancelled is `None`, surfacing
+    /// `WaitError::TerminalWithoutOutcome` — that shape is expected
+    /// until §46 grows a cancel-outcome variant).
+    ///
+    /// Auto-kebab: `cancel` → `cancel`.
+    fn cancel(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        request_id: String,
+    ) -> RuntimeResult<()> {
+        let request_id = fc_authz_request::RequestId::new(request_id);
+        self.waking
+            .cancel(&request_id)
+            .map_err(|e| RuntimeError::msg(format!("cancel failed: {e}")))
+    }
+
+    /// FC-0029 §17 deadline-driven expiry — `Waiting → Expired`.
+    /// A future async manager (Phase 2+) schedules this off the
+    /// request's deadline; today it's an operator-driven poke.
+    ///
+    /// Auto-kebab: `expire` → `expire`.
+    fn expire(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        request_id: String,
+    ) -> RuntimeResult<()> {
+        let request_id = fc_authz_request::RequestId::new(request_id);
+        self.waking
+            .expire(&request_id)
+            .map_err(|e| RuntimeError::msg(format!("expire failed: {e}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::WakeRegistry;
+    use fc_authz_manager::{AuthorizationRequestManager, AuthorizeInput};
+    use fc_authz_request::{OperationHash, RequestState, Requirement, RequirementId};
+    use fc_authz_store::MemoryAuthorizationStore;
+    use fc_resolver::{ResolutionStatus, Resolver, ResolverRegistry, RetryPolicy};
+    use std::sync::atomic::{AtomicI64, Ordering};
+    use wasmos_runtime_api::{HostCallCtxImpl, HostImports, Value};
+
+    struct PendingResolver;
+    impl Resolver for PendingResolver {
+        fn kind(&self) -> &str {
+            "static-pending"
+        }
+        fn retry_policy(&self) -> RetryPolicy {
+            RetryPolicy::Never
+        }
+        fn resolve(
+            &self,
+            _r: &fc_authz_request::RequestId,
+            _q: &Requirement,
+        ) -> ResolutionStatus {
+            ResolutionStatus::Pending
+        }
+    }
+
+    struct StubCtx;
+    impl HostCallCtxImpl for StubCtx {
+        fn new_host_resource(
+            &mut self,
+            _interface: &str,
+            _resource_name: &str,
+            _rep: u32,
+        ) -> RuntimeResult<Value> {
+            panic!("test handler shouldn't need new_host_resource")
+        }
+        fn resource_rep(&mut self, _value: &Value) -> RuntimeResult<u32> {
+            panic!("test handler shouldn't need resource_rep")
+        }
+    }
+
+    fn ticking_clock() -> Arc<dyn Fn() -> i64 + Send + Sync> {
+        let counter = Arc::new(AtomicI64::new(100));
+        Arc::new(move || counter.fetch_add(1, Ordering::SeqCst))
+    }
+
+    fn require(id: &str) -> Requirement {
+        Requirement {
+            id: RequirementId::new(id),
+            resolver_kind: "static-pending".into(),
+            attribute: "x".into(),
+            details: None,
+            satisfied: None,
+            provenance: None,
+            target_principal: None,
+        }
+    }
+
+    fn build_waking() -> WakingManager {
+        let store = Arc::new(MemoryAuthorizationStore::new());
+        let mut registry = ResolverRegistry::new();
+        registry.register(Arc::new(PendingResolver));
+        let manager = Arc::new(AuthorizationRequestManager::new(
+            store,
+            registry,
+            ticking_clock(),
+        ));
+        WakingManager::new(manager, WakeRegistry::new())
+    }
+
+    #[tokio::test]
+    async fn requests_cancel_via_host_iface_transitions_to_cancelled() {
+        let waking = build_waking();
+        let (id, _) = waking
+            .authorize(AuthorizeInput {
+                operation_hash: OperationHash(b"cancel-test".to_vec()),
+                requirements: vec![require("R1")],
+                audit_context: None,
+                capability_policy: None,
+            })
+            .expect("authorize");
+
+        // Install via HostImports — the same registration the
+        // wasmos adapter's install_host_imports consumes.
+        let host = RequestsHost::new(waking.clone());
+        let imports = HostImports::new().register_sync(
+            "fortunecookie:authorization-request/requests@0.1.0",
+            host,
+        );
+        let handler = imports
+            .get("fortunecookie:authorization-request/requests@0.1.0")
+            .expect("registered");
+
+        let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx));
+        let mut ctx = HostCallContext::new(boxed);
+        let out = handler
+            .call(&mut ctx, "cancel", vec![Value::String(id.as_str().into())])
+            .await
+            .expect("cancel dispatch");
+        assert!(out.is_empty(), "cancel returns unit");
+
+        let snapshot = waking.poll_snapshot(&id).expect("snapshot");
+        assert_eq!(snapshot.state, RequestState::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn requests_expire_via_host_iface_transitions_to_expired() {
+        let waking = build_waking();
+        let (id, _) = waking
+            .authorize(AuthorizeInput {
+                operation_hash: OperationHash(b"expire-test".to_vec()),
+                requirements: vec![require("R1")],
+                audit_context: None,
+                capability_policy: None,
+            })
+            .expect("authorize");
+
+        let host = RequestsHost::new(waking.clone());
+        let imports = HostImports::new().register_sync(
+            "fortunecookie:authorization-request/requests@0.1.0",
+            host,
+        );
+        let handler = imports
+            .get("fortunecookie:authorization-request/requests@0.1.0")
+            .unwrap();
+
+        let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx));
+        let mut ctx = HostCallContext::new(boxed);
+        handler
+            .call(&mut ctx, "expire", vec![Value::String(id.as_str().into())])
+            .await
+            .expect("expire dispatch");
+
+        let snapshot = waking.poll_snapshot(&id).expect("snapshot");
+        assert_eq!(snapshot.state, RequestState::Expired);
+    }
+
+    #[tokio::test]
+    async fn requests_cancel_on_unknown_id_surfaces_error() {
+        let waking = build_waking();
+        let host = RequestsHost::new(waking);
+        let imports = HostImports::new().register_sync(
+            "fortunecookie:authorization-request/requests@0.1.0",
+            host,
+        );
+        let handler = imports
+            .get("fortunecookie:authorization-request/requests@0.1.0")
+            .unwrap();
+
+        let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx));
+        let mut ctx = HostCallContext::new(boxed);
+        let err = handler
+            .call(
+                &mut ctx,
+                "cancel",
+                vec![Value::String("no-such-id".into())],
+            )
+            .await
+            .expect_err("unknown id must error");
+        // The manager surfaces StoreError::NotFound which flows
+        // through WaitError::Manager into RuntimeError::execution
+        // — the exact message shape is manager-owned, we just
+        // assert some error came back.
+        let msg = format!("{err:?}");
+        assert!(
+            msg.contains("cancel failed") || msg.contains("not found") || msg.contains("NotFound"),
+            "unexpected error shape: {msg}"
+        );
+    }
+}

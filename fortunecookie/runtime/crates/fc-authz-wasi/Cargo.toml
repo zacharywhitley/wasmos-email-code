@@ -26,6 +26,16 @@ continuity-store = [
     "fc-authz-store-continuity/continuity",
     "dep:fc-resolver",
 ]
+# Off by default. When on, pulls in `wasmos-runtime-api` (from the
+# sibling wasmos workspace's `runtime/api/` path) and exposes the
+# `wasmos_bindings` module — `#[host_iface(sync)]` impls over
+# [`WakingManager`] for the sync subset of the FC-0029 §22 requests
+# surface. A wasmos adapter (`wasmos-runtime-wasmtime-v48`, WAMR,
+# edge) then installs the resulting `HostImports` into a concrete
+# runtime. See the module for the initial slice (cancel + expire);
+# async surfaces (authorize / wait / subscribe / respond) are a
+# multi-session follow-up in the same shape.
+wasmos-host-bindings = ["dep:wasmos-runtime-api"]
 
 [dependencies]
 # fc-authz-manager: the authoritative source of request state. The
@@ -48,6 +58,13 @@ fc-authz-store = { path = "../fc-authz-store" }
 # `ResolverRegistry` (which the manager takes verbatim). Without
 # the feature stays dev-only.
 fc-resolver    = { path = "../fc-resolver",    optional = true }
+# wasmos-runtime-api: only pulled into the main dep tree when
+# `wasmos-host-bindings` is on. The path reaches out of the
+# fortunecookie nested workspace up to the wasmos root's
+# `runtime/api/` (same pattern wasm-continuity uses at one fewer
+# ../). This is the ONLY way this crate names wasmos types;
+# `wasmtime::*` is architecturally forbidden per ADR-0029.
+wasmos-runtime-api = { path = "../../../../runtime/api", optional = true }
 # thiserror: consistent with the rest of fortunecookie.
 thiserror = { workspace = true }
 
@@ -92,3 +109,7 @@ thiserror = { workspace = true }
 fc-resolver      = { path = "../fc-resolver" }
 fc-resolver-test = { path = "../fc-resolver-test" }
 fc-authz-store   = { path = "../fc-authz-store" }
+# tokio: only the wasmos-host-bindings inline tests need an async
+# runtime (the emitted host_iface dispatch is async). Kept in
+# dev-deps so a default no-feature build stays runtime-agnostic.
+tokio            = { version = "1", features = ["rt-multi-thread", "macros"] }
