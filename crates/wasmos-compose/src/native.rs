@@ -3056,24 +3056,48 @@ fn compute_source_import_shapes(
 }
 
 /// Slice-10 canonical-source selection: for each import name that
-/// appears in >1 source, mark a source as CANONICAL only when its
-/// declared shape (set of exports in its instance-type declaration)
-/// is a strict superset of every other source's shape.  Ties
-/// (all-equal shapes) get NO canonical assignment — during reencode,
-/// first-declared-in-order wins for such names via the wrapper's
-/// `outer_import_by_name` bookkeeping.
+/// appears in >1 source, pick which source's declared shape (set of
+/// exports in its instance-type declaration) the wrapper emits as
+/// canonical.
 ///
-/// Returning canonical for STRICT WIDEST only (rather than always
-/// picking a winner) matters for cycle avoidance: real cognition
-/// plans have many equal-shape shared imports across sources
-/// (e.g., `wasi:cli/stdin@0.2.3` has the same shape in every
-/// component that uses it) and picking a canonical for those would
-/// force spurious dependency edges that cycle the reencode order.
+/// **Preferred outcome — strict superset.** When some candidate is a
+/// superset of every other AND strictly wider than at least one, pick
+/// it. Every other subcomponent's narrower expected shape is
+/// satisfied by wasmparser's subtype rule.
 ///
-/// The wrapper advertises the canonical source's shape (or, for
-/// unassigned names, the first-emitted source's shape); every
-/// other subcomponent's expected (narrower or equal) shape is
-/// satisfied by the wasmparser subtype rule.
+/// **All-equal fallback — no canonical.** When every candidate has
+/// the identical shape, leave the name unassigned; during reencode,
+/// first-declared-in-order wins via the wrapper's
+/// `outer_import_by_name` bookkeeping. This matters for cycle
+/// avoidance: real cognition plans have many equal-shape shared
+/// imports across sources (e.g., `wasi:cli/stdin@0.2.3` has the same
+/// shape in every component that uses it) and picking a canonical
+/// for those would force spurious dependency edges that cycle the
+/// reencode order.
+///
+/// **Mixed-shape fallback — minimum-regret.** When no candidate is a
+/// strict superset (each source exports methods the others lack —
+/// kanidm-wasm's `plugin-context` is the canonical example), pick
+/// the source whose shape minimises the count of missing exports
+/// across every other candidate. Regret 0 collapses to the strict-
+/// superset case; positive regret picks the best partial fit.
+///
+/// **Known limitation — mixed-shape can still surface "type mismatch
+/// for import".** The minimum-regret candidate is only the least-bad
+/// pick; it does not cover a peer's expected exports that no single
+/// source declares in one place. A true fix requires SYNTHESISING
+/// the wrapper's outer-import type as the union of every candidate's
+/// export set, rather than copying one source's declaration. That
+/// means generating new component-type bytes at the wrapper (a new
+/// `ComponentType::Instance` with the merged export list, and
+/// remapping resource/type aliases so the union references resolve),
+/// rather than routing type-refs through
+/// `canonical_type_remap`/`canonical_instance_remap`. Non-trivial —
+/// each merged export must have a compatible signature across
+/// sources, and outer-alias references inside the type body need
+/// their own union pass. Deferred; the kanidm-wasm slice-2b
+/// reproducer still exits via the pass-4 wasmparser guard with the
+/// "type mismatch" diagnostic when this fires.
 fn select_canonical_sources(
     source_shapes: &HashMap<String, HashMap<String, HashSet<String>>>,
     plan_order: &[String],
@@ -3116,6 +3140,48 @@ fn select_canonical_sources(
             if is_superset_of_all && is_strict_over_someone {
                 chosen = Some(*sid_a);
                 break;
+            }
+        }
+        // Mixed-shape fallback (kanidm-wasm slice-2b): if no source
+        // is a strict superset of every other, we still need SOMETHING
+        // as canonical or the wrapper's first-emit-wins produces a
+        // type advertisement that a later source's expected type
+        // doesn't match (wasmparser: "type mismatch for import").
+        //
+        // Pick the source that minimises REGRET — the count of
+        // (other candidate O, export E) pairs where E ∈ O.shape but
+        // E ∉ candidate.shape. Regret 0 means strict superset; the
+        // best mixed-shape candidate is still the one that fails the
+        // fewest others' expectations. Ties are broken by plan order
+        // (candidates are already iterated in plan order).
+        //
+        // Skipped when every shape is equal (regret 0 for every
+        // candidate but no candidate strictly leads either); that
+        // case retains its cycle-avoiding no-canonical behaviour so
+        // the reencode dependency graph stays acyclic.
+        if chosen.is_none() {
+            let all_equal = candidates
+                .windows(2)
+                .all(|w| w[0].1 == w[1].1);
+            if !all_equal {
+                let mut best: Option<(&String, usize)> = None;
+                for (sid_c, shape_c) in &candidates {
+                    let regret: usize = candidates
+                        .iter()
+                        .filter(|(sid_o, _)| sid_o != sid_c)
+                        .map(|(_, shape_o)| shape_o.difference(shape_c).count())
+                        .sum();
+                    match &best {
+                        None => best = Some((*sid_c, regret)),
+                        Some((_, best_r)) if regret < *best_r => {
+                            best = Some((*sid_c, regret))
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some((sid, _)) = best {
+                    chosen = Some(sid);
+                }
             }
         }
         if let Some(sid) = chosen {
