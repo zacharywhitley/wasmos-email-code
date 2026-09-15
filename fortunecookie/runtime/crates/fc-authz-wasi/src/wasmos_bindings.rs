@@ -49,7 +49,111 @@ use wasmos_runtime_api::{
 };
 
 use crate::{WaitError, WakingManager};
-use fc_authz_request::AuthorizationOutcome;
+use fc_authz_request::{AuthorizationOutcome, CapabilityReference, Scope, UseCount};
+
+/// FC-0029 §33 scope — WitVariant mirror of [`fc_authz_request::Scope`].
+/// Wire form: `variant { one-shot | repository(string) | session(string) | time-bounded(s64) }`.
+///
+/// The `TimeBounded` case is flattened to a single-field tuple
+/// carrying the deadline (POSIX epoch seconds) rather than the
+/// named-field record `{ until }` the internal type uses — WIT
+/// tuple-vs-record framing is orthogonal to the derive's Value
+/// shape and the flat form is friendlier for guest decoders.
+#[derive(Debug, Clone, PartialEq, WitVariant)]
+pub enum ScopeView {
+    /// Single invocation.
+    OneShot,
+    /// Bound to a repository / project identifier.
+    Repository(String),
+    /// Bound to an authenticated session id.
+    Session(String),
+    /// Bound to a wall-clock deadline (POSIX epoch seconds).
+    TimeBounded(i64),
+}
+
+impl From<Scope> for ScopeView {
+    fn from(s: Scope) -> Self {
+        match s {
+            Scope::OneShot => ScopeView::OneShot,
+            Scope::Repository(v) => ScopeView::Repository(v),
+            Scope::Session(v) => ScopeView::Session(v),
+            Scope::TimeBounded { until } => ScopeView::TimeBounded(until),
+        }
+    }
+}
+
+/// FC-0029 §33 use-count — WitVariant mirror of
+/// [`fc_authz_request::UseCount`].
+/// Wire form: `variant { one-shot | bounded(u32) | unlimited }`.
+///
+/// Same flattening posture as [`ScopeView`] — the `Bounded` case
+/// carries a naked `u32 remaining` rather than the internal
+/// `{ remaining: u32 }` record.
+#[derive(Debug, Clone, PartialEq, WitVariant)]
+pub enum UseCountView {
+    /// Exactly one invocation.
+    OneShot,
+    /// Finite invocation budget.
+    Bounded(u32),
+    /// Unbounded invocations.
+    Unlimited,
+}
+
+impl From<UseCount> for UseCountView {
+    fn from(u: UseCount) -> Self {
+        match u {
+            UseCount::OneShot => UseCountView::OneShot,
+            UseCount::Bounded { remaining } => UseCountView::Bounded(remaining),
+            UseCount::Unlimited => UseCountView::Unlimited,
+        }
+    }
+}
+
+/// FC-0029 §33 capability-reference — WitRecord mirror of
+/// [`fc_authz_request::CapabilityReference`]. Composes
+/// [`ScopeView`] + [`UseCountView`] as nested WitVariant fields;
+/// proves derive recursion works across the full record-of-variants
+/// shape without any handwritten `Value` plumbing.
+///
+/// Wire form:
+/// ```text
+/// record {
+///     id: string,
+///     operation-hash: list<u8>,
+///     policy-version: u32,
+///     scope: variant { one-shot | ... },
+///     use-count: variant { one-shot | ... },
+///     expires-at: option<s64>,
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq, WitRecord)]
+pub struct CapabilityReferenceView {
+    /// Opaque cap id the manager assigns on Allowed.
+    pub id: String,
+    /// FC-0029 §30 — the operation this capability authorizes.
+    pub operation_hash: Vec<u8>,
+    /// FC-0029 §32 — policy version at issuance.
+    pub policy_version: u32,
+    /// FC-0029 §33 — invocation scope.
+    pub scope: ScopeView,
+    /// FC-0029 §33 — invocation budget.
+    pub use_count: UseCountView,
+    /// Optional POSIX-time expiry (seconds).
+    pub expires_at: Option<i64>,
+}
+
+impl From<CapabilityReference> for CapabilityReferenceView {
+    fn from(c: CapabilityReference) -> Self {
+        Self {
+            id: c.id,
+            operation_hash: c.operation_hash.0,
+            policy_version: c.policy_version,
+            scope: c.scope.into(),
+            use_count: c.use_count.into(),
+            expires_at: c.expires_at,
+        }
+    }
+}
 
 /// FC-0029 §5 denial mirror — WitRecord over [`fc_authz_request::Denial`].
 /// Small enough to carry both fields verbatim; used as a nested
@@ -65,25 +169,32 @@ pub struct DenialView {
 }
 
 /// FC-0029 §10 authorization-outcome — WitVariant-derived mirror of
-/// the WIT `authorization-outcome` variant. The `Denied` case
-/// carries a nested [`DenialView`] WitRecord (proving
-/// WitVariant → WitRecord composition works end-to-end); the
-/// `Allowed` and `Waiting` cases still carry simplified payloads
-/// (capability id, requirement count) until their companion
-/// mirrors (`CapabilityReference`, `WaitingState`) land.
+/// the WIT `authorization-outcome` variant. Fully-typed payloads:
+/// `Allowed(CapabilityReferenceView)` (a WitRecord composing two
+/// nested WitVariants — [`ScopeView`] + [`UseCountView`]),
+/// `Denied(DenialView)` (a WitRecord), and `Waiting(u32)` (still
+/// simplified; the full WaitingState WitRecord lands with the
+/// Requirement-list mirror as a follow-on slice).
 ///
 /// Wire form:
-/// `variant { allowed(string) | denied(record { code, message }) | waiting(u32) }`.
+/// ```text
+/// variant {
+///     allowed(record { id, operation-hash, policy-version, scope, use-count, expires-at }),
+///     denied(record { code, message }),
+///     waiting(u32),
+/// }
+/// ```
 #[derive(Debug, Clone, PartialEq, WitVariant)]
 pub enum AuthorizationOutcomeView {
-    /// Terminal `Allowed`. Payload: the minted capability id
-    /// (matches [`fc_authz_request::CapabilityReference::id`]).
-    Allowed(String),
+    /// Terminal `Allowed`. Payload: the fully-shaped
+    /// [`CapabilityReferenceView`].
+    Allowed(CapabilityReferenceView),
     /// Terminal `Denied`. Payload: [`DenialView`] with code +
     /// message.
     Denied(DenialView),
-    /// Non-terminal `Waiting`. Payload: current requirement count
-    /// (matches [`fc_authz_request::WaitingState::requirements.len`]).
+    /// Non-terminal `Waiting`. Payload: current requirement count.
+    /// The full-shape WaitingState WitRecord lands with the
+    /// Requirement WitRecord mirror.
     Waiting(u32),
 }
 
@@ -91,7 +202,7 @@ impl AuthorizationOutcomeView {
     fn from_outcome(outcome: AuthorizationOutcome) -> Self {
         match outcome {
             AuthorizationOutcome::Allowed(cap) => {
-                AuthorizationOutcomeView::Allowed(cap.id)
+                AuthorizationOutcomeView::Allowed(cap.into())
             }
             AuthorizationOutcome::Denied(denial) => {
                 AuthorizationOutcomeView::Denied(DenialView {
@@ -814,6 +925,87 @@ mod tests {
                 );
             }
             other => panic!("expected Denied variant, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn requests_async_wait_outcome_allowed_carries_full_capability_view() {
+        // Fully-shaped Allowed path — proves the nested
+        // WitVariant → WitRecord → WitVariant recursion works
+        // end-to-end. Zero-requirements → immediate Allowed;
+        // the manager mints a stub CapabilityReference; wait-outcome
+        // resolves with AuthorizationOutcomeView::Allowed carrying
+        // the full CapabilityReferenceView with nested ScopeView +
+        // UseCountView derivatives.
+        use fc_authz_manager::AuthorizationRequestManager;
+        use fc_resolver_test::DeterministicResolver;
+        use wasmos_runtime_api::WitBridge;
+
+        let store = Arc::new(MemoryAuthorizationStore::new());
+        let mut registry = ResolverRegistry::new();
+        registry.register(Arc::new(DeterministicResolver::new()));
+        let manager = Arc::new(AuthorizationRequestManager::new(
+            store,
+            registry,
+            ticking_clock(),
+        ));
+        let waking = WakingManager::new(manager, WakeRegistry::new());
+
+        // Zero-requirements → immediate Allowed with the pre-Phase-3
+        // stub CapabilityReference (Scope::OneShot, UseCount::OneShot,
+        // policy_version = 0, no expiry).
+        let (id, _outcome) = waking
+            .authorize(AuthorizeInput {
+                operation_hash: OperationHash(b"allowed-cap".to_vec()),
+                requirements: vec![],
+                audit_context: None,
+                capability_policy: None,
+            })
+            .expect("authorize");
+
+        let async_host = RequestsHostAsync::new(waking.clone());
+        let imports = HostImports::new().register(
+            "fortunecookie:authorization-request/requests@0.1.0",
+            std::sync::Arc::new(async_host),
+        );
+        let handler = imports
+            .get("fortunecookie:authorization-request/requests@0.1.0")
+            .unwrap();
+        let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx));
+        let mut ctx = HostCallContext::new(boxed);
+
+        // Request already terminal — wait-outcome resolves
+        // immediately from the poll path.
+        let mut out = handler
+            .call(
+                &mut ctx,
+                "wait-outcome",
+                vec![Value::String(id.as_str().into())],
+            )
+            .await
+            .expect("wait-outcome");
+        let variant_val = out.pop().unwrap();
+        let view = AuthorizationOutcomeView::from_value(variant_val)
+            .expect("outcome view round-trip");
+
+        match view {
+            AuthorizationOutcomeView::Allowed(cap) => {
+                // Manager assigns cap-<request-id> as stub id.
+                assert!(
+                    cap.id.starts_with("cap-"),
+                    "unexpected cap.id: {}",
+                    cap.id
+                );
+                // Pre-Phase-3 stub fields.
+                assert_eq!(cap.policy_version, 0);
+                assert_eq!(cap.expires_at, None);
+                // Nested variants decoded through their own derives.
+                assert!(matches!(cap.scope, ScopeView::OneShot));
+                assert!(matches!(cap.use_count, UseCountView::OneShot));
+                // operation_hash survives byte-for-byte.
+                assert_eq!(cap.operation_hash, b"allowed-cap");
+            }
+            other => panic!("expected Allowed variant, got {other:?}"),
         }
     }
 
