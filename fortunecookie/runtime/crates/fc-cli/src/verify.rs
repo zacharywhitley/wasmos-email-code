@@ -512,7 +512,12 @@ fn exit_code_for(err: &VerifierError) -> ExitCode {
         | VerifierError::ChainHashMismatch { .. }
         | VerifierError::ChainTooDeep { .. }
         | VerifierError::ChainCycle(_)
-        | VerifierError::ChainExpiresWidens { .. } => ExitCode::Deny,
+        | VerifierError::ChainExpiresWidens { .. }
+        // FC-0031 §6 — mid-chain model rebinding and caller-required
+        // model-id mismatches are both trust-policy outcomes on a
+        // well-formed artifact.
+        | VerifierError::ChainSecurityModelMismatch { .. }
+        | VerifierError::ExpectedSecurityModel { .. } => ExitCode::Deny,
         // Missing operator configuration for parent resolution is a
         // framing-class error — the artifact is well-formed but the
         // runtime cannot verify it.

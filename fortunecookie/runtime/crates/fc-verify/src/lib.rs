@@ -171,6 +171,7 @@ use fc_manifest::{ComponentSource, Manifest, Principal};
 use fc_principal_resolver::PrincipalResolverRegistry;
 use fc_registry::{Registry, RegistryError};
 use fc_signature::{PublicKey, SignatureEntry, SignatureTable};
+use security_model_core::ModelId;
 
 /// Default clock-skew tolerance applied to `issued` when no explicit
 /// value is set on the [`VerifierBuilder`]. Chosen to match typical
@@ -599,6 +600,47 @@ impl Verification {
     pub fn execution_plan(&self) -> &[NodeId] {
         self.graph.topological_order()
     }
+
+    /// The FC-0031 §6 security-model identifier declared by the
+    /// verified manifest (`None` on pre-FC-0031 cookies).
+    ///
+    /// Purely an accessor — `verification.manifest.security_model_id`
+    /// is equivalent. Surfaced here because callers who reach a
+    /// [`Verification`] typically want to consult this immediately
+    /// before evaluating the token against a compiled model.
+    pub fn security_model_id(&self) -> Option<ModelId> {
+        self.manifest.security_model_id
+    }
+
+    /// FC-0031 §6 — assert that the verified manifest is grounded in
+    /// the specific compiled model identified by `expected`.
+    ///
+    /// A caller that does not require a model binding does not need
+    /// to call this — `Verifier::verify` never itself demands a
+    /// specific model. Applications that treat the model-id as
+    /// load-bearing SHOULD call this before consulting any
+    /// downstream capability-derivation crate
+    /// (e.g. `security-model-fc-verify::verify_operation`), so a
+    /// mismatched or absent id is refused before the operation
+    /// vocabulary is looked up.
+    ///
+    /// # Errors
+    ///
+    /// - [`VerifierError::ExpectedSecurityModel`] when the manifest
+    ///   declares a different id, or omits it entirely.
+    pub fn require_security_model(&self, expected: ModelId) -> Result<(), VerifierError> {
+        match self.manifest.security_model_id {
+            Some(actual) if actual == expected => Ok(()),
+            Some(actual) => Err(VerifierError::ExpectedSecurityModel {
+                expected: expected.to_string(),
+                actual: actual.to_string(),
+            }),
+            None => Err(VerifierError::ExpectedSecurityModel {
+                expected: expected.to_string(),
+                actual: "<absent>".into(),
+            }),
+        }
+    }
 }
 
 /// An owned projection of [`fc_graph::Graph`] into
@@ -892,6 +934,37 @@ pub enum VerifierError {
         expires: i64,
         /// The parent's `expires` value.
         parent_expires: i64,
+    },
+
+    /// FC-0031 §6 — a delegate and its parent declare different
+    /// `security_model_id` values. The child's operations are
+    /// grounded in a vocabulary the parent never authorised;
+    /// mid-chain rebinding is a hard reject the same way widening
+    /// is. Fires only when both sides declare an id.
+    #[error(
+        "delegate security_model_id `{delegate}` differs from parent's `{parent}`"
+    )]
+    ChainSecurityModelMismatch {
+        /// The delegate's declared model id (hex).
+        delegate: String,
+        /// The parent's declared model id (hex).
+        parent: String,
+    },
+
+    /// FC-0031 §6 — the caller-supplied expected model id did not
+    /// match the verified manifest's declared id. Surfaced by
+    /// [`Verification::require_security_model`]; regular
+    /// [`Verifier::verify`] does not itself require a specific
+    /// model.
+    #[error(
+        "expected security_model_id `{expected}`, manifest declared {actual}"
+    )]
+    ExpectedSecurityModel {
+        /// The caller-supplied expected id (hex).
+        expected: String,
+        /// The actual id on the manifest, or the literal string
+        /// `"<absent>"` if the manifest carried no id.
+        actual: String,
     },
 
     /// The verifier consulted an injected
@@ -1200,9 +1273,13 @@ impl Verifier {
         //    monotonicity).
         let (delegation_chain, delegation_depth) = match &manifest.delegation {
             None => (Vec::new(), 0u32),
-            Some(delegation) => {
-                self.walk_delegation(&cookie_id, delegation.parent, manifest.expires, seen)?
-            }
+            Some(delegation) => self.walk_delegation(
+                &cookie_id,
+                delegation.parent,
+                manifest.expires,
+                manifest.security_model_id,
+                seen,
+            )?,
         };
 
         Ok(Verification {
@@ -1232,6 +1309,7 @@ impl Verifier {
         cookie_id: &[u8; 32],
         declared_parent: [u8; 32],
         expires: Option<i64>,
+        self_manifest_security_model_id: Option<ModelId>,
         seen: &[[u8; 32]],
     ) -> Result<(Vec<[u8; 32]>, u32), VerifierError> {
         // (a) Depth budget. `seen.len()` is the number of cookies
@@ -1292,6 +1370,28 @@ impl Verifier {
                     expires: child_exp,
                     parent_expires: parent_exp,
                 });
+            }
+        }
+
+        // (e2) FC-0031 §6: security_model_id must not silently
+        //      rebind across a delegation. Mirrors the issuer-side
+        //      DelegationSecurityModelMismatch — a delegate whose
+        //      id differs from its parent's is a hard reject.
+        //      Inheritance (parent Some / child None) and upgrade
+        //      (parent None / child Some) are both permitted; those
+        //      paths never surface a mismatch. `child_id` here comes
+        //      from the delegate manifest being verified, not from
+        //      the parent recursion.
+        {
+            let child_id = self_manifest_security_model_id;
+            let parent_id = parent_verification.manifest.security_model_id;
+            if let (Some(c), Some(p)) = (child_id, parent_id) {
+                if c != p {
+                    return Err(VerifierError::ChainSecurityModelMismatch {
+                        delegate: c.to_string(),
+                        parent: p.to_string(),
+                    });
+                }
             }
         }
 
@@ -1478,6 +1578,7 @@ mod tests {
             metadata: BTreeMap::new(),
             delegation_constraints: BTreeMap::new(),
             static_grants: None,
+            security_model_id: None,
         }
     }
 
@@ -2263,6 +2364,7 @@ mod tests {
             metadata: BTreeMap::new(),
             delegation_constraints: BTreeMap::new(),
             static_grants: None,
+            security_model_id: None,
         }
     }
 
@@ -2946,4 +3048,193 @@ mod tests {
     // retrofits under `tests/chain_metadata_shared_helpers.rs`, which
     // exercise the same properties via `fc_testing::MockPrincipalResolver`
     // and `PrincipalResolverRegistryBuilder`.
+
+    // ── FC-0031 §6 security-model bindings ────────────────────────
+
+    fn dummy_model_id(seed: u8) -> ModelId {
+        ModelId([seed; security_model_core::MODEL_ID_LEN])
+    }
+
+    /// Sibling of [`minimal_manifest`] that lets the caller set
+    /// `security_model_id`. Kept local to this section so the
+    /// broader test harness stays untouched.
+    fn minimal_manifest_with_model(
+        issued: i64,
+        expires: Option<i64>,
+        security_model_id: Option<ModelId>,
+    ) -> Manifest {
+        let mut m = minimal_manifest(issued, expires, None, Vec::new());
+        m.security_model_id = security_model_id;
+        m
+    }
+
+    fn delegate_manifest_with_model(
+        parent_id: [u8; 32],
+        issued: i64,
+        expires: Option<i64>,
+        security_model_id: Option<ModelId>,
+    ) -> Manifest {
+        let mut m = delegate_manifest(parent_id, issued, expires, Vec::new());
+        m.security_model_id = security_model_id;
+        m
+    }
+
+    #[test]
+    fn verification_surfaces_security_model_id_accessor() {
+        let now = 1_800_000_000;
+        let model = dummy_model_id(0x77);
+        let manifest = minimal_manifest_with_model(now - 100, Some(now + 3600), Some(model));
+        let bytes = build_envelope(&manifest, &BTreeMap::new(), trusted_signer_principal());
+
+        let verifier = Verifier::builder()
+            .trusted_signer(trusted_signer_principal())
+            .now(now)
+            .build()
+            .unwrap();
+        let out = verifier.verify(&bytes).expect("verify");
+        assert_eq!(out.security_model_id(), Some(model));
+    }
+
+    #[test]
+    fn require_security_model_matches_ok() {
+        let now = 1_800_000_000;
+        let model = dummy_model_id(0x88);
+        let manifest = minimal_manifest_with_model(now - 100, Some(now + 3600), Some(model));
+        let bytes = build_envelope(&manifest, &BTreeMap::new(), trusted_signer_principal());
+        let verifier = Verifier::builder()
+            .trusted_signer(trusted_signer_principal())
+            .now(now)
+            .build()
+            .unwrap();
+        let out = verifier.verify(&bytes).expect("verify");
+        out.require_security_model(model).expect("model matches");
+    }
+
+    #[test]
+    fn require_security_model_rejects_absent_id() {
+        let now = 1_800_000_000;
+        let manifest = minimal_manifest_with_model(now - 100, Some(now + 3600), None);
+        let bytes = build_envelope(&manifest, &BTreeMap::new(), trusted_signer_principal());
+        let verifier = Verifier::builder()
+            .trusted_signer(trusted_signer_principal())
+            .now(now)
+            .build()
+            .unwrap();
+        let out = verifier.verify(&bytes).expect("verify");
+        let err = out
+            .require_security_model(dummy_model_id(0xaa))
+            .expect_err("<absent> should not satisfy a required model");
+        match err {
+            VerifierError::ExpectedSecurityModel { actual, .. } => {
+                assert_eq!(actual, "<absent>");
+            }
+            other => panic!("expected ExpectedSecurityModel, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn require_security_model_rejects_wrong_id() {
+        let now = 1_800_000_000;
+        let manifest =
+            minimal_manifest_with_model(now - 100, Some(now + 3600), Some(dummy_model_id(0xbb)));
+        let bytes = build_envelope(&manifest, &BTreeMap::new(), trusted_signer_principal());
+        let verifier = Verifier::builder()
+            .trusted_signer(trusted_signer_principal())
+            .now(now)
+            .build()
+            .unwrap();
+        let out = verifier.verify(&bytes).expect("verify");
+        let err = out
+            .require_security_model(dummy_model_id(0xcc))
+            .expect_err("mismatch must be rejected");
+        assert!(matches!(err, VerifierError::ExpectedSecurityModel { .. }));
+    }
+
+    #[test]
+    fn chain_rejected_when_delegate_and_parent_model_ids_differ() {
+        // Chain integrity — a delegate carrying a *different* model id
+        // than its parent must be rejected at verify time, even
+        // though nothing else about the two levels conflicts.
+        let now = 1_800_000_000;
+        let parent_model = dummy_model_id(0x11);
+        let child_model = dummy_model_id(0x22);
+
+        let root_manifest =
+            minimal_manifest_with_model(now - 200, Some(now + 3600), Some(parent_model));
+        let root_bytes =
+            build_envelope(&root_manifest, &BTreeMap::new(), trusted_signer_principal());
+        let root_id = cookie_id_of(&root_bytes);
+
+        let delegate_manifest =
+            delegate_manifest_with_model(root_id, now - 100, Some(now + 1800), Some(child_model));
+        let delegate_bytes = build_envelope(
+            &delegate_manifest,
+            &BTreeMap::new(),
+            trusted_signer_principal(),
+        );
+
+        let mut source = MemoryParentSource::new();
+        source.insert(root_bytes);
+        let verifier = verifier_with_source(now, Arc::new(source));
+        let err = verifier
+            .verify(&delegate_bytes)
+            .expect_err("mismatched chain model must be rejected");
+        assert!(
+            matches!(err, VerifierError::ChainSecurityModelMismatch { .. }),
+            "expected ChainSecurityModelMismatch, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn chain_accepts_matching_model_ids_across_delegation() {
+        let now = 1_800_000_000;
+        let model = dummy_model_id(0x33);
+
+        let root_manifest = minimal_manifest_with_model(now - 200, Some(now + 3600), Some(model));
+        let root_bytes =
+            build_envelope(&root_manifest, &BTreeMap::new(), trusted_signer_principal());
+        let root_id = cookie_id_of(&root_bytes);
+
+        let delegate_manifest =
+            delegate_manifest_with_model(root_id, now - 100, Some(now + 1800), Some(model));
+        let delegate_bytes = build_envelope(
+            &delegate_manifest,
+            &BTreeMap::new(),
+            trusted_signer_principal(),
+        );
+
+        let mut source = MemoryParentSource::new();
+        source.insert(root_bytes);
+        let verifier = verifier_with_source(now, Arc::new(source));
+        let out = verifier.verify(&delegate_bytes).expect("verify delegate");
+        assert_eq!(out.security_model_id(), Some(model));
+    }
+
+    #[test]
+    fn chain_accepts_inherited_model_when_delegate_omits_id() {
+        // parent Some / child None is a legitimate inheritance shape
+        // — the issuer test suite already exercises the rewrite; the
+        // verify-time contract is that this composition is not
+        // itself a chain error.
+        let now = 1_800_000_000;
+        let model = dummy_model_id(0x44);
+
+        let root_manifest = minimal_manifest_with_model(now - 200, Some(now + 3600), Some(model));
+        let root_bytes =
+            build_envelope(&root_manifest, &BTreeMap::new(), trusted_signer_principal());
+        let root_id = cookie_id_of(&root_bytes);
+
+        let delegate_manifest =
+            delegate_manifest_with_model(root_id, now - 100, Some(now + 1800), None);
+        let delegate_bytes = build_envelope(
+            &delegate_manifest,
+            &BTreeMap::new(),
+            trusted_signer_principal(),
+        );
+
+        let mut source = MemoryParentSource::new();
+        source.insert(root_bytes);
+        let verifier = verifier_with_source(now, Arc::new(source));
+        let _ = verifier.verify(&delegate_bytes).expect("verify delegate");
+    }
 }
