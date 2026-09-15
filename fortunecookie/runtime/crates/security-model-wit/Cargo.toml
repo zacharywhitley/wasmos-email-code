@@ -1,0 +1,21 @@
+[package]
+name        = "security-model-wit"
+version     = "0.1.0"
+description = "FC-0031 Phase 2 — WIT extraction. Parses WIT sources via wit-parser and lifts every interface function into a canonical `ExtractedOperation` the security-model-core compiler can consume as a CapabilityDef. Complements FC-0031 §43.2 as the concrete extractor."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+security-model-core = { path = "../security-model-core" }
+# Matches the version used elsewhere in the workspace
+# (fc-broker-registry / fc-manifest / etc.); if the workspace
+# root grows a workspace.dependencies entry, this pin can move up.
+wit-parser = "0.251"
+thiserror.workspace = true
+serde.workspace     = true
+
+[dev-dependencies]
+tempfile.workspace = true
