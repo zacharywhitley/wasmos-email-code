@@ -1709,6 +1709,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-cli-daemon"
+version = "0.1.0"
+dependencies = [
+ "fc-authz-manager",
+ "fc-authz-request",
+ "fc-authz-store",
+ "fc-authz-wasi",
+ "fc-contact-adapter-cli",
+ "fc-contact-registry",
+ "fc-delivery-strategy",
+ "fc-human-contact",
+ "fc-human-response",
+ "fc-resolver",
+ "fc-resolver-human",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.19",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "fc-conformance"
 version = "0.1.0"
 dependencies = [
@@ -1821,6 +1844,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.19",
 ]
 
