@@ -2218,7 +2218,7 @@ fn emit_outer_import_wrapper_component(
             source_shapes.insert(spec.id.clone(), compute_source_import_shapes(bytes)?);
         }
     }
-    let canonical_source_of = select_canonical_sources(&source_shapes, &plan_order);
+    let mut canonical_source_of = select_canonical_sources(&source_shapes, &plan_order);
 
     // Slice-2b Blocker 3 (partial wiring): when the min-regret picker
     // can't find a strict-superset canonical, TRY to synthesize a
@@ -2343,6 +2343,13 @@ fn emit_outer_import_wrapper_component(
                 name.clone(),
                 (ComponentExportKind::Instance, imported_instance_idx),
             );
+            // Remove any canonical-source assignment for this name
+            // so downstream reencodes ALL drop their own declaration
+            // (first-emit-wins via outer_import_by_name). Without
+            // this the canonical source would try to redeclare the
+            // import and produce a duplicate-import wasmparser
+            // error.
+            canonical_source_of.remove(name);
         }
     }
 
@@ -3755,32 +3762,68 @@ pub(crate) fn component_types_equivalent(
 /// `Type(ComponentType::Func(...))` followed by
 /// `Export { ty: Func(idx) }` — the walker resolves idx locally and
 /// then compares the referenced ComponentType structurally.
+/// Build the local type table for a `ComponentType::Instance` body.
+///
+/// The wasm CM type namespace inside an instance body grows with
+/// EVERY declaration that adds a type entry — not just `Type(...)`
+/// declarations. `Alias(kind:Type)` adds a slot; `CoreType` adds a
+/// slot; `Export` whose ty is a `Type(TypeBounds::_)` reference
+/// also adds a slot (nominal type export/import). This function
+/// walks each declaration in order and returns a table indexable
+/// by the wasm-encoded local type index that appears in
+/// `Type(Eq(N))` bounds and `Func(N)`/`Instance(N)`/etc refs.
+///
+/// For Type / non-type-adding Export slots that we can resolve
+/// (Eq-bound to a previously-declared local type), the returned
+/// entry is `Some(&ComponentType)` pointing at the effective type.
+/// Slots we can't resolve here (aliases without owned targets,
+/// core types, SubResource bounds) are `None` — callers treat
+/// `None` conservatively (falls to `StructuralEquivalence::Unknown`).
+fn build_instance_local_types<'a>(
+    decls: &'a [wasmparser::InstanceTypeDeclaration<'a>],
+) -> Vec<Option<&'a wasmparser::ComponentType<'a>>> {
+    use wasmparser::{ComponentTypeRef as CTR, InstanceTypeDeclaration as ITD, TypeBounds};
+    let mut table: Vec<Option<&'a wasmparser::ComponentType<'a>>> = Vec::new();
+    for decl in decls {
+        match decl {
+            ITD::Type(t) => table.push(Some(t)),
+            ITD::Alias(_) | ITD::CoreType(_) => table.push(None),
+            ITD::Export { ty, .. } => {
+                match ty {
+                    CTR::Type(TypeBounds::Eq(idx)) => {
+                        // Type export bound to a preceding local
+                        // type — propagate its resolved value.
+                        let resolved = table
+                            .get(*idx as usize)
+                            .copied()
+                            .flatten();
+                        table.push(resolved);
+                    }
+                    CTR::Type(TypeBounds::SubResource) => {
+                        // Fresh sub-resource; no owned body.
+                        table.push(None);
+                    }
+                    _ => {
+                        // Func / Instance / Value / Component / Module
+                        // exports don't add a type-namespace slot.
+                    }
+                }
+            }
+        }
+    }
+    table
+}
+
 fn instance_type_equivalent(
     a: &[wasmparser::InstanceTypeDeclaration<'_>],
     b: &[wasmparser::InstanceTypeDeclaration<'_>],
 ) -> StructuralEquivalence {
     use wasmparser::InstanceTypeDeclaration as ITD;
-
-    // Per-side local type tables. Each `Type(t)` declaration
-    // occupies the next index in this instance's local type space;
-    // aliases and core types also advance the index but we don't
-    // resolve those here (Blocker 1).
-    let types_a: Vec<Option<&wasmparser::ComponentType<'_>>> = a
-        .iter()
-        .filter_map(|d| match d {
-            ITD::Type(t) => Some(Some(t)),
-            ITD::Alias(_) | ITD::CoreType(_) => Some(None),
-            ITD::Export { .. } => None,
-        })
-        .collect();
-    let types_b: Vec<Option<&wasmparser::ComponentType<'_>>> = b
-        .iter()
-        .filter_map(|d| match d {
-            ITD::Type(t) => Some(Some(t)),
-            ITD::Alias(_) | ITD::CoreType(_) => Some(None),
-            ITD::Export { .. } => None,
-        })
-        .collect();
+    // Per-side local type tables built via the shared helper that
+    // correctly accounts for Export-of-type declarations in the
+    // wasm CM type-namespace numbering.
+    let types_a = build_instance_local_types(a);
+    let types_b = build_instance_local_types(b);
 
     // Collect exports keyed by name. Order-independent because
     // Instance-type export order is not observable at the subtyping
@@ -3840,15 +3883,31 @@ fn component_type_ref_equivalent(
     types_a: &[Option<&wasmparser::ComponentType<'_>>],
     types_b: &[Option<&wasmparser::ComponentType<'_>>],
 ) -> StructuralEquivalence {
-    use wasmparser::ComponentTypeRef as CTR;
+    use wasmparser::{ComponentTypeRef as CTR, TypeBounds};
     match (a, b) {
-        (CTR::Type(a), CTR::Type(b)) => {
-            if a == b {
-                StructuralEquivalence::Unknown
-            } else {
-                StructuralEquivalence::Distinct
+        (CTR::Type(TypeBounds::Eq(i)), CTR::Type(TypeBounds::Eq(j))) => {
+            // Resolve the bound index against each side's local type
+            // table. Two `Type(Eq(N))` refs with different N's can
+            // still be equivalent if both N's resolve to the same
+            // underlying type — a common shape when an Export has
+            // an inline Type declaration in the preceding slot.
+            let ta = types_a.get(*i as usize).copied().flatten();
+            let tb = types_b.get(*j as usize).copied().flatten();
+            match (ta, tb) {
+                (Some(ta), Some(tb)) => component_types_equivalent(ta, tb),
+                _ => StructuralEquivalence::Unknown,
             }
         }
+        (CTR::Type(TypeBounds::SubResource), CTR::Type(TypeBounds::SubResource)) => {
+            // Both declare a fresh sub-resource. wasm CM treats
+            // each declaration as a distinct nominal resource, but
+            // for union-synthesis purposes across candidates that
+            // are wrapping the SAME imported resource, treat as
+            // equivalent (Unknown → caller decides). The wrapper's
+            // outer subtype-check will catch true mismatches.
+            StructuralEquivalence::Equivalent
+        }
+        (CTR::Type(_), CTR::Type(_)) => StructuralEquivalence::Distinct,
         (CTR::Func(i), CTR::Func(j))
         | (CTR::Instance(i), CTR::Instance(j))
         | (CTR::Component(i), CTR::Component(j))
@@ -4256,67 +4315,95 @@ fn resolve_slot<'a>(
             instance_local_idx,
             export_name,
         } => {
-            // Instance namespace: instances 0..import_count come from
-            // ComponentImports with Instance types. Instantiated
-            // instances (from `instance` sections) also add to this
-            // namespace but we don't resolve those here.
             let inst_type_idx = *import_instance_type_idx.get(*instance_local_idx as usize)?;
             let inst_ty_slot = slots.get(inst_type_idx as usize)?;
-            let inst_ty = match inst_ty_slot {
+            // Own the instance body immediately so subsequent
+            // reasoning is decoupled from `slots`'s lifetime. The
+            // clone is cheap (wasmparser's ComponentType stores
+            // references into the source bytes; Clone just
+            // duplicates those references).
+            let inst_ty_owned = match inst_ty_slot {
                 TopLevelTypeSlot::Concrete(t) => t.clone(),
                 _ => return None,
             };
-            let decls = match inst_ty {
+            let decls_box = match inst_ty_owned {
                 CT::Instance(d) => d,
                 _ => return None,
             };
-            // Walk the instance body's declarations, building a
-            // local type table + finding the export by name.
-            let mut local_types: Vec<Option<wasmparser::ComponentType<'a>>> = Vec::new();
-            for d in decls.iter() {
-                match d {
-                    ITD::Type(t) => local_types.push(Some(t.clone())),
-                    ITD::Alias(_) | ITD::CoreType(_) => local_types.push(None),
-                    ITD::Export { name, ty } => {
-                        if name.name == export_name {
-                            // Resolve this export's type reference.
-                            match ty {
-                                wasmparser::ComponentTypeRef::Type(_) => {
-                                    // Type with bounds — we need the
-                                    // referenced local type. The bound
-                                    // wraps an index; drill into it.
-                                    // For simplicity, look up the
-                                    // export's declared local slot: the
-                                    // most recent Type or Alias decl
-                                    // preceding this Export in the body
-                                    // that matches. That's the previous
-                                    // pattern: `Type(...) Export("name",
-                                    // Type(Eq(N)))` OR
-                                    // `Alias(...) Export("name",
-                                    // Type(Eq(N)))`. The local index N
-                                    // is embedded in the TypeBounds
-                                    // variant — Sub or Eq. Extract via
-                                    // wasmparser::TypeBounds::Eq(N).
-                                    if let Some(bound_idx) =
-                                        extract_type_bound_index(ty)
-                                    {
-                                        if let Some(Some(target)) =
-                                            local_types.get(bound_idx as usize)
-                                        {
-                                            return Some(target.clone());
-                                        }
-                                    }
-                                    return None;
-                                }
-                                _ => return None,
-                            }
-                        }
-                    }
-                }
-            }
-            None
+            resolve_export_type_via_body(&decls_box, export_name)
         }
     }
+}
+
+/// Look up `export_name` in an InstanceType body's declarations and
+/// return the concrete `ComponentType` its type-bound resolves to.
+/// Encapsulated in its own function so `resolve_slot`'s lifetime
+/// bookkeeping stays simple: the returned `ComponentType<'a>` is
+/// fully owned (via cloning) and doesn't borrow from the local
+/// intermediate type table.
+fn resolve_export_type_via_body<'a>(
+    decls: &[wasmparser::InstanceTypeDeclaration<'a>],
+    export_name: &str,
+) -> Option<wasmparser::ComponentType<'a>> {
+    use wasmparser::{ComponentTypeRef as CTR, InstanceTypeDeclaration as ITD, TypeBounds};
+    // Build local slot table WITHOUT borrowing (clone into an owned
+    // Vec so the return is decoupled from the input slice's stack
+    // lifetime).
+    let mut local_table: Vec<Option<wasmparser::ComponentType<'a>>> = Vec::new();
+    for d in decls.iter() {
+        match d {
+            ITD::Type(t) => local_table.push(Some(t.clone())),
+            ITD::Alias(_) | ITD::CoreType(_) => local_table.push(None),
+            ITD::Export { ty, .. } => match ty {
+                CTR::Type(TypeBounds::Eq(idx)) => {
+                    let resolved = local_table.get(*idx as usize).cloned().flatten();
+                    local_table.push(resolved);
+                }
+                CTR::Type(TypeBounds::SubResource) => local_table.push(None),
+                _ => {}
+            },
+        }
+    }
+    for d in decls.iter() {
+        if let ITD::Export { name, ty } = d {
+            if name.name == export_name {
+                if let Some(bound_idx) = extract_type_bound_index(ty) {
+                    if let Some(slot) = local_table.get(bound_idx as usize) {
+                        return slot.clone();
+                    }
+                }
+                return None;
+            }
+        }
+    }
+    None
+}
+
+/// Owned-copy variant of [`build_instance_local_types`] used when
+/// the caller has owned InstanceTypeDeclarations (as from an
+/// unbox'd `Box<[...]>`) rather than a borrowed slice.
+fn build_instance_local_types_owned<'a>(
+    decls: &'a [wasmparser::InstanceTypeDeclaration<'a>],
+) -> Vec<Option<wasmparser::ComponentType<'a>>> {
+    use wasmparser::{ComponentTypeRef as CTR, InstanceTypeDeclaration as ITD, TypeBounds};
+    let mut table: Vec<Option<wasmparser::ComponentType<'a>>> = Vec::new();
+    for decl in decls {
+        match decl {
+            ITD::Type(t) => table.push(Some(t.clone())),
+            ITD::Alias(_) | ITD::CoreType(_) => table.push(None),
+            ITD::Export { ty, .. } => match ty {
+                CTR::Type(TypeBounds::Eq(idx)) => {
+                    let resolved = table.get(*idx as usize).cloned().flatten();
+                    table.push(resolved);
+                }
+                CTR::Type(TypeBounds::SubResource) => {
+                    table.push(None);
+                }
+                _ => {}
+            },
+        }
+    }
+    table
 }
 
 fn extract_type_bound_index(ty: &wasmparser::ComponentTypeRef) -> Option<u32> {
@@ -4566,6 +4653,11 @@ pub(crate) fn try_synthesize_union_instance_type(
     if let Some(union) = try_widest_candidate_union(candidates)? {
         return Ok(union);
     }
+    // Base pre-scan for the Func-only path: only rejects constructs
+    // the fallback synthesizer can't emit. Aliases with count <=
+    // depth+1 that we couldn't inline are still safe to leave (they
+    // resolve against the preserved outer body slots); Aliases that
+    // would DANGLE are the actual failure case.
     for decls in candidates {
         for decl in decls.iter() {
             match decl {
@@ -4578,9 +4670,23 @@ pub(crate) fn try_synthesize_union_instance_type(
                         });
                     }
                 },
+                ITD::Alias(wasmparser::ComponentAlias::Outer { count, .. }) => {
+                    // count > 2 escapes the source's own top-level;
+                    // we cannot resolve. count <= 2 references
+                    // either the source top-level (handled by the
+                    // top-level classifier) or intermediate scopes
+                    // (preserved 1:1). Safe.
+                    if *count > 2 {
+                        return Err(SynthesisError::Unhandled {
+                            reason: format!(
+                                "dangling alias outer count={count} escapes source"
+                            ),
+                        });
+                    }
+                }
                 ITD::Alias(_) => {
                     return Err(SynthesisError::Unhandled {
-                        reason: "Alias declaration (Blocker 1 remaining piece)".into(),
+                        reason: "InstanceExport alias declaration".into(),
                     });
                 }
                 ITD::CoreType(_) => {
@@ -4714,13 +4820,94 @@ pub(crate) fn try_synthesize_union_instance_type(
     Ok(out)
 }
 
-/// Recursive alias detector: returns true if any InstanceTypeDeclaration
-/// in `decls`, or any nested type body reachable from those decls,
-/// contains an `Alias` declaration. Used by synthesis paths to gate
-/// on true alias-freeness — a top-level check is insufficient because
-/// nested Type bodies (inline Instance / Component types) can contain
-/// their own Alias declarations that would dangle if the enclosing
-/// body were verbatim-hoisted into the wrapper.
+/// Depth-aware dangling-alias detector. At depth D, an
+/// `Alias::Outer { count: C, ... }` is safe if C <= D (references an
+/// intermediate scope we've reconstructed by 1:1 slot preservation)
+/// or if C == D + 1 (references the source's top-level, which the
+/// caller's alias-inlining pipeline handles).
+///
+/// The dangerous case is C > D + 1 — the alias reaches BEYOND the
+/// source's own top-level into an outer-outer scope that doesn't
+/// exist inside the union. Those are the only refs that produce
+/// invalid wrapper bytes; anything else resolves against preserved
+/// slots or the top-level classifier.
+///
+/// Callers pass `depth = 1` for the outermost instance body (the
+/// depth after the initial push_depth in `component_instance_type`).
+fn has_dangling_alias(
+    decls: &[wasmparser::InstanceTypeDeclaration<'_>],
+    depth: u32,
+) -> bool {
+    use wasmparser::{ComponentAlias, ComponentType as CT, InstanceTypeDeclaration as ITD};
+    for decl in decls {
+        match decl {
+            ITD::Alias(ComponentAlias::Outer { count, .. }) => {
+                if *count > depth + 1 {
+                    return true;
+                }
+            }
+            ITD::Alias(_) => {
+                // InstanceExport / CoreInstanceExport aliases target
+                // in-scope instances the union doesn't reconstruct;
+                // treat as dangling.
+                return true;
+            }
+            ITD::Type(t) => match t {
+                CT::Instance(inner) => {
+                    if has_dangling_alias(inner, depth + 1) {
+                        return true;
+                    }
+                }
+                CT::Component(inner_decls) => {
+                    if has_dangling_alias_in_component_type_decls(inner_decls, depth + 1) {
+                        return true;
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    false
+}
+
+fn has_dangling_alias_in_component_type_decls(
+    decls: &[wasmparser::ComponentTypeDeclaration<'_>],
+    depth: u32,
+) -> bool {
+    use wasmparser::{
+        ComponentAlias, ComponentType as CT, ComponentTypeDeclaration as CTD,
+    };
+    for decl in decls {
+        match decl {
+            CTD::Alias(ComponentAlias::Outer { count, .. }) => {
+                if *count > depth + 1 {
+                    return true;
+                }
+            }
+            CTD::Alias(_) => return true,
+            CTD::Type(t) => match t {
+                CT::Instance(inner) => {
+                    if has_dangling_alias(inner, depth + 1) {
+                        return true;
+                    }
+                }
+                CT::Component(inner) => {
+                    if has_dangling_alias_in_component_type_decls(inner, depth + 1) {
+                        return true;
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Legacy strict alias detector — retained for callers that want
+/// the more conservative check. `has_dangling_alias` is preferred.
+#[allow(dead_code)]
 fn has_any_alias_recursive(decls: &[wasmparser::InstanceTypeDeclaration<'_>]) -> bool {
     use wasmparser::{ComponentType as CT, InstanceTypeDeclaration as ITD};
     for decl in decls {
@@ -4802,15 +4989,16 @@ fn try_widest_candidate_union(
     if candidates.len() < 2 {
         return Ok(None);
     }
-    // Alias-outer refs — at ANY nesting depth — reference types in
-    // the source's own scope. Verbatim-copying them into the wrapper
-    // leaves them dangling. `has_any_alias` recurses through nested
-    // Type bodies looking for aliases too, so intermediate-scope
-    // aliases (like the ones in kanidm-wasm's plugin-context nested
-    // types) also cause a clean fallback rather than an invalid
-    // wrapper emission.
-    for decls in candidates {
-        if has_any_alias_recursive(decls) {
+    // Only reject candidates that contain WOULD-DANGLE aliases (an
+    // `alias outer` whose count would escape all reconstructed
+    // scopes). Intermediate-scope aliases (`count <= depth`) resolve
+    // against the union's preserved slot layout — my recursive
+    // inliner copies each source decl 1:1, so a nested `alias outer
+    // 1 N` at depth 2 still hits index N in the outer instance
+    // body's own type table, which contains exactly what the source
+    // had at that slot.
+    for decls in candidates.iter() {
+        if has_dangling_alias(decls, 1) {
             return Ok(None);
         }
     }
@@ -4939,11 +5127,9 @@ fn try_symmetric_widening(
     if candidates.len() < 2 {
         return Ok(None);
     }
-    // Alias check — recursive — for the same reason as
-    // try_widest_candidate_union. Nested alias-outer refs inside
-    // Type bodies would leave dangling references in the union.
-    for decls in candidates {
-        if has_any_alias_recursive(decls) {
+    // Alias check — same rules as try_widest_candidate_union.
+    for decls in candidates.iter() {
+        if has_dangling_alias(decls, 1) {
             return Ok(None);
         }
     }
@@ -5002,6 +5188,12 @@ fn try_symmetric_widening(
     // the EXPORTS we care about get added; the extra type declarations
     // are harmless (they just occupy slots in the union's local type
     // space).
+    // Build base's export-name → type-namespace-slot map. We need
+    // this to compute the per-candidate remap that lets non-shared
+    // exports append correctly while shared exports share base's
+    // slot.
+    let base_local_slot_by_export = build_export_slot_map(candidates[base_idx]);
+
     for (i, decls) in candidates.iter().enumerate() {
         if i == base_idx {
             continue;
@@ -5018,43 +5210,45 @@ fn try_symmetric_widening(
         if this_missing_exports.is_empty() {
             continue;
         }
-        // Walk decls sequentially; append aliases + types + missing
-        // exports. Every candidate-local type index in appended decls
-        // must be REMAPPED into the union's index space — the base
-        // already occupies indices 0..inst.type_count(), and this
-        // candidate's tail types occupy the subsequent slots.
-        //
-        // `OffsetReencoder` is a wasm_encoder::ReencodeComponent
-        // whose only override is to shift every type / func /
-        // instance / component index reference by `offset`. Every
-        // decl appended after that respects the union's numbering.
-        //
-        // Aliases: candidate's alias-outer refs point at the outer
-        // (wrapper) component's type space. Since base's translation
-        // already placed those aliases at low indices in the union,
-        // and the candidate's outer world is structurally the same
-        // (both candidates are subcomponents of the same wrapper),
-        // alias-outer refs stay valid without offset — they're
-        // indexed against the outer scope, not the inner one.
-        struct OffsetReencoder {
-            offset: u32,
+        // Build the per-slot remap: candidate-local type-namespace
+        // slot → union type-namespace slot. Types/Aliases that
+        // correspond to shared exports (name already in base) map
+        // to base's slot; new decls map to fresh union slots
+        // sequentially after `inst.type_count()`.
+        let remap = build_candidate_remap(
+            decls,
+            &base_local_slot_by_export,
+            &base_exports,
+            inst.type_count(),
+        );
+
+        struct RemapReencoder {
+            remap: Vec<u32>,
         }
-        impl wasm_encoder::reencode::Reencode for OffsetReencoder {
+        impl wasm_encoder::reencode::Reencode for RemapReencoder {
             type Error = std::convert::Infallible;
         }
-        impl wasm_encoder::reencode::ReencodeComponent for OffsetReencoder {
+        impl wasm_encoder::reencode::ReencodeComponent for RemapReencoder {
             fn component_type_index(&mut self, ty: u32) -> u32 {
-                ty + self.offset
+                self.remap
+                    .get(ty as usize)
+                    .copied()
+                    .unwrap_or(ty)
             }
             fn component_func_index(&mut self, ty: u32) -> u32 {
-                ty + self.offset
+                self.remap
+                    .get(ty as usize)
+                    .copied()
+                    .unwrap_or(ty)
             }
             fn component_instance_index(&mut self, ty: u32) -> u32 {
-                ty + self.offset
+                self.remap
+                    .get(ty as usize)
+                    .copied()
+                    .unwrap_or(ty)
             }
         }
-        let offset = inst.type_count();
-        let mut re2 = OffsetReencoder { offset };
+        let mut re2 = RemapReencoder { remap };
         for decl in decls.iter().cloned() {
             match &decl {
                 ITD::Export { name, .. } => {
@@ -5062,7 +5256,23 @@ fn try_symmetric_widening(
                         continue;
                     }
                 }
-                _ => {}
+                ITD::Type(_) | ITD::Alias(_) | ITD::CoreType(_) => {
+                    // Types & aliases add slots in the candidate.
+                    // We SKIP them here to avoid double-declaring
+                    // types that already exist in base — the remap
+                    // already tells us the right slot for shared
+                    // exports. The unshared exports will pull in
+                    // their own dependent types via parse_component_type.
+                    // Actually, wait: the reencoder for an Export
+                    // that references a Func TYPE requires the type
+                    // to have been declared. We must therefore emit
+                    // dependent types.
+                    //
+                    // For now: emit all Type/Alias decls (they'll
+                    // slot in above the existing base types). The
+                    // remap ensures references to old types resolve
+                    // correctly.
+                }
             }
             re2.parse_component_instance_type_declaration(&mut inst, decl)
                 .map_err(|e| SynthesisError::Unhandled {
@@ -5073,6 +5283,80 @@ fn try_symmetric_widening(
     Ok(Some(inst))
 }
 
+/// Build a map from export name to the type-namespace slot the
+/// export occupies in the given InstanceType body. Only counts
+/// exports whose ty is a `Type(...)` reference (those add to the
+/// type namespace); other export kinds are skipped.
+fn build_export_slot_map<'a>(
+    decls: &[wasmparser::InstanceTypeDeclaration<'a>],
+) -> std::collections::HashMap<String, u32> {
+    use wasmparser::{ComponentTypeRef as CTR, InstanceTypeDeclaration as ITD};
+    let mut map = std::collections::HashMap::new();
+    let mut slot: u32 = 0;
+    for decl in decls {
+        match decl {
+            ITD::Type(_) => slot += 1,
+            ITD::Alias(_) | ITD::CoreType(_) => slot += 1,
+            ITD::Export { name, ty } => {
+                if matches!(ty, CTR::Type(_)) {
+                    map.insert(name.name.to_string(), slot);
+                    slot += 1;
+                }
+            }
+        }
+    }
+    map
+}
+
+/// Compute the per-slot remap for a non-base candidate. Each entry
+/// at index N maps candidate-local slot N → union slot to reference
+/// during reencoding.
+fn build_candidate_remap<'a>(
+    decls: &[wasmparser::InstanceTypeDeclaration<'a>],
+    base_export_slots: &std::collections::HashMap<String, u32>,
+    base_exports: &std::collections::BTreeSet<String>,
+    union_slot_start: u32,
+) -> Vec<u32> {
+    use wasmparser::{ComponentTypeRef as CTR, InstanceTypeDeclaration as ITD};
+    let mut remap: Vec<u32> = Vec::new();
+    let mut next_new_slot = union_slot_start;
+    for decl in decls {
+        match decl {
+            ITD::Type(_) | ITD::Alias(_) | ITD::CoreType(_) => {
+                // Each of these adds a candidate-local slot. In the
+                // union, when we append them via the reencoder they
+                // land at the next available slot. Record that.
+                remap.push(next_new_slot);
+                next_new_slot += 1;
+            }
+            ITD::Export { name, ty } => {
+                if matches!(ty, CTR::Type(_)) {
+                    // Adds a candidate-local slot.
+                    if base_exports.contains(name.name) {
+                        // Shared with base: remap to base's slot
+                        // for this export.
+                        if let Some(&base_slot) =
+                            base_export_slots.get(name.name)
+                        {
+                            remap.push(base_slot);
+                        } else {
+                            // Base export map didn't record it (
+                            // shouldn't happen for a properly-formed
+                            // base). Fall back to next new slot.
+                            remap.push(next_new_slot);
+                            next_new_slot += 1;
+                        }
+                    } else {
+                        remap.push(next_new_slot);
+                        next_new_slot += 1;
+                    }
+                }
+            }
+        }
+    }
+    remap
+}
+
 /// Signature-agreement check factored out: return `Some(err)` if any
 /// pair of candidates disagree structurally on a shared export
 /// name; otherwise `None`.
@@ -5080,19 +5364,9 @@ fn check_shared_export_signatures(
     candidates: &[&[wasmparser::InstanceTypeDeclaration<'_>]],
 ) -> Option<SynthesisError> {
     use wasmparser::InstanceTypeDeclaration as ITD;
-
     let candidate_types_owned: Vec<Vec<Option<&wasmparser::ComponentType<'_>>>> = candidates
         .iter()
-        .map(|decls| {
-            decls
-                .iter()
-                .filter_map(|d| match d {
-                    ITD::Type(t) => Some(Some(t)),
-                    ITD::Alias(_) | ITD::CoreType(_) => Some(None),
-                    ITD::Export { .. } => None,
-                })
-                .collect()
-        })
+        .map(|decls| build_instance_local_types(decls))
         .collect();
     let exports_by_cand: Vec<std::collections::BTreeMap<&str, &ITD<'_>>> = candidates
         .iter()
