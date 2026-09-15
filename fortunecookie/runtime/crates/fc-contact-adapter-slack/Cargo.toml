@@ -1,7 +1,7 @@
 [package]
 name        = "fc-contact-adapter-slack"
 version     = "0.1.0"
-description = "Slack Web API ContactEndpoint adapter (FC-0030 §7.1). MVP is sink-only — real Slack chat.postMessage is deferred so this build does not pull the `slack` crate or `reqwest`. Renders a Block-Kit-shaped message per FC-0030 §8.1 (section + actions block, no bearer token, no capability); a follow-up wires the sink to a real Slack Web API client."
+description = "Slack Web API ContactEndpoint adapter (FC-0030 §7.1). `SlackTransport::Sink` captures Block-Kit-rendered messages for tests; `SlackTransport::Api` POSTs to Slack `chat.postMessage` via reqwest. The rendered section obeys §8.1 (no prompt body, no bearer token exposure to the sink, `[Review]` URL only points at the operator's FC client home)."
 edition.workspace      = true
 license.workspace      = true
 repository.workspace   = true
@@ -12,6 +12,19 @@ publish = false
 fc-authz-request  = { path = "../fc-authz-request" }
 fc-human-contact  = { path = "../fc-human-contact" }
 serde.workspace     = true
+# Real transport: Slack `chat.postMessage` is a single HTTPS POST with
+# a bearer token. `default-features = false + rustls-tls-native-roots`
+# keeps OpenSSL out of the tree; `json` gives an ergonomic body
+# serializer. Note that reqwest itself pulls tokio into the runtime
+# tree — but only when the caller actually drives the future through
+# a tokio executor. `deliver` still returns a plain `DeliveryFuture`
+# (Pin<Box<dyn Future>>), so callers pick their own runtime.
+reqwest.workspace   = true
+serde_json.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
+# Tests that exercise `SlackTransport::Api` mock the Slack Web API
+# through wiremock; those tests are the only place a tokio runtime
+# is required, so tokio and wiremock stay in dev-deps.
+tokio.workspace     = true
+wiremock.workspace  = true

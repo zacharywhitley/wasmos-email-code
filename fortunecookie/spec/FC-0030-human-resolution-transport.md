@@ -397,14 +397,14 @@ Notably: **Phase 3's `HumanResolver` in FC-0029 gains a required dependency on F
 | `fc-contact-adapter-webpush`       | WebPush RFC 8030 delivery adapter (application-server side; the browser subscription is out of scope).           | Phase 3 ✓ MVP (sink) |
 | `fc-contact-adapter-cli`           | CLI notification adapter (writes to a control socket + emits a desktop notification).                            | Phase 3 ✓ MVP (sink) |
 | `fc-contact-adapter-email`         | SMTP delivery adapter. Rendering + template selection is a separate module.                                      | Phase 3 ✓ MVP (sink) |
-| `fc-contact-adapter-slack`         | Slack (Web API) delivery adapter. Same rendering separation.                                                     | Phase 3 ✓ MVP (sink) |
+| `fc-contact-adapter-slack`         | Slack (Web API) delivery adapter. Same rendering separation.                                                     | Phase 3 ✓ MVP (sink + Slack `chat.postMessage`) |
 | `fc-delivery-strategy`             | Primary / broadcast-all / quorum strategies. Policy-driven selection.                                            | Phase 3 ✓ MVP |
 
-**MVP status legend.** "✓ MVP" means the crate compiles + tests pass in-tree with the Rust core of FC-0030's contract wired end-to-end (see the `fc-resolver-human` acceptance test). "(sink)" adapters ship with an in-memory transport variant that exercises the sanitized §8.1 payload path; a real-transport variant (`WasmosTransport::Session`, `WebPushTransport::Http`, `EmailTransport::Smtp`, `SlackTransport::Api`) is present as a marker enum returning [`DeliveryError::Unreachable`] until a follow-up wires the specific transport client:
+**MVP status legend.** "✓ MVP" means the crate compiles + tests pass in-tree with the Rust core of FC-0030's contract wired end-to-end (see the `fc-resolver-human` acceptance test). "(sink)" adapters ship with an in-memory transport variant that exercises the sanitized §8.1 payload path; a real-transport variant (`WasmosTransport::Session`, `WebPushTransport::Http`, `EmailTransport::Smtp`) is present as a marker enum returning [`DeliveryError::Unreachable`] until a follow-up wires the specific transport client:
 
 - **WebPush** needs RFC 8030 payload encryption (AES128-GCM over the ECDH-derived key). `ece` or `web-push` pull `openssl`/`ring` into the FortuneCookie build graph; deferred.
 - **Email** needs `lettre` (SMTP + TLS). Deferred for the same dependency-weight reason.
-- **Slack** needs a Web API HTTP client (`chat.postMessage`). Deferred.
+- **Slack** now ships a real transport: `SlackTransport::Api { client, base_url, token }` POSTs the sanitized Block-Kit payload to Slack `chat.postMessage` via `reqwest` (rustls-tls-native-roots + json). Adapter unit tests use `wiremock` to assert the wire body carries only `channel` + `blocks` — the challenge prompt, bearer token, and capability material stay out of it.
 - **WasmOS** needs the WasmOS session-push SDK. Ships with the WasmOS distribution; a standalone FortuneCookie build cannot link it.
 
 The response side is a single interface with one implementation; delivery is the plural side. This mirrors the design principle that **one authenticated response channel** faces **many notification transports**.

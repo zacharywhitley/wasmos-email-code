@@ -51,7 +51,7 @@ sha2       = "0.10"
 # for `get-signed-digest`; keeping the pin at the same minor as sha2 keeps
 # licence audit + version bumps aligned.
 sha3       = "0.10"
-thiserror  = "1"
+thiserror  = "2"
 serde      = { version = "1", features = ["derive"] }
 serde_json = "1"
 coset      = "0.4"
@@ -63,3 +63,16 @@ tempfile   = "3"
 # operators can wire the events into their existing subscriber without
 # a bespoke logger.
 tracing    = "0.1"
+
+# HTTP client for FC-0030 contact adapters that POST to a REST API
+# (Slack `chat.postMessage`, WebPush application-server side, etc.).
+# `default-features = false` + `rustls-tls-native-roots` keeps OpenSSL
+# out of the tree; `json` gives the ergonomic body serializer the
+# Slack adapter needs.
+reqwest    = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json"] }
+# Async runtime used by adapters that hit reqwest. Feature set is
+# whatever the smallest useful runtime for an integration test is.
+tokio      = { version = "1", features = ["rt-multi-thread", "macros"] }
+# HTTP mocking for adapter tests. Only touches dev-dependencies —
+# never a runtime dep.
+wiremock   = "0.6"
