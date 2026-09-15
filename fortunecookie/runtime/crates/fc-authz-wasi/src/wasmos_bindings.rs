@@ -675,6 +675,37 @@ impl RequestsHostAsync {
         }
     }
 
+    /// FC-0029 §20 `authorization.authorize` — request
+    /// authorization for `op`, with no additional requirements.
+    /// Returns the manager's outcome immediately (Waiting /
+    /// Allowed / Denied) as a fully-typed
+    /// [`AuthorizationOutcomeView`]. A caller who wants to attach
+    /// pre-declared requirements uses the manager crate's
+    /// `AuthorizeInput` directly today; a follow-on slice can add
+    /// a `authorize-with-requirements` overload once the
+    /// Requirement WitRecord arg-lift path is exercised.
+    ///
+    /// Auto-kebab: `authorize` → `authorize`.
+    async fn authorize(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        op: OperationView,
+    ) -> RuntimeResult<AuthorizationOutcomeView> {
+        let internal_op: InternalOperation = op.into();
+        let hash = fc_authz_cap::derive_operation_hash(&internal_op);
+        let input = fc_authz_manager::AuthorizeInput {
+            operation_hash: hash,
+            requirements: vec![],
+            audit_context: None,
+            capability_policy: None,
+        };
+        let (_id, outcome) = self
+            .waking
+            .authorize(input)
+            .map_err(|e| RuntimeError::msg(format!("authorize: {e}")))?;
+        Ok(AuthorizationOutcomeView::from_outcome(outcome))
+    }
+
     /// FC-0029 §22 `wait` — resolve when the request reaches a
     /// terminal state and return the full
     /// [`AuthorizationOutcomeView`] variant. Companion to
@@ -1353,6 +1384,60 @@ mod tests {
         let internal: InternalOperation = op.into();
         let expected = fc_authz_cap::derive_operation_hash(&internal);
         assert_eq!(hash, expected.0);
+    }
+
+    #[tokio::test]
+    async fn requests_async_authorize_yields_allowed_for_zero_requirements() {
+        // Full round-trip on the §20 authorize entry point:
+        // caller-supplied OperationView WitRecord arg → derives
+        // hash → drives the manager → returns
+        // AuthorizationOutcomeView (Allowed with nested
+        // CapabilityReferenceView + Scope + UseCount variants).
+        use wasmos_runtime_api::WitBridge;
+
+        // Use a manager backed by a real (albeit no-op) resolver
+        // registry so zero-requirements goes straight to Allowed.
+        let waking = build_waking();
+        let async_host = RequestsHostAsync::new(waking);
+        let imports = HostImports::new().register(
+            "fortunecookie:authorization-request/requests@0.1.0",
+            std::sync::Arc::new(async_host),
+        );
+        let handler = imports
+            .get("fortunecookie:authorization-request/requests@0.1.0")
+            .unwrap();
+        let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx));
+        let mut ctx = HostCallContext::new(boxed);
+
+        let op = OperationView {
+            interface: "wasi:filesystem/types@0.2.3".into(),
+            method: "read-file".into(),
+            resource: Some("/tmp/example".into()),
+            arguments: vec![0xde, 0xad, 0xbe, 0xef],
+        };
+
+        let mut out = handler
+            .call(&mut ctx, "authorize", vec![op.to_value()])
+            .await
+            .expect("authorize");
+        let outcome_val = out.pop().unwrap();
+        let view = AuthorizationOutcomeView::from_value(outcome_val)
+            .expect("outcome round-trip");
+
+        match view {
+            AuthorizationOutcomeView::Allowed(cap) => {
+                assert!(cap.id.starts_with("cap-"));
+                assert_eq!(cap.policy_version, 0);
+                assert!(matches!(cap.scope, ScopeView::OneShot));
+                assert!(matches!(cap.use_count, UseCountView::OneShot));
+                // Hash was derived from the caller's op — verify.
+                let internal: fc_authz_request::Operation = op.into();
+                let expected =
+                    fc_authz_cap::derive_operation_hash(&internal);
+                assert_eq!(cap.operation_hash, expected.0);
+            }
+            other => panic!("expected Allowed for zero-requirements: {other:?}"),
+        }
     }
 
     #[tokio::test]
