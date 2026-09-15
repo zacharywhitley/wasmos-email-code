@@ -21,6 +21,8 @@ use thiserror::Error;
 use fc_authz_request::{
     CapabilityReference, Operation, OperationHash, RequestBinding, Scope, UseCount,
 };
+use security_model_core::{CompiledModel, ModelId};
+use security_model_fc_verify::VerifyError as ModelVerifyError;
 
 /// FC-0029 §30 — canonical-CBOR + SHA-256 over [`Operation`].
 pub fn derive_operation_hash(op: &Operation) -> OperationHash {
@@ -138,6 +140,43 @@ pub fn verify_binding(
     Ok(())
 }
 
+/// FC-0031 §6 — [`verify_binding`] plus an application-model
+/// binding check.
+///
+/// Composes the FC-0029 hash-bound gate with
+/// [`security_model_fc_verify::verify_bound_operation`]: the
+/// operation MUST be a capability in `model`'s vocabulary AND
+/// `token_model_id` (typically pulled from
+/// `Manifest::security_model_id` on the cookie carrying this
+/// capability) MUST equal `model.id`.
+///
+/// Callers that don't require a model binding stay on
+/// [`verify_binding`]; callers that do get a single call that
+/// fails if either half fails.
+///
+/// # Errors
+///
+/// - [`CapabilityError::ModelBinding`] wraps a
+///   [`security_model_fc_verify::VerifyError`] (missing id,
+///   mismatched id, or ungrounded operation).
+/// - Every other variant is the same one [`verify_binding`]
+///   returns for the identical failure mode.
+pub fn verify_binding_grounded(
+    capability: &CapabilityReference,
+    op: &Operation,
+    current_time: i64,
+    current_policy_version: u32,
+    model: &CompiledModel,
+    token_model_id: Option<ModelId>,
+) -> Result<(), CapabilityError> {
+    // Check the model binding first — an operation lookup against
+    // the wrong model happening to declare a same-named capability
+    // must NOT succeed, so the order matters.
+    security_model_fc_verify::verify_bound_operation(model, token_model_id, op)
+        .map_err(CapabilityError::ModelBinding)?;
+    verify_binding(capability, op, current_time, current_policy_version)
+}
+
 /// [`verify_binding`] plus repository / session context.
 pub fn verify_binding_with_scope(
     capability: &CapabilityReference,
@@ -252,6 +291,14 @@ pub enum CapabilityError {
         /// Version the runtime is currently loading.
         runtime_at: u32,
     },
+    /// FC-0031 §6 — the token's model binding was rejected before
+    /// the hash-bound check ran. Wraps the underlying
+    /// [`security_model_fc_verify::VerifyError`] so callers can
+    /// distinguish "missing model id", "wrong model", and
+    /// "operation not in this model" without re-parsing the
+    /// diagnostic string.
+    #[error("model binding rejected: {0}")]
+    ModelBinding(#[source] ModelVerifyError),
 }
 
 #[cfg(test)]
@@ -533,5 +580,120 @@ mod tests {
         assert!(matches!(cap.scope, Scope::OneShot));
         assert!(matches!(cap.use_count, UseCount::OneShot));
         assert_eq!(cap.expires_at, None);
+    }
+
+    // ── FC-0031 §6 verify_binding_grounded ────────────────────
+
+    fn model_with_ops(ops: &[&str]) -> CompiledModel {
+        use security_model_core::{compile, CapabilityDef, ModelSource, SecurityModel};
+        let capabilities = ops
+            .iter()
+            .map(|op| CapabilityDef {
+                operation: (*op).into(),
+                resource_parameter: None,
+            })
+            .collect();
+        let src = ModelSource {
+            model: SecurityModel {
+                namespace: "test:ns".into(),
+                version: "1.0.0".into(),
+                principals: Vec::new(),
+                attributes: Vec::new(),
+                relationships: Vec::new(),
+                resources: Vec::new(),
+                capabilities,
+            },
+        };
+        compile(&src).expect("compile")
+    }
+
+    /// Build an operation and matching CapabilityReference under the
+    /// canonical `namespace:package/interface.method@version` key
+    /// the sample uses in the grounded tests below. The Operation's
+    /// `interface` field carries `namespace:package/interface[@version]`
+    /// per FC-0031 §4; `security_model_fc_verify::operation_key`
+    /// splits at `@` and inserts `.method` before the version to
+    /// produce the model-vocabulary key.
+    fn grounded_fixture() -> (Operation, CapabilityReference, CompiledModel) {
+        let model = model_with_ops(&["wasi:filesystem/types.read@0.2.3"]);
+        let op = Operation {
+            interface: "wasi:filesystem/types@0.2.3".into(),
+            method: "read".into(),
+            resource: None,
+            arguments: Vec::new(),
+        };
+        assert!(
+            model.capability_id("wasi:filesystem/types.read@0.2.3").is_some(),
+            "fixture assumes this capability is in the model"
+        );
+        let cap = issue_hash_bound(&op, "c", 1, Scope::OneShot, None, UseCount::OneShot);
+        (op, cap, model)
+    }
+
+    #[test]
+    fn verify_binding_grounded_accepts_matching_model_and_op() {
+        let (op, cap, model) = grounded_fixture();
+        verify_binding_grounded(&cap, &op, 100, 1, &model, Some(model.id))
+            .expect("both checks pass");
+    }
+
+    #[test]
+    fn verify_binding_grounded_rejects_missing_token_model_id() {
+        let (op, cap, model) = grounded_fixture();
+        let err = verify_binding_grounded(&cap, &op, 100, 1, &model, None).unwrap_err();
+        assert!(matches!(
+            err,
+            CapabilityError::ModelBinding(ModelVerifyError::MissingModelId)
+        ));
+    }
+
+    #[test]
+    fn verify_binding_grounded_rejects_wrong_model_id() {
+        let (op, cap, model) = grounded_fixture();
+        let wrong = ModelId([0xff; security_model_core::MODEL_ID_LEN]);
+        let err = verify_binding_grounded(&cap, &op, 100, 1, &model, Some(wrong)).unwrap_err();
+        assert!(matches!(
+            err,
+            CapabilityError::ModelBinding(ModelVerifyError::ModelIdMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn verify_binding_grounded_rejects_operation_not_in_model() {
+        // Model declares only "read"; asking for "write" must be
+        // rejected as UnknownCapability, and — critically — the
+        // rejection must happen at the model layer, NOT via
+        // HashMismatch, so operators get a clean "not in model"
+        // signal.
+        let model = model_with_ops(&["wasi:filesystem/types.read@0.2.3"]);
+        let op = Operation {
+            interface: "wasi:filesystem/types@0.2.3".into(),
+            method: "write".into(),
+            resource: None,
+            arguments: Vec::new(),
+        };
+        let cap = issue_hash_bound(&op, "c", 1, Scope::OneShot, None, UseCount::OneShot);
+        let err = verify_binding_grounded(&cap, &op, 100, 1, &model, Some(model.id))
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            CapabilityError::ModelBinding(ModelVerifyError::UnknownCapability(_))
+        ));
+    }
+
+    #[test]
+    fn verify_binding_grounded_still_enforces_hash_bound_check() {
+        // With the model binding satisfied, a mutated op that hashes
+        // differently must still be caught by the hash-bound step —
+        // the composed helper doesn't relax any of the FC-0029
+        // guarantees.
+        let (op, cap, model) = grounded_fixture();
+        // Mutate ONLY the arguments (which participate in
+        // operation_hash but not in the model-vocabulary lookup).
+        let mut mutated = op.clone();
+        mutated.arguments = vec![1, 2, 3];
+        let err = verify_binding_grounded(&cap, &mutated, 100, 1, &model, Some(model.id))
+            .unwrap_err();
+        assert_eq!(err, CapabilityError::HashMismatch);
     }
 }

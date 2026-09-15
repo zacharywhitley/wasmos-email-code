@@ -135,7 +135,7 @@ pub fn verify_bound_operation(
 }
 
 /// Errors surfaced by the verification bridge.
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum VerifyError {
     /// The declared operation is not in the compiled model.
     #[error("operation not in security model: {0}")]

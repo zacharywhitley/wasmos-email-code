@@ -14,6 +14,12 @@ sha2.workspace     = true
 ciborium.workspace = true
 serde.workspace    = true
 thiserror.workspace = true
+# FC-0031 §6: `verify_binding_grounded` composes the existing hash-
+# bound check with a model-binding check via `security-model-fc-verify`.
+# Only the two verify_* helpers + ModelId are used from these leaf
+# crates; no runtime linkage.
+security-model-core      = { path = "../security-model-core" }
+security-model-fc-verify = { path = "../security-model-fc-verify" }
 
 [dev-dependencies]
 serde_json.workspace = true

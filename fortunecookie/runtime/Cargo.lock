@@ -1465,6 +1465,8 @@ version = "0.1.0"
 dependencies = [
  "ciborium",
  "fc-authz-request",
+ "security-model-core",
+ "security-model-fc-verify",
  "serde",
  "serde_json",
  "sha2",
