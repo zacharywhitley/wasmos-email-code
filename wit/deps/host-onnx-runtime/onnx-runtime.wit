@@ -79,6 +79,26 @@ interface runtime {
         internal-error(string),
     }
 
+    /// Host-side tensor cache — the guest uploads a tensor once via
+    /// `session::upload` and holds a handle referencing the cached
+    /// value. Subsequent `session::run-borrowed` calls pass the handle
+    /// instead of re-marshalling the payload across the wasm boundary
+    /// on every step. Framework §46 / §66 zero-copy pattern applied to
+    /// inference inputs.
+    ///
+    /// Introduced as an additive extension: pre-existing
+    /// `session::run(inputs)` is unchanged; guests that don't need the
+    /// cache use it verbatim.
+    ///
+    /// Handles are bound to the session that produced them — passing a
+    /// handle from session A into session B's `run-borrowed` yields
+    /// `runtime-error::invalid-input`.
+    ///
+    /// Name convention: the resource is `tensor-handle` (not `tensor`)
+    /// to preserve the pre-existing `record tensor` shape used by
+    /// `named-tensor`.
+    resource tensor-handle {}
+
     /// A loaded ONNX session. Owned by the host. The guest holds a
     /// handle; dropping it releases the host-side ORT session.
     ///
@@ -106,5 +126,26 @@ interface runtime {
         /// list is not significant; outputs are returned in the graph's
         /// declared output order.
         run: func(inputs: list<named-tensor>) -> result<list<named-tensor>, runtime-error>;
+
+        /// Upload a tensor payload to the host once and return a
+        /// handle. The handle's lifetime bounds the cached payload;
+        /// dropping the handle releases the host-side allocation.
+        /// Intended for inputs that repeat unchanged across many
+        /// `run-borrowed` calls (KV-cache cross-attention state,
+        /// encoder hidden states, ...).
+        upload: func(named: named-tensor) -> result<tensor-handle, runtime-error>;
+
+        /// Run the session with a mix of cached and inline inputs.
+        /// `upload-names` and `upload-handles` are two parallel lists
+        /// forming named-borrow pairs — each i-th entry names the
+        /// input the i-th handle satisfies. `fresh` carries the
+        /// remaining inputs by value in the pre-existing `run` shape.
+        /// Duplicate names across the two buckets surface as
+        /// `runtime-error::invalid-input`.
+        run-borrowed: func(
+            upload-names: list<string>,
+            upload-handles: list<borrow<tensor-handle>>,
+            fresh: list<named-tensor>,
+        ) -> result<list<named-tensor>, runtime-error>;
     }
 }
