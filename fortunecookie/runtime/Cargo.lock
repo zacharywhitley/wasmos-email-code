@@ -1155,6 +1155,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-authz-manager"
+version = "0.1.0"
+dependencies = [
+ "fc-authz-request",
+ "fc-authz-store",
+ "fc-resolver",
+ "fc-resolver-test",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "fc-authz-request"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "fc-authz-store"
+version = "0.1.0"
+dependencies = [
+ "fc-authz-request",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "fc-broker"
 version = "0.1.0"
 dependencies = [
@@ -1530,6 +1560,23 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "fc-resolver"
+version = "0.1.0"
+dependencies = [
+ "fc-authz-request",
+ "serde",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "fc-resolver-test"
+version = "0.1.0"
+dependencies = [
+ "fc-authz-request",
+ "fc-resolver",
 ]
 
 [[package]]

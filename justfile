@@ -54,6 +54,20 @@ test-fortunecookie:
     cd fortunecookie/runtime/crates/fc-admission-component && cargo component build --release
     cd fortunecookie/runtime && cargo test --workspace
 
+# FC-0029 Phase 0 MVP — the 5 new authz crates as a group. Faster
+# than `test-fortunecookie` (skips the wasm-component build) so
+# authz-side iterations don't wait on cargo-component. See
+# `fortunecookie/spec/FC-0029-implementation-plan.md` §5.
+build-authz:
+    cd fortunecookie/runtime && cargo build \
+        -p fc-authz-request -p fc-authz-store -p fc-authz-manager \
+        -p fc-resolver -p fc-resolver-test
+
+test-authz:
+    cd fortunecookie/runtime && cargo test \
+        -p fc-authz-request -p fc-authz-store -p fc-authz-manager \
+        -p fc-resolver -p fc-resolver-test
+
 # Vendored wasm-tools 1.254.0 component-model .wast files, driven
 # through our wasmtime dep. Green means our stack parses+validates
 # every CM syntactic form these tests cover; red means either a real

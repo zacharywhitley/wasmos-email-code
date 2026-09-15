@@ -1,0 +1,15 @@
+[package]
+name        = "fc-authz-store"
+version     = "0.1.0"
+description = "FortuneCookie authorization-request storage layer (FC-0029 §45-§47). Trait + in-memory reference implementation. Continuity-backed store is Phase 4."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace         = true
+serde_json.workspace    = true
+thiserror.workspace     = true
+fc-authz-request = { path = "../fc-authz-request" }

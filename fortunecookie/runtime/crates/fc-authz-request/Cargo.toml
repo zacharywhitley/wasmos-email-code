@@ -1,0 +1,21 @@
+[package]
+name        = "fc-authz-request"
+version     = "0.1.0"
+description = "FortuneCookie authorization-request value types (FC-0029 Phase 0 MVP). Runtime-agnostic — no wasmtime, no async — so both native executors and future WIT-boundary crates can consume the same shapes without a heavy dep tree."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# Kept intentionally lean: this is the shared vocabulary crate FC-0029
+# spec §7-§17 defines (`AuthorizationRequest`, `Requirement`,
+# `SatisfiedValue`, `RequestState`, `AuthorizationEvent`), and everything
+# downstream reaches through it. Feature gating can arrive if a no-std
+# host ever needs the same types.
+[dependencies]
+serde.workspace     = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

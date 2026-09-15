@@ -1,0 +1,14 @@
+[package]
+name        = "fc-resolver"
+version     = "0.1.0"
+description = "FortuneCookie resolver trait + registry (FC-0029 §35-§37). Runtime-agnostic contract that requirement-completion plugins implement — deterministic (test), time, human, credential, external — keyed by resolver_kind."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace         = true
+thiserror.workspace     = true
+fc-authz-request = { path = "../fc-authz-request" }

@@ -1,0 +1,18 @@
+[package]
+name        = "fc-authz-manager"
+version     = "0.1.0"
+description = "FortuneCookie authorization-request orchestrator (FC-0029 §62). Owns the resolver registry + store handle, drives create/evaluate/wait/reevaluate. MVP is synchronous — Phase 2 layers wake registry + async on top."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+thiserror.workspace     = true
+fc-authz-request = { path = "../fc-authz-request" }
+fc-authz-store   = { path = "../fc-authz-store" }
+fc-resolver      = { path = "../fc-resolver" }
+
+[dev-dependencies]
+fc-resolver-test = { path = "../fc-resolver-test" }

@@ -1,0 +1,13 @@
+[package]
+name        = "fc-resolver-test"
+version     = "0.1.0"
+description = "Test-only DeterministicResolver for FC-0029 (§70 Stage 2, §75). Publish=false. Used as [dev-dependency] by the manager's acceptance test."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-authz-request = { path = "../fc-authz-request" }
+fc-resolver      = { path = "../fc-resolver" }
