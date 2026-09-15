@@ -1,7 +1,7 @@
 [package]
 name        = "fc-authz-wasi"
 version     = "0.1.0"
-description = "WASI host bindings + wake-registry for the FC-0029 authorization-request surface (Phase 2). Ships the wake-registry primitive that `authorization.authorize` / `requests.wait` / `events.subscribe` sit on top of, plus a plain-Rust `wait_for_terminal` async future. The wasmtime `bindgen!` layer that turns the WIT surface into host-trait polarity is deferred until wasmtime's stable release accepts the WASI-0.3 async/future/stream WIT syntax verbatim — the registry contract here is designed to be that layer's foundation with zero API churn."
+description = "WASI host bindings + wake-registry for the FC-0029 authorization-request surface (Phase 2). Ships the wake-registry primitive that `authorization.authorize` / `requests.wait` / `events.subscribe` sit on top of, plus a plain-Rust `wait_for_terminal` async future. Host-facing WIT bindings — when they land — go through `wasmos-runtime-api` `#[host_iface]` and are installed via a wasmos adapter (`wasmos_runtime_wasmtime_v48::async_bridge::install_host_imports` or the sync sibling) per ADR-0029; direct `wasmtime::` dependencies are architecturally forbidden inside FortuneCookie crates."
 edition.workspace      = true
 license.workspace      = true
 repository.workspace   = true
@@ -51,21 +51,39 @@ fc-resolver    = { path = "../fc-resolver",    optional = true }
 # thiserror: consistent with the rest of fortunecookie.
 thiserror = { workspace = true }
 
-# NOTE — wasmtime bindings deferred.
+# NOTE — host bindings routed through wasmos, not wasmtime.
 #
-# The FC-0029 §22-§23 WIT surface uses `async func` +
-# `future<result<..>>` + `stream<request-event>` — WASI-0.3 shapes
-# that wasmtime 48.0.1's stable `bindgen!` does not accept in the
-# exact form the WIT declares. Rather than pin an unstable /
-# pre-release wasmtime here (which would force a workspace-wide bump
-# per the RFC-gated wasmtime pin), this crate ships the WAKE
-# REGISTRY primitive today as a std-only future. When wasmtime
-# supports the async-WIT shape in a stable release, a follow-up
-# lands the `bindgen!` macro + the wasmtime host-trait impls on top
-# of the same wake-registry contract with no API churn.
+# The FC-0029 §22-§23 WIT surface (`authorization.authorize` /
+# `requests.wait` / `events.subscribe`) needs host-trait polarity
+# so a runtime can serve those imports to a guest. The wasmos
+# runtime abstraction (ADR-0029) already handles this shape:
+# `#[host_iface]` from `wasmos-runtime-api` emits a
+# `HostCall` / `SyncHostCall` impl over a target type, and a
+# wasmos adapter (`wasmos-runtime-wasmtime-v46`/`v48`/`edge`,
+# `wasmos-runtime-wamr`) translates that into the concrete
+# host runtime via `async_bridge::install_host_imports` (or the
+# sync sibling `sync_bridge`).
 #
-# See tests/wake_registry.rs for the async wait() → wake path this
-# crate covers today.
+# Per ADR-0029's architectural invariant, no `wasmtime::`-owned
+# type may cross a FortuneCookie crate boundary — public fn args,
+# return values, fields, trait bounds, associated types, errors,
+# callbacks, generics. This crate therefore never depends on
+# `wasmtime` directly and never invokes `wasmtime::component::
+# bindgen!`. When host bindings land, the wire-up shape is:
+#
+#     #[host_iface] impl WakingManager { ... }
+#     let imports = HostImports::new()
+#         .register("fortunecookie:authorization-request/authorization@0.1.0", ...)
+#         .register("fortunecookie:authorization-request/requests@0.1.0", ...)
+#         .register("fortunecookie:authorization-request/events@0.1.0", ...)
+#         .register("fortunecookie:authorization-request/responses@0.1.0", ...);
+#     // The wasmtime side lives in a wasmos adapter crate:
+#     wasmos_runtime_wasmtime_v48::async_bridge::install_host_imports(
+#         engine, linker, component, imports)?;
+#
+# See tests/wake_registry.rs + tests/phase2_async.rs for the
+# std-only async wait/subscribe surface this crate already ships;
+# the wasmos host binding is a thin dispatch layer on top.
 
 [dev-dependencies]
 # fc-resolver + fc-resolver-test — needed to build a manager with a

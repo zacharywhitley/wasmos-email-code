@@ -10,10 +10,18 @@
 //! `fc-authz-manager` is deliberately sync + runtime-agnostic
 //! (§61) — no wasmtime, no tokio, no futures. The wake registry
 //! adds async semantics WITHOUT dragging those constraints into
-//! the manager. When wasmtime's stable `bindgen!` accepts the
-//! WASI-0.3 async-WIT syntax (see this crate's Cargo.toml note),
-//! the wasmtime host-trait impls plug on top of the same registry
-//! primitives.
+//! the manager. When host-facing WIT bindings for the §22-§23
+//! interfaces land, they route through the wasmos runtime
+//! abstraction — `#[host_iface]` from `wasmos-runtime-api`
+//! emits `HostCall` / `SyncHostCall` impls over
+//! [`WakingManager`] / [`EventStream`], and a wasmos adapter
+//! (`wasmos-runtime-wasmtime-v48::async_bridge::install_host_imports`
+//! or the sibling `sync_bridge` / `wasmos-runtime-wamr` /
+//! `wasmos-runtime-wasmtime-edge`) installs them into a concrete
+//! host runtime. Per ADR-0029, no `wasmtime::`-owned type crosses
+//! a FortuneCookie crate boundary; direct
+//! `wasmtime::component::bindgen!` calls are architecturally
+//! forbidden in this crate.
 //!
 //! # The three primitives
 //!
