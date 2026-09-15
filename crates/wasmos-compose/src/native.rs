@@ -4333,22 +4333,16 @@ impl<'a> wasm_encoder::reencode::ReencodeComponent for RecursiveInliner<'a> {
         }) = &decl
         {
             if *count as usize == self.depth {
-                // This alias escapes all nested scopes and lands
-                // at the source's top-level type table. Inline the
-                // referenced type as a `Type(...)` declaration
-                // instead of emitting the alias.
+                // Only inline aliases that escape all nested scopes
+                // to reach the source's top-level type table. At
+                // intermediate depths (count < depth) the alias
+                // refers to an inner scope that our inlining hasn't
+                // reconstructed identically; verbatim-emitting is
+                // caught by the outer `has_any_alias_recursive`
+                // guard so no invalid bytes reach wasmparser.
                 if let Some(target) = self.outer_types.get(*index as usize) {
-                    // parse_component_type recurses back through us,
-                    // so nested aliases inside `target` continue to
-                    // be inlined too (depth stays the same because
-                    // parse_component_type doesn't push_depth for
-                    // the outermost type, only for its contents).
                     return self.parse_component_type(instance.ty(), target.clone());
                 }
-                // Out-of-range index → let the default path emit
-                // the alias verbatim (wasmparser will complain, but
-                // that's a clearer diagnostic than swallowing the
-                // reference silently).
             }
         }
         wasm_encoder::reencode::component_utils::parse_component_instance_type_declaration(
