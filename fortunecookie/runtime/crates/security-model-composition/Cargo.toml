@@ -1,0 +1,16 @@
+[package]
+name        = "security-model-composition"
+version     = "0.1.0"
+description = "FC-0032 Phase 10 — derived authority. CapabilityImplication declarations (inputs → derived grant), a derive() that walks a base AuthoritySet + implication table and adds implied grants, and a small library of security-sensitive standard implications (credentials + network → semantic service, filesystem-secret + network → derived service access, etc). Explicit vs derived grants are distinguishable in audit output via each grant's provenance."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+security-model-core      = { path = "../security-model-core" }
+security-model-authority = { path = "../security-model-authority" }
+serde.workspace     = true
+serde_json.workspace = true
+thiserror.workspace = true

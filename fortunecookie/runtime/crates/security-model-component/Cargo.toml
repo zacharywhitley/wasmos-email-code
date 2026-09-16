@@ -1,0 +1,16 @@
+[package]
+name        = "security-model-component"
+version     = "0.1.0"
+description = "FC-0032 Phase 9 — component-import pre-instantiation analysis. Inspects a component's WIT world imports, resolves each imported operation to a CapabilityId via the compiled model, and produces a RequestedCapabilitySet the envelope verifier can check before instantiation. Reuses the WIT extractor from security-model-wit."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+security-model-core      = { path = "../security-model-core" }
+security-model-authority = { path = "../security-model-authority" }
+security-model-wit       = { path = "../security-model-wit" }
+serde.workspace     = true
+thiserror.workspace = true

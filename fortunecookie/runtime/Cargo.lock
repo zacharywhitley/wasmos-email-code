@@ -4505,6 +4505,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "security-model-component"
+version = "0.1.0"
+dependencies = [
+ "security-model-authority",
+ "security-model-core",
+ "security-model-wit",
+ "serde",
+ "thiserror 2.0.19",
+]
+
+[[package]]
+name = "security-model-composition"
+version = "0.1.0"
+dependencies = [
+ "security-model-authority",
+ "security-model-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.19",
+]
+
+[[package]]
 name = "security-model-core"
 version = "0.1.0"
 dependencies = [
