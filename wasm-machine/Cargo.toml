@@ -11,6 +11,7 @@ members = [
     "crates/webmachine-types",
     "crates/webmachine-daemon",
     "crates/webmachine-controld",
+    "crates/webmachine-execd",
 ]
 # `crates/v86-fs-host` is deliberately NOT a member of this workspace: it
 # pins wasmtime to 47.0.2 (matching zerofs-host) while the rest of the
@@ -18,16 +19,14 @@ members = [
 # `[patch]` (which lives in that crate's own Cargo.toml). Exclude prevents
 # cargo from auto-attaching it via directory descent.
 #
-# `crates/webmachine-execd` is also excluded — its Cargo.toml carries a
-# path dep on `../../../../wasmtime-wit` that has never been checked out
-# alongside v86 on any known host. Since wasmos consolidates
-# wasm-machine to target the wasmos runtime seam (not raw wasmtime),
-# the execd cell will be rewritten to import through
-# `wasmos-runtime-api` rather than reaching for `wasmtime-wit` directly;
-# the crate stays in-tree so its source is available for that rewrite
-# but cargo skips it until then. See
-# docs/design/wasm-machine-consolidation.md § "wasmtime-wit dep".
-exclude = ["crates/v86-fs-host", "crates/webmachine-execd"]
+# `crates/webmachine-execd` used to be excluded (its former wasmtime-wit
+# dep wasn't checked out anywhere), but the 2026-09-16 port to
+# `wasmos-runtime-api` (docs/design/wasm-machine-follow-on.md § A)
+# eliminated that dep entirely — the crate now consumes wasm through the
+# wasmos runtime seam and is a full member again. Its wasmtime pin comes
+# from `wasmos-runtime-wasmtime-v48` (48.0.1) via a private dep graph;
+# the surrounding v86-* crates still see the workspace-level 46.0.1 pin.
+exclude = ["crates/v86-fs-host"]
 
 [workspace.package]
 version = "0.1.0"

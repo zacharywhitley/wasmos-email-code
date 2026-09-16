@@ -27,12 +27,18 @@ anyhow = "1"
 parking_lot = "0.12"
 sysinfo = { version = "0.32", default-features = false, features = ["system"] }
 
-# Embedded-wasm backend (execution.mode = "embedded"). Pulls in wasmtime 46.0.1
-# transitively — matching the workspace-level pin — plus the host:wasmtime WIT
-# surface that maps CapabilityProfile → linker grants.
-wasmtime-wit-impl = { path = "../../../../wasmtime-wit" }
-wasmtime = { workspace = true }
-wasmtime-wasi = { workspace = true }
+# Embedded-wasm backend (execution.mode = "embedded"). Consumes wasm
+# components through wasmos-runtime-api per ADR-0029: no direct
+# wasmtime dep. Runtime is provided by wasmos-runtime-wasmtime-v48
+# (LTS adapter), which brings wasmtime 48.0.1 in its own dependency
+# graph — isolated from wasm-machine's workspace-level pins.
+#
+# Path depth: this crate at `wasm-machine/crates/webmachine-execd/` is
+# 3 levels below wasmos root, so `../../../runtime/api` reaches into
+# wasmos.
+wasmos-runtime-api          = { path = "../../../runtime/api" }
+wasmos-runtime-wasmtime-v48 = { path = "../../../runtime/wasmtime/v48" }
+bytes = "1"
 
 [dev-dependencies]
 wat = "1"

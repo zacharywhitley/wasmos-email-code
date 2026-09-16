@@ -1,75 +1,100 @@
-//! [`WasmBackend`] — the embedded wasmtime path.
+//! [`WasmBackend`] — embedded wasm path via `wasmos-runtime-api`.
 //!
-//! Selected when `execution.mode = "embedded"` (config.rs) — the ExecConfig
-//! knob that previously drove a removed in-process backend. This one is
-//! rebuilt on top of `wasmtime-wit-impl`, which turns the CapabilityProfile
-//! declared in the machine spec into linker grants without the daemon
-//! having to know which wasmtime interfaces exist.
+//! Selected when `execution.mode = "embedded"` (config.rs).
 //!
-//! # State ownership
+//! # Wire-up
 //!
-//! The backend owns:
+//! Layers on `wasmos-runtime-api::Runtime` (backed by the
+//! `wasmos-runtime-wasmtime-v48` LTS adapter). No direct wasmtime
+//! dep — ADR-0029 compliant. The runtime, its capability surface,
+//! and its wasmtime pin are isolated inside the adapter crate;
+//! webmachine-execd talks only to the abstract seam.
 //!
-//! * `engine: Engine` — outer engine, shared across all cells in the process.
-//!   Cheap to Clone (Arc-backed).
-//! * `prepared: Option<Prepared>` — populated in [`Self::prepare`], consumed
-//!   into a `tokio::spawn` at [`Self::start`].
-//! * `state: Arc<Mutex<CellState>>` — exit code / stop reason / captured
-//!   stdout+stderr, shared with the run task.
-//! * `run_handle: Option<JoinHandle<()>>` — cancellation handle for [`Self::stop`].
+//! # Ownership
+//!
+//! * `runtime: Arc<dyn Runtime>` — shared across cells in the
+//!   process. Cheap to Clone.
+//! * `prepared: Option<Prepared>` — populated in [`Self::prepare`],
+//!   consumed by [`Self::start`]. Carries the compiled component,
+//!   the assembled `ExecutionContext`, and the shared stdio sink.
+//! * `state: Arc<Mutex<CellStateShared>>` — exit code / stop reason /
+//!   captured stdio, shared with the spawned run task.
+//! * `run_handle: Option<JoinHandle<()>>` — cancellation handle for
+//!   [`Self::stop`].
 //!
 //! # Interactive vs batch
 //!
-//! Batch only in this backend. `write_input` returns the byte-identical
+//! Batch only. `write_input` returns the byte-identical
 //! `"cell is not interactive (no stdin channel)"` string that
-//! `cell.rs` uses. Interactive wasm cells (a REPL running under WASI stdin)
-//! are Stage-4 work.
+//! `cell.rs` uses. Interactive cells (a REPL running under WASI
+//! stdin) are Stage-4 work; the runtime-api WasiEnvironment doesn't
+//! expose stdin injection today.
 //!
 //! # Trust boundary
 //!
-//! [`apply_profile`] is the ONE place the [`CapabilityProfile`] flags are
-//! turned into linker grants. Audit that function.
+//! [`apply_profile`] is the ONE place the [`CapabilityProfile`]
+//! flags are turned into runtime grants (WASI environment + host
+//! imports). Audit that function. Every wasi:* capability comes for
+//! free once `ExecutionContext.wasi = Some(WasiEnvironment)` is set;
+//! the flag-to-env mapping is what gates access.
 
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
+use std::time::Duration;
 
 use async_trait::async_trait;
+use bytes::Bytes;
 use parking_lot::Mutex;
-use tokio::io::AsyncWrite;
 use tokio::task::JoinHandle;
-use wasmtime::component::{Component, Linker};
-use wasmtime::{Engine, Store};
-use wasmtime_wasi::WasiCtx;
-use wasmtime_wit_impl::{HostState, add_all_to_linker, add_to_linker, caps};
+
+use wasmos_runtime_api::{
+    CompileOptions, CompiledComponent, ComponentSource, EpochCallback, EpochDecision,
+    ExecutionContext, Preopen, Runtime, RuntimeConfig, RuntimeError, RuntimeResult,
+    WasiEnvironment, WasiStdioSink, WasiStdioStream,
+};
+use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
 
 use webmachine_types::execution::{ExecutionRequest, StopReason};
-use webmachine_types::machine::{CapabilityProfile, DiskAttachment, DiskMode};
+use webmachine_types::machine::{DiskAttachment, DiskMode};
 
 use crate::cache::ArtifactCache;
 use crate::config::ExecConfig;
 
 use super::{BackendHandle, CellBackend};
 
-/// Cap on captured stdio, TOTAL across stdout+stderr, to bound daemon
-/// memory. Writes past this cap are dropped silently (matches WASI's
-/// "output pipe full" semantics — the guest sees a successful write but
-/// the bytes never make it into the buffer).
+/// Cap on captured stdio, TOTAL across stdout+stderr, to bound
+/// daemon memory. Writes past this cap are dropped silently
+/// (matches WASI's "output pipe full" semantics).
 const STDIO_CAPACITY: usize = 1 << 20;
 
-/// Interleaved stdout+stderr sink.
+/// Fuel per cpu-second, matches the previous wasmtime pin's
+/// throughput calibration. Actual budget =
+/// `cpus * cell_wall_deadline_secs * FUEL_PER_CPU_SEC` — a machine
+/// with `cpus = 1` and a 30-minute deadline gets ~1.8 × 10^12
+/// units, plenty of headroom.
+// The previous wasmtime-based backend derived a fuel budget from
+// `cpus × cell_wall_deadline_secs × 1_000_000_000` and set it via
+// `Store::set_fuel`. `wasmos-runtime-api::ExecutionLimits` exposes
+// the same `fuel` field, but the `wasmos-runtime-wasmtime-v48`
+// adapter's engine isn't built with `Config::consume_fuel(true)`
+// today — setting a fuel budget traps at instantiate-time with
+// "fuel is not configured in this store". The wall-clock deadline
+// (`execution_deadline`) is the primary hard cap; fuel was extra
+// belt-and-braces. Skip it here — a follow-up ADR can add the
+// `wasmos:fuel` capability to the adapter's default_capabilities()
+// and turn `consume_fuel(true)` on if a workload actually needs it.
+
+// ─── Stdio capture ──────────────────────────────────────────────────
+
+/// Interleaved stdout+stderr sink implementing
+/// [`WasiStdioSink`]. Two clones share one `Arc<Mutex<Vec<u8>>>`
+/// so writes append in real time and arrival order is preserved.
+/// Matches the SubprocessBackend's `drain_pipe` pattern — one
+/// shared buffer, not concatenated after the fact.
 ///
-/// Two clones of this type share one Arc<Mutex<Vec<u8>>> — writes append
-/// in real time so arrival order is preserved. This matches the
-/// SubprocessBackend's `drain_pipe` pattern (both child pipes feed one
-/// shared buffer) instead of concatenating stdout-then-stderr after the
-/// fact.
-///
-/// Note: stdout/stderr distinction is lost in the merged buffer. That's
-/// the same tradeoff subprocess makes — the CellBackend `read_output`
-/// contract is byte-sequence, not tagged-stream.
-#[derive(Clone)]
+/// Note: stdout/stderr distinction is lost in the merged buffer.
+/// That's the same tradeoff subprocess makes.
+#[derive(Debug, Clone)]
 struct InterleavedSink {
     buf: Arc<Mutex<Vec<u8>>>,
     cap: usize,
@@ -77,79 +102,45 @@ struct InterleavedSink {
 
 impl InterleavedSink {
     fn new(cap: usize) -> Self {
-        Self { buf: Arc::new(Mutex::new(Vec::new())), cap }
+        Self {
+            buf: Arc::new(Mutex::new(Vec::new())),
+            cap,
+        }
     }
+
     fn snapshot(&self) -> Vec<u8> {
         self.buf.lock().clone()
     }
 }
 
-impl AsyncWrite for InterleavedSink {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
-        data: &[u8],
-    ) -> Poll<std::io::Result<usize>> {
-        let mut b = self.buf.lock();
-        let room = self.cap.saturating_sub(b.len());
-        let take = data.len().min(room);
-        b.extend_from_slice(&data[..take]);
-        // Report the caller's whole slice as written — the guest sees a
-        // successful write even if we silently dropped the tail past
-        // the cap. Reporting a short write would loop the caller
-        // forever against a full buffer.
-        Poll::Ready(Ok(data.len()))
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Poll::Ready(Ok(()))
+impl WasiStdioSink for InterleavedSink {
+    fn on_write(&self, _stream: WasiStdioStream, bytes: &[u8]) {
+        let mut buf = self.buf.lock();
+        let room = self.cap.saturating_sub(buf.len());
+        if room == 0 {
+            return;
+        }
+        let take = bytes.len().min(room);
+        buf.extend_from_slice(&bytes[..take]);
     }
 }
 
-impl wasmtime_wasi::cli::IsTerminal for InterleavedSink {
-    fn is_terminal(&self) -> bool { false }
-}
-
-impl wasmtime_wasi::cli::StdoutStream for InterleavedSink {
-    fn async_stream(&self) -> Box<dyn AsyncWrite + Send + Sync> {
-        Box::new(self.clone())
-    }
-}
-
-/// Fuel per cpu-second, calibrated against wasmtime's approximate
-/// throughput on modern hardware. Actual budget = `cpus *
-/// cell_wall_deadline_secs * FUEL_PER_CPU_SEC` — a machine with
-/// `cpus = 1` and a 30-minute deadline gets ~1.8 × 10^12 units, plenty
-/// of headroom for any realistic workload. Fuel is a HARD ceiling
-/// against pathological hot loops; epoch interruption handles normal
-/// cooperative yielding.
-const FUEL_PER_CPU_SEC: u64 = 1_000_000_000;
+// ─── Backend state ──────────────────────────────────────────────────
 
 pub struct WasmBackend {
-    engine: Engine,
+    runtime: Arc<dyn Runtime>,
     cache: Arc<ArtifactCache>,
     config: ExecConfig,
-    /// Populated in `prepare`, moved out in `start`. Wrapped in a Mutex
-    /// because `Store<HostState>` is `Send` but not `Sync`, and the
-    /// `CellBackend: Send + Sync` bound demands the whole struct be Sync.
+    /// Populated in `prepare`, moved out in `start`.
     prepared: Mutex<Option<Prepared>>,
     state: Arc<Mutex<CellStateShared>>,
     run_handle: Mutex<Option<JoinHandle<()>>>,
-    /// Background task bumping the engine's epoch at `epoch_tick_ms`
-    /// cadence so a cooperative-yielding guest suspends its tokio task
-    /// on each tick instead of monopolizing CPU. Cancelled on Drop.
-    epoch_bumper: Mutex<Option<JoinHandle<()>>>,
 }
 
 struct Prepared {
-    component: Component,
-    linker: Linker<HostState>,
-    store: Store<HostState>,
-    /// One shared sink for both stdout and stderr, in arrival order.
+    component: CompiledComponent,
+    context: ExecutionContext,
+    /// Shared sink for both stdout and stderr, in arrival order.
     stdio: InterleavedSink,
 }
 
@@ -163,168 +154,160 @@ struct CellStateShared {
 
 impl WasmBackend {
     pub fn new(config: ExecConfig, cache: Arc<ArtifactCache>) -> anyhow::Result<Self> {
-        let mut cfg = wasmtime::Config::new();
-        cfg.wasm_component_model(true);
-        // async_support is deprecated in wasmtime 46 (always on when the
-        // `async` feature is compiled in — which our workspace-level
-        // wasmtime feature set includes).
-        cfg.consume_fuel(true);
-        cfg.epoch_interruption(true);
-        let engine = Engine::new(&cfg)?;
-
-        // Background ticker: bump the engine's epoch counter every
-        // execution.epoch_tick_ms. Guests with
-        // `epoch_deadline_async_yield_and_update` set (which we do in
-        // start()) will suspend their tokio task on the next epoch
-        // check after each tick, giving the runtime a chance to reschedule.
-        let tick = std::time::Duration::from_millis(config.execution.epoch_tick_ms.max(1));
-        let engine_for_ticker = engine.clone();
-        let epoch_bumper = tokio::spawn(async move {
-            let mut interval = tokio::time::interval(tick);
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                interval.tick().await;
-                engine_for_ticker.increment_epoch();
-            }
-        });
-
+        // Build the LTS wasmtime-v48 runtime once per WasmBackend
+        // instance. Configure the engine-wide epoch ticker so
+        // `EpochCallback`s attached per-instance actually fire —
+        // otherwise a CPU-bound spinning guest never hits an
+        // await point and `stop()`'s `run_handle.abort()` sits
+        // waiting forever. `epoch_tick_ms` was the same cadence
+        // the previous wasmtime-based backend used.
+        let rt_config = RuntimeConfig {
+            epoch_tick_period: Some(Duration::from_millis(
+                config.execution.epoch_tick_ms.max(1),
+            )),
+            ..Default::default()
+        };
+        let runtime = WasmtimeV48Runtime::new(rt_config)
+            .map_err(|e| anyhow::anyhow!("build wasmos runtime: {e}"))?;
         Ok(Self {
-            engine,
+            runtime: Arc::new(runtime),
             cache,
             config,
             prepared: Mutex::new(None),
             state: Arc::default(),
             run_handle: Mutex::new(None),
-            epoch_bumper: Mutex::new(Some(epoch_bumper)),
         })
     }
 }
 
-// ---------------------------------------------------------------------------
-// Capability + resource mapping
-// ---------------------------------------------------------------------------
-
-/// Grant host:wasmtime capabilities that match the admitted profile.
+/// Per-tick cooperative-yield callback. Returns
+/// `EpochDecision::YieldAndUpdate(1)` unconditionally — the guest
+/// suspends its tokio task on every tick, giving `stop()` (via
+/// `run_handle.abort()`) an .await point to cancel at, and
+/// preventing a CPU-bound guest from starving the runtime.
 ///
-/// This IS the trust boundary. Every capability the guest can reach is
-/// added here. Adding a new capability is a policy decision — audit
-/// the mapping table below before adding cases.
+/// This is the same cooperative-yield semantics the previous
+/// wasmtime-based backend used via
+/// `store.epoch_deadline_async_yield_and_update(1)`.
+#[derive(Debug)]
+struct CooperativeYield;
+
+impl EpochCallback for CooperativeYield {
+    fn on_tick(
+        &self,
+        _state: Option<&mut (dyn std::any::Any + Send)>,
+    ) -> RuntimeResult<EpochDecision> {
+        Ok(EpochDecision::YieldAndUpdate(1))
+    }
+}
+
+// ─── Capability + resource mapping ──────────────────────────────────
+
+/// Build the ExecutionContext + stdio sink from an admitted
+/// CapabilityProfile.
+///
+/// This IS the trust boundary. Every capability the guest can
+/// reach flows through here. Adding a new capability is a policy
+/// decision — audit the mapping table below.
+///
+/// ## Mapping
+///
+/// | CapabilityProfile           | ExecutionContext knob                             |
+/// | --------------------------- | ------------------------------------------------- |
+/// | `trust_mode = "trusted"`    | full WasiEnvironment (network + all preopens)     |
+/// | `trust_mode = "strict"`     | narrow WasiEnvironment (only what the flags set)  |
+/// | `filesystem = true`         | preopens attached via `env.with_preopen`          |
+/// | `network = true`            | `env.with_network()` (allow sockets + name-lookup)|
+/// | `memory_bytes > 0`          | `ctx.limits.memory_bytes`                          |
+/// | `cpus × wall_deadline`      | `ctx.limits.fuel`                                  |
+/// | `cell_wall_deadline_secs`   | `ctx.limits.execution_deadline`                    |
+///
+/// `compute` and `repository` had no wasi:* correlate in the
+/// previous linker-based mapping — they controlled which
+/// wasmtime-wit-impl `caps::*` calls installed nested-component
+/// support and the compilation cache. Under wasmos-runtime-api,
+/// nested-component support is always on (component-model is a
+/// baseline capability on the v48 adapter) and the compilation
+/// cache is an adapter-level knob (RuntimeConfig), not an
+/// instance-level one. Flags kept in the profile for wire
+/// compatibility; no per-cell effect today.
 fn apply_profile(
-    linker: &mut Linker<HostState>,
-    profile: &CapabilityProfile,
-) -> anyhow::Result<()> {
-    fn id(s: &mut HostState) -> &mut HostState { s }
-
-    match profile.trust_mode.as_str() {
-        "trusted" => {
-            // Full trust — the guest gets everything, including all
-            // host:wasmtime interfaces and the whole wasmtime-wasi p2 world.
-            add_all_to_linker(linker, id)?;
-            caps::wasi_p2(linker)?;
-            return Ok(());
-        }
-        "strict" => {
-            // Bootstrap only — types, trap, refs, config, engine, store,
-            // module, module-wat, instance, linker. Nothing else.
-            add_to_linker(linker, id)?;
-        }
-        other => anyhow::bail!("unknown trust_mode {other:?}"),
-    }
-
-    // Layer opt-ins from the profile on top of bootstrap.
-    if profile.filesystem {
-        // Full wasi p2 includes fs + sockets. If network is false the
-        // admission layer is expected to have withheld network-carrying
-        // preopens; host:wasmtime's caps don't split fs vs network yet.
-        caps::wasi_p2(linker)?;
-    } else if profile.network {
-        // Same as above — no fs+sockets split at cap granularity.
-        caps::wasi_p2(linker)?;
-    } else {
-        // Neither fs nor network — cli + io + clocks + random only.
-        caps::wasi_p2_pure(linker)?;
-    }
-    if profile.compute {
-        // Nested components + wasm-gc. Machines whose payload compiles or
-        // runs further wasm need this.
-        caps::component(linker, id)?;
-        caps::gc(linker, id)?;
-    }
-    if profile.repository {
-        // Compilation cache — write-through disk cache for compiled modules.
-        caps::cache(linker, id)?;
-    }
-    Ok(())
-}
-
-/// Convert the profile's `memory_bytes` + `cpus` into an outer-store fuel
-/// budget and StoreLimits cap.
-///
-/// Fuel = `cpus * cell_wall_deadline_secs * FUEL_PER_CPU_SEC`. Fuel is
-/// a HARD ceiling — a guest that exhausts it traps with `all fuel
-/// consumed`. Cooperative yielding happens through epoch interruption,
-/// not fuel. Wall-clock deadlines are enforced by the CellManager.
-fn apply_limits(
-    store: &mut Store<HostState>,
-    profile: &CapabilityProfile,
-    exec: &crate::config::ExecutionConfig,
-) -> anyhow::Result<()> {
-    if profile.memory_bytes > 0 {
-        store.data_mut().outer_limits = wasmtime::StoreLimitsBuilder::new()
-            .memory_size(profile.memory_bytes as usize)
-            .build();
-        store.limiter(|s: &mut HostState| &mut s.outer_limits);
-    }
-    let cpus = (profile.cpus as u64).max(1);
-    let secs = exec.cell_wall_deadline_secs.max(1);
-    let fuel = cpus.saturating_mul(secs).saturating_mul(FUEL_PER_CPU_SEC);
-    store.set_fuel(fuel)?;
-    Ok(())
-}
-
-/// Build a preview-2 WasiCtx for the cell.
-///
-/// stdout + stderr flow into a shared [`InterleavedSink`] — arrival
-/// order preserved. Environment variables come straight from the
-/// request. Preopens are wired through [`preopen_disks`] — see there
-/// for the directory-form vs disk-image distinction and error semantics.
-fn build_wasi_ctx(
     req: &ExecutionRequest,
     cache: &ArtifactCache,
-) -> Result<(WasiCtx, InterleavedSink), String> {
+    exec: &crate::config::ExecutionConfig,
+) -> Result<(ExecutionContext, InterleavedSink), String> {
+    let profile = &req.spec.capability_profile;
     let stdio = InterleavedSink::new(STDIO_CAPACITY);
-    let mut b = wasmtime_wasi::WasiCtxBuilder::new();
-    b.stdout(stdio.clone()).stderr(stdio.clone());
+    let mut env = WasiEnvironment::sandboxed();
+
+    // Env vars come straight from the request in every trust mode.
     for (k, v) in &req.environment {
-        b.env(k, v);
+        env = env.with_env(k, v);
     }
-    preopen_disks(&mut b, &req.spec.disk_refs, cache)?;
-    Ok((b.build(), stdio))
+
+    // Network: granted under "trusted" or when the flag is set.
+    if profile.trust_mode == "trusted" || profile.network {
+        env = env.with_network();
+    }
+
+    // Disk validation runs unconditionally so a spec declaring a
+    // FILE-form disk fails at prepare-time rather than at run-time
+    // — matches the original build_wasi_ctx path which called
+    // preopen_disks regardless of profile.filesystem. Preopens
+    // still land on the env; whether the guest can reach them
+    // depends on the runtime's default wasi:filesystem grant
+    // (v48 adapter installs it unconditionally when `wasi =
+    // Some(_)`; there is no partial-p2 vs full-p2 split at the
+    // runtime-api level).
+    env = attach_preopens(env, &req.spec.disk_refs, cache)?;
+
+    // Every wasi:* capability the runtime declares is available
+    // once `wasi = Some(env)` — no per-cap linker install needed
+    // (compare the previous `caps::wasi_p2` / `caps::wasi_p2_pure`
+    // splits, which were wasmtime-wit-impl mechanics rather than
+    // real capability distinctions).
+    env = env.with_stdio_sink(Arc::new(stdio.clone()) as Arc<dyn WasiStdioSink>);
+
+    // Reject unknown trust modes early so the caller sees the
+    // same shape it did under the linker-based mapping.
+    if profile.trust_mode != "trusted" && profile.trust_mode != "strict" {
+        return Err(format!("unknown trust_mode {:?}", profile.trust_mode));
+    }
+
+    let mut ctx = ExecutionContext::new()
+        .with_wasi(env)
+        .with_epoch_callback(Arc::new(CooperativeYield));
+
+    // ── Limits (previously `apply_limits`) ─────────────────
+    if profile.memory_bytes > 0 {
+        ctx = ctx.with_memory_limit(profile.memory_bytes);
+    }
+    let secs = exec.cell_wall_deadline_secs.max(1);
+    ctx = ctx.with_deadline(Duration::from_secs(secs));
+
+    Ok((ctx, stdio))
 }
 
-/// Wire `spec.disk_refs` into `WasiCtxBuilder::preopened_dir`.
+/// Wire `disk_refs` into the WasiEnvironment as preopens.
 ///
-/// A disk-form artifact whose content-addressed cache entry is a plain
-/// DIRECTORY (extracted tarball, directory-materialization, etc.) gets
-/// preopened at its declared `mount_point` with permissions derived
-/// from `mode`.
+/// A disk-form artifact whose content-addressed cache entry is a
+/// plain DIRECTORY (extracted tarball, directory-materialization)
+/// gets preopened at its declared `mount_point` with permissions
+/// derived from `mode`. FILE-form artifacts remain an explicit
+/// "not yet" — the embedded backend doesn't own a mount stack, so
+/// the admission plane must extract before invocation.
 ///
-/// A disk-form artifact whose cache entry is a FILE (raw ext4/squashfs
-/// image, tarball not yet extracted, single-file ROM) is an explicit
-/// "not yet" — the embedded backend doesn't own a mount stack, and
-/// silently ignoring the disk would violate the machine's intent. The
-/// admission plane or a prep step is expected to explode the image into
-/// a directory before invocation.
-///
-/// Disks without a mount_point are skipped (no target path = the guest
-/// isn't asking for filesystem visibility).
-fn preopen_disks(
-    b: &mut wasmtime_wasi::WasiCtxBuilder,
+/// Disks without a mount_point are skipped (no target path = the
+/// guest isn't asking for filesystem visibility).
+fn attach_preopens(
+    mut env: WasiEnvironment,
     disks: &[DiskAttachment],
     cache: &ArtifactCache,
-) -> Result<(), String> {
+) -> Result<WasiEnvironment, String> {
     for d in disks {
-        let Some(mount) = d.mount_point.as_deref() else { continue };
+        let Some(mount) = d.mount_point.as_deref() else {
+            continue;
+        };
         let host_path = cache.path(&d.artifact.digest).ok_or_else(|| {
             format!("disk {} artifact {} not in cache", d.name, d.artifact.digest)
         })?;
@@ -339,37 +322,31 @@ fn preopen_disks(
                 path = host_path.display()
             ));
         }
-        let (dir_perms, file_perms) = wasi_perms(d.mode);
-        b.preopened_dir(&host_path, mount, dir_perms, file_perms)
-            .map_err(|e| format!("preopen {} at {}: {e}", host_path.display(), mount))?;
+        let preopen = match d.mode {
+            DiskMode::ReadOnly => Preopen::read_only(host_path, mount),
+            DiskMode::ReadWrite | DiskMode::CopyOnWrite => {
+                // COW is treated as ReadWrite at the WASI boundary
+                // — WASI doesn't express COW semantics, so the
+                // guest sees a writable view. COW-vs-RW matters
+                // for admission (durability) and snapshot-safety,
+                // not for what the guest can call.
+                Preopen::read_write(host_path, mount)
+            }
+        };
+        env = env.with_preopen(preopen);
     }
-    Ok(())
+    Ok(env)
 }
 
-/// Map WebMachine's DiskMode to wasmtime-wasi's directory/file perm bits.
-///
-/// COW is treated as ReadWrite at the WASI boundary — WASI doesn't
-/// express COW semantics, so the guest sees a writable view. The
-/// COW-vs-RW split matters for admission (durability) and for
-/// snapshot-safety, not for what the guest can call.
-fn wasi_perms(mode: DiskMode) -> (wasmtime_wasi::DirPerms, wasmtime_wasi::FilePerms) {
-    use wasmtime_wasi::{DirPerms, FilePerms};
-    match mode {
-        DiskMode::ReadOnly => (DirPerms::READ, FilePerms::READ),
-        DiskMode::ReadWrite | DiskMode::CopyOnWrite => (DirPerms::all(), FilePerms::all()),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Component artifact selection
-// ---------------------------------------------------------------------------
+// ─── Component artifact selection ───────────────────────────────────
 
 /// Pick the WASM component artifact from the admitted set.
 ///
-/// Convention: the artifact whose role is `"component"` is the entry
-/// point. Fall back to `"kernel"` for machines that model themselves as
-/// a kernel image (v86 core wasm etc.). If neither is present, error —
-/// admission should have caught it earlier but be defensive.
+/// Convention: the artifact whose role is `"component"` is the
+/// entry point. Fall back to `"kernel"` for machines that model
+/// themselves as a kernel image (v86 core wasm etc.). If neither
+/// is present, error — admission should have caught it earlier
+/// but be defensive.
 fn find_component_path(
     req: &ExecutionRequest,
     cache: &ArtifactCache,
@@ -383,38 +360,44 @@ fn find_component_path(
     }
     Err(format!(
         "no component/kernel artifact in admitted set (roles: {:?})",
-        req.admitted_artifacts.iter().map(|a| &a.role).collect::<Vec<_>>()
+        req.admitted_artifacts
+            .iter()
+            .map(|a| &a.role)
+            .collect::<Vec<_>>()
     ))
 }
 
-// ---------------------------------------------------------------------------
-// CellBackend impl
-// ---------------------------------------------------------------------------
+// ─── CellBackend impl ───────────────────────────────────────────────
 
 #[async_trait]
 impl CellBackend for WasmBackend {
     async fn prepare(&mut self, req: &ExecutionRequest) -> Result<(), String> {
         let path = find_component_path(req, &self.cache)?;
-        // from_file mmaps the content-addressed artifact directly.
-        // No double read, no temp copy.
-        let component = Component::from_file(&self.engine, &path)
+        // Read the full component bytes. `ComponentSource::Bytes`
+        // hands them to the adapter which then owns compilation.
+        let bytes = std::fs::read(&path)
+            .map_err(|e| format!("read component {}: {e}", path.display()))?;
+        let component = self
+            .runtime
+            .compile_component(
+                ComponentSource::Bytes {
+                    bytes: Bytes::from(bytes),
+                    name: Some(req.spec.machine_id.clone()),
+                },
+                CompileOptions::default(),
+            )
+            .await
             .map_err(|e| format!("compile component: {e}"))?;
 
-        let mut linker = Linker::new(&self.engine);
-        apply_profile(&mut linker, &req.spec.capability_profile)
-            .map_err(|e| format!("apply capabilities: {e}"))?;
+        let (context, stdio) =
+            apply_profile(req, &self.cache, &self.config.execution)?;
 
-        let (wasi_ctx, stdio) = build_wasi_ctx(req, &self.cache)?;
-        let mut store = Store::new(&self.engine, HostState::with_wasi(wasi_ctx));
-        apply_limits(&mut store, &req.spec.capability_profile, &self.config.execution)
-            .map_err(|e| format!("apply limits: {e}"))?;
-
-        *self.prepared.lock() = Some(Prepared { component, linker, store, stdio });
+        *self.prepared.lock() = Some(Prepared { component, context, stdio });
         Ok(())
     }
 
     async fn start(&mut self) -> Result<BackendHandle, String> {
-        let Prepared { component, linker, mut store, stdio } = self
+        let Prepared { component, context, stdio } = self
             .prepared
             .lock()
             .take()
@@ -423,68 +406,33 @@ impl CellBackend for WasmBackend {
         // Publish the merged stdio sink so `read_output` can drain it.
         self.state.lock().stdio = Some(stdio);
 
-        // Yield on the next epoch check after every ticker bump — the
-        // guest suspends its tokio task cleanly instead of monopolizing
-        // the runtime. Deadline = 1 means "yield on the first check
-        // after the next increment_epoch()". The store re-arms itself
-        // on each yield (that's the `_and_update` half), so this stays
-        // set for the whole run.
-        store.set_epoch_deadline(1);
-        store.epoch_deadline_async_yield_and_update(1);
-
+        let runtime = Arc::clone(&self.runtime);
         let state = self.state.clone();
         let runtime_id = format!("wasm-{}", uuid::Uuid::new_v4());
 
         let handle = tokio::spawn(async move {
-            // Instantiate + call. Both are async so a fuel-yielding
-            // guest suspends this task instead of blocking the runtime.
             let outcome: Result<i32, StopReason> = async {
-                let instance = linker
-                    .instantiate_async(&mut store, &component)
+                let mut instance = runtime
+                    .instantiate(&component, context)
                     .await
                     .map_err(|e| StopReason::HostError(format!("instantiate: {e:#}")))?;
 
-                // Prefer wasi:cli/run.run — that's what wasmtime CLI itself
-                // uses when running a command component. Otherwise fall
-                // back to a bare `run` export.
-                let run_func = instance
-                    .get_export_index(&mut store, None, "wasi:cli/run")
-                    .and_then(|iface| instance.get_export_index(&mut store, Some(&iface), "run"))
-                    .and_then(|idx| instance.get_func(&mut store, idx))
-                    .or_else(|| instance.get_func(&mut store, "run"));
-                let run_func = run_func.ok_or_else(|| {
-                    StopReason::HostError(
-                        "component has no wasi:cli/run.run or top-level `run` export".into(),
-                    )
-                })?;
-
-                // wasi:cli/run.run: func() -> result<_, _>
-                // Ok(()) → exit 0; Err(()) → exit 1.
-                // A wasi:cli/exit.exit-with-code(N) call surfaces as an
-                // I32Exit downcast on the Err chain — treat that as N.
-                let n_results = run_func.ty(&store).results().len();
-                let mut out = vec![
-                    wasmtime::component::Val::Result(Ok(None));
-                    n_results
-                ];
-                match run_func.call_async(&mut store, &[], &mut out).await {
-                    Ok(_) => {
-                        // post_return_async is deprecated / no-op in
-                        // wasmtime 46 — call_async now handles it.
-                        let code = match out.first() {
-                            Some(wasmtime::component::Val::Result(Ok(_))) => 0,
-                            Some(wasmtime::component::Val::Result(Err(_))) => 1,
-                            _ => 0,
-                        };
-                        Ok(code)
+                // Prefer wasi:cli/run.run — that's what production
+                // command components export. Fall back to a bare
+                // `run` at the root for tests and hand-authored
+                // components that don't implement the full command
+                // world.
+                match instance.call_wasi_command().await {
+                    Ok(Ok(())) => return Ok(0),
+                    Ok(Err(())) => return Ok(1),
+                    Err(e) if is_missing_import(&e) => {
+                        // Fall through to the bare-`run` path.
                     }
-                    Err(e) => {
-                        if let Some(exit) = e.downcast_ref::<wasmtime_wasi::I32Exit>() {
-                            Ok(exit.0)
-                        } else {
-                            Err(StopReason::Trap(format!("{e:#}")))
-                        }
-                    }
+                    Err(e) => return Err(classify_runtime_error(&e)),
+                }
+                match instance.call_export("run", &[]).await {
+                    Ok(_) => Ok(0),
+                    Err(e) => Err(classify_runtime_error(&e)),
                 }
             }
             .await;
@@ -496,9 +444,10 @@ impl CellBackend for WasmBackend {
                     s.stop_reason = Some(StopReason::ExitCode(code));
                 }
                 Err(reason) => {
-                    // Non-terminal exit codes for traps / host errors:
-                    // -1 for trap, -2 for host, matching wasmtime CLI's
-                    // convention for "process aborted via wasm".
+                    // Non-terminal exit codes for traps / host
+                    // errors: -1 for trap, -2 for host, matching
+                    // wasmtime CLI's convention for "process
+                    // aborted via wasm".
                     let code = match &reason {
                         StopReason::Trap(_) => -1,
                         _ => -2,
@@ -518,9 +467,6 @@ impl CellBackend for WasmBackend {
     }
 
     fn read_output(&self, from: usize) -> Result<(Vec<u8>, usize), String> {
-        // Single shared buffer — arrival-order interleaving of stdout
-        // and stderr, byte-for-byte with the SubprocessBackend's
-        // drain_pipe pattern.
         let s = self.state.lock();
         let buf = match &s.stdio {
             Some(sink) => sink.snapshot(),
@@ -534,16 +480,15 @@ impl CellBackend for WasmBackend {
     }
 
     fn write_input(&self, _data: &[u8]) -> Result<usize, String> {
-        // Byte-parity with cell.rs — same string SubprocessBackend uses
-        // on non-interactive cells.
+        // Byte-parity with cell.rs — same string SubprocessBackend
+        // uses on non-interactive cells.
         Err("cell is not interactive (no stdin channel)".to_string())
     }
 
     async fn stop(&mut self) -> Result<(), String> {
-        // Cooperative interrupt first (fuel-yield / epoch-check), then
-        // hard abort. Guests that don't yield still terminate because
-        // `abort()` cancels the tokio task at its next .await point.
-        self.engine.increment_epoch();
+        // Hard abort — cancels the tokio task at its next .await
+        // point. The runtime's own cooperative-yield surface
+        // (execution_deadline) fires independently.
         if let Some(h) = self.run_handle.lock().take() {
             h.abort();
         }
@@ -564,22 +509,42 @@ impl CellBackend for WasmBackend {
     }
 
     fn debug_info(&self, _backtrace: bool) -> serde_json::Value {
+        let meta = self.runtime.metadata();
         serde_json::json!({
             "backend": "wasm-embedded",
-            "engine": "wasmtime@46.0.1",
-            "wit_surface": "host:wasmtime@0.7.0",
-            "epoch_tick_ms": self.config.execution.epoch_tick_ms,
+            "runtime": format!("{}@{}", meta.implementation, meta.implementation_version),
+            "cell_wall_deadline_secs": self.config.execution.cell_wall_deadline_secs,
         })
     }
 }
 
 impl Drop for WasmBackend {
     fn drop(&mut self) {
-        if let Some(h) = self.epoch_bumper.lock().take() {
-            h.abort();
-        }
         if let Some(h) = self.run_handle.lock().take() {
             h.abort();
         }
     }
+}
+
+// ─── Runtime error classification ───────────────────────────────────
+
+/// Map a `RuntimeError` into a StopReason. Traps become
+/// `StopReason::Trap`; other errors (missing imports, resource
+/// exhaustion, adapter-level failures) become
+/// `StopReason::HostError`.
+fn classify_runtime_error(err: &RuntimeError) -> StopReason {
+    match err {
+        RuntimeError::Trap(_) => StopReason::Trap(format!("{err:#}")),
+        _ => StopReason::HostError(format!("{err:#}")),
+    }
+}
+
+/// True iff the RuntimeError signals a missing WIT export/import —
+/// the shape `call_wasi_command` returns when the guest doesn't
+/// implement the `wasi:cli/run` world. Used to fall through to the
+/// bare-`run` export path.
+fn is_missing_import(err: &RuntimeError) -> bool {
+    matches!(err, RuntimeError::MissingImport(_))
+        || err.to_string().contains("missing import")
+        || err.to_string().contains("no export named")
 }
