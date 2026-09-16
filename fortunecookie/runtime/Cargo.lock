@@ -4545,6 +4545,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "security-model-policy"
+version = "0.1.0"
+dependencies = [
+ "ciborium",
+ "hex",
+ "security-model-authority",
+ "security-model-core",
+ "security-model-iam",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.19",
+ "toml",
+]
+
+[[package]]
 name = "security-model-predicate-wasmos"
 version = "0.1.0"
 dependencies = [

@@ -275,8 +275,17 @@ pub enum CompareOp {
 /// A rule-side literal. The variants are a narrow subset of what
 /// [`AttributeType`] permits — the extras (Bytes, Principal,
 /// Resource) grow on demand per the FC-0031 Phase 5 guidance.
+///
+/// # Serde tagging
+///
+/// Adjacent (`tag = "kind"`, `content = "value"`) so a tuple
+/// variant carrying a primitive (`Bool(bool)`) survives the
+/// round-trip through every serializer serde supports —
+/// internal tagging refuses primitives on tuple newtype
+/// variants. The on-wire form is `{"kind": "bool", "value":
+/// true}`, unchanged from a reader's perspective.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
+#[serde(tag = "kind", content = "value", rename_all = "kebab-case")]
 pub enum RuleLiteral {
     /// Boolean literal — compares against `AttributeValue::Bool`.
     Bool(bool),

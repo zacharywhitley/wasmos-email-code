@@ -1,0 +1,23 @@
+[package]
+name        = "security-model-policy"
+version     = "0.1.0"
+description = "FC-0032 Phase 2 — normalized policy IR. Authoring format (YAML/JSON) → Policy AST → Validated NormalizedPolicy → { RuntimeIR (existing IssuanceRule from security-model-core), SolverIR (shape stubbed for Phase 4 verifier lowering) }. Owns PolicyId (content-addressed SHA-256 over canonical CBOR) and the deterministic hash discipline FC-0032 §32 requires so the runtime evaluator and the solver share one semantic source of truth."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# Pure IR + serde + hashing (matches security-model-authority
+# discipline). Zero runtime deps.
+[dependencies]
+security-model-core      = { path = "../security-model-core" }
+security-model-authority = { path = "../security-model-authority" }
+security-model-iam       = { path = "../security-model-iam" }
+ciborium.workspace = true
+sha2.workspace     = true
+serde.workspace    = true
+serde_json.workspace = true
+thiserror.workspace = true
+hex.workspace      = true
+toml = "0.8"
