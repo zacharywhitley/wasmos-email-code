@@ -328,19 +328,17 @@ pub mod well_known {
     pub const WASMOS_CONSUMER_STATE: CapabilityId =
         CapabilityId(Cow::Borrowed("wasmos:consumer-state"));
 
-    /// Wasm global allocation via [`crate::Runtime::create_global`]
-    /// (Phase 6.16). Motivating workload: fiji-jit-broker's PIC
-    /// dylink import globals (`__memory_base`, `__table_base`,
-    /// `__stack_pointer`, `GOT.*` placeholders). Adapters that
-    /// implement the primitive declare this capability.
-    pub const WASMOS_GLOBAL: CapabilityId =
-        CapabilityId(Cow::Borrowed("wasmos:global"));
-
-    /// Wasm function table allocation via
-    /// [`crate::Runtime::create_table`] (Phase 6.17). Motivating
-    /// workload: fiji-jit-broker's shared function table between
-    /// libc peer + fiji-jit-guest. Adapters that implement the
-    /// primitive declare this capability.
-    pub const WASMOS_TABLE: CapabilityId =
-        CapabilityId(Cow::Borrowed("wasmos:table"));
+    // Phase 6.16 / 6.17 note: earlier drafts reserved
+    // `wasmos:global` + `wasmos:table` capabilities gating
+    // `Runtime::create_global` + `Runtime::create_table`
+    // methods that returned opaque handles. Both were retracted
+    // per the `security-posture.md` doctrine — opaque
+    // Global/Table handles that outlive a store borrow leak
+    // capability enforcement out of the type system. The
+    // `GlobalDescriptor` + `TableDescriptor` types survive and
+    // are consumed by `ExecutionContext.core_global_imports` /
+    // `core_table_imports` (Shape A), where the adapter creates
+    // the concrete handle inside its own store and wires it as
+    // a named import without ever exposing the handle to the
+    // consumer.
 }

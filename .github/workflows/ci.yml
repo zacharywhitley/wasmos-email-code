@@ -303,6 +303,90 @@ jobs:
         # Total ~1-2 min (wamr C build cached across steps).
         run: just conform-runtime-abstraction-wamr-sdk
 
+  zerofs-composition:
+    # 2026-09-16 — exercises `examples/v86-with-zerofs/tests/
+    # live_compose.rs`, which composes `zerofs-wasm/guest/` with
+    # `zerofs-wasm/fshost-consumer/` via wasmos-compose,
+    # instantiates the composed component through
+    # `wasmos-runtime-wasmtime-v48`, and asserts the guest ran
+    # cleanly. This is the smoke test for the whole ZeroFS
+    # composition path (docs/design/wasm-machine-follow-on.md § D).
+    #
+    # Both fixtures live in the sibling private repo
+    # `github.com/tegmentum/zerofs-wasm/`, so the job needs a
+    # deploy-key or PAT with clone access. That's supplied via
+    # the `ZEROFS_WASM_TOKEN` repo/org secret. Without it the
+    # job skips (in addition to the standard private-repo gate),
+    # so a forked PR that doesn't inherit org secrets doesn't
+    # fail here — the local live test remains the primary
+    # correctness signal until the token lands.
+    name: zerofs-composition (live_compose)
+    # Skip on forked PRs — org secrets don't cross the fork boundary,
+    # so the token-check would just print the skip note anyway.
+    # Non-PR events (push/schedule) always run through the gate.
+    if: >-
+      ${{ github.event.repository.private != true
+          && (github.event_name != 'pull_request'
+              || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check for ZEROFS_WASM_TOKEN
+        id: token-check
+        env:
+          TOKEN: ${{ secrets.ZEROFS_WASM_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "note: ZEROFS_WASM_TOKEN not set — job will skip." >&2
+            echo "has_token=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_token=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install Rust (nightly) with wasm32-wasip2
+        if: steps.token-check.outputs.has_token == 'true'
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+          targets: wasm32-wasip2
+          components: rust-src
+      - uses: Swatinem/rust-cache@v2
+        if: steps.token-check.outputs.has_token == 'true'
+        with:
+          key: zerofs-composition
+          workspaces: |
+            .
+            zerofs-wasm
+      - name: Install cargo-binstall
+        if: steps.token-check.outputs.has_token == 'true'
+        uses: cargo-bins/cargo-binstall@main
+      - name: Install cargo-component
+        if: steps.token-check.outputs.has_token == 'true'
+        run: cargo binstall --no-confirm --force cargo-component@0.21.1
+      - name: Clone zerofs-wasm (needs ZEROFS_WASM_TOKEN)
+        if: steps.token-check.outputs.has_token == 'true'
+        env:
+          TOKEN: ${{ secrets.ZEROFS_WASM_TOKEN }}
+        run: |
+          git clone --depth 1 \
+            "https://x-access-token:${TOKEN}@github.com/tegmentum/zerofs-wasm.git" \
+            zerofs-wasm
+      - name: Build the ZeroFS fixtures
+        if: steps.token-check.outputs.has_token == 'true'
+        env:
+          ZEROFS_WASM_ROOT: ${{ github.workspace }}/zerofs-wasm
+        run: scripts/build-zerofs-fixtures.sh
+      - name: Run live_compose integration test
+        if: steps.token-check.outputs.has_token == 'true'
+        env:
+          WASMOS_ZEROFS_GUEST_WASM: ${{ github.workspace }}/zerofs-wasm/target/wasm32-wasip2/release/guest.wasm
+          WASMOS_FS_CONSUMER_WASM: ${{ github.workspace }}/zerofs-wasm/target/wasm32-wasip2/release/fshost_consumer.wasm
+        run: >-
+          cargo test -p v86-with-zerofs
+          --features live
+          --test live_compose
+          -- --nocapture
+
   build-guests:
     name: build-guests (${{ matrix.crate }})
     if: ${{ github.event.repository.private != true }}

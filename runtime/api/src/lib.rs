@@ -89,9 +89,9 @@ pub use preemption::{
 };
 pub use resource::{HostResourceType, Resource, ResourceAny, ResourceTable};
 pub use runtime::{
-    CallerExportImport, ExportHandle, ExportHandleImpl, Global, GlobalDescriptor, GlobalImpl,
-    Instance, InstanceImpl, MemoryView, MemoryViewImpl, ModuleInstance, ModuleInstanceImpl,
-    Runtime, Table, TableDescriptor, TableElementType, TableImpl,
+    CallerExportImport, ExportHandle, ExportHandleImpl, GlobalDescriptor, Instance, InstanceImpl,
+    MemoryView, MemoryViewImpl, ModuleInstance, ModuleInstanceImpl, Runtime, TableDescriptor,
+    TableElementType,
 };
 pub use shared_memory::{SharedMemory, SharedMemoryDescriptor, SharedMemoryImpl, WASM_PAGE_SIZE};
 pub use shared_memory_imports::SharedMemoryImports;

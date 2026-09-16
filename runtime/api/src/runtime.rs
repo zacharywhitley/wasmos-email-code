@@ -113,59 +113,6 @@ pub trait Runtime: Send + Sync + 'static {
         )))
     }
 
-    /// Phase 6.17 — allocate a Wasm function table.
-    ///
-    /// Motivating workload: fiji-jit-broker's
-    /// `jit_guest_loader.rs` shared function-table between
-    /// libc peer and fiji-jit-guest (single `Table` sized to
-    /// cover both dylink `table_size` regions, funcref element
-    /// type; guest exported functions install into slots the
-    /// broker computes per-symbol).
-    ///
-    /// **Design status**: API surface only, like Phase 6.16.
-    /// The linker-install wire-up primitive that installs a
-    /// `Table` as an imported binding on a `ModuleInstance`
-    /// isn't landed yet — the PreparedInstance / core-table-
-    /// imports shape is the same design gate as Global.
-    /// Adapters currently return
-    /// `CapabilityUnavailable(wasmos:table)`; see design doc
-    /// `docs/design/runtime-abstraction/phase-6-17-table-primitive.md`.
-    async fn create_table(
-        &self,
-        _descriptor: TableDescriptor,
-    ) -> RuntimeResult<Table> {
-        Err(RuntimeError::CapabilityUnavailable(CapabilityError::new(
-            crate::capability::well_known::WASMOS_TABLE,
-            self.metadata().capabilities.iter().cloned().collect(),
-        )))
-    }
-
-    /// Phase 6.16 — allocate a Wasm global.
-    ///
-    /// Motivating workload: fiji-jit-broker's
-    /// `jit_guest_loader.rs` PIC dylink imports (5 globals:
-    /// `__memory_base`, `__table_base`, `__stack_pointer`,
-    /// `__memory_base_libc`, per-symbol `GOT.*` placeholders).
-    ///
-    /// **Design status**: API surface only. The linker
-    /// wire-up primitive that installs a `Global` as an
-    /// imported binding on a `ModuleInstance` isn't landed
-    /// yet — see the design doc
-    /// `docs/design/runtime-abstraction/phase-6-16-global-primitive.md`
-    /// for the sequencing plan. Adapters currently return
-    /// `CapabilityUnavailable(wasmos:global)`; the primitive
-    /// activates when the `PreparedInstance` linker-shape
-    /// lands (session-blocked pending design iteration).
-    async fn create_global(
-        &self,
-        _descriptor: GlobalDescriptor,
-    ) -> RuntimeResult<Global> {
-        Err(RuntimeError::CapabilityUnavailable(CapabilityError::new(
-            crate::capability::well_known::WASMOS_GLOBAL,
-            self.metadata().capabilities.iter().cloned().collect(),
-        )))
-    }
-
     /// Deserialise a previously-serialised core-module artifact.
     ///
     /// Round-trip counterpart of [`CompiledModule::serialize`]: consumes
@@ -1104,9 +1051,13 @@ impl<'a> std::fmt::Debug for MemoryView<'a> {
     }
 }
 
-/// Phase 6.16 — descriptor for a Wasm global to be created
-/// via [`Runtime::create_global`]. Motivating workload:
-/// fiji-jit-broker's PIC dylink imports.
+/// Phase 6.16 — descriptor for a Wasm global consumed by
+/// [`crate::ExecutionContext::core_global_imports`]
+/// (Phase 6.18 Shape A). The adapter creates the concrete
+/// global inside its own store at instantiate time and wires
+/// it as a named import; no handle leaves the adapter
+/// boundary. See `docs/design/runtime-abstraction/security-posture.md`
+/// for the "descriptor in, no opaque handle out" discipline.
 #[derive(Debug, Clone, Copy)]
 pub struct GlobalDescriptor {
     /// Initial value. Its variant (`I32`/`I64`/`F32`/`F64`)
@@ -1116,43 +1067,6 @@ pub struct GlobalDescriptor {
     /// If true the global is `mut`, otherwise immutable (`const`
     /// in the Wasm binary spec).
     pub mutable: bool,
-}
-
-/// Phase 6.16 — opaque handle to a Wasm global allocated by
-/// the runtime. Currently defined at the API surface for the
-/// consumer-facing shape; adapters implement `GlobalImpl` when
-/// the `PreparedInstance` linker-install primitive lands.
-///
-/// See `docs/design/runtime-abstraction/phase-6-16-global-primitive.md`
-/// for the sequencing plan and the deferred linker-install
-/// design.
-#[derive(Clone)]
-pub struct Global {
-    inner: ::std::sync::Arc<dyn GlobalImpl>,
-}
-
-impl Global {
-    /// Adapter-facing constructor.
-    pub fn from_impl(inner: ::std::sync::Arc<dyn GlobalImpl>) -> Self {
-        Self { inner }
-    }
-    /// ADR §8 downcast seam.
-    pub fn as_any(&self) -> &dyn ::std::any::Any {
-        self.inner.as_any()
-    }
-}
-
-impl std::fmt::Debug for Global {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Global").finish_non_exhaustive()
-    }
-}
-
-/// Adapter-facing trait for [`Global`]. Not consumer-visible.
-pub trait GlobalImpl: Send + Sync + 'static {
-    /// ADR §8 downcast seam — recover the adapter's concrete
-    /// type (e.g. a `wasmtime::Global` wrapper).
-    fn as_any(&self) -> &dyn ::std::any::Any;
 }
 
 /// Phase 6.17 — element type of a Wasm table. Present at the
@@ -1167,10 +1081,11 @@ pub enum TableElementType {
     FuncRef,
 }
 
-/// Phase 6.17 — descriptor for a Wasm table to be created
-/// via [`Runtime::create_table`]. Motivating workload:
-/// fiji-jit-broker's shared function table between the libc
-/// peer and the fiji-jit-guest.
+/// Phase 6.17 — descriptor for a Wasm table consumed by
+/// [`crate::ExecutionContext::core_table_imports`] (Phase 6.18
+/// Shape A). Same "descriptor in, no opaque handle out"
+/// discipline as [`GlobalDescriptor`] — see
+/// `docs/design/runtime-abstraction/security-posture.md`.
 #[derive(Debug, Clone, Copy)]
 pub struct TableDescriptor {
     /// Element type. Phase 6.17 supports `FuncRef` only.
@@ -1180,41 +1095,6 @@ pub struct TableDescriptor {
     /// Maximum slot count. `None` = unbounded (adapter clamps
     /// to its own limit).
     pub max_slots: Option<u32>,
-}
-
-/// Phase 6.17 — opaque handle to a Wasm table allocated by
-/// the runtime. Currently defined at the API surface for the
-/// consumer-facing shape; adapters implement `TableImpl` when
-/// the linker-install primitive lands.
-///
-/// See `docs/design/runtime-abstraction/phase-6-17-table-primitive.md`.
-#[derive(Clone)]
-pub struct Table {
-    inner: ::std::sync::Arc<dyn TableImpl>,
-}
-
-impl Table {
-    /// Adapter-facing constructor.
-    pub fn from_impl(inner: ::std::sync::Arc<dyn TableImpl>) -> Self {
-        Self { inner }
-    }
-    /// ADR §8 downcast seam.
-    pub fn as_any(&self) -> &dyn ::std::any::Any {
-        self.inner.as_any()
-    }
-}
-
-impl std::fmt::Debug for Table {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Table").finish_non_exhaustive()
-    }
-}
-
-/// Adapter-facing trait for [`Table`]. Not consumer-visible.
-pub trait TableImpl: Send + Sync + 'static {
-    /// ADR §8 downcast seam — recover the adapter's concrete
-    /// type (e.g. a `wasmtime::Table` wrapper).
-    fn as_any(&self) -> &dyn ::std::any::Any;
 }
 
 /// Adapter-facing trait — implemented by each adapter for its

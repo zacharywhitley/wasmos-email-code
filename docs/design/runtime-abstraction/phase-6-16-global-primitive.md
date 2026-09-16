@@ -1,106 +1,64 @@
-# Phase 6.16 — Global primitive (design + API surface stub)
+# Phase 6.16 — Global descriptor for Shape A imports
 
 **Date opened**: 2026-09-16
-**Workload**: fiji-jit-broker's `jit_guest_loader.rs` PIC
-dylink imports (5 globals used to wire the guest+libc peer
-pair). Corresponds to Rank #2 blocker in the fijivm-side
-migration audit.
-**Status**: API surface + `GlobalDescriptor` + `Global` +
-`GlobalImpl` LANDED. `Runtime::create_global` returns
-`CapabilityUnavailable(wasmos:global)` in all adapters —
-linker-install wire-up is a follow-up primitive gated on
-design iteration.
+**Date revised**: 2026-09-16 (security posture)
+**Status**: LANDED as `GlobalDescriptor` (data type only).
+`Runtime::create_global` method **RETRACTED** per
+`security-posture.md`.
 
-## Motivating workload
+## Original proposal (retracted)
 
-`crates/fiji-jit-broker/src/jit_guest_loader.rs` (fijivm)
-loads a PIC guest paired with a `libc.so` peer, both
-requiring `dylink.0`-declared imports for their PIC state:
-  * `env.__memory_base` — i32 const, guest data-region base.
-  * `env.__table_base` — i32 const, guest table-region base.
-  * `env.__stack_pointer` — i32 var, stack top.
-  * `env.__memory_base_libc` — i32 const, libc data-region.
-  * per-symbol `GOT.func` / `GOT.mem` — i32 var placeholders
-    resolved after instantiate via element-segment parsing.
+Earlier drafts of this phase proposed
+`Runtime::create_global(&self, GlobalDescriptor)
+-> RuntimeResult<Global>` returning an opaque `Global`
+handle. Both the method and the opaque handle type
+(`Global` + `GlobalImpl` trait) were retracted.
 
-Today these are created with wasmtime directly:
+## Why retracted
+
+Per `security-posture.md`:
+
+The opaque `Global` handle was `Arc`-backed and outlived
+any specific store borrow. That moves capability enforcement
+from the type system (where wasmtime's `&mut Store` borrow
+enforces mutation permission) into an opaque wrapper. A
+consumer holding a `Global` handle could pass it around, hold
+it across `.await` points, and in principle try to install it
+into instances it doesn't own.
+
+Wasmtime's `wasmtime::Global::new(&mut store, ...)` returns a
+`Global` value tied to that store's lifetime — subsequent
+mutations require the same `&mut store` borrow. Our opaque
+Arc-backed handle lost that binding.
+
+## What landed
+
+Only the `GlobalDescriptor` data type:
 
 ```rust
-let g = wasmtime::Global::new(
-    &mut store,
-    GlobalType::new(ValType::I32, Mutability::Var),
-    Val::I32(0),
-)?;
-linker.define(&mut store, ns, name, g)?;
+pub struct GlobalDescriptor {
+    pub initial: CoreValue,   // I32 / I64 / F32 / F64
+    pub mutable: bool,
+}
 ```
 
-The two operations are: (1) allocate a global in the store,
-(2) install that global as a named import on the linker for
-subsequent instantiation.
+Consumers populate this in
+`ExecutionContext.core_global_imports` (Phase 6.18 Shape A).
+The adapter creates the concrete `wasmtime::Global` inside
+its own store at instantiate time and wires it as a named
+import on the linker. The handle never leaves the adapter
+boundary; capability enforcement stays with the adapter's
+`&mut Store` borrow.
 
-## What's landed (this commit)
+## Retracted capability
 
-**API surface**:
-  * `wasmos_runtime_api::GlobalDescriptor { initial: CoreValue,
-    mutable: bool }`.
-  * `wasmos_runtime_api::Global` opaque handle (`Arc<dyn
-    GlobalImpl>`).
-  * `wasmos_runtime_api::GlobalImpl` adapter-facing trait.
-  * `Runtime::create_global(&self, GlobalDescriptor)
-    -> RuntimeResult<Global>` — default returns
-    `CapabilityUnavailable(wasmos:global)`.
-  * Capability `wasmos:global`.
-
-**Not landed**: the linker-install wire-up, and the wasmtime
-v48 adapter impl of `create_global`. See below.
-
-## Deferred: linker-install primitive
-
-The store-lifetime problem: `wasmtime::Global::new(store, ...)`
-anchors the Global to a specific Store. For dylink use, the
-Global must be created in the SAME Store as the ModuleInstance
-that imports it. Today `Runtime::instantiate_module` creates a
-fresh Store internally — no way for consumers to inject
-Globals into that store.
-
-Three shapes possible for the wire-up:
-
-  1. **PreparedInstance / builder**: split instantiate into
-     `Runtime::prepare(module) -> PreparedInstance` then
-     `PreparedInstance::add_global_import(module, name, desc)`
-     then `PreparedInstance::instantiate(context) -> ModuleInstance`.
-     Explicit two-phase construction. Best for consumers with
-     many pre-instantiate wiring steps (fiji-jit-broker fits).
-  2. **ExecutionContext.core_global_imports**: extend
-     `ExecutionContext` with a `BTreeMap<(String, String),
-     GlobalDescriptor>` that `instantiate_module` reads and
-     wires internally. Symmetric to `core_imports` for
-     function imports.
-  3. **Handler closure at import time**: allow a handler
-     callback to build Globals lazily. Overkill for the
-     dylink use case.
-
-**Recommendation**: Option 2 for parity with
-`core_imports` — it's the smallest API surface and matches
-the existing shape. The PreparedInstance idea (Option 1) is
-better long-term but a bigger design bite.
-
-Deferred to a workload session — fiji-jit-broker migration is
-still multi-week away because it also needs `Table<Func>` +
-closure Linker primitives (Rank #2 audit gap map).
-
-## Non-goals for this commit
-
-  * Wasmtime v48 impl of `create_global`.
-  * `ExecutionContext.core_global_imports`.
-  * `Table<Func>::new` for cross-instance funcref forwarding
-    (separate Rank #2 primitive).
-  * `Linker::func_wrap` closure-typed imports (separate Rank
-    #2 primitive).
+`wasmos:global` capability constant removed from
+`well_known` (nothing to gate now that `create_global` is
+gone).
 
 ## Related
 
-  * fijivm `doctrine/forks/wasmos-migration-2026-09-15/rank-2-3-upstream-gaps-2026-09-16.md`
-  * Phase 6.13 MemoryView — `phase-6-13-guest-memory-view.md`
-  * Phase 6.14 consumer_state — `phase-6-14-consumer-state-carrier.md`
-  * ADR-0029 §7 (per-workload primitive derivation)
+  * `security-posture.md` — the doctrine that drove the retraction.
+  * `phase-6-17-table-primitive.md` — sibling retraction, same treatment.
+  * `phase-6-18-prepared-instance.md` — retracted; only the
+    Shape A ExecutionContext-maps landing survives.
