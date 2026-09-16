@@ -25,41 +25,32 @@
 //! # Coverage
 //!
 //! All 14 methods of `zerofs:component/object-store@0.1.0`
-//! land end-to-end against the in-memory `BTreeMap` backing:
-//!
-//! - Singleton ops (2026-09-16 initial cut):
-//!   `get` / `put` / `delete` / `head` / `list-objects`.
-//! - Range + copy + batch (2026-09-16 fill-in):
-//!   `get-range` / `copy` / `copy-if-not-exists` /
-//!   `get-many` / `get-range-many` / `head-many` /
-//!   `put-many` / `delete-many` / `list-many`.
-//!
-//! Semantics honour the WIT-doc comments verbatim — in
-//! particular `delete-many` returns `Ok(())` for absent paths
-//! (WIT: "absent items succeed") even though `delete` on the
-//! same absent path returns `not-found`; the batch surface's
-//! looser shape is what ZeroFS + slatedb actually consume.
+//! dispatch through `#[host_iface]` against the in-memory
+//! `BTreeMap` backing. Semantics honour the WIT-doc comments
+//! verbatim — in particular `delete-many` returns `Ok(())`
+//! for absent paths even though `delete` on the same absent
+//! path returns `not-found`.
 
 #![deny(missing_docs)]
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use async_trait::async_trait;
 use bytes::Bytes;
-use wasmos_runtime_api::{HostCall, HostCallContext, HostImports, RuntimeResult, Value};
+use wasmos_runtime_api::{
+    HostCall, HostCallContext, HostImports, RuntimeResult, WitRecord, WitVariant, host_iface,
+};
 
 /// Canonical WIT interface name — the same string a wasmos
 /// consumer passes to [`HostImports::register`].
 pub const INTERFACE_NAME: &str = "zerofs:component/object-store@0.1.0";
 
-// ─── Store errors ─────────────────────────────────────────────────
+// ─── WIT types ───────────────────────────────────────────────────
 
-/// Mirror of `zerofs:component/object-store.store-error`. Kept
-/// as a plain enum here (the WIT-derive path lands with the
-/// full 14-method surface); for the initial cut every method
-/// hand-lowers its outcome into a WIT variant.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Mirror of `zerofs:component/object-store.store-error`. The
+/// `WitVariant` derive generates `WitBridge::{to_value,from_value}`,
+/// wiring each Rust case to its kebab-cased WIT counterpart.
+#[derive(Debug, Clone, PartialEq, Eq, WitVariant)]
 pub enum StoreError {
     /// Requested path does not exist.
     NotFound(String),
@@ -75,49 +66,77 @@ pub enum StoreError {
     Other(String),
 }
 
-impl StoreError {
-    /// Discriminant case name matching the WIT `store-error`
-    /// variant. The `#[host_iface]` macro will do this
-    /// derivation automatically once the full surface lands;
-    /// hand-rolled here because this cut goes through
-    /// `Value::Variant` construction directly.
-    fn case(&self) -> &'static str {
-        match self {
-            Self::NotFound(_) => "not-found",
-            Self::AlreadyExists(_) => "already-exists",
-            Self::PreconditionFailed(_) => "precondition-failed",
-            Self::NotModified(_) => "not-modified",
-            Self::NotImplemented(_) => "not-implemented",
-            Self::Other(_) => "other",
-        }
-    }
+/// Mirror of the WIT `put-mode` variant. Cases the memory
+/// backing honours: `overwrite` (default) and `create` (fail
+/// if the path already exists). `update` carries the two
+/// conditional-write payloads for interop but isn't enforced
+/// by the memory backing — treated as `overwrite` for now.
+#[derive(Debug, Clone, PartialEq, Eq, WitVariant)]
+pub enum PutMode {
+    /// Unconditional overwrite.
+    Overwrite,
+    /// Fail with `already-exists` if the path exists.
+    Create,
+    /// Conditional overwrite predicated on the current row's
+    /// e-tag/version. Payload accepted for wire compatibility;
+    /// the memory backing does not evaluate the predicate.
+    Update {
+        /// Expected current e-tag on the row.
+        e_tag: Option<String>,
+        /// Expected current version on the row.
+        version: Option<String>,
+    },
+}
 
-    fn payload(&self) -> Value {
-        let text = match self {
-            Self::NotFound(s)
-            | Self::AlreadyExists(s)
-            | Self::PreconditionFailed(s)
-            | Self::NotModified(s)
-            | Self::NotImplemented(s)
-            | Self::Other(s) => s.clone(),
-        };
-        Value::String(text)
-    }
+/// Mirror of the WIT `object-meta` record.
+#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
+pub struct ObjectMeta {
+    /// Path the meta describes.
+    pub location: String,
+    /// Row size in bytes.
+    pub size: u64,
+    /// POSIX nanoseconds since epoch for the row's most recent
+    /// write.
+    pub last_modified_ns: i64,
+    /// Monotonic per-write tag, decimal-rendered.
+    pub e_tag: Option<String>,
+    /// Same as `e-tag` — SlateDB/ZeroFS use both fields.
+    pub version: Option<String>,
+}
 
-    fn to_variant(&self) -> Value {
-        Value::Variant {
-            discriminant: self.case().into(),
-            payload: Some(Box::new(self.payload())),
-        }
-    }
+/// Mirror of the WIT `put-result` record.
+#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
+pub struct PutResult {
+    /// Fresh e-tag for the written row.
+    pub e_tag: Option<String>,
+    /// Same as `e-tag` — SlateDB/ZeroFS use both fields.
+    pub version: Option<String>,
+}
+
+/// Element of the `put-many` batch request.
+#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
+pub struct PutReq {
+    /// Destination path.
+    pub path: String,
+    /// Bytes to write.
+    pub data: Bytes,
+    /// Write mode; see [`PutMode`].
+    pub mode: PutMode,
+}
+
+/// Element of the `get-range-many` batch request.
+#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
+pub struct GetRangeReq {
+    /// Source path.
+    pub path: String,
+    /// Offset within the row.
+    pub offset: u64,
+    /// Number of bytes to read; clamped to the row's end.
+    pub length: u64,
 }
 
 // ─── The stored object ─────────────────────────────────────────────
 
-/// One row in the memory store: the bytes plus the derived
-/// metadata. `e_tag` is a monotonically-increasing counter
-/// rendered as a decimal string; `version` mirrors it (SlateDB
-/// / ZeroFS treat the two as interchangeable in the batch API).
 #[derive(Clone, Debug)]
 struct Row {
     bytes: Bytes,
@@ -137,36 +156,21 @@ impl Row {
         }
     }
 
-    fn meta(&self, path: &str) -> Value {
-        Value::Record(vec![
-            ("location".into(), Value::String(path.to_string())),
-            ("size".into(), Value::U64(self.bytes.len() as u64)),
-            (
-                "last-modified-ns".into(),
-                Value::S64(self.last_modified_ns),
-            ),
-            (
-                "e-tag".into(),
-                Value::Option(Some(Box::new(Value::String(self.e_tag.clone())))),
-            ),
-            (
-                "version".into(),
-                Value::Option(Some(Box::new(Value::String(self.version.clone())))),
-            ),
-        ])
+    fn meta(&self, path: &str) -> ObjectMeta {
+        ObjectMeta {
+            location: path.to_string(),
+            size: self.bytes.len() as u64,
+            last_modified_ns: self.last_modified_ns,
+            e_tag: Some(self.e_tag.clone()),
+            version: Some(self.version.clone()),
+        }
     }
 
-    fn put_result(&self) -> Value {
-        Value::Record(vec![
-            (
-                "e-tag".into(),
-                Value::Option(Some(Box::new(Value::String(self.e_tag.clone())))),
-            ),
-            (
-                "version".into(),
-                Value::Option(Some(Box::new(Value::String(self.version.clone())))),
-            ),
-        ])
+    fn put_result(&self) -> PutResult {
+        PutResult {
+            e_tag: Some(self.e_tag.clone()),
+            version: Some(self.version.clone()),
+        }
     }
 }
 
@@ -229,204 +233,47 @@ impl MemoryObjectStore {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
-}
 
-// ─── Wire helpers ─────────────────────────────────────────────────
-
-fn require_arg<'a>(args: &'a [Value], index: usize, method: &str) -> RuntimeResult<&'a Value> {
-    args.get(index).ok_or_else(|| {
-        wasmos_runtime_api::RuntimeError::msg(format!(
-            "{INTERFACE_NAME}#{method}: expected arg {index}, got {} args",
-            args.len()
-        ))
-    })
-}
-
-fn expect_string(v: &Value, method: &str, index: usize) -> RuntimeResult<String> {
-    match v {
-        Value::String(s) => Ok(s.clone()),
-        other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
-            "{INTERFACE_NAME}#{method}: arg {index} expected String, got {:?}",
-            other.kind()
-        ))),
-    }
-}
-
-fn expect_bytes_or_list(v: &Value, method: &str, index: usize) -> RuntimeResult<Bytes> {
-    match v {
-        Value::Bytes(b) => Ok(b.clone()),
-        Value::List(items) => {
-            let mut out = Vec::with_capacity(items.len());
-            for (i, item) in items.iter().enumerate() {
-                match item {
-                    Value::U8(b) => out.push(*b),
-                    other => {
-                        return Err(wasmos_runtime_api::RuntimeError::msg(format!(
-                            "{INTERFACE_NAME}#{method}: arg {index}[{i}] expected U8, got {:?}",
-                            other.kind()
-                        )))
-                    }
-                }
-            }
-            Ok(Bytes::from(out))
+    fn write_row(&self, path: String, data: Bytes, mode: &PutMode) -> Result<PutResult, StoreError> {
+        let mut inner = self.inner.lock().unwrap();
+        if matches!(mode, PutMode::Create) && inner.rows.contains_key(&path) {
+            return Err(StoreError::AlreadyExists(path));
         }
-        other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
-            "{INTERFACE_NAME}#{method}: arg {index} expected Bytes or list<u8>, got {:?}",
-            other.kind()
-        ))),
+        let seq = inner.next_seq;
+        inner.next_seq += 1;
+        let row = Row::new(data, seq, 0);
+        let out = row.put_result();
+        inner.rows.insert(path, row);
+        Ok(out)
     }
-}
 
-fn ok_bytes(b: Bytes) -> Value {
-    Value::Result(Ok(Some(Box::new(Value::Bytes(b)))))
-}
-
-fn err_store(err: StoreError) -> Value {
-    Value::Result(Err(Some(Box::new(err.to_variant()))))
-}
-
-fn ok_record(rec: Value) -> Value {
-    Value::Result(Ok(Some(Box::new(rec))))
-}
-
-fn ok_unit() -> Value {
-    Value::Result(Ok(None))
-}
-
-fn expect_u64(v: &Value, method: &str, index: usize) -> RuntimeResult<u64> {
-    match v {
-        Value::U64(n) => Ok(*n),
-        // Some producers hand u64 as i64 in the wire; accept both.
-        Value::S64(n) if *n >= 0 => Ok(*n as u64),
-        other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
-            "{INTERFACE_NAME}#{method}: arg {index} expected u64, got {:?}",
-            other.kind()
-        ))),
-    }
-}
-
-fn expect_list_of_strings(
-    v: &Value,
-    method: &str,
-    index: usize,
-) -> RuntimeResult<Vec<String>> {
-    match v {
-        Value::List(items) => items
-            .iter()
-            .enumerate()
-            .map(|(i, item)| expect_string(item, method, index + i))
-            .collect(),
-        other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
-            "{INTERFACE_NAME}#{method}: arg {index} expected list<string>, got {:?}",
-            other.kind()
-        ))),
-    }
-}
-
-fn expect_list_of_records(
-    v: &Value,
-    method: &str,
-    index: usize,
-) -> RuntimeResult<Vec<Vec<(String, Value)>>> {
-    match v {
-        Value::List(items) => items
-            .iter()
-            .enumerate()
-            .map(|(i, item)| match item {
-                Value::Record(fields) => Ok(fields.clone()),
-                other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
-                    "{INTERFACE_NAME}#{method}: arg {}[{i}] expected Record, got {:?}",
-                    index,
-                    other.kind()
-                ))),
-            })
-            .collect(),
-        other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
-            "{INTERFACE_NAME}#{method}: arg {index} expected list<record>, got {:?}",
-            other.kind()
-        ))),
-    }
-}
-
-fn expect_list_of_options_of_string(
-    v: &Value,
-    method: &str,
-    index: usize,
-) -> RuntimeResult<Vec<Option<String>>> {
-    match v {
-        Value::List(items) => items
-            .iter()
-            .map(|item| match item {
-                Value::Option(None) => Ok(None),
-                Value::Option(Some(inner)) => match inner.as_ref() {
-                    Value::String(s) => Ok(Some(s.clone())),
-                    other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
-                        "{INTERFACE_NAME}#{method}: option payload expected String, got {:?}",
-                        other.kind()
-                    ))),
-                },
-                other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
-                    "{INTERFACE_NAME}#{method}: list item expected Option<String>, got {:?}",
-                    other.kind()
-                ))),
-            })
-            .collect(),
-        other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
-            "{INTERFACE_NAME}#{method}: arg {index} expected list<option<string>>, got {:?}",
-            other.kind()
-        ))),
-    }
-}
-
-fn record_string(fields: &[(String, Value)], key: &str) -> Option<String> {
-    fields
-        .iter()
-        .find(|(k, _)| k == key)
-        .and_then(|(_, v)| match v {
-            Value::String(s) => Some(s.clone()),
-            _ => None,
-        })
-}
-
-fn record_u64(fields: &[(String, Value)], key: &str) -> Option<u64> {
-    fields
-        .iter()
-        .find(|(k, _)| k == key)
-        .and_then(|(_, v)| match v {
-            Value::U64(n) => Some(*n),
-            Value::S64(n) if *n >= 0 => Some(*n as u64),
-            _ => None,
-        })
-}
-
-fn record_bytes(fields: &[(String, Value)], key: &str) -> Option<Bytes> {
-    fields.iter().find(|(k, _)| k == key).and_then(|(_, v)| match v {
-        Value::Bytes(b) => Some(b.clone()),
-        Value::List(items) => {
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                match item {
-                    Value::U8(b) => out.push(*b),
-                    _ => return None,
-                }
-            }
-            Some(Bytes::from(out))
+    fn copy_impl(&self, source: String, dest: String, if_not_exists: bool)
+        -> Result<(), StoreError>
+    {
+        let mut inner = self.inner.lock().unwrap();
+        let src_bytes = inner
+            .rows
+            .get(&source)
+            .map(|r| r.bytes.clone())
+            .ok_or_else(|| StoreError::NotFound(source))?;
+        if if_not_exists && inner.rows.contains_key(&dest) {
+            return Err(StoreError::AlreadyExists(dest));
         }
-        _ => None,
-    })
-}
+        let seq = inner.next_seq;
+        inner.next_seq += 1;
+        inner.rows.insert(dest, Row::new(src_bytes, seq, 0));
+        Ok(())
+    }
 
-fn record_variant_discriminant(
-    fields: &[(String, Value)],
-    key: &str,
-) -> Option<String> {
-    fields
-        .iter()
-        .find(|(k, _)| k == key)
-        .and_then(|(_, v)| match v {
-            Value::Variant { discriminant, .. } => Some(discriminant.clone()),
-            _ => None,
-        })
+    fn list_prefix(&self, prefix: Option<String>) -> Vec<ObjectMeta> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .rows
+            .iter()
+            .filter(|(p, _)| prefix.as_ref().is_none_or(|pref| p.starts_with(pref)))
+            .map(|(p, r)| r.meta(p))
+            .collect()
+    }
 }
 
 fn slice_range(bytes: &Bytes, offset: u64, length: u64) -> Bytes {
@@ -436,282 +283,194 @@ fn slice_range(bytes: &Bytes, offset: u64, length: u64) -> Bytes {
     bytes.slice(start..end)
 }
 
-/// Perform a copy inside the store. When `if_not_exists`, refuse
-/// with `AlreadyExists` if `dest` already has a row.
-fn copy_row(
-    inner: &mut StoreState,
-    source: &str,
-    dest: &str,
-    if_not_exists: bool,
-) -> Result<(), StoreError> {
-    let src_bytes = inner
-        .rows
-        .get(source)
-        .map(|r| r.bytes.clone())
-        .ok_or_else(|| StoreError::NotFound(source.into()))?;
-    if if_not_exists && inner.rows.contains_key(dest) {
-        return Err(StoreError::AlreadyExists(dest.into()));
-    }
-    let seq = inner.next_seq;
-    inner.next_seq += 1;
-    inner
-        .rows
-        .insert(dest.into(), Row::new(src_bytes, seq, 0));
-    Ok(())
-}
+// ─── HostCall via #[host_iface] ─────────────────────────────────
 
-// ─── HostCall dispatcher ─────────────────────────────────────────
-
-#[async_trait]
-impl HostCall for MemoryObjectStore {
-    async fn call(
+#[host_iface]
+impl MemoryObjectStore {
+    /// `get(path) -> result<list<u8>, store-error>`
+    async fn get(
         &self,
         _ctx: &mut HostCallContext<'_>,
-        method: &str,
-        args: Vec<Value>,
-    ) -> RuntimeResult<Vec<Value>> {
-        let result = match method {
-            "get" => {
-                let path = expect_string(require_arg(&args, 0, method)?, method, 0)?;
-                let inner = self.inner.lock().unwrap();
-                match inner.rows.get(&path) {
-                    Some(row) => ok_bytes(row.bytes.clone()),
-                    None => err_store(StoreError::NotFound(path)),
-                }
-            }
-            "put" => {
-                let path = expect_string(require_arg(&args, 0, method)?, method, 0)?;
-                let data = expect_bytes_or_list(require_arg(&args, 1, method)?, method, 1)?;
-                // arg 2 is `put-mode` — we honour "create" (fail
-                // if exists) and treat every other variant as
-                // unconditional overwrite for this cut. Update-
-                // preconditions with e-tag/version land alongside
-                // the batch surface.
-                let mut inner = self.inner.lock().unwrap();
-                let mode_is_create = matches!(
-                    args.get(2),
-                    Some(Value::Variant { discriminant, .. }) if discriminant == "create"
-                );
-                if mode_is_create && inner.rows.contains_key(&path) {
-                    err_store(StoreError::AlreadyExists(path))
-                } else {
-                    let seq = inner.next_seq;
-                    inner.next_seq += 1;
-                    let row = Row::new(data, seq, 0);
-                    let out = row.put_result();
-                    inner.rows.insert(path, row);
-                    ok_record(out)
-                }
-            }
-            "delete" => {
-                let path = expect_string(require_arg(&args, 0, method)?, method, 0)?;
-                let mut inner = self.inner.lock().unwrap();
-                if inner.rows.remove(&path).is_some() {
-                    ok_unit()
-                } else {
-                    err_store(StoreError::NotFound(path))
-                }
-            }
-            "head" => {
-                let path = expect_string(require_arg(&args, 0, method)?, method, 0)?;
-                let inner = self.inner.lock().unwrap();
-                match inner.rows.get(&path) {
-                    Some(row) => ok_record(row.meta(&path)),
-                    None => err_store(StoreError::NotFound(path)),
-                }
-            }
-            "list-objects" => {
-                let prefix = match args.first() {
-                    Some(Value::Option(Some(inner))) => match inner.as_ref() {
-                        Value::String(s) => Some(s.clone()),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                let inner = self.inner.lock().unwrap();
-                let metas: Vec<Value> = inner
-                    .rows
-                    .iter()
-                    .filter(|(p, _)| {
-                        prefix
-                            .as_ref()
-                            .map(|pref| p.starts_with(pref))
-                            .unwrap_or(true)
-                    })
-                    .map(|(p, r)| r.meta(p))
-                    .collect();
-                Value::Result(Ok(Some(Box::new(Value::List(metas)))))
-            }
-            "get-range" => {
-                let path = expect_string(require_arg(&args, 0, method)?, method, 0)?;
-                let offset = expect_u64(require_arg(&args, 1, method)?, method, 1)?;
-                let length = expect_u64(require_arg(&args, 2, method)?, method, 2)?;
-                let inner = self.inner.lock().unwrap();
-                match inner.rows.get(&path) {
-                    Some(row) => ok_bytes(slice_range(&row.bytes, offset, length)),
-                    None => err_store(StoreError::NotFound(path)),
-                }
-            }
-            "copy" => {
-                let source = expect_string(require_arg(&args, 0, method)?, method, 0)?;
-                let dest = expect_string(require_arg(&args, 1, method)?, method, 1)?;
-                let mut inner = self.inner.lock().unwrap();
-                match copy_row(&mut inner, &source, &dest, false) {
-                    Ok(()) => ok_unit(),
-                    Err(e) => err_store(e),
-                }
-            }
-            "copy-if-not-exists" => {
-                let source = expect_string(require_arg(&args, 0, method)?, method, 0)?;
-                let dest = expect_string(require_arg(&args, 1, method)?, method, 1)?;
-                let mut inner = self.inner.lock().unwrap();
-                match copy_row(&mut inner, &source, &dest, true) {
-                    Ok(()) => ok_unit(),
-                    Err(e) => err_store(e),
-                }
-            }
-            "get-many" => {
-                let paths = expect_list_of_strings(
-                    require_arg(&args, 0, method)?,
-                    method,
-                    0,
-                )?;
-                let inner = self.inner.lock().unwrap();
-                let results: Vec<Value> = paths
-                    .into_iter()
-                    .map(|p| match inner.rows.get(&p) {
-                        Some(row) => ok_bytes(row.bytes.clone()),
-                        None => err_store(StoreError::NotFound(p)),
-                    })
-                    .collect();
-                Value::List(results)
-            }
-            "get-range-many" => {
-                let reqs = expect_list_of_records(
-                    require_arg(&args, 0, method)?,
-                    method,
-                    0,
-                )?;
-                let inner = self.inner.lock().unwrap();
-                let results: Vec<Value> = reqs
-                    .into_iter()
-                    .map(|fields| {
-                        let path = record_string(&fields, "path");
-                        let offset = record_u64(&fields, "offset");
-                        let length = record_u64(&fields, "length");
-                        match (path, offset, length) {
-                            (Some(p), Some(o), Some(l)) => match inner.rows.get(&p) {
-                                Some(row) => ok_bytes(slice_range(&row.bytes, o, l)),
-                                None => err_store(StoreError::NotFound(p)),
-                            },
-                            _ => err_store(StoreError::Other(
-                                "get-range-req missing path/offset/length".into(),
-                            )),
-                        }
-                    })
-                    .collect();
-                Value::List(results)
-            }
-            "head-many" => {
-                let paths = expect_list_of_strings(
-                    require_arg(&args, 0, method)?,
-                    method,
-                    0,
-                )?;
-                let inner = self.inner.lock().unwrap();
-                let results: Vec<Value> = paths
-                    .into_iter()
-                    .map(|p| match inner.rows.get(&p) {
-                        Some(row) => ok_record(row.meta(&p)),
-                        None => err_store(StoreError::NotFound(p)),
-                    })
-                    .collect();
-                Value::List(results)
-            }
-            "put-many" => {
-                let reqs = expect_list_of_records(
-                    require_arg(&args, 0, method)?,
-                    method,
-                    0,
-                )?;
-                let mut inner = self.inner.lock().unwrap();
-                let results: Vec<Value> = reqs
-                    .into_iter()
-                    .map(|fields| {
-                        let Some(path) = record_string(&fields, "path") else {
-                            return err_store(StoreError::Other("put-req missing path".into()));
-                        };
-                        let Some(data) = record_bytes(&fields, "data") else {
-                            return err_store(StoreError::Other("put-req missing data".into()));
-                        };
-                        let create_mode = record_variant_discriminant(&fields, "mode")
-                            .as_deref()
-                            == Some("create");
-                        if create_mode && inner.rows.contains_key(&path) {
-                            return err_store(StoreError::AlreadyExists(path));
-                        }
-                        let seq = inner.next_seq;
-                        inner.next_seq += 1;
-                        let row = Row::new(data, seq, 0);
-                        let out = row.put_result();
-                        inner.rows.insert(path, row);
-                        ok_record(out)
-                    })
-                    .collect();
-                Value::List(results)
-            }
-            "delete-many" => {
-                let paths = expect_list_of_strings(
-                    require_arg(&args, 0, method)?,
-                    method,
-                    0,
-                )?;
-                let mut inner = self.inner.lock().unwrap();
-                // WIT-doc: "Absent items succeed (matches
-                // `delete`)." That comment overrides the
-                // per-op `delete`'s not-found semantics.
-                let results: Vec<Value> = paths
-                    .into_iter()
-                    .map(|p| {
-                        inner.rows.remove(&p);
-                        ok_unit()
-                    })
-                    .collect();
-                Value::List(results)
-            }
-            "list-many" => {
-                let prefixes = expect_list_of_options_of_string(
-                    require_arg(&args, 0, method)?,
-                    method,
-                    0,
-                )?;
-                let inner = self.inner.lock().unwrap();
-                let results: Vec<Value> = prefixes
-                    .into_iter()
-                    .map(|prefix_opt| {
-                        let metas: Vec<Value> = inner
-                            .rows
-                            .iter()
-                            .filter(|(p, _)| {
-                                prefix_opt
-                                    .as_ref()
-                                    .map(|pref| p.starts_with(pref))
-                                    .unwrap_or(true)
-                            })
-                            .map(|(p, r)| r.meta(p))
-                            .collect();
-                        Value::Result(Ok(Some(Box::new(Value::List(metas)))))
-                    })
-                    .collect();
-                Value::List(results)
-            }
-            other => {
-                return Err(wasmos_runtime_api::RuntimeError::msg(format!(
-                    "{INTERFACE_NAME}: unknown method `{other}`"
-                )));
-            }
-        };
-        Ok(vec![result])
+        path: String,
+    ) -> RuntimeResult<Result<Bytes, StoreError>> {
+        let inner = self.inner.lock().unwrap();
+        Ok(match inner.rows.get(&path) {
+            Some(row) => Ok(row.bytes.clone()),
+            None => Err(StoreError::NotFound(path)),
+        })
+    }
+
+    /// `put(path, data, mode) -> result<put-result, store-error>`
+    async fn put(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        path: String,
+        data: Vec<u8>,
+        mode: PutMode,
+    ) -> RuntimeResult<Result<PutResult, StoreError>> {
+        Ok(self.write_row(path, Bytes::from(data), &mode))
+    }
+
+    /// `delete(path) -> result<_, store-error>`
+    async fn delete(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        path: String,
+    ) -> RuntimeResult<Result<(), StoreError>> {
+        let mut inner = self.inner.lock().unwrap();
+        Ok(if inner.rows.remove(&path).is_some() {
+            Ok(())
+        } else {
+            Err(StoreError::NotFound(path))
+        })
+    }
+
+    /// `head(path) -> result<object-meta, store-error>`
+    async fn head(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        path: String,
+    ) -> RuntimeResult<Result<ObjectMeta, StoreError>> {
+        let inner = self.inner.lock().unwrap();
+        Ok(match inner.rows.get(&path) {
+            Some(row) => Ok(row.meta(&path)),
+            None => Err(StoreError::NotFound(path)),
+        })
+    }
+
+    /// `list-objects(prefix) -> result<list<object-meta>, store-error>`
+    async fn list_objects(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        prefix: Option<String>,
+    ) -> RuntimeResult<Result<Vec<ObjectMeta>, StoreError>> {
+        Ok(Ok(self.list_prefix(prefix)))
+    }
+
+    /// `get-range(path, offset, length) -> result<list<u8>, store-error>`
+    async fn get_range(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        path: String,
+        offset: u64,
+        length: u64,
+    ) -> RuntimeResult<Result<Bytes, StoreError>> {
+        let inner = self.inner.lock().unwrap();
+        Ok(match inner.rows.get(&path) {
+            Some(row) => Ok(slice_range(&row.bytes, offset, length)),
+            None => Err(StoreError::NotFound(path)),
+        })
+    }
+
+    /// `copy(source, dest) -> result<_, store-error>`
+    async fn copy(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        source: String,
+        dest: String,
+    ) -> RuntimeResult<Result<(), StoreError>> {
+        Ok(self.copy_impl(source, dest, false))
+    }
+
+    /// `copy-if-not-exists(source, dest) -> result<_, store-error>`
+    async fn copy_if_not_exists(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        source: String,
+        dest: String,
+    ) -> RuntimeResult<Result<(), StoreError>> {
+        Ok(self.copy_impl(source, dest, true))
+    }
+
+    /// `get-many(paths) -> list<result<list<u8>, store-error>>`
+    async fn get_many(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        paths: Vec<String>,
+    ) -> RuntimeResult<Vec<Result<Bytes, StoreError>>> {
+        let inner = self.inner.lock().unwrap();
+        Ok(paths
+            .into_iter()
+            .map(|p| match inner.rows.get(&p) {
+                Some(row) => Ok(row.bytes.clone()),
+                None => Err(StoreError::NotFound(p)),
+            })
+            .collect())
+    }
+
+    /// `get-range-many(reqs) -> list<result<list<u8>, store-error>>`
+    async fn get_range_many(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        reqs: Vec<GetRangeReq>,
+    ) -> RuntimeResult<Vec<Result<Bytes, StoreError>>> {
+        let inner = self.inner.lock().unwrap();
+        Ok(reqs
+            .into_iter()
+            .map(|r| match inner.rows.get(&r.path) {
+                Some(row) => Ok(slice_range(&row.bytes, r.offset, r.length)),
+                None => Err(StoreError::NotFound(r.path)),
+            })
+            .collect())
+    }
+
+    /// `head-many(paths) -> list<result<object-meta, store-error>>`
+    async fn head_many(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        paths: Vec<String>,
+    ) -> RuntimeResult<Vec<Result<ObjectMeta, StoreError>>> {
+        let inner = self.inner.lock().unwrap();
+        Ok(paths
+            .into_iter()
+            .map(|p| match inner.rows.get(&p) {
+                Some(row) => Ok(row.meta(&p)),
+                None => Err(StoreError::NotFound(p)),
+            })
+            .collect())
+    }
+
+    /// `put-many(reqs) -> list<result<put-result, store-error>>`
+    async fn put_many(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        reqs: Vec<PutReq>,
+    ) -> RuntimeResult<Vec<Result<PutResult, StoreError>>> {
+        Ok(reqs
+            .into_iter()
+            .map(|r| self.write_row(r.path, r.data, &r.mode))
+            .collect())
+    }
+
+    /// `delete-many(paths) -> list<result<_, store-error>>`
+    ///
+    /// WIT-doc: "Absent items succeed (matches `delete`)." That
+    /// comment overrides the per-op `delete`'s not-found semantics.
+    async fn delete_many(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        paths: Vec<String>,
+    ) -> RuntimeResult<Vec<Result<(), StoreError>>> {
+        let mut inner = self.inner.lock().unwrap();
+        Ok(paths
+            .into_iter()
+            .map(|p| {
+                inner.rows.remove(&p);
+                Ok(())
+            })
+            .collect())
+    }
+
+    /// `list-many(prefixes) -> list<result<list<object-meta>, store-error>>`
+    async fn list_many(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        prefixes: Vec<Option<String>>,
+    ) -> RuntimeResult<Vec<Result<Vec<ObjectMeta>, StoreError>>> {
+        Ok(prefixes
+            .into_iter()
+            .map(|p| Ok(self.list_prefix(p)))
+            .collect())
     }
 }
 
@@ -742,10 +501,6 @@ mod tests {
         let mut results = store.call(&mut ctx, method, args).await.unwrap();
         assert_eq!(results.len(), 1);
         results.remove(0)
-    }
-
-    fn ok(val: Value) -> Value {
-        Value::Result(Ok(Some(Box::new(val))))
     }
 
     #[test]
@@ -904,8 +659,6 @@ mod tests {
         }
     }
 
-    // ── get-range ────────────────────────────────────────────────
-
     #[tokio::test]
     async fn get_range_slices_bytes() {
         let s = MemoryObjectStore::default();
@@ -963,8 +716,6 @@ mod tests {
         }
     }
 
-    // ── copy / copy-if-not-exists ────────────────────────────────
-
     #[tokio::test]
     async fn copy_duplicates_row() {
         let s = MemoryObjectStore::default();
@@ -1017,7 +768,7 @@ mod tests {
             }
             other => panic!("got {other:?}"),
         }
-        assert_eq!(s.peek("dst").unwrap(), b"b"); // untouched
+        assert_eq!(s.peek("dst").unwrap(), b"b");
     }
 
     #[tokio::test]
@@ -1033,8 +784,6 @@ mod tests {
         assert!(matches!(out, Value::Result(Ok(_))));
         assert_eq!(s.peek("dst").unwrap(), b"a");
     }
-
-    // ── get-many / head-many / delete-many ──────────────────────
 
     #[tokio::test]
     async fn get_many_returns_per_path_results() {
@@ -1084,8 +833,6 @@ mod tests {
 
     #[tokio::test]
     async fn delete_many_absent_paths_succeed() {
-        // Batch semantics diverge from single-op `delete`:
-        // absent items succeed per the WIT-doc.
         let s = MemoryObjectStore::default();
         s.seed("a", &b"x"[..]);
         let out = call(
@@ -1106,8 +853,6 @@ mod tests {
         }
         assert!(s.is_empty());
     }
-
-    // ── put-many / get-range-many / list-many ───────────────────
 
     #[tokio::test]
     async fn put_many_writes_all_and_returns_results() {
@@ -1228,19 +973,16 @@ mod tests {
         match out {
             Value::List(items) => {
                 assert_eq!(items.len(), 3);
-                // First prefix "a/" → 2 metas
                 if let Value::Result(Ok(Some(payload))) = &items[0] {
                     if let Value::List(metas) = payload.as_ref() {
                         assert_eq!(metas.len(), 2);
                     }
                 }
-                // Second prefix "b/" → 1 meta
                 if let Value::Result(Ok(Some(payload))) = &items[1] {
                     if let Value::List(metas) = payload.as_ref() {
                         assert_eq!(metas.len(), 1);
                     }
                 }
-                // None → all 3
                 if let Value::Result(Ok(Some(payload))) = &items[2] {
                     if let Value::List(metas) = payload.as_ref() {
                         assert_eq!(metas.len(), 3);
@@ -1257,7 +999,10 @@ mod tests {
         let mut fake = FakeCtx;
         let mut ctx = HostCallContext::new(&mut fake);
         let err = s.call(&mut ctx, "bogus", vec![]).await.unwrap_err();
-        assert!(err.to_string().contains("unknown method"));
+        // The #[host_iface]-generated dispatcher produces its own
+        // "unknown method" error message; check for the method name
+        // to remain framing-agnostic.
+        assert!(err.to_string().contains("bogus"));
     }
 
     #[tokio::test]
@@ -1266,11 +1011,5 @@ mod tests {
         let _imports = s.install_on(HostImports::new());
         // HostImports is opaque; the register call succeeding is
         // the observable contract.
-    }
-
-    // Silence unused-import lint on `ok`.
-    #[allow(dead_code)]
-    fn _keep_ok() {
-        let _ = ok(Value::Bool(true));
     }
 }

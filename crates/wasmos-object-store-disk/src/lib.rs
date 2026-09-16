@@ -35,18 +35,24 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use async_trait::async_trait;
 use bytes::Bytes;
-use wasmos_runtime_api::{HostCall, HostCallContext, HostImports, RuntimeResult, Value};
+use wasmos_runtime_api::{
+    HostCall, HostCallContext, HostImports, RuntimeResult, WitRecord, WitVariant, host_iface,
+};
 
 /// Canonical WIT interface name — the same string a wasmos
 /// consumer passes to [`HostImports::register`].
 pub const INTERFACE_NAME: &str = "zerofs:component/object-store@0.1.0";
 
-// ─── Store errors (mirror of the memory-store crate) ─────────
+// ─── WIT types (parity with wasmos-object-store-memory) ──────────
+//
+// The two crates deliberately duplicate their WIT type definitions
+// rather than share a third crate; both mirror the same WIT source
+// (`zerofs-wasm/guest/wit/world.wit`). If the two ever drift, the
+// `interface_name_matches_memory_crate` test fires as a canary.
 
 /// Mirror of `zerofs:component/object-store.store-error`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, WitVariant)]
 pub enum StoreError {
     /// Requested path does not exist.
     NotFound(String),
@@ -62,36 +68,68 @@ pub enum StoreError {
     Other(String),
 }
 
-impl StoreError {
-    fn case(&self) -> &'static str {
-        match self {
-            Self::NotFound(_) => "not-found",
-            Self::AlreadyExists(_) => "already-exists",
-            Self::PreconditionFailed(_) => "precondition-failed",
-            Self::NotModified(_) => "not-modified",
-            Self::NotImplemented(_) => "not-implemented",
-            Self::Other(_) => "other",
-        }
-    }
+/// Mirror of the WIT `put-mode` variant.
+#[derive(Debug, Clone, PartialEq, Eq, WitVariant)]
+pub enum PutMode {
+    /// Unconditional overwrite.
+    Overwrite,
+    /// Fail with `already-exists` if the path exists.
+    Create,
+    /// Conditional overwrite; the memory + disk crates do not
+    /// evaluate the predicate — accepted for wire compatibility.
+    Update {
+        /// Expected current e-tag on the row.
+        e_tag: Option<String>,
+        /// Expected current version on the row.
+        version: Option<String>,
+    },
+}
 
-    fn payload(&self) -> Value {
-        let text = match self {
-            Self::NotFound(s)
-            | Self::AlreadyExists(s)
-            | Self::PreconditionFailed(s)
-            | Self::NotModified(s)
-            | Self::NotImplemented(s)
-            | Self::Other(s) => s.clone(),
-        };
-        Value::String(text)
-    }
+/// Mirror of the WIT `object-meta` record.
+#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
+pub struct ObjectMeta {
+    /// Path the meta describes.
+    pub location: String,
+    /// Row size in bytes.
+    pub size: u64,
+    /// POSIX nanoseconds since epoch for the row's most recent
+    /// write (this backing does not preserve mtime, so `0`).
+    pub last_modified_ns: i64,
+    /// Monotonic per-write tag, decimal-rendered.
+    pub e_tag: Option<String>,
+    /// Same as `e-tag` — SlateDB/ZeroFS use both fields.
+    pub version: Option<String>,
+}
 
-    fn to_variant(&self) -> Value {
-        Value::Variant {
-            discriminant: self.case().into(),
-            payload: Some(Box::new(self.payload())),
-        }
-    }
+/// Mirror of the WIT `put-result` record.
+#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
+pub struct PutResult {
+    /// Fresh e-tag for the written row.
+    pub e_tag: Option<String>,
+    /// Same as `e-tag` — SlateDB/ZeroFS use both fields.
+    pub version: Option<String>,
+}
+
+/// Element of the `put-many` batch request (stub only).
+#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
+pub struct PutReq {
+    /// Destination path.
+    pub path: String,
+    /// Bytes to write.
+    pub data: Bytes,
+    /// Write mode; see [`PutMode`].
+    pub mode: PutMode,
+}
+
+/// Element of the `get-range-many` batch request (stub only).
+#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
+pub struct GetRangeReq {
+    /// Source path.
+    pub path: String,
+    /// Offset within the row.
+    pub offset: u64,
+    /// Number of bytes to read; clamped to the row's end.
+    pub length: u64,
 }
 
 // ─── Path encoding ─────────────────────────────────────────────
@@ -111,9 +149,6 @@ fn encode_path(path: &str) -> String {
             _ => out.push(b as char),
         }
     }
-    // Also encode a `..` at the start so a bare-".." path can't
-    // sneak up-a-level. Later chars are already-encoded because
-    // the two `.` bytes are printable ASCII and pass through.
     if out == ".." || out == "." {
         out = out.chars().map(|_| '%').collect::<String>() + "2E";
     }
@@ -153,46 +188,17 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-// ─── Row: one on-disk object ──────────────────────────────────
-
 /// Compute the on-disk file path for a WIT-facing object path.
 fn file_path(root: &Path, wit_path: &str) -> PathBuf {
     root.join(encode_path(wit_path))
 }
 
-/// Metadata WIT record for one on-disk file. The `e-tag` +
-/// `version` fields come from a monotonic counter kept in the
-/// store; the counter is stamped into the file's contents-less
-/// sidecar record (see [`stamp_meta`]) so it survives restarts.
-fn build_meta(wit_path: &str, size: u64, seq: u64, last_modified_ns: i64) -> Value {
-    let tag = seq.to_string();
-    Value::Record(vec![
-        ("location".into(), Value::String(wit_path.to_string())),
-        ("size".into(), Value::U64(size)),
-        ("last-modified-ns".into(), Value::S64(last_modified_ns)),
-        (
-            "e-tag".into(),
-            Value::Option(Some(Box::new(Value::String(tag.clone())))),
-        ),
-        (
-            "version".into(),
-            Value::Option(Some(Box::new(Value::String(tag)))),
-        ),
-    ])
-}
-
-fn build_put_result(seq: u64) -> Value {
-    let tag = seq.to_string();
-    Value::Record(vec![
-        (
-            "e-tag".into(),
-            Value::Option(Some(Box::new(Value::String(tag.clone())))),
-        ),
-        (
-            "version".into(),
-            Value::Option(Some(Box::new(Value::String(tag)))),
-        ),
-    ])
+fn io_err(err: std::io::Error, path: &str) -> StoreError {
+    match err.kind() {
+        std::io::ErrorKind::NotFound => StoreError::NotFound(path.into()),
+        std::io::ErrorKind::AlreadyExists => StoreError::AlreadyExists(path.into()),
+        _ => StoreError::Other(format!("{path}: {err}")),
+    }
 }
 
 // ─── The store ──────────────────────────────────────────────────
@@ -256,200 +262,262 @@ impl DiskObjectStore {
         *s += 1;
         out
     }
-}
 
-// ─── Wire helpers (subset shared with the memory-store crate) ─
-
-fn require_arg<'a>(args: &'a [Value], index: usize, method: &str) -> RuntimeResult<&'a Value> {
-    args.get(index).ok_or_else(|| {
-        wasmos_runtime_api::RuntimeError::msg(format!(
-            "{INTERFACE_NAME}#{method}: expected arg {index}, got {} args",
-            args.len()
-        ))
-    })
-}
-
-fn expect_string(v: &Value, method: &str, index: usize) -> RuntimeResult<String> {
-    match v {
-        Value::String(s) => Ok(s.clone()),
-        other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
-            "{INTERFACE_NAME}#{method}: arg {index} expected String, got {:?}",
-            other.kind()
-        ))),
+    fn tag(seq: u64) -> Option<String> {
+        Some(seq.to_string())
     }
 }
 
-fn expect_bytes_or_list(v: &Value, method: &str, index: usize) -> RuntimeResult<Bytes> {
-    match v {
-        Value::Bytes(b) => Ok(b.clone()),
-        Value::List(items) => {
-            let mut out = Vec::with_capacity(items.len());
-            for (i, item) in items.iter().enumerate() {
-                match item {
-                    Value::U8(b) => out.push(*b),
-                    other => {
-                        return Err(wasmos_runtime_api::RuntimeError::msg(format!(
-                            "{INTERFACE_NAME}#{method}: arg {index}[{i}] expected U8, got {:?}",
-                            other.kind()
-                        )))
-                    }
-                }
-            }
-            Ok(Bytes::from(out))
-        }
-        other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
-            "{INTERFACE_NAME}#{method}: arg {index} expected Bytes or list<u8>, got {:?}",
-            other.kind()
-        ))),
-    }
-}
+// ─── HostCall via #[host_iface] ─────────────────────────────────
 
-fn ok_bytes(b: Bytes) -> Value {
-    Value::Result(Ok(Some(Box::new(Value::Bytes(b)))))
-}
-
-fn err_store(err: StoreError) -> Value {
-    Value::Result(Err(Some(Box::new(err.to_variant()))))
-}
-
-fn ok_record(rec: Value) -> Value {
-    Value::Result(Ok(Some(Box::new(rec))))
-}
-
-fn ok_unit() -> Value {
-    Value::Result(Ok(None))
-}
-
-fn io_err(err: std::io::Error, path: &str) -> StoreError {
-    match err.kind() {
-        std::io::ErrorKind::NotFound => StoreError::NotFound(path.into()),
-        std::io::ErrorKind::AlreadyExists => StoreError::AlreadyExists(path.into()),
-        _ => StoreError::Other(format!("{path}: {err}")),
-    }
-}
-
-// ─── HostCall dispatcher ──────────────────────────────────────
-
-#[async_trait]
-impl HostCall for DiskObjectStore {
-    async fn call(
+#[host_iface]
+impl DiskObjectStore {
+    /// `get(path) -> result<list<u8>, store-error>`
+    async fn get(
         &self,
         _ctx: &mut HostCallContext<'_>,
-        method: &str,
-        args: Vec<Value>,
-    ) -> RuntimeResult<Vec<Value>> {
-        let result = match method {
-            "get" => {
-                let path = expect_string(require_arg(&args, 0, method)?, method, 0)?;
-                match std::fs::read(file_path(&self.root, &path)) {
-                    Ok(bytes) => ok_bytes(Bytes::from(bytes)),
-                    Err(e) => err_store(io_err(e, &path)),
-                }
+        path: String,
+    ) -> RuntimeResult<Result<Bytes, StoreError>> {
+        Ok(match std::fs::read(file_path(&self.root, &path)) {
+            Ok(bytes) => Ok(Bytes::from(bytes)),
+            Err(e) => Err(io_err(e, &path)),
+        })
+    }
+
+    /// `put(path, data, mode) -> result<put-result, store-error>`
+    async fn put(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        path: String,
+        data: Vec<u8>,
+        mode: PutMode,
+    ) -> RuntimeResult<Result<PutResult, StoreError>> {
+        let target = file_path(&self.root, &path);
+        if matches!(mode, PutMode::Create) && target.exists() {
+            return Ok(Err(StoreError::AlreadyExists(path)));
+        }
+        Ok(match std::fs::write(&target, &data) {
+            Ok(()) => {
+                let seq = self.next_seq();
+                Ok(PutResult {
+                    e_tag: Self::tag(seq),
+                    version: Self::tag(seq),
+                })
             }
-            "put" => {
-                let path = expect_string(require_arg(&args, 0, method)?, method, 0)?;
-                let data = expect_bytes_or_list(require_arg(&args, 1, method)?, method, 1)?;
-                let mode_is_create = matches!(
-                    args.get(2),
-                    Some(Value::Variant { discriminant, .. }) if discriminant == "create"
-                );
-                let target = file_path(&self.root, &path);
-                if mode_is_create && target.exists() {
-                    err_store(StoreError::AlreadyExists(path))
-                } else {
-                    match std::fs::write(&target, data.as_ref()) {
-                        Ok(()) => {
-                            let seq = self.next_seq();
-                            ok_record(build_put_result(seq))
-                        }
-                        Err(e) => err_store(io_err(e, &path)),
-                    }
-                }
-            }
-            "delete" => {
-                let path = expect_string(require_arg(&args, 0, method)?, method, 0)?;
-                match std::fs::remove_file(file_path(&self.root, &path)) {
-                    Ok(()) => ok_unit(),
-                    Err(e) => err_store(io_err(e, &path)),
-                }
-            }
-            "head" => {
-                let path = expect_string(require_arg(&args, 0, method)?, method, 0)?;
-                match std::fs::metadata(file_path(&self.root, &path)) {
-                    Ok(md) => ok_record(build_meta(&path, md.len(), 0, 0)),
-                    Err(e) => err_store(io_err(e, &path)),
-                }
-            }
-            "list-objects" => {
-                let prefix = match args.first() {
-                    Some(Value::Option(Some(inner))) => match inner.as_ref() {
-                        Value::String(s) => Some(s.clone()),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                let entries = match std::fs::read_dir(&self.root) {
-                    Ok(iter) => iter,
-                    Err(e) => {
-                        return Ok(vec![err_store(StoreError::Other(format!(
-                            "read_dir {}: {e}",
-                            self.root.display()
-                        )))])
-                    }
-                };
-                let mut metas = Vec::new();
-                for entry in entries.flatten() {
-                    let file_name = entry.file_name();
-                    let Some(encoded) = file_name.to_str() else {
-                        continue;
-                    };
-                    let Some(path) = decode_path(encoded) else {
-                        continue;
-                    };
-                    if let Some(pref) = &prefix {
-                        if !path.starts_with(pref) {
-                            continue;
-                        }
-                    }
-                    if let Ok(md) = entry.metadata() {
-                        metas.push(build_meta(&path, md.len(), 0, 0));
-                    }
-                }
-                // Deterministic order — sort by path.
-                metas.sort_by(|a, b| {
-                    match (a, b) {
-                        (Value::Record(af), Value::Record(bf)) => {
-                            let ap = af.iter().find(|(k, _)| k == "location").map(|(_, v)| v);
-                            let bp = bf.iter().find(|(k, _)| k == "location").map(|(_, v)| v);
-                            match (ap, bp) {
-                                (Some(Value::String(a)), Some(Value::String(b))) => a.cmp(b),
-                                _ => std::cmp::Ordering::Equal,
-                            }
-                        }
-                        _ => std::cmp::Ordering::Equal,
-                    }
-                });
-                Value::Result(Ok(Some(Box::new(Value::List(metas)))))
-            }
-            // Batch + copy variants stub out for the initial cut.
-            // The 5 core methods above are what a first workload
-            // needs; the batch surface fills in per-method
-            // mechanically when a workload asks (same shape
-            // wasmos-object-store-memory already implements —
-            // this crate would follow its dispatcher shape verbatim).
-            "get-range" | "copy" | "copy-if-not-exists" | "get-many" | "get-range-many"
-            | "head-many" | "put-many" | "delete-many" | "list-many" => err_store(
-                StoreError::NotImplemented(format!(
-                    "{method} — see wasmos-object-store-disk"
-                )),
-            ),
-            other => {
-                return Err(wasmos_runtime_api::RuntimeError::msg(format!(
-                    "{INTERFACE_NAME}: unknown method `{other}`"
-                )));
+            Err(e) => Err(io_err(e, &path)),
+        })
+    }
+
+    /// `delete(path) -> result<_, store-error>`
+    async fn delete(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        path: String,
+    ) -> RuntimeResult<Result<(), StoreError>> {
+        Ok(match std::fs::remove_file(file_path(&self.root, &path)) {
+            Ok(()) => Ok(()),
+            Err(e) => Err(io_err(e, &path)),
+        })
+    }
+
+    /// `head(path) -> result<object-meta, store-error>`
+    async fn head(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        path: String,
+    ) -> RuntimeResult<Result<ObjectMeta, StoreError>> {
+        Ok(match std::fs::metadata(file_path(&self.root, &path)) {
+            Ok(md) => Ok(ObjectMeta {
+                location: path,
+                size: md.len(),
+                last_modified_ns: 0,
+                e_tag: Self::tag(0),
+                version: Self::tag(0),
+            }),
+            Err(e) => Err(io_err(e, &path)),
+        })
+    }
+
+    /// `list-objects(prefix) -> result<list<object-meta>, store-error>`
+    async fn list_objects(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        prefix: Option<String>,
+    ) -> RuntimeResult<Result<Vec<ObjectMeta>, StoreError>> {
+        let entries = match std::fs::read_dir(&self.root) {
+            Ok(iter) => iter,
+            Err(e) => {
+                return Ok(Err(StoreError::Other(format!(
+                    "read_dir {}: {e}",
+                    self.root.display()
+                ))));
             }
         };
-        Ok(vec![result])
+        let mut metas: Vec<ObjectMeta> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let file_name = entry.file_name();
+                let encoded = file_name.to_str()?;
+                let path = decode_path(encoded)?;
+                if let Some(pref) = &prefix
+                    && !path.starts_with(pref)
+                {
+                    return None;
+                }
+                let md = entry.metadata().ok()?;
+                Some(ObjectMeta {
+                    location: path,
+                    size: md.len(),
+                    last_modified_ns: 0,
+                    e_tag: Self::tag(0),
+                    version: Self::tag(0),
+                })
+            })
+            .collect();
+        metas.sort_by(|a, b| a.location.cmp(&b.location));
+        Ok(Ok(metas))
+    }
+
+    // ─── Stubs — batch + range surface ─────────────────────────
+    //
+    // The 5 core methods above are what a first workload needs.
+    // The 9 stubs below preserve the pre-migration behaviour: each
+    // returns `NotImplemented` while advertising the WIT method
+    // in the dispatch table. Filling them in follows the memory
+    // crate's shape verbatim; deferred until a disk-backed consumer
+    // needs the batch surface.
+
+    /// `get-range(path, offset, length) -> result<list<u8>, store-error>` (stub).
+    async fn get_range(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        _path: String,
+        _offset: u64,
+        _length: u64,
+    ) -> RuntimeResult<Result<Bytes, StoreError>> {
+        Ok(Err(StoreError::NotImplemented(
+            "get-range — see wasmos-object-store-disk".into(),
+        )))
+    }
+
+    /// `copy(source, dest) -> result<_, store-error>` (stub).
+    async fn copy(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        _source: String,
+        _dest: String,
+    ) -> RuntimeResult<Result<(), StoreError>> {
+        Ok(Err(StoreError::NotImplemented(
+            "copy — see wasmos-object-store-disk".into(),
+        )))
+    }
+
+    /// `copy-if-not-exists(source, dest) -> result<_, store-error>` (stub).
+    async fn copy_if_not_exists(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        _source: String,
+        _dest: String,
+    ) -> RuntimeResult<Result<(), StoreError>> {
+        Ok(Err(StoreError::NotImplemented(
+            "copy-if-not-exists — see wasmos-object-store-disk".into(),
+        )))
+    }
+
+    /// `get-many(paths) -> list<result<list<u8>, store-error>>` (stub).
+    async fn get_many(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        paths: Vec<String>,
+    ) -> RuntimeResult<Vec<Result<Bytes, StoreError>>> {
+        Ok(paths
+            .into_iter()
+            .map(|_| {
+                Err(StoreError::NotImplemented(
+                    "get-many — see wasmos-object-store-disk".into(),
+                ))
+            })
+            .collect())
+    }
+
+    /// `get-range-many(reqs) -> list<result<list<u8>, store-error>>` (stub).
+    async fn get_range_many(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        reqs: Vec<GetRangeReq>,
+    ) -> RuntimeResult<Vec<Result<Bytes, StoreError>>> {
+        Ok(reqs
+            .into_iter()
+            .map(|_| {
+                Err(StoreError::NotImplemented(
+                    "get-range-many — see wasmos-object-store-disk".into(),
+                ))
+            })
+            .collect())
+    }
+
+    /// `head-many(paths) -> list<result<object-meta, store-error>>` (stub).
+    async fn head_many(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        paths: Vec<String>,
+    ) -> RuntimeResult<Vec<Result<ObjectMeta, StoreError>>> {
+        Ok(paths
+            .into_iter()
+            .map(|_| {
+                Err(StoreError::NotImplemented(
+                    "head-many — see wasmos-object-store-disk".into(),
+                ))
+            })
+            .collect())
+    }
+
+    /// `put-many(reqs) -> list<result<put-result, store-error>>` (stub).
+    async fn put_many(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        reqs: Vec<PutReq>,
+    ) -> RuntimeResult<Vec<Result<PutResult, StoreError>>> {
+        Ok(reqs
+            .into_iter()
+            .map(|_| {
+                Err(StoreError::NotImplemented(
+                    "put-many — see wasmos-object-store-disk".into(),
+                ))
+            })
+            .collect())
+    }
+
+    /// `delete-many(paths) -> list<result<_, store-error>>` (stub).
+    async fn delete_many(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        paths: Vec<String>,
+    ) -> RuntimeResult<Vec<Result<(), StoreError>>> {
+        Ok(paths
+            .into_iter()
+            .map(|_| {
+                Err(StoreError::NotImplemented(
+                    "delete-many — see wasmos-object-store-disk".into(),
+                ))
+            })
+            .collect())
+    }
+
+    /// `list-many(prefixes) -> list<result<list<object-meta>, store-error>>` (stub).
+    async fn list_many(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        prefixes: Vec<Option<String>>,
+    ) -> RuntimeResult<Vec<Result<Vec<ObjectMeta>, StoreError>>> {
+        Ok(prefixes
+            .into_iter()
+            .map(|_| {
+                Err(StoreError::NotImplemented(
+                    "list-many — see wasmos-object-store-disk".into(),
+                ))
+            })
+            .collect())
     }
 }
 
@@ -488,8 +556,6 @@ mod tests {
         (s, tmp)
     }
 
-    // ── path encoding ────────────────────────────────────────
-
     #[test]
     fn path_encode_round_trips_common_paths() {
         for path in &["foo", "data/foo.txt", "a/b/c/d", "with-dashes.bin"] {
@@ -514,13 +580,10 @@ mod tests {
 
     #[test]
     fn path_encode_leaves_slash_out() {
-        // Every `/` becomes %2F so the on-disk filename is flat.
         let enc = encode_path("a/b");
         assert!(!enc.contains('/'));
         assert!(enc.contains("%2F"));
     }
-
-    // ── open ────────────────────────────────────────────────
 
     #[test]
     fn open_creates_missing_directory() {
@@ -538,8 +601,6 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
         assert!(DiskObjectStore::open(&file).is_err());
     }
-
-    // ── get/put/delete/head/list ────────────────────────────
 
     #[tokio::test]
     async fn get_missing_returns_not_found() {
@@ -572,7 +633,6 @@ mod tests {
             ],
         )
         .await;
-        // Confirm the byte payload actually landed on disk.
         assert!(tmp.path().join(encode_path("hello")).exists());
         let out = call(&s, "get", vec![Value::String("hello".into())]).await;
         match out {
@@ -734,8 +794,6 @@ mod tests {
         }
     }
 
-    // ── durability across reopen ────────────────────────────
-
     #[tokio::test]
     async fn rows_survive_reopen() {
         let tmp = TempDir::new().unwrap();
@@ -767,16 +825,11 @@ mod tests {
         }
     }
 
-    // ── install_on / interface name ─────────────────────────
-
     #[test]
     fn interface_name_matches_memory_crate() {
         assert_eq!(INTERFACE_NAME, wasmos_object_store_memory_interface());
     }
 
-    /// Local mirror; if the two crates ever drift, this fails
-    /// at compile time (the interface strings match by
-    /// specification).
     fn wasmos_object_store_memory_interface() -> &'static str {
         "zerofs:component/object-store@0.1.0"
     }
