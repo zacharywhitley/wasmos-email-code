@@ -94,7 +94,9 @@ pub struct AdapterInsertion {
     /// consumer's arg to point at that alias.
     pub exports: Vec<String>,
     /// Which conflict tuples this insertion served — captured for
-    /// tracing / assertions in tests.
+    /// tracing / assertions in tests.  No live consumer today;
+    /// preserved for the pass-5 conflict-tracing pass.
+    #[allow(dead_code)]
     pub pairs_served: Vec<CrossImportConflict>,
 }
 

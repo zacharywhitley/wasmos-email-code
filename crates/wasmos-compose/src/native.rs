@@ -3625,12 +3625,20 @@ fn map_export_kind(kind: wasmparser::ComponentExternalKind) -> ComponentExportKi
 /// from slice 1 for consumers that only need the counts.
 #[derive(Debug, Default)]
 pub struct PackageTypes {
+    /// Total entries across all `ComponentTypeSection`s in the
+    /// package's component-model bytes.
     pub type_count: u32,
+    /// Total entries across all `ComponentImportSection`s.
     pub import_count: u32,
+    /// Total entries across all `ComponentExportSection`s.
     pub export_count: u32,
 }
 
 impl PackageTypes {
+    /// Count the component-model type / import / export section
+    /// entries in the given component's bytes and return the
+    /// summary.  Uses wasmparser's streaming parser; no
+    /// intermediate representation is retained.
     pub fn from_component_bytes(bytes: &[u8]) -> Result<Self, Error> {
         use wasmparser::{Parser, Payload};
         let mut package = Self::default();
@@ -4317,7 +4325,7 @@ fn resolve_slot<'a>(
     slots: &[TopLevelTypeSlot<'a>],
     import_instance_type_idx: &[u32],
 ) -> Option<ResolvedOuterType<'a>> {
-    use wasmparser::{ComponentType as CT, InstanceTypeDeclaration as ITD};
+    use wasmparser::ComponentType as CT;
     match slot {
         // Direct concrete slot: `Type(N)` refs inside `t` (if any)
         // reference the outer component-level type namespace, which
@@ -4396,7 +4404,10 @@ fn resolve_export_type_via_body<'a>(
 
 /// Owned-copy variant of [`build_instance_local_types`] used when
 /// the caller has owned InstanceTypeDeclarations (as from an
-/// unbox'd `Box<[...]>`) rather than a borrowed slice.
+/// unbox'd `Box<[...]>`) rather than a borrowed slice.  Defensive
+/// helper retained for a follow-on unbox'd-body walker; no live
+/// caller today.
+#[allow(dead_code)]
 fn build_instance_local_types_owned<'a>(
     decls: &'a [wasmparser::InstanceTypeDeclaration<'a>],
 ) -> Vec<Option<wasmparser::ComponentType<'a>>> {
@@ -5069,7 +5080,7 @@ pub(crate) fn try_synthesize_union_instance_type(
             });
         };
         // Emit the func type into the union's local type table.
-        let mut ty_enc = out.ty();
+        let ty_enc = out.ty();
         let mut func_enc = ty_enc.function();
         // wasm_encoder ComponentFuncTypeEncoder expects (name, ty)
         // params + a single result. Translate primitives; anything

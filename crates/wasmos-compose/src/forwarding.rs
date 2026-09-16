@@ -42,9 +42,8 @@
 
 use wit_parser::abi::WasmType;
 use wit_parser::{
-    Alignment, ArchitectureSize, Function, LiftLowerAbi, ManglingAndAbi, Resolve,
-    ResourceIntrinsic, SizeAlign, TypeDefKind, TypeId, WasmExport, WasmExportKind, WasmImport,
-    WorldId, WorldItem, WorldKey,
+    Function, LiftLowerAbi, ManglingAndAbi, Resolve, ResourceIntrinsic, SizeAlign, TypeDefKind,
+    TypeId, WasmExport, WasmExportKind, WasmImport, WorldId, WorldItem, WorldKey,
 };
 
 /// Generates a forwarding core module for the given world. Returns
