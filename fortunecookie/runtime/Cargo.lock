@@ -4588,6 +4588,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "security-model-verifier"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "security-model-authority",
+ "security-model-core",
+ "security-model-policy",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.19",
+]
+
+[[package]]
 name = "security-model-wit"
 version = "0.1.0"
 dependencies = [

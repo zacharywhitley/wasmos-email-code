@@ -1,0 +1,19 @@
+[package]
+name        = "security-model-verifier"
+version     = "0.1.0"
+description = "FC-0032 Phase 4 — formal verifier substrate. Owns the Solver trait (the seam Phase 4b's z3-wasm adapter drops into), the trusted-SMT compiler (turns SolverIR + AuthoritySet + AuthorityEnvelope into a Solver-input), the VerificationEvidence + VerificationCache shapes, and a ReferenceSolver that answers V1 (authority containment) + V2 (delegation containment) + V4 (deny invariants) directly using the pure-Rust checks security-model-authority already provides. Phase 4b (`security-model-verifier-z3-wasmos`) implements Solver over ~/git/z3-wasm/."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+security-model-core      = { path = "../security-model-core" }
+security-model-authority = { path = "../security-model-authority" }
+security-model-policy    = { path = "../security-model-policy" }
+sha2.workspace     = true
+serde.workspace    = true
+serde_json.workspace = true
+thiserror.workspace = true
+hex.workspace      = true
