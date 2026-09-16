@@ -41,6 +41,7 @@
 
 pub mod cache;
 pub mod compiler;
+pub mod composite;
 pub mod delegation;
 pub mod evidence;
 pub mod explain;
@@ -52,6 +53,7 @@ pub use delegation::{verify_delegation, DelegationError, DelegationVerification}
 
 pub use cache::{CacheKey, VerificationCache};
 pub use compiler::{compile_solver_input, CompileError, SolverInput};
+pub use composite::CompositeSolver;
 pub use evidence::{SolverIdentity, VerificationEvidence};
 pub use explain::{explain, CounterexampleExplanation};
 pub use property::{Counterexample, DenyInvariant, VerificationProperty};

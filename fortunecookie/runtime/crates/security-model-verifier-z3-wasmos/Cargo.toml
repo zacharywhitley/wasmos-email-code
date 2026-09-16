@@ -16,6 +16,12 @@ publish = false
 [features]
 default = ["wasmos-runtime"]
 wasmos-runtime = ["dep:wasmos-runtime-api", "dep:bytes", "dep:tokio", "dep:tempfile"]
+# Live end-to-end test firing the real `~/git/z3-wasm/dist/z3-cli.component.wasm`
+# through a wasmtime-v48 backed Runtime. Off by default because
+# it requires the z3 wasm component to be built on this machine
+# and pulls the wasmtime adapter as a dev-dep. Run with
+# `cargo test -p security-model-verifier-z3-wasmos --features live-z3`.
+live-z3 = ["wasmos-runtime"]
 
 [dependencies]
 security-model-authority = { path = "../security-model-authority" }
@@ -35,3 +41,14 @@ tokio = { version = "1", default-features = false, features = ["sync", "rt", "ti
 tempfile = { version = "3", optional = true }
 
 [dev-dependencies]
+# Only pulled when the caller opts into the live-z3 integration
+# test. Kept behind a required-features guard on the specific
+# test target so `cargo test` at workspace root doesn't drag in
+# the adapter unless the caller asks.
+wasmos-runtime-wasmtime-v48 = { path = "../../../../runtime/wasmtime/v48" }
+tokio = { version = "1", default-features = false, features = ["rt", "macros"] }
+
+[[test]]
+name = "live_z3"
+path = "tests/live_z3.rs"
+required-features = ["live-z3"]

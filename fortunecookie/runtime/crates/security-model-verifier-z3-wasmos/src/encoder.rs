@@ -53,10 +53,10 @@
 //! - Numeric constraint arithmetic. Time-before / time-after
 //!   are encoded as concrete Ints when they appear.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use security_model_authority::{
-    action::Action, EnvelopeRule, EnvelopeViolation, Grant, ResourcePattern,
+    EnvelopeRule, EnvelopeViolation, Grant, ResourcePattern,
 };
 use security_model_core::CapabilityId;
 use security_model_verifier::{property::VerificationProperty, SolverInput};
@@ -92,6 +92,24 @@ pub struct EncodingMetadata {
     /// the decoder reaches for these when the SAT witness names
     /// a grant.
     pub grants_by_id: BTreeMap<String, Grant>,
+
+    /// V1 / V4 truth-table for `active`: the (cap, action, resource)
+    /// triples every grant × action × resource in the input
+    /// authority set makes true. The encoder emits a `define-fun`
+    /// with these as the body so z3 has no interpretation
+    /// freedom (FC-0032 §29 "trusted SMT compiler"). The decoder
+    /// walks this set on SAT to name a specific witness triple.
+    pub active_triples: BTreeSet<(u32, u32, u32)>,
+    /// V1 truth-table for `envelope-allow`.
+    pub allow_triples: BTreeSet<(u32, u32, u32)>,
+    /// V1 truth-table for `envelope-deny`.
+    pub deny_triples: BTreeSet<(u32, u32, u32)>,
+    /// V2 truth-table for `held` (delegator's active authority).
+    pub held_pairs: BTreeSet<(u32, u32)>,
+    /// V2 truth-table for `added` (delta's added grants).
+    pub added_pairs: BTreeSet<(u32, u32)>,
+    /// V4 truth-table for `deny-invariant`.
+    pub invariant_triples: BTreeSet<(u32, u32, u32)>,
 }
 
 impl EncodingMetadata {
@@ -105,6 +123,12 @@ impl EncodingMetadata {
             resources: BTreeMap::new(),
             property,
             grants_by_id: BTreeMap::new(),
+            active_triples: BTreeSet::new(),
+            allow_triples: BTreeSet::new(),
+            deny_triples: BTreeSet::new(),
+            held_pairs: BTreeSet::new(),
+            added_pairs: BTreeSet::new(),
+            invariant_triples: BTreeSet::new(),
         }
     }
 }
@@ -140,18 +164,18 @@ pub fn encode_solver_input(
     }
 
     let script = match property {
-        VerificationProperty::AuthorityContainment => encode_v1(input, &meta),
+        VerificationProperty::AuthorityContainment => encode_v1(input, &mut meta),
         VerificationProperty::DelegationContainment => {
             if input.delegation_delta.is_none() {
                 return Err(EncodeError::MissingDelegationDelta);
             }
-            encode_v2(input, &meta)
+            encode_v2(input, &mut meta)
         }
         VerificationProperty::DenyInvariants => {
             if input.deny_invariants.is_empty() {
                 return Err(EncodeError::NoInvariants);
             }
-            encode_v4(input, &meta)
+            encode_v4(input, &mut meta)
         }
     };
     Ok(EncodedProblem { script, metadata: meta })
@@ -291,42 +315,43 @@ fn preamble(meta: &EncodingMetadata) -> String {
     s
 }
 
-fn encode_v1(input: &SolverInput, meta: &EncodingMetadata) -> String {
-    let mut s = preamble(meta);
-    // Uninterpreted predicates.
-    s.push_str("(declare-fun active (Cap Action Resource) Bool)\n");
-    s.push_str("(declare-fun envelope-allow (Cap Action Resource) Bool)\n");
-    s.push_str("(declare-fun envelope-deny (Cap Action Resource) Bool)\n");
-
-    // Populate `active` from every grant × action × resource
-    // triple.
+fn encode_v1(input: &SolverInput, meta: &mut EncodingMetadata) -> String {
+    // Compute the truth-tables ahead of emit so the encoder can
+    // both (a) emit `define-fun` bodies that CLOSE the world
+    // (z3 has no interpretation freedom over the uninterpreted
+    // predicates — a soundness bug we caught with a live-solver
+    // integration test on 2026-09-16) and (b) stash the same
+    // truth-tables on the metadata sidecar so the decoder can
+    // project a SAT witness back to a concrete (cap, action,
+    // resource) counterexample without re-parsing z3's model.
     for g in input.active.iter() {
         for a in g.actions.iter() {
             for pat in &g.resources.patterns {
                 let sample = sample_pattern(pat);
-                s.push_str(&format!(
-                    "(assert (active {} {} {}))\n",
-                    label_cap(meta, g.capability),
-                    label_act(meta, a),
-                    label_res(meta, &sample),
-                ));
+                let ci = resolve_cap(meta, g.capability).expect("cap interned");
+                let ai = resolve_act(meta, a.as_str()).expect("action interned");
+                let ri = resolve_res(meta, &sample).expect("resource interned");
+                meta.active_triples.insert((ci, ai, ri));
             }
         }
     }
-    // Populate envelope-allow / envelope-deny.
     for rule in &input.envelope.allow {
-        emit_rule(&mut s, rule, meta, "envelope-allow");
+        collect_envelope_rule_triples(rule, meta, EnvelopeKind::Allow);
     }
     for rule in &input.envelope.deny {
-        emit_rule(&mut s, rule, meta, "envelope-deny");
+        collect_envelope_rule_triples(rule, meta, EnvelopeKind::Deny);
     }
 
+    let mut s = preamble(meta);
+    emit_triple_predicate(&mut s, "active", &meta.active_triples);
+    emit_triple_predicate(&mut s, "envelope-allow", &meta.allow_triples);
+    emit_triple_predicate(&mut s, "envelope-deny", &meta.deny_triples);
+
     // The violation query: any (c, a, r) that is active AND
-    // (either not in allow, or in deny).
-    // We iterate concrete triples rather than using `exists`
-    // over sorts of unknown finite size — the trusted encoder
-    // controls domain closure, so the propositional check-sat
-    // is precise.
+    // (either not in allow, or in deny). Because the three
+    // predicates are define-funs with closed-world bodies, this
+    // reduces to a decidable propositional check-sat on the
+    // interned label constants.
     let mut disjuncts: Vec<String> = Vec::new();
     for (&ci, _) in &meta.capabilities {
         for (&ai, _) in &meta.actions {
@@ -349,59 +374,113 @@ fn encode_v1(input: &SolverInput, meta: &EncodingMetadata) -> String {
     s
 }
 
-fn emit_rule(script: &mut String, rule: &EnvelopeRule, meta: &EncodingMetadata, predicate: &str) {
-    if rule.actions.is_empty() {
-        // Empty actions means "every action on this capability" —
-        // assert the predicate for every interned action.
-        for (&ai, _action_name) in &meta.actions {
-            for pat in &rule.resources.patterns {
-                let sample = sample_pattern(pat);
-                script.push_str(&format!(
-                    "(assert ({predicate} {} act-{ai} {}))\n",
-                    label_cap(meta, rule.capability),
-                    label_res(meta, &sample),
-                ));
-            }
-        }
+enum EnvelopeKind {
+    Allow,
+    Deny,
+}
+
+fn collect_envelope_rule_triples(
+    rule: &EnvelopeRule,
+    meta: &mut EncodingMetadata,
+    kind: EnvelopeKind,
+) {
+    let ci = resolve_cap(meta, rule.capability).expect("cap interned");
+    let action_ids: Vec<u32> = if rule.actions.is_empty() {
+        meta.actions.keys().copied().collect()
     } else {
-        for a in rule.actions.iter() {
-            for pat in &rule.resources.patterns {
-                let sample = sample_pattern(pat);
-                script.push_str(&format!(
-                    "(assert ({predicate} {} {} {}))\n",
-                    label_cap(meta, rule.capability),
-                    label_act(meta, a),
-                    label_res(meta, &sample),
-                ));
+        rule.actions
+            .iter()
+            .filter_map(|a| resolve_act(meta, a.as_str()))
+            .collect()
+    };
+    let resource_ids: Vec<u32> = rule
+        .resources
+        .patterns
+        .iter()
+        .filter_map(|pat| {
+            let sample = sample_pattern(pat);
+            resolve_res(meta, &sample)
+        })
+        .collect();
+    for &ai in &action_ids {
+        for &ri in &resource_ids {
+            match kind {
+                EnvelopeKind::Allow => {
+                    meta.allow_triples.insert((ci, ai, ri));
+                }
+                EnvelopeKind::Deny => {
+                    meta.deny_triples.insert((ci, ai, ri));
+                }
             }
         }
     }
 }
 
-fn encode_v2(input: &SolverInput, meta: &EncodingMetadata) -> String {
-    let mut s = preamble(meta);
-    s.push_str("(declare-fun held (Cap Action) Bool)\n");
-    s.push_str("(declare-fun added (Cap Action) Bool)\n");
+fn emit_triple_predicate(script: &mut String, name: &str, truths: &BTreeSet<(u32, u32, u32)>) {
+    if truths.is_empty() {
+        script.push_str(&format!(
+            "(define-fun {name} ((c Cap) (a Action) (r Resource)) Bool false)\n"
+        ));
+        return;
+    }
+    let body: Vec<String> = truths
+        .iter()
+        .map(|(ci, ai, ri)| {
+            format!("(and (= c cap-{ci}) (= a act-{ai}) (= r res-{ri}))")
+        })
+        .collect();
+    let body_str = if body.len() == 1 {
+        body.into_iter().next().unwrap()
+    } else {
+        format!("(or {})", body.join(" "))
+    };
+    script.push_str(&format!(
+        "(define-fun {name} ((c Cap) (a Action) (r Resource)) Bool {body_str})\n"
+    ));
+}
+
+fn emit_pair_predicate(script: &mut String, name: &str, truths: &BTreeSet<(u32, u32)>) {
+    if truths.is_empty() {
+        script.push_str(&format!(
+            "(define-fun {name} ((c Cap) (a Action)) Bool false)\n"
+        ));
+        return;
+    }
+    let body: Vec<String> = truths
+        .iter()
+        .map(|(ci, ai)| format!("(and (= c cap-{ci}) (= a act-{ai}))"))
+        .collect();
+    let body_str = if body.len() == 1 {
+        body.into_iter().next().unwrap()
+    } else {
+        format!("(or {})", body.join(" "))
+    };
+    script.push_str(&format!(
+        "(define-fun {name} ((c Cap) (a Action)) Bool {body_str})\n"
+    ));
+}
+
+fn encode_v2(input: &SolverInput, meta: &mut EncodingMetadata) -> String {
     for g in input.active.iter() {
         for a in g.actions.iter() {
-            s.push_str(&format!(
-                "(assert (held {} {}))\n",
-                label_cap(meta, g.capability),
-                label_act(meta, a),
-            ));
+            let ci = resolve_cap(meta, g.capability).expect("cap interned");
+            let ai = resolve_act(meta, a.as_str()).expect("action interned");
+            meta.held_pairs.insert((ci, ai));
         }
     }
     if let Some(delta) = &input.delegation_delta {
         for g in &delta.added {
             for a in g.actions.iter() {
-                s.push_str(&format!(
-                    "(assert (added {} {}))\n",
-                    label_cap(meta, g.capability),
-                    label_act(meta, a),
-                ));
+                let ci = resolve_cap(meta, g.capability).expect("cap interned");
+                let ai = resolve_act(meta, a.as_str()).expect("action interned");
+                meta.added_pairs.insert((ci, ai));
             }
         }
     }
+    let mut s = preamble(meta);
+    emit_pair_predicate(&mut s, "held", &meta.held_pairs);
+    emit_pair_predicate(&mut s, "added", &meta.added_pairs);
+
     let mut disjuncts: Vec<String> = Vec::new();
     for (&ci, _) in &meta.capabilities {
         for (&ai, _) in &meta.actions {
@@ -420,26 +499,20 @@ fn encode_v2(input: &SolverInput, meta: &EncodingMetadata) -> String {
     s
 }
 
-fn encode_v4(input: &SolverInput, meta: &EncodingMetadata) -> String {
-    let mut s = preamble(meta);
-    s.push_str("(declare-fun active (Cap Action Resource) Bool)\n");
-    s.push_str("(declare-fun deny-invariant (Cap Action Resource) Bool)\n");
-
+fn encode_v4(input: &SolverInput, meta: &mut EncodingMetadata) -> String {
     for g in input.active.iter() {
         for a in g.actions.iter() {
             for pat in &g.resources.patterns {
                 let sample = sample_pattern(pat);
-                s.push_str(&format!(
-                    "(assert (active {} {} {}))\n",
-                    label_cap(meta, g.capability),
-                    label_act(meta, a),
-                    label_res(meta, &sample),
-                ));
+                let ci = resolve_cap(meta, g.capability).expect("cap interned");
+                let ai = resolve_act(meta, a.as_str()).expect("action interned");
+                let ri = resolve_res(meta, &sample).expect("resource interned");
+                meta.active_triples.insert((ci, ai, ri));
             }
         }
     }
     for inv in &input.deny_invariants {
-        // Cross product over the unspecified dimensions.
+        let ci = resolve_cap(meta, inv.capability).expect("cap interned");
         let action_ids: Vec<u32> = match &inv.action {
             Some(a) => match resolve_act(meta, a) {
                 Some(id) => vec![id],
@@ -456,13 +529,14 @@ fn encode_v4(input: &SolverInput, meta: &EncodingMetadata) -> String {
         };
         for &ai in &action_ids {
             for &ri in &resource_ids {
-                s.push_str(&format!(
-                    "(assert (deny-invariant {} act-{ai} res-{ri}))\n",
-                    label_cap(meta, inv.capability),
-                ));
+                meta.invariant_triples.insert((ci, ai, ri));
             }
         }
     }
+    let mut s = preamble(meta);
+    emit_triple_predicate(&mut s, "active", &meta.active_triples);
+    emit_triple_predicate(&mut s, "deny-invariant", &meta.invariant_triples);
+
     let mut disjuncts: Vec<String> = Vec::new();
     for (&ci, _) in &meta.capabilities {
         for (&ai, _) in &meta.actions {
@@ -483,33 +557,13 @@ fn encode_v4(input: &SolverInput, meta: &EncodingMetadata) -> String {
     s
 }
 
-fn label_cap(meta: &EncodingMetadata, cap: CapabilityId) -> String {
+fn resolve_cap(meta: &EncodingMetadata, cap: CapabilityId) -> Option<u32> {
     for (k, v) in &meta.capabilities {
         if *v == cap {
-            return format!("cap-{k}");
+            return Some(*k);
         }
     }
-    // Should never happen post-`collect_metadata`; produce a
-    // deterministic placeholder.
-    "cap-?".into()
-}
-
-fn label_act(meta: &EncodingMetadata, action: &Action) -> String {
-    for (k, v) in &meta.actions {
-        if v == action.as_str() {
-            return format!("act-{k}");
-        }
-    }
-    "act-?".into()
-}
-
-fn label_res(meta: &EncodingMetadata, resource: &str) -> String {
-    for (k, v) in &meta.resources {
-        if v == resource {
-            return format!("res-{k}");
-        }
-    }
-    "res-?".into()
+    None
 }
 
 fn resolve_act(meta: &EncodingMetadata, action: &str) -> Option<u32> {
@@ -601,7 +655,7 @@ mod tests {
     }
 
     #[test]
-    fn v1_encoding_asserts_active_and_envelope_predicates() {
+    fn v1_encoding_defines_active_and_envelope_predicates() {
         let g = read_grant(0x11, ResourcePattern::exact("x"));
         let input = compile_solver_input(
             AuthoritySet::from_iter_canonical([g]),
@@ -612,8 +666,16 @@ mod tests {
         )
         .unwrap();
         let p = encode_solver_input(&input, &VerificationProperty::AuthorityContainment).unwrap();
-        assert!(p.script.contains("(active "));
-        assert!(p.script.contains("(envelope-allow "));
+        // Closed-world encoding: predicates come out as define-funs,
+        // not declare-funs — z3 must have no interpretation freedom.
+        assert!(p.script.contains("(define-fun active"));
+        assert!(p.script.contains("(define-fun envelope-allow"));
+        assert!(p.script.contains("(define-fun envelope-deny"));
+        // The truth-tables are populated on the metadata sidecar
+        // so the decoder can project a SAT witness back to a
+        // concrete counterexample.
+        assert_eq!(p.metadata.active_triples.len(), 1);
+        assert_eq!(p.metadata.allow_triples.len(), 1);
     }
 
     #[test]
@@ -632,7 +694,7 @@ mod tests {
     }
 
     #[test]
-    fn v2_encoding_emits_held_and_added_predicates() {
+    fn v2_encoding_defines_held_and_added_predicates() {
         use security_model_authority::AuthorityDelta;
         let held = read_grant(0x11, ResourcePattern::any());
         let extra = read_grant(0x22, ResourcePattern::any());
@@ -648,8 +710,10 @@ mod tests {
         )
         .unwrap();
         let p = encode_solver_input(&input, &VerificationProperty::DelegationContainment).unwrap();
-        assert!(p.script.contains("(held "));
-        assert!(p.script.contains("(added "));
+        assert!(p.script.contains("(define-fun held"));
+        assert!(p.script.contains("(define-fun added"));
+        assert_eq!(p.metadata.held_pairs.len(), 1);
+        assert_eq!(p.metadata.added_pairs.len(), 1);
     }
 
     #[test]
@@ -668,7 +732,7 @@ mod tests {
     }
 
     #[test]
-    fn v4_encoding_emits_deny_invariant_predicate() {
+    fn v4_encoding_defines_deny_invariant_predicate() {
         let g = read_grant(0x11, ResourcePattern::exact("x"));
         let input = compile_solver_input(
             AuthoritySet::from_iter_canonical([g]),
@@ -684,7 +748,9 @@ mod tests {
         )
         .unwrap();
         let p = encode_solver_input(&input, &VerificationProperty::DenyInvariants).unwrap();
-        assert!(p.script.contains("(deny-invariant "));
+        assert!(p.script.contains("(define-fun deny-invariant"));
+        assert!(p.script.contains("(define-fun active"));
+        assert!(!p.metadata.invariant_triples.is_empty());
     }
 
     #[test]

@@ -169,14 +169,25 @@ mod tests {
     }
 
     #[test]
-    fn solver_violated_on_sat_with_triple() {
-        let s = Z3Solver::from_owned(MockZ3Runner::new(
-            "sat\n(model (active cap-0 act-0 res-0))\n",
-            "mock@1",
-        ));
+    fn solver_violated_on_sat_with_metadata_projection() {
+        // Real z3 sat output on a violation. Decoder projects
+        // the counterexample from metadata truth-tables — the
+        // raw model text doesn't need to name specific triples.
+        // Feed a sample input the encoder decides violates
+        // (empty envelope so every active triple lacks allow):
+        let g = read_grant(0x11, ResourcePattern::exact("x"));
+        let violating = compile_solver_input(
+            AuthoritySet::from_iter_canonical([g]),
+            AuthorityEnvelope::new("agent"),
+            None,
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+        let s = Z3Solver::from_owned(MockZ3Runner::new("sat\n(model ...)\n", "mock@1"));
         match s
             .check(
-                &sample_input(),
+                &violating,
                 &VerificationProperty::AuthorityContainment,
                 &Default::default(),
             )

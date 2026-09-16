@@ -53,12 +53,29 @@ pub fn decode_output(
     output: &str,
     metadata: &EncodingMetadata,
 ) -> Result<SolverResult, DecodeError> {
-    // z3 sometimes prefixes error lines with `(error ...)` before
-    // the outcome. Detect and surface those first.
-    if let Some(err_line) = output.lines().find(|l| l.trim_start().starts_with("(error ")) {
-        return Err(DecodeError::Z3Error(err_line.trim().to_string()));
+    // Find the outcome line first — z3 emits an
+    // `(error "model is not available")` diagnostic when
+    // `(get-model)` is called after `unsat`, which is a benign
+    // shape we must NOT treat as fatal. Only errors that appear
+    // BEFORE any outcome line are real parse / resource errors.
+    let outcome_position = output
+        .lines()
+        .enumerate()
+        .find(|(_, l)| {
+            let t = l.trim();
+            t == "sat" || t == "unsat" || t == "unknown"
+        })
+        .map(|(i, _)| i);
+    // Real error: an `(error ...)` line that appears before the
+    // outcome (or before any outcome exists at all).
+    for (i, line) in output.lines().enumerate() {
+        if line.trim_start().starts_with("(error ") {
+            match outcome_position {
+                Some(pos) if i > pos => continue, // post-outcome diag
+                _ => return Err(DecodeError::Z3Error(line.trim().to_string())),
+            }
+        }
     }
-    // Find the outcome line.
     let outcome = output
         .lines()
         .map(|l| l.trim())
@@ -102,142 +119,96 @@ fn extract_unknown_reason(output: &str) -> String {
 }
 
 fn build_counterexample(
-    output: &str,
+    _output: &str,
     metadata: &EncodingMetadata,
 ) -> Option<Counterexample> {
-    // Walk the output looking for predicate-application witnesses
-    // that pin down the violating triple. z3's `(get-model)`
-    // output for our propositional encoding assigns concrete
-    // Bool values to each `(active cap-N act-M res-K)` term,
-    // but the actual violating triple is the one that both
-    // (a) has active=true and (b) either has envelope-allow=false
-    // or envelope-deny=true — the encoder's `(assert (or ...))`
-    // guarantees such a triple exists when the query returns
-    // sat. Rather than reimplement the disjunction's semantics
-    // in the decoder, we walk the model output and pick the
-    // first (cap-N act-M res-K) triple whose declared active=true
-    // AND envelope permissions witness the violation.
+    // The encoder emits its predicates as `define-fun`s over
+    // closed-world truth tables (see encoder.rs); z3's model
+    // output therefore doesn't carry a per-triple assignment
+    // that would name a specific witness. Instead we project
+    // the witness directly from the metadata's truth-tables:
+    // any (c, a, r) satisfying the property's violation
+    // predicate is a valid witness, and the encoder guaranteed
+    // one exists when z3 returned sat.
     match metadata.property {
         VerificationProperty::AuthorityContainment => {
-            let triple = first_violating_triple(output);
-            triple.and_then(|(ci, ai, ri)| {
-                let cap = *metadata.capabilities.get(&ci)?;
-                let action = metadata.actions.get(&ai)?.clone();
-                let resource = metadata.resources.get(&ri)?.clone();
-                let grant_id_hex = metadata
-                    .grants_by_id
-                    .keys()
-                    .next()
-                    .cloned()
-                    .unwrap_or_else(|| "-".into());
-                Some(Counterexample::Envelope {
-                    violation: EnvelopeViolation {
-                        capability: cap,
-                        action: Action::from(action.as_str()),
-                        resource,
-                        grant_id_hex,
-                    },
-                })
+            // Find any active triple that's either NOT in allow
+            // or IS in deny — that's the violation.
+            let (ci, ai, ri) = metadata
+                .active_triples
+                .iter()
+                .copied()
+                .find(|t| {
+                    !metadata.allow_triples.contains(t) || metadata.deny_triples.contains(t)
+                })?;
+            let cap = *metadata.capabilities.get(&ci)?;
+            let action = metadata.actions.get(&ai)?.clone();
+            let resource = metadata.resources.get(&ri)?.clone();
+            let grant_id_hex = grant_matching(metadata, cap);
+            Some(Counterexample::Envelope {
+                violation: EnvelopeViolation {
+                    capability: cap,
+                    action: Action::from(action.as_str()),
+                    resource,
+                    grant_id_hex,
+                },
             })
         }
         VerificationProperty::DelegationContainment => {
-            let pair = first_added_pair(output);
-            pair.and_then(|(ci, ai)| {
-                let _cap = metadata.capabilities.get(&ci)?;
-                let action = metadata.actions.get(&ai)?.clone();
-                Some(Counterexample::WidensDelegation {
-                    grant_id: "-".into(),
-                    summary: format!("delegation adds action `{action}` the delegator does not hold"),
-                })
+            // Find any added pair not present in held — the widening.
+            let (ci, ai) = metadata
+                .added_pairs
+                .iter()
+                .copied()
+                .find(|p| !metadata.held_pairs.contains(p))?;
+            let _cap = metadata.capabilities.get(&ci)?;
+            let action = metadata.actions.get(&ai)?.clone();
+            Some(Counterexample::WidensDelegation {
+                grant_id: "-".into(),
+                summary: format!(
+                    "delegation adds action `{action}` the delegator does not hold"
+                ),
             })
         }
         VerificationProperty::DenyInvariants => {
-            let triple = first_active_deny_triple(output);
-            triple.and_then(|(ci, ai, ri)| {
-                let cap = *metadata.capabilities.get(&ci)?;
-                let action = metadata.actions.get(&ai)?.clone();
-                let resource = metadata.resources.get(&ri)?.clone();
-                let grant_id = metadata
-                    .grants_by_id
-                    .keys()
-                    .next()
-                    .cloned()
-                    .unwrap_or_else(|| "-".into());
-                Some(Counterexample::DenyInvariantReached {
-                    invariant: DenyInvariant {
-                        label: "z3-witness".into(),
-                        capability: cap,
-                        action: Some(action),
-                        resource: Some(resource),
-                    },
-                    grant_id,
-                })
+            // Find any (c, a, r) that is both active AND named
+            // by some deny-invariant.
+            let (ci, ai, ri) = metadata
+                .active_triples
+                .iter()
+                .copied()
+                .find(|t| metadata.invariant_triples.contains(t))?;
+            let cap = *metadata.capabilities.get(&ci)?;
+            let action = metadata.actions.get(&ai)?.clone();
+            let resource = metadata.resources.get(&ri)?.clone();
+            let grant_id = grant_matching(metadata, cap);
+            Some(Counterexample::DenyInvariantReached {
+                invariant: DenyInvariant {
+                    label: "z3-witness".into(),
+                    capability: cap,
+                    action: Some(action),
+                    resource: Some(resource),
+                },
+                grant_id,
             })
         }
     }
 }
 
-fn first_violating_triple(output: &str) -> Option<(u32, u32, u32)> {
-    // Look for `(active cap-N act-M res-K)` followed by
-    // `true` in the model output. z3's `(get-model)` produces
-    // either `(define-fun active ((cap Cap) (act Action) (res Resource)) Bool ...)`
-    // or a table of concrete assignments — we scan liberally.
-    for line in output.lines() {
-        // A simple witness heuristic: any line containing all
-        // three labels in `cap-N act-M res-K` form.
-        let l = line.trim();
-        if let Some(triple) = triple_labels(l) {
-            return Some(triple);
+fn grant_matching(metadata: &EncodingMetadata, capability: security_model_core::CapabilityId) -> String {
+    // Prefer a grant whose capability matches; fall back to the
+    // first known grant, then "-".
+    for (id, grant) in &metadata.grants_by_id {
+        if grant.capability == capability {
+            return id.clone();
         }
     }
-    None
-}
-
-fn first_added_pair(output: &str) -> Option<(u32, u32)> {
-    for line in output.lines() {
-        let l = line.trim();
-        if let Some(pair) = pair_labels(l, "added") {
-            return Some(pair);
-        }
-    }
-    None
-}
-
-fn first_active_deny_triple(output: &str) -> Option<(u32, u32, u32)> {
-    // Same shape as V1 — pick the first (cap, act, res) triple
-    // that appears in a predicate application.
-    first_violating_triple(output)
-}
-
-fn triple_labels(line: &str) -> Option<(u32, u32, u32)> {
-    // Look for the pattern `cap-<n> act-<n> res-<n>` in order.
-    let ci = extract_label(line, "cap-")?;
-    let after_cap = &line[line.find("cap-")? + 4..];
-    let ai = extract_label(after_cap, "act-")?;
-    let after_act = &after_cap[after_cap.find("act-")? + 4..];
-    let ri = extract_label(after_act, "res-")?;
-    Some((ci, ai, ri))
-}
-
-fn pair_labels(line: &str, predicate: &str) -> Option<(u32, u32)> {
-    let idx = line.find(predicate)?;
-    let after = &line[idx + predicate.len()..];
-    let ci = extract_label(after, "cap-")?;
-    let after_cap = &after[after.find("cap-")? + 4..];
-    let ai = extract_label(after_cap, "act-")?;
-    Some((ci, ai))
-}
-
-fn extract_label(text: &str, prefix: &str) -> Option<u32> {
-    let idx = text.find(prefix)?;
-    let after = &text[idx + prefix.len()..];
-    let end = after
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(after.len());
-    if end == 0 {
-        return None;
-    }
-    after[..end].parse().ok()
+    metadata
+        .grants_by_id
+        .keys()
+        .next()
+        .cloned()
+        .unwrap_or_else(|| "-".into())
 }
 
 fn generic_counterexample(_metadata: &EncodingMetadata, reason: &str) -> Counterexample {
@@ -259,6 +230,10 @@ mod tests {
         m.actions.insert(0, "read".into());
         m.resources.insert(0, "github://x/y".into());
         m.grants_by_id.insert("abcdef".into(), fake_grant());
+        // The V1 violation case: active but not allowed. That's
+        // the exact truth-table shape the SAT decoder projects.
+        m.active_triples.insert((0, 0, 0));
+        // allow_triples deliberately empty → not-allowed → violation.
         m
     }
 
@@ -313,12 +288,11 @@ mod tests {
     }
 
     #[test]
-    fn sat_produces_envelope_counterexample_when_triple_visible() {
-        let out = decode_output(
-            "sat\n(model (define-fun witness () Bool (active cap-0 act-0 res-0)))\n",
-            &v1_meta(),
-        )
-        .unwrap();
+    fn sat_produces_envelope_counterexample_from_metadata() {
+        // Real z3 output shape for a closed-world sat model.
+        // Decoder derives the witness from metadata, not the
+        // raw model text — so any sat output works.
+        let out = decode_output("sat\n(model ...)\n", &v1_meta()).unwrap();
         match out {
             SolverResult::Violated {
                 counterexample: Counterexample::Envelope { violation },
@@ -332,8 +306,18 @@ mod tests {
     }
 
     #[test]
-    fn sat_falls_back_to_generic_when_no_triple_visible() {
-        let out = decode_output("sat\n(model )\n", &v1_meta()).unwrap();
+    fn sat_falls_back_to_generic_when_metadata_has_no_witness() {
+        // active_triples empty + allow_triples empty means no
+        // (c,a,r) triple qualifies as a violation — the encoder
+        // wouldn't have asked z3 in that shape, but if the
+        // caller hands the decoder such metadata, we fall through
+        // to the generic reason.
+        use security_model_core::{CapabilityId, ENTITY_ID_LEN};
+        let mut m = EncodingMetadata::for_property(VerificationProperty::AuthorityContainment);
+        m.capabilities.insert(0, CapabilityId([0x11; ENTITY_ID_LEN]));
+        m.actions.insert(0, "read".into());
+        m.resources.insert(0, "github://x/y".into());
+        let out = decode_output("sat\n", &m).unwrap();
         match out {
             SolverResult::Violated {
                 counterexample: Counterexample::WidensDelegation { summary, .. },
@@ -345,13 +329,26 @@ mod tests {
     }
 
     #[test]
-    fn error_line_bubbles_up() {
+    fn error_line_before_outcome_bubbles_up() {
         let err = decode_output(
             "(error \"line 3 column 5: unexpected token\")\nunsat\n",
             &v1_meta(),
         )
         .unwrap_err();
         assert!(matches!(err, DecodeError::Z3Error(_)));
+    }
+
+    #[test]
+    fn error_line_after_unsat_is_benign() {
+        // z3 emits (error "model is not available") after unsat
+        // when the encoder unconditionally calls (get-model).
+        // The decoder must NOT surface that as a fatal error.
+        let out = decode_output(
+            "unsat\n(error \"line 16 column 10: model is not available\")\n",
+            &v1_meta(),
+        )
+        .unwrap();
+        assert_eq!(out, SolverResult::Verified);
     }
 
     #[test]
@@ -366,16 +363,14 @@ mod tests {
     }
 
     #[test]
-    fn v2_decode_pairs_added() {
+    fn v2_decode_projects_added_minus_held_from_metadata() {
         use security_model_core::{CapabilityId, ENTITY_ID_LEN};
         let mut m = EncodingMetadata::for_property(VerificationProperty::DelegationContainment);
         m.capabilities.insert(0, CapabilityId([0x11; ENTITY_ID_LEN]));
         m.actions.insert(0, "write".into());
-        let out = decode_output(
-            "sat\n(added cap-0 act-0)\n",
-            &m,
-        )
-        .unwrap();
+        m.added_pairs.insert((0, 0));
+        // held_pairs empty → the added pair is a widening.
+        let out = decode_output("sat\n", &m).unwrap();
         match out {
             SolverResult::Violated {
                 counterexample: Counterexample::WidensDelegation { summary, .. },
@@ -394,11 +389,9 @@ mod tests {
         m.actions.insert(0, "connect".into());
         m.resources.insert(0, "*".into());
         m.grants_by_id.insert("abc".into(), fake_grant());
-        let out = decode_output(
-            "sat\n(deny-invariant cap-0 act-0 res-0)\n",
-            &m,
-        )
-        .unwrap();
+        m.active_triples.insert((0, 0, 0));
+        m.invariant_triples.insert((0, 0, 0));
+        let out = decode_output("sat\n", &m).unwrap();
         match out {
             SolverResult::Violated {
                 counterexample: Counterexample::DenyInvariantReached { invariant, grant_id },

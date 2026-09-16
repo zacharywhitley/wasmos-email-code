@@ -38,8 +38,9 @@ use crate::runner::{RunnerError, Z3Runner};
 #[derive(Clone, Debug)]
 pub struct WasmosZ3Config {
     /// Filesystem path to `z3-cli.component.wasm`. Defaults to
-    /// `~/git/z3-wasm/z3-cli.component.wasm` (the checked-in
-    /// location referenced by FC-0032 §60).
+    /// `~/git/z3-wasm/dist/z3-cli.component.wasm` (the built
+    /// component the z3-wasm project produces, referenced by
+    /// FC-0032 §60).
     pub component_path: PathBuf,
     /// Identity string that surfaces on evidence. Defaults to
     /// `"z3-wasm@unknown"`; consumers who know the exact z3
@@ -54,7 +55,7 @@ impl Default for WasmosZ3Config {
     fn default() -> Self {
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
         Self {
-            component_path: PathBuf::from(home).join("git/z3-wasm/z3-cli.component.wasm"),
+            component_path: PathBuf::from(home).join("git/z3-wasm/dist/z3-cli.component.wasm"),
             identity: "z3-wasm@unknown".into(),
             argv0: "z3".into(),
         }
@@ -211,5 +212,26 @@ mod tests {
         );
         assert_eq!(cfg.argv0, "z3");
         assert!(cfg.identity.starts_with("z3-wasm"));
+    }
+
+    /// Diagnostic-only test: prints whether the default z3 wasm
+    /// path exists on this machine. Skipped otherwise. The full
+    /// end-to-end path (build a wasmtime-backed Runtime + drive
+    /// the real component) lives in `tests/live_z3.rs` behind
+    /// the `live-z3` cargo feature so day-to-day `cargo test`
+    /// doesn't require a built z3 wasm on every CI worker.
+    #[test]
+    fn default_component_path_reachable_when_present() {
+        let cfg = WasmosZ3Config::default();
+        if !cfg.component_path.exists() {
+            eprintln!(
+                "note: default z3 wasm path {} not present — live test skipped",
+                cfg.component_path.display()
+            );
+            return;
+        }
+        // File exists → make sure it's readable + non-empty.
+        let md = std::fs::metadata(&cfg.component_path).expect("metadata");
+        assert!(md.len() > 0, "z3 wasm component is empty");
     }
 }
