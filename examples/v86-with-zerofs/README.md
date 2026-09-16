@@ -36,7 +36,19 @@ Two wasip2 components:
   that imports `wasi:filesystem`. `zerofs-wasm` ships
   `fshost-consumer` for exactly this purpose.
 
-Build both with cargo-component:
+### Shortcut
+
+`scripts/build-zerofs-fixtures.sh` wraps the cargo-component
+invocation + prints the env exports:
+
+```sh
+# Build both, then use the printed exports in-shell:
+eval "$(scripts/build-zerofs-fixtures.sh)"
+```
+
+Set `ZEROFS_WASM_ROOT` if your checkout isn't at `~/git/zerofs-wasm/`.
+
+### Manual
 
 ```sh
 cd ~/git/zerofs-wasm
@@ -71,6 +83,18 @@ WASMOS_FS_CONSUMER_WASM=~/git/zerofs-wasm/target/wasm32-wasip2/release/fshost_co
     cargo test -p v86-with-zerofs --features live --test live_compose
 ```
 
+## Object store backings
+
+Both currently-shipping backings implement the same 14-method
+WIT surface and are drop-in interchangeable via `install_on`:
+
+- `crates/wasmos-object-store-memory/` — in-process
+  `BTreeMap`; resets on restart. This example uses it by
+  default.
+- `crates/wasmos-object-store-disk/` — one file per row under
+  a caller-supplied directory; survives restarts. Same
+  `install_on(HostImports)` shape as the memory variant.
+
 ## Design references
 
 - `docs/design/wasm-machine-follow-on.md § D` — the full
@@ -78,6 +102,8 @@ WASMOS_FS_CONSUMER_WASM=~/git/zerofs-wasm/target/wasm32-wasip2/release/fshost_co
   (a `WasiFilesystemProvider` runtime-api primitive) and why
   wasmos-compose obviates it.
 - `crates/wasmos-compose/` — the compose engine (ADR-0030).
-- `crates/wasmos-object-store-memory/` — the seed HostCall.
+- `crates/wasmos-object-store-memory/` +
+  `crates/wasmos-object-store-disk/` — the two HostCall
+  backings.
 - `zerofs-wasm/guest/wit/world.wit` — the WIT surface both sides
   bind against.

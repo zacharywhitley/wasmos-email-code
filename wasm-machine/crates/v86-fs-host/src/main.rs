@@ -220,3 +220,131 @@ async fn main() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ── parse_preopen ──────────────────────────────────────────
+
+    #[test]
+    fn parse_preopen_rw_default() {
+        let p = parse_preopen("/tmp/host:/guest").unwrap();
+        assert_eq!(p.host, PathBuf::from("/tmp/host"));
+        assert_eq!(p.guest, "/guest");
+        assert!(!p.read_only);
+    }
+
+    #[test]
+    fn parse_preopen_ro_mode() {
+        let p = parse_preopen("/tmp/host:/guest:ro").unwrap();
+        assert!(p.read_only);
+    }
+
+    #[test]
+    fn parse_preopen_explicit_rw_mode() {
+        let p = parse_preopen("/tmp/host:/guest:rw").unwrap();
+        assert!(!p.read_only);
+    }
+
+    #[test]
+    fn parse_preopen_rejects_empty_host() {
+        assert!(parse_preopen(":/guest").is_err());
+    }
+
+    #[test]
+    fn parse_preopen_rejects_empty_guest() {
+        assert!(parse_preopen("/host:").is_err());
+    }
+
+    #[test]
+    fn parse_preopen_rejects_bogus_mode() {
+        let err = parse_preopen("/host:/guest:maybe").unwrap_err().to_string();
+        assert!(err.contains("maybe"), "expected mode-name in error: {err}");
+    }
+
+    // ── build_env ──────────────────────────────────────────────
+
+    fn args_with(preopens: Vec<PreopenArg>, network: bool, inherit_stdio: bool) -> Args {
+        Args {
+            wasm_path: Some(PathBuf::from("dummy.wasm")),
+            preopens,
+            envs: Vec::new(),
+            network,
+            inherit_stdio,
+        }
+    }
+
+    #[test]
+    fn build_env_sandbox_default_has_no_network_no_preopens() {
+        let args = args_with(Vec::new(), false, false);
+        let env = build_env(&args);
+        assert!(!env.allow_network);
+        assert!(env.preopens.is_empty());
+        // Stdio flags all false when inherit_stdio == false.
+        assert!(!env.inherit_stdin);
+        assert!(!env.inherit_stdout);
+        assert!(!env.inherit_stderr);
+    }
+
+    #[test]
+    fn build_env_network_flag_toggles_allow_network() {
+        let args = args_with(Vec::new(), true, false);
+        let env = build_env(&args);
+        assert!(env.allow_network);
+    }
+
+    #[test]
+    fn build_env_inherit_stdio_true_flips_all_three_flags() {
+        let args = args_with(Vec::new(), false, true);
+        let env = build_env(&args);
+        assert!(env.inherit_stdin);
+        assert!(env.inherit_stdout);
+        assert!(env.inherit_stderr);
+    }
+
+    #[test]
+    fn build_env_preopens_land_on_wasi_environment() {
+        let args = args_with(
+            vec![
+                PreopenArg {
+                    host: PathBuf::from("/host1"),
+                    guest: "/guest1".into(),
+                    read_only: false,
+                },
+                PreopenArg {
+                    host: PathBuf::from("/host2"),
+                    guest: "/guest2".into(),
+                    read_only: true,
+                },
+            ],
+            false,
+            false,
+        );
+        let env = build_env(&args);
+        assert_eq!(env.preopens.len(), 2);
+        assert_eq!(env.preopens[0].guest_path, "/guest1");
+        assert!(!env.preopens[0].read_only);
+        assert_eq!(env.preopens[1].guest_path, "/guest2");
+        assert!(env.preopens[1].read_only);
+    }
+
+    #[test]
+    fn build_env_env_vars_land_on_wasi_environment() {
+        let mut args = args_with(Vec::new(), false, false);
+        args.envs = vec![
+            ("KEY".into(), "VAL".into()),
+            ("OTHER".into(), "".into()),
+        ];
+        let env = build_env(&args);
+        assert!(env.env.contains(&("KEY".into(), "VAL".into())));
+        assert!(env.env.contains(&("OTHER".into(), "".into())));
+    }
+
+    #[test]
+    fn build_env_argv0_is_v86_fs_host() {
+        let args = args_with(Vec::new(), false, false);
+        let env = build_env(&args);
+        assert_eq!(env.args, vec!["v86-fs-host".to_string()]);
+    }
+}

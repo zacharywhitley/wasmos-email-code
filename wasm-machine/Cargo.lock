@@ -4337,7 +4337,6 @@ dependencies = [
  "uuid",
  "webauthn-authenticator-rs",
  "webmachine-types",
- "wireguard-core",
 ]
 
 [[package]]

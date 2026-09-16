@@ -1,0 +1,23 @@
+[package]
+name        = "wasmos-object-store-disk"
+version     = "0.1.0"
+edition     = "2024"
+rust-version = "1.85"
+description = "Disk-backed HostCall implementation of the `zerofs:component/object-store@0.1.0` WIT interface. Companion to `wasmos-object-store-memory` — same 14-method WIT surface, but persists rows as files under a caller-supplied root directory. Useful for local dev, single-node deployments, and integration tests that need object durability across process restarts without an S3/GCS credential."
+license     = "MIT OR Apache-2.0"
+repository  = "https://github.com/tegmentum/gemma-wasmos"
+homepage    = "https://github.com/tegmentum/gemma-wasmos"
+
+[lib]
+name       = "wasmos_object_store_disk"
+path       = "src/lib.rs"
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-runtime-api = { path = "../../runtime/api" }
+async-trait = "0.1"
+bytes = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
