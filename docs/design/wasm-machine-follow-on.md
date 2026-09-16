@@ -254,20 +254,165 @@ crates.
 
 ### ZeroFS as future work
 
-An object-store-backed filesystem for v86 guests is still a
-plausible future feature. In the wasmos runtime seam it lands
-as a `WasiFilesystemProvider` primitive on runtime-api — a
-callback-based interface the adapter installs INSTEAD of the
-default wasmtime-wasi filesystem, wired to share resource
-types with wasi:io + wasi:http via the adapter's internal
-plumbing rather than through bindgen `with:`. Not urgent — no
-wasmos consumer today needs it. When a consumer does, the
-runtime-api extension shape is: one trait
-(`WasiFilesystemProvider`) with per-method callbacks (open-at,
-read-via-stream, write-via-stream, stat, unlink, sync, plus the
-preopens list); `ExecutionContext::with_wasi_filesystem_provider(...)`
-attaches it; the v48 adapter's `build_wasi_ctx` picks up the
-provider and installs it in place of the default.
+An object-store-backed filesystem for v86 (or any wasmos) guest
+is still a plausible future feature. The 2026-09-16 session's
+initial sketch proposed a `WasiFilesystemProvider` primitive on
+runtime-api — a callback-based interface the adapter would
+install INSTEAD of the default wasmtime-wasi filesystem, wired
+to share resource types with wasi:io + wasi:http via the
+adapter's internal plumbing rather than through bindgen `with:`.
+That design was correct for a `wac`-composed world.
+
+The user clarified that wasmos-compose (`crates/wasmos-compose/`,
+per ADR-0030 `sys:compose/emit`) handles the cross-interface
+resource-identity concern at the composition level — its
+Slice-11 adapter-synthesis inserts a small subcomponent between
+provider and consumer whose WIT `use X.T` unifies the resource
+identity so wasmparser's post-encode subtype check accepts the
+composition. That means the ZeroFS-backed wasi:filesystem path
+for wasmos does NOT need a host-side runtime-api primitive; it
+lands as a **component-composition** flow instead.
+
+#### The composition recipe
+
+The pieces already exist:
+
+- **`zerofs-wasm/guest/`** — the ZeroFS component. Imports
+  `zerofs:component/object-store@0.1.0` (14 methods:
+  get / get-range / head / put / delete / list-objects / copy /
+  copy-if-not-exists / *-many batch variants). Exports the full
+  wasi virtualization the v86 side needs:
+  `wasi:filesystem/{types,preopens}@0.2.12`, plus
+  `wasi:io/{error,poll,streams}@0.2.12`, plus `wasi:cli/*` and
+  `wasi:clocks/*` and `wasi:random/*` for a std consumer.
+
+- **`crates/wasmos-compose/`** — takes a `PlanV1` (component
+  graph + import bindings) and produces a composed .wasm blob.
+  Its `compose()` function is what a wasmos-consumer would call
+  to wire zerofs-wasm/guest to a v86-shaped consumer.
+
+- **`wasmos-runtime-api::HostImports`** — registers a
+  `HostCall` for any WIT interface the composed component still
+  imports. After wasmos-compose merges zerofs-wasm/guest and
+  v86-consumer, only `zerofs:component/object-store@0.1.0`
+  remains as an outward import; the wasmos consumer registers
+  an ObjectStore HostCall to satisfy it.
+
+- **`#[host_iface]`** — the wasmos-runtime-api-macros attribute
+  that turns a plain Rust `impl` block into a `HostCall`
+  dispatcher for a named WIT interface. Consumers author the
+  ObjectStore HostCall as a natural Rust struct + impl; the
+  macro generates the WIT wire-up.
+
+#### Sketch of the wire-up
+
+```rust,ignore
+use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use wasmos_runtime_api::{
+    ExecutionContext, HostCallContext, HostImports, Runtime, RuntimeError,
+    RuntimeResult, WasiEnvironment, host_iface,
+};
+use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
+
+/// In-memory backing for `zerofs:component/object-store@0.1.0`.
+#[derive(Default)]
+pub struct MemoryObjectStore {
+    items: Mutex<BTreeMap<String, bytes::Bytes>>,
+}
+
+#[host_iface]
+impl MemoryObjectStore {
+    async fn get(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        path: String,
+    ) -> RuntimeResult<Result<Vec<u8>, StoreError>> {
+        let items = self.items.lock().unwrap();
+        Ok(items.get(&path)
+            .map(|b| b.to_vec())
+            .ok_or_else(|| StoreError::NotFound(path)))
+    }
+
+    async fn put(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        path: String,
+        data: Vec<u8>,
+        _mode: PutMode,
+    ) -> RuntimeResult<Result<PutResult, StoreError>> {
+        self.items.lock().unwrap()
+            .insert(path, bytes::Bytes::from(data));
+        Ok(Ok(PutResult { e_tag: None, version: None }))
+    }
+    // … 12 more methods; see zerofs-wasm/guest/wit/world.wit
+    // for the full surface.
+}
+
+/// A wasmos consumer wiring:
+///
+///   1. Composed `.wasm` from wasmos-compose (zerofs guest + v86 consumer).
+///   2. In-memory `MemoryObjectStore` behind `zerofs:component/object-store@0.1.0`.
+///   3. Standard `WasiEnvironment` for wasi:cli/http.
+async fn instantiate_v86_with_zerofs(
+    composed_wasm: bytes::Bytes,
+    machine_disk_preopen: (std::path::PathBuf, String),
+) -> anyhow::Result<()> {
+    let rt: Arc<dyn Runtime> = Arc::new(
+        WasmtimeV48Runtime::new(Default::default())?
+    );
+    let component = rt.compile_component(
+        wasmos_runtime_api::ComponentSource::Bytes {
+            bytes: composed_wasm,
+            name: Some("v86-with-zerofs".into()),
+        },
+        Default::default(),
+    ).await?;
+
+    let store = Arc::new(MemoryObjectStore::default());
+    let imports = HostImports::new()
+        .register(
+            "zerofs:component/object-store@0.1.0",
+            store as Arc<dyn wasmos_runtime_api::HostCall>,
+        );
+
+    let env = WasiEnvironment::sandboxed().with_network();
+    let ctx = ExecutionContext::new()
+        .with_wasi(env)
+        .with_host_imports(imports);
+
+    let mut instance = rt.instantiate(&component, ctx).await?;
+    match instance.call_wasi_command().await? {
+        Ok(()) => Ok(()),
+        Err(()) => Err(anyhow::anyhow!("guest returned Err")),
+    }
+}
+```
+
+#### What's still to build
+
+The runtime-api + adapter primitives are all in place. What's
+missing is the concrete reference crates + fixture:
+
+1. **`crates/wasmos-object-store-memory`** — a HostCall for
+   `zerofs:component/object-store@0.1.0`, in-memory backing.
+   Provides the `MemoryObjectStore` sketched above plus the
+   WIT-derived Rust types (ObjectMeta, StoreError, PutMode,
+   PutResult, Precondition, PutReq, GetRangeReq) with
+   `#[derive(WitRecord)]` / `#[derive(WitVariant)]`.
+2. **A `WasmosComposeRecipe` example** at
+   `examples/v86-with-zerofs/` — the plan input to
+   `wasmos_compose::compose()` that wires the two components
+   together plus a small `fshost-consumer`-style test guest.
+3. **An integration test** that compiles the example, exercises
+   `read-file` / `write-file` through the composed
+   wasi:filesystem, and asserts the object store received the
+   expected writes.
+
+Each is a self-contained chunk. When a wasmos workload actually
+needs object-store-backed filesystem for a guest, this is the
+starting point — no runtime-api additions required, only
+concrete crates that use the primitives already in place.
 
 ## Order of execution
 

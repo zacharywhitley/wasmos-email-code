@@ -1,0 +1,22 @@
+[package]
+name        = "wasmos-object-store-memory"
+version     = "0.1.0"
+edition     = "2024"
+rust-version = "1.85"
+description = "In-memory HostCall implementation of the `zerofs:component/object-store@0.1.0` WIT interface. Seed crate for the wasmos-compose recipe that composes zerofs-wasm/guest (wasi:filesystem provider backed by object store) with a wasip2 consumer (e.g. v86-component) — the composed component's remaining outward import is object-store, and this crate is what a wasmos consumer registers to satisfy it. See docs/design/wasm-machine-follow-on.md § D."
+license     = "MIT OR Apache-2.0"
+repository  = "https://github.com/tegmentum/wasmos"
+homepage    = "https://github.com/tegmentum/wasmos"
+
+[lib]
+name       = "wasmos_object_store_memory"
+path       = "src/lib.rs"
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-runtime-api = { path = "../../runtime/api" }
+async-trait = "0.1"
+bytes = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }

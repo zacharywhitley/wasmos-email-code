@@ -7010,6 +7010,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-object-store-memory"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "tokio",
+ "wasmos-runtime-api",
+]
+
+[[package]]
 name = "wasmos-observability-provider"
 version = "0.1.0"
 dependencies = [
