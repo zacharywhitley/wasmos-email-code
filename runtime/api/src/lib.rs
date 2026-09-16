@@ -95,7 +95,9 @@ pub use runtime::{
 pub use shared_memory::{SharedMemory, SharedMemoryDescriptor, SharedMemoryImpl, WASM_PAGE_SIZE};
 pub use shared_memory_imports::SharedMemoryImports;
 pub use value::{CoreValue, Value};
-pub use wasi::{Preopen, WasiEnvironment, WasiStdioSink, WasiStdioStream};
+pub use wasi::{
+    Preopen, StdinReadError, WasiEnvironment, WasiStdinPipe, WasiStdioSink, WasiStdioStream,
+};
 pub use wit_enum::{WitBridge, WitBridgeCtx, WitEnum, WitFlags, WitRecord, WitVariant};
 
 // `bytes::Bytes` re-export — surfaces the type at

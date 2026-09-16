@@ -47,6 +47,15 @@ async-trait = "0.1"
 # feature policy.
 bytes = { workspace = true }
 
+# `tokio` sync-primitives ONLY — no executor, no runtime. Used by
+# `WasiStdinPipe`'s wake mechanism (`Notify::notify_waiters` +
+# `notified().await`). Feature set is `sync` alone — deliberately
+# omits `rt` / `rt-multi-thread` / `time` / `io` / `macros` so this
+# crate stays executor-agnostic per ADR §18. Consumers who want the
+# tokio executor pull it themselves; this dep gives the api crate the
+# lock-free wake primitive without dragging the whole runtime in.
+tokio = { version = "1", default-features = false, features = ["sync"] }
+
 # ADR-0029 §Phase 6.6 — proc-macros companion (the #[host_iface]
 # attribute macro). Separate crate because cargo's rules require
 # proc-macros in their own crate; re-exported below via

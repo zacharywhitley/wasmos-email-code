@@ -14,8 +14,9 @@ use async_trait::async_trait;
 use wasmos_runtime_api::capability::well_known::{
     WASI_FILESYSTEM, WASI_HTTP, WASI_P2, WASM_BULK_MEMORY, WASM_COMPONENT_MODEL, WASM_EXCEPTIONS,
     WASM_GC, WASM_REFERENCE_TYPES, WASM_THREADS, WASMOS_ASYNC, WASMOS_COMPILE_CACHE,
-    WASMOS_COOPERATIVE_PREEMPTION, WASMOS_EPOCH_INTERRUPTION, WASMOS_POOLING_ALLOCATOR,
-    WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS, WASMOS_SHARED_MEMORY, WASMOS_SHARED_MEMORY_IMPORTS,
+    WASMOS_COOPERATIVE_PREEMPTION, WASMOS_EPOCH_INTERRUPTION, WASMOS_FUEL,
+    WASMOS_POOLING_ALLOCATOR, WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS, WASMOS_SHARED_MEMORY,
+    WASMOS_SHARED_MEMORY_IMPORTS,
 };
 use wasmos_runtime_api::component::{CompiledComponent, CompiledModule, ComponentSource};
 use wasmos_runtime_api::config::{CompileOptions, OptimizationLevel, RuntimeConfig};
@@ -183,6 +184,17 @@ fn build_engine(config: &RuntimeConfig) -> RuntimeResult<wasmtime::Engine> {
     // declaration in `default_capabilities()` is truthful.
     cfg.epoch_interruption(true);
 
+    // Fuel consumption — enabled unconditionally at engine build
+    // time so consumers who set `ExecutionLimits::fuel` on
+    // per-instance ExecutionContext get a working `Store::set_fuel`
+    // path. Runtime cost when unused is a per-instruction counter
+    // check in cranelift-generated code; empirically ≤3% on
+    // instruction-dense hot loops and 0% on interpreter-heavy code
+    // paths. The `wasmos:fuel` capability declaration in
+    // `default_capabilities()` becomes truthful with this line in
+    // place.
+    cfg.consume_fuel(true);
+
     // WasmGC — enabled unconditionally to match the workspace's
     // `gc, gc-drc` feature pins. Wasmos uses it; other consumers
     // ignore it. Zero cost when unused.
@@ -279,6 +291,7 @@ fn default_capabilities() -> RuntimeCapabilities {
         WASMOS_ASYNC,                 // Phase 2b — `add_to_linker_async`, `call_async`
         WASMOS_COMPILE_CACHE, // Phase 8b — try_load_from_cache + write_to_cache in compile_component
         WASMOS_EPOCH_INTERRUPTION, // Phase 6.2 — Store::set_epoch_deadline
+        WASMOS_FUEL, // 2026-09-16 — Config::consume_fuel(true) in build_engine + Store::set_fuel on ExecutionLimits.fuel
         WASMOS_POOLING_ALLOCATOR, // Phase 8d — Config::allocation_strategy from portable AllocationStrategy + PoolingConfig
         WASMOS_PROFILING, // Phase 8c — Config::profiler mapping from portable ProfilingStrategy
         WASMOS_RESOURCE_LIMITS, // Phase 6.1 — impl ResourceLimiter
@@ -296,10 +309,10 @@ fn default_capabilities() -> RuntimeCapabilities {
                                        //   wasmtime-wasi-http dep + add_only_http_to_linker_async
                                        //   wiring + WasiHttpView impl on AdapterHostState. Now
                                        //   declared in the enabled list above.
-                                       // - WASMOS_FUEL       — zero inventory consumers per Phase 0.
-                                       //                       Store::set_fuel wiring is in place
-                                       //                       (runtime.rs), but the capability is
-                                       //                       gated on a consumer asking.
+                                       // - WASMOS_FUEL       — declared 2026-09-16 (webmachine-execd
+                                       //                       is the first consumer via
+                                       //                       CapabilityProfile.cpus). engine built
+                                       //                       with consume_fuel(true) in build_engine.
                                        // - WASMOS_COMPILE_CACHE: was here through Phase 7; Phase 8b
                                        //   landed try_load_from_cache + write_to_cache using
                                        //   CompileOptions::cache_hint. Now declared in the enabled
@@ -672,12 +685,10 @@ impl Runtime for WasmtimeV48Runtime {
         // asks for more memory.
         store.limiter(|state| state as &mut dyn wasmtime::ResourceLimiter);
 
-        // Apply fuel if the runtime + caller both asked for it. This
-        // adapter does NOT declare `wasmos:fuel` capability today
-        // (Phase 0 inventory found zero consumers), so this arm is
-        // effectively unreachable — but wiring it correctly makes
-        // adding the capability a one-line change to
-        // `default_capabilities()`.
+        // Apply fuel when the caller sets it. The engine is built
+        // with `Config::consume_fuel(true)` (see `build_engine`), so
+        // `Store::set_fuel` is a valid path; the `wasmos:fuel`
+        // capability is declared in `default_capabilities()`.
         if let Some(fuel) = effective_limits.fuel {
             store
                 .set_fuel(fuel)

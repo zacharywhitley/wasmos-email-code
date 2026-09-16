@@ -36,9 +36,11 @@
 //! - Custom clock resolution / random seed — deferred until a
 //!   determinism-focused workload asks.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
 /// Portable description of the WASI environment a component instance
@@ -123,6 +125,25 @@ pub struct WasiEnvironment {
     /// `#[serde(skip, default)]`: a trait object doesn't round-trip.
     #[serde(skip, default)]
     pub stdio_sink: Option<Arc<dyn WasiStdioSink>>,
+
+    /// If `Some(pipe)`, the guest's stdin is a FIFO the host feeds
+    /// via [`WasiStdinPipe::push`]. Guest reads consume from the
+    /// pipe; when empty and not-yet-closed the read blocks until
+    /// more bytes arrive or the pipe is closed. Mutually
+    /// incompatible with [`Self::inherit_stdin`] — the adapter is
+    /// free to choose (pipe wins in the wasmtime-v48 adapter).
+    ///
+    /// Landed 2026-09-16 to serve interactive cells (a REPL
+    /// running under WASI stdin) — webmachine-execd's `write_input`
+    /// endpoint routes client bytes into the pipe, the guest
+    /// reads them as ordinary stdin. Sync push, so a single
+    /// producer (HTTP handler task) doesn't need to await the
+    /// guest's consumption.
+    ///
+    /// `#[serde(skip, default)]` — the pipe carries runtime state
+    /// that doesn't round-trip through serde.
+    #[serde(skip, default)]
+    pub stdin: Option<Arc<WasiStdinPipe>>,
 }
 
 /// D-97: per-write stdio callback. The adapter invokes this once
@@ -145,6 +166,132 @@ pub enum WasiStdioStream {
     /// wasi:cli/stderr — the guest's diagnostic stream.
     Stderr,
 }
+
+/// A FIFO the host feeds guest stdin through. Producers call
+/// [`Self::push`] to hand the guest more bytes and
+/// [`Self::close`] to signal EOF; the adapter reads from the
+/// pipe to satisfy the guest's `wasi:cli/stdin` reads.
+///
+/// # Threading
+///
+/// One `Mutex<VecDeque<Bytes>>` inside — all methods are `&self`
+/// so a producer, consumer, and closer can share one
+/// `Arc<WasiStdinPipe>` freely across tasks. `push` never blocks;
+/// consumers may block waiting for bytes when the queue is
+/// empty and not-yet-closed (the adapter's InputStream shim
+/// handles the wait through wasi:io's Pollable).
+///
+/// # Wake semantics
+///
+/// The adapter's `ready()` implementation observes the internal
+/// notification (`tokio::sync::Notify`) that `push` fires on
+/// every enqueue. A guest waiting on `poll` wakes as soon as
+/// bytes land.
+#[derive(Debug, Default)]
+pub struct WasiStdinPipe {
+    inner: Mutex<StdinPipeState>,
+    /// Fires on every push + on close so a blocked consumer
+    /// wakes. The adapter's InputStream `ready()` awaits it.
+    notify: tokio::sync::Notify,
+}
+
+#[derive(Debug, Default)]
+struct StdinPipeState {
+    queue: VecDeque<Bytes>,
+    /// Producer has signalled no more bytes will arrive. Once
+    /// true, `pop` returns `None` after the queue drains.
+    closed: bool,
+}
+
+impl WasiStdinPipe {
+    /// Fresh empty pipe.
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Enqueue bytes for the guest's next stdin read. Never
+    /// blocks; the queue is unbounded. Silently drops on a
+    /// closed pipe — producers that need error signalling call
+    /// [`Self::is_closed`] first.
+    pub fn push(&self, bytes: impl Into<Bytes>) {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.closed {
+            return;
+        }
+        inner.queue.push_back(bytes.into());
+        drop(inner);
+        self.notify.notify_waiters();
+    }
+
+    /// Signal EOF. Subsequent reads drain the remaining bytes
+    /// and then return "closed"; subsequent pushes are dropped.
+    pub fn close(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.closed = true;
+        drop(inner);
+        self.notify.notify_waiters();
+    }
+
+    /// True iff [`Self::close`] has been called. The queue may
+    /// still hold un-drained bytes.
+    pub fn is_closed(&self) -> bool {
+        self.inner.lock().unwrap().closed
+    }
+
+    /// Adapter-facing: pop the next chunk, up to `max_bytes`
+    /// large. Returns `Ok(bytes)` with 1..=max_bytes bytes when
+    /// data is available. Returns `Ok(empty)` on closed +
+    /// drained (WASI EOF shape). Returns `Err(WouldBlock)` when
+    /// the queue is empty and the pipe is not yet closed —
+    /// callers should `ready().await` and retry.
+    pub fn try_pop(&self, max_bytes: usize) -> Result<Bytes, StdinReadError> {
+        let mut inner = self.inner.lock().unwrap();
+        match inner.queue.pop_front() {
+            Some(chunk) if chunk.len() <= max_bytes => Ok(chunk),
+            Some(mut chunk) => {
+                let head = chunk.split_to(max_bytes);
+                inner.queue.push_front(chunk);
+                Ok(head)
+            }
+            None if inner.closed => Ok(Bytes::new()),
+            None => Err(StdinReadError::WouldBlock),
+        }
+    }
+
+    /// Adapter-facing: wait until a subsequent `try_pop` may
+    /// succeed (bytes available OR pipe closed). Returns
+    /// immediately if either condition already holds.
+    pub async fn ready(&self) {
+        loop {
+            {
+                let inner = self.inner.lock().unwrap();
+                if !inner.queue.is_empty() || inner.closed {
+                    return;
+                }
+            }
+            self.notify.notified().await;
+        }
+    }
+}
+
+/// Error returned by [`WasiStdinPipe::try_pop`] when no bytes
+/// are immediately available. Adapters treat as "the guest
+/// would block; wait on `ready()`" — never a fatal error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StdinReadError {
+    /// No bytes available, and the pipe is not yet closed.
+    WouldBlock,
+}
+
+impl std::fmt::Display for StdinReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StdinReadError::WouldBlock => f.write_str("stdin pipe would block"),
+        }
+    }
+}
+
+impl std::error::Error for StdinReadError {}
 
 impl WasiEnvironment {
     /// Construct a fully-sandboxed environment (no args, no env, no
@@ -233,6 +380,20 @@ impl WasiEnvironment {
         self.stdio_sink = Some(sink);
         self
     }
+
+    /// Attach a host-fed stdin pipe. Producers call
+    /// [`WasiStdinPipe::push`] to feed the guest bytes;
+    /// [`WasiStdinPipe::close`] signals EOF. Wins over
+    /// [`Self::inherit_stdin`] when both are set on the same
+    /// environment.
+    ///
+    /// Convenience wrapper: `let (env, pipe) =
+    /// env.with_stdin(WasiStdinPipe::new());` lets the caller
+    /// keep the pipe handle for pushing.
+    pub fn with_stdin(mut self, pipe: Arc<WasiStdinPipe>) -> Self {
+        self.stdin = Some(pipe);
+        self
+    }
 }
 
 /// A preopen entry — a host filesystem path exposed to the guest at
@@ -286,6 +447,99 @@ mod tests {
             self.writes.lock().unwrap().push((stream, bytes.to_vec()));
         }
     }
+
+    // ── WasiStdinPipe ────────────────────────────────────────────
+
+    #[test]
+    fn stdin_pipe_push_then_pop_returns_bytes_verbatim() {
+        let pipe = WasiStdinPipe::new();
+        pipe.push(&b"hello"[..]);
+        let out = pipe.try_pop(64).unwrap();
+        assert_eq!(&*out, b"hello");
+    }
+
+    #[test]
+    fn stdin_pipe_try_pop_when_empty_would_block() {
+        let pipe = WasiStdinPipe::new();
+        assert_eq!(pipe.try_pop(64), Err(StdinReadError::WouldBlock));
+    }
+
+    #[test]
+    fn stdin_pipe_after_close_returns_empty_eof_shape() {
+        let pipe = WasiStdinPipe::new();
+        pipe.close();
+        // No queued bytes + closed → empty Bytes (EOF).
+        assert_eq!(pipe.try_pop(64).unwrap().len(), 0);
+        assert!(pipe.is_closed());
+    }
+
+    #[test]
+    fn stdin_pipe_drains_before_returning_eof() {
+        let pipe = WasiStdinPipe::new();
+        pipe.push(&b"first"[..]);
+        pipe.close();
+        // Queued bytes first, then EOF.
+        assert_eq!(&*pipe.try_pop(64).unwrap(), b"first");
+        assert_eq!(pipe.try_pop(64).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn stdin_pipe_partial_pop_returns_head_and_keeps_tail() {
+        let pipe = WasiStdinPipe::new();
+        pipe.push(&b"abcdef"[..]);
+        assert_eq!(&*pipe.try_pop(3).unwrap(), b"abc");
+        assert_eq!(&*pipe.try_pop(64).unwrap(), b"def");
+    }
+
+    #[test]
+    fn stdin_pipe_push_after_close_is_silently_dropped() {
+        let pipe = WasiStdinPipe::new();
+        pipe.close();
+        pipe.push(&b"late"[..]);
+        assert_eq!(pipe.try_pop(64).unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn stdin_pipe_ready_returns_immediately_when_bytes_available() {
+        let pipe = WasiStdinPipe::new();
+        pipe.push(&b"ready"[..]);
+        // No await needed — should complete synchronously.
+        pipe.ready().await;
+    }
+
+    #[tokio::test]
+    async fn stdin_pipe_ready_returns_immediately_when_closed() {
+        let pipe = WasiStdinPipe::new();
+        pipe.close();
+        pipe.ready().await;
+    }
+
+    #[tokio::test]
+    async fn stdin_pipe_ready_wakes_on_push() {
+        let pipe = WasiStdinPipe::new();
+        let pipe_producer = pipe.clone();
+        tokio::spawn(async move {
+            // Small delay to prove the ready() actually waits.
+            // `yield_now` in a tight loop stands in for a timer —
+            // the dev-dep tokio doesn't bring `time` and the test
+            // doesn't need clock precision, just an await point.
+            for _ in 0..8 {
+                tokio::task::yield_now().await;
+            }
+            pipe_producer.push(&b"woken"[..]);
+        });
+        pipe.ready().await;
+        assert_eq!(&*pipe.try_pop(64).unwrap(), b"woken");
+    }
+
+    #[test]
+    fn with_stdin_stores_pipe_on_environment() {
+        let pipe = WasiStdinPipe::new();
+        let env = WasiEnvironment::sandboxed().with_stdin(pipe.clone());
+        assert!(env.stdin.is_some());
+    }
+
+    // ── WasiStdioSink ────────────────────────────────────────────
 
     #[test]
     fn with_stdio_sink_records_writes_in_order() {

@@ -194,6 +194,7 @@ fn limits_are_serialisable() {
             memory_bytes: Some(1024 * 1024),
             table_elements: None,
             execution_deadline: Some(std::time::Duration::from_millis(250)),
+            compile_deadline: None,
         },
         ..Default::default()
     };

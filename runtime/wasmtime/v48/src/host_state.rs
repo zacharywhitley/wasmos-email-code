@@ -395,8 +395,14 @@ fn build_wasi_ctx(
 
     // Stdio inheritance. Wasmtime-wasi's WasiCtxBuilder has separate
     // `inherit_stdin/stdout/stderr` toggles; the portable API's
-    // three booleans map directly.
-    if env.inherit_stdin {
+    // three booleans map directly. `env.stdin` (a WasiStdinPipe)
+    // wins over `inherit_stdin` when both are set — matches the
+    // capture_stdout vs inherit_stdout precedence rule.
+    if env.stdin.is_some() {
+        builder.stdin(PipedStdin {
+            pipe: env.stdin.clone().unwrap(),
+        });
+    } else if env.inherit_stdin {
         builder.inherit_stdin();
     }
     if env.inherit_stdout {
@@ -571,6 +577,99 @@ impl wasmtime_wasi::cli::StdoutStream for SharedBufStdout {
         Box::new(self.clone())
     }
     fn async_stream(&self) -> Box<dyn tokio::io::AsyncWrite + Send + Sync> {
+        Box::new(self.clone())
+    }
+}
+
+// ─── Piped stdin (2026-09-16) ────────────────────────────────────
+
+/// Wasmtime-wasi stdin shim that pulls bytes from a
+/// [`WasiStdinPipe`]. Producers push into the pipe (via
+/// `WasiStdinPipe::push`) and the guest's stdin reads consume
+/// them; on close, subsequent reads return EOF.
+///
+/// Implements the same three traits `SharedBufStdout` covers on
+/// the output side — `p2::InputStream` (wasi-p2 sync path),
+/// `tokio::io::AsyncRead` (async path), plus
+/// `wasmtime_wasi::cli::StdinStream` (the wasmtime-wasi entry
+/// point).
+#[derive(Clone)]
+struct PipedStdin {
+    pipe: std::sync::Arc<wasmos_runtime_api::WasiStdinPipe>,
+}
+
+#[async_trait::async_trait]
+impl wasmtime_wasi::p2::InputStream for PipedStdin {
+    fn read(&mut self, size: usize) -> Result<bytes::Bytes, wasmtime_wasi::p2::StreamError> {
+        match self.pipe.try_pop(size) {
+            Ok(bytes) if bytes.is_empty() => {
+                // Empty + closed → wasi:io stream-closed shape.
+                Err(wasmtime_wasi::p2::StreamError::Closed)
+            }
+            Ok(bytes) => Ok(bytes),
+            Err(wasmos_runtime_api::StdinReadError::WouldBlock) => {
+                // No data yet. wasi:io reads that can't produce
+                // bytes return an empty Bytes and rely on the
+                // guest to `poll` first — matches wasmtime-wasi's
+                // pipe-backed stdin shape.
+                Ok(bytes::Bytes::new())
+            }
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl wasmtime_wasi::p2::Pollable for PipedStdin {
+    async fn ready(&mut self) {
+        self.pipe.ready().await;
+    }
+}
+
+impl tokio::io::AsyncRead for PipedStdin {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        let remaining = buf.remaining();
+        match this.pipe.try_pop(remaining) {
+            Ok(bytes) if bytes.is_empty() => {
+                // Closed + drained → 0-byte read = EOF.
+                std::task::Poll::Ready(Ok(()))
+            }
+            Ok(bytes) => {
+                buf.put_slice(&bytes);
+                std::task::Poll::Ready(Ok(()))
+            }
+            Err(wasmos_runtime_api::StdinReadError::WouldBlock) => {
+                // Register a waker and wait for the pipe to
+                // signal readiness. The pipe's `ready()` uses
+                // `tokio::sync::Notify` under the hood, which
+                // integrates cleanly with tokio's waker.
+                let pipe = this.pipe.clone();
+                let waker = cx.waker().clone();
+                tokio::spawn(async move {
+                    pipe.ready().await;
+                    waker.wake();
+                });
+                std::task::Poll::Pending
+            }
+        }
+    }
+}
+
+impl wasmtime_wasi::cli::IsTerminal for PipedStdin {
+    fn is_terminal(&self) -> bool {
+        false
+    }
+}
+
+impl wasmtime_wasi::cli::StdinStream for PipedStdin {
+    fn p2_stream(&self) -> Box<dyn wasmtime_wasi::p2::InputStream> {
+        Box::new(self.clone())
+    }
+    fn async_stream(&self) -> Box<dyn tokio::io::AsyncRead + Send + Sync> {
         Box::new(self.clone())
     }
 }

@@ -72,17 +72,14 @@ const STDIO_CAPACITY: usize = 1 << 20;
 /// `cpus * cell_wall_deadline_secs * FUEL_PER_CPU_SEC` — a machine
 /// with `cpus = 1` and a 30-minute deadline gets ~1.8 × 10^12
 /// units, plenty of headroom.
-// The previous wasmtime-based backend derived a fuel budget from
-// `cpus × cell_wall_deadline_secs × 1_000_000_000` and set it via
-// `Store::set_fuel`. `wasmos-runtime-api::ExecutionLimits` exposes
-// the same `fuel` field, but the `wasmos-runtime-wasmtime-v48`
-// adapter's engine isn't built with `Config::consume_fuel(true)`
-// today — setting a fuel budget traps at instantiate-time with
-// "fuel is not configured in this store". The wall-clock deadline
-// (`execution_deadline`) is the primary hard cap; fuel was extra
-// belt-and-braces. Skip it here — a follow-up ADR can add the
-// `wasmos:fuel` capability to the adapter's default_capabilities()
-// and turn `consume_fuel(true)` on if a workload actually needs it.
+/// Fuel per cpu-second, matches the previous wasmtime pin's
+/// throughput calibration. Actual budget =
+/// `cpus × cell_wall_deadline_secs × FUEL_PER_CPU_SEC` — a machine
+/// with `cpus = 1` and a 30-minute deadline gets ~1.8 × 10^12
+/// units. Fuel is a HARD ceiling against pathological hot loops;
+/// the wall-clock `execution_deadline` handles ordinary
+/// cooperative yielding independently.
+const FUEL_PER_CPU_SEC: u64 = 1_000_000_000;
 
 // ─── Stdio capture ──────────────────────────────────────────────────
 
@@ -282,7 +279,10 @@ fn apply_profile(
     if profile.memory_bytes > 0 {
         ctx = ctx.with_memory_limit(profile.memory_bytes);
     }
+    let cpus = (profile.cpus as u64).max(1);
     let secs = exec.cell_wall_deadline_secs.max(1);
+    let fuel = cpus.saturating_mul(secs).saturating_mul(FUEL_PER_CPU_SEC);
+    ctx = ctx.with_fuel(fuel);
     ctx = ctx.with_deadline(Duration::from_secs(secs));
 
     Ok((ctx, stdio))
