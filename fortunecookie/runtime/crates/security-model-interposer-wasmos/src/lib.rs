@@ -32,16 +32,24 @@
 //!   `Guardrails` construction time — how the consumer materialised
 //!   it (a static config, a boundary cookie, an fc-verify session)
 //!   is outside this crate's scope.
-//! - No resource-parameter extraction. The `InterceptionRequest`'s
-//!   `resource` field is always `None` today; the interposer
-//!   enforces capability presence and coarse authority containment.
-//!   Extracting resource ids from WIT call arguments (per
-//!   `CapabilityDef::resource_parameter`) is a follow-on that lands
-//!   with a workload asking for resource-scoped enforcement at the
-//!   boundary.
 //! - No dynamic re-authorisation mid-call. The interposer runs
 //!   once per WIT method invocation, before the underlying handler
 //!   dispatches — consistent with FC-0031 §Phase 8's contract.
+//!
+//! # Resource-parameter extraction (2026-09-16 addition)
+//!
+//! FC-0031 §Phase 8's `InterceptionRequest.resource` is the field
+//! the interposer uses to enforce resource-scope containment (a
+//! caller granted `repo.read` on `github://x/y` cannot invoke
+//! `read` against `github://x/z`). The runtime `HostCall::call`
+//! only sees positional `args: Vec<Value>`, and only the consumer
+//! (who authored the model and knows the WIT function signature)
+//! can name which argument identifies the resource. The
+//! [`ResourceExtractor`] seam accepts that mapping as a closure —
+//! either bespoke or the built-in [`extract_string_arg`] for the
+//! common "resource is the Nth positional string argument" case.
+//! Interfaces without an extractor default to `resource: None`,
+//! matching the previous behaviour.
 
 #![deny(missing_docs)]
 
@@ -57,6 +65,41 @@ use security_model_iam::PrincipalRef;
 use security_model_interposer::{
     DenyReason, InterceptionDecision, InterceptionRequest, Interposer,
 };
+
+/// Function that pulls a resource identifier out of a WIT method
+/// call's `(method, args)`. Called on every intercepted invocation
+/// before the [`Interposer`] runs so
+/// [`InterceptionRequest.resource`] can carry a concrete id when
+/// one is present. Return `None` when the method has no resource
+/// scope (namespace-wide administrative operations) or the args
+/// don't carry a lift-able id — the interposer will then only
+/// enforce capability presence for that call.
+pub type ResourceExtractor = Arc<dyn Fn(&str, &[Value]) -> Option<String> + Send + Sync>;
+
+/// Built-in [`ResourceExtractor`] for the common "resource is the
+/// Nth positional argument, of type String" case. Callers who
+/// need bespoke extraction (e.g. resource id nested inside a
+/// record parameter) build their own closure.
+///
+/// - `only_methods`: when non-empty, only these methods invoke
+///   the extraction; other methods on the same interface see
+///   `resource: None`. Empty means "every method on this
+///   interface".
+/// - `arg_index`: the positional index of the string argument.
+pub fn extract_string_arg(
+    only_methods: Vec<String>,
+    arg_index: usize,
+) -> ResourceExtractor {
+    Arc::new(move |method: &str, args: &[Value]| -> Option<String> {
+        if !only_methods.is_empty() && !only_methods.iter().any(|m| m == method) {
+            return None;
+        }
+        match args.get(arg_index)? {
+            Value::String(s) => Some(s.clone()),
+            _ => None,
+        }
+    })
+}
 
 /// The interposer plus the caller identity to stamp on every
 /// intercepted request. One `Guardrails` typically lives per
@@ -110,12 +153,45 @@ impl Guardrails {
         iface: impl Into<String>,
         handler: Arc<dyn HostCall>,
     ) -> HostImports {
+        self.register_with_extractor(imports, iface, handler, None)
+    }
+
+    /// Register a host-interface handler with a resource-parameter
+    /// extractor. When the extractor returns `Some(id)` for a
+    /// given `(method, args)`, the interposer sees the request as
+    /// resource-scoped and enforces resource containment against
+    /// the caller's `AuthoritySet`. When it returns `None`, the
+    /// call is treated as namespace-wide (the previous behaviour
+    /// on [`Self::register`]).
+    ///
+    /// Typical use with the built-in [`extract_string_arg`]:
+    ///
+    /// ```rust,ignore
+    /// let extractor = extract_string_arg(
+    ///     vec!["read".into(), "write".into()],
+    ///     0, // resource id is the first positional arg on read/write
+    /// );
+    /// let imports = guardrails.register_with_extractor(
+    ///     imports,
+    ///     "tegmentum:git/repo@1.0.0",
+    ///     git_handler,
+    ///     Some(extractor),
+    /// );
+    /// ```
+    pub fn register_with_extractor(
+        &self,
+        imports: HostImports,
+        iface: impl Into<String>,
+        handler: Arc<dyn HostCall>,
+        extractor: Option<ResourceExtractor>,
+    ) -> HostImports {
         let iface_str = iface.into();
         let wrapped = InterposingHostCall {
             interface: iface_str.clone(),
             inner: handler,
             interposer: Arc::clone(&self.interposer),
             caller: self.caller.clone(),
+            resource_extractor: extractor,
         };
         imports.register(iface_str, Arc::new(wrapped))
     }
@@ -137,6 +213,10 @@ pub struct InterposingHostCall {
     pub interposer: Arc<dyn Interposer + Send + Sync>,
     /// The caller identity stamped on every InterceptionRequest.
     pub caller: PrincipalRef,
+    /// Optional [`ResourceExtractor`] — pulls a resource id from
+    /// each intercepted call's `(method, args)`. `None` means
+    /// every call on this interface is namespace-wide.
+    pub resource_extractor: Option<ResourceExtractor>,
 }
 
 impl std::fmt::Debug for InterposingHostCall {
@@ -179,13 +259,14 @@ impl HostCall for InterposingHostCall {
         args: Vec<Value>,
     ) -> RuntimeResult<Vec<Value>> {
         let operation = Self::operation_for(&self.interface, method);
+        let resource = self
+            .resource_extractor
+            .as_ref()
+            .and_then(|f| f(method, &args));
         let request = InterceptionRequest {
             caller: self.caller.clone(),
             operation,
-            // Phase 1 slice: no resource-parameter extraction.
-            // Full extraction (per CapabilityDef::resource_parameter)
-            // lands when a resource-scoped workload asks.
-            resource: None,
+            resource,
         };
         match self.interposer.check(&request) {
             InterceptionDecision::Allow(_summary) => self.inner.call(ctx, method, args).await,
@@ -344,6 +425,21 @@ mod tests {
             inner,
             interposer,
             caller: caller(),
+            resource_extractor: None,
+        }
+    }
+
+    fn build_wrap_with_extractor(
+        interposer: Arc<dyn Interposer + Send + Sync>,
+        inner: Arc<dyn HostCall>,
+        extractor: ResourceExtractor,
+    ) -> InterposingHostCall {
+        InterposingHostCall {
+            interface: "tegmentum:git/repo@1.0.0".into(),
+            inner,
+            interposer,
+            caller: caller(),
+            resource_extractor: Some(extractor),
         }
     }
 
@@ -453,6 +549,149 @@ mod tests {
         let mut ctx = HostCallContext::new(&mut fake);
         wrap.call(&mut ctx, "read", vec![]).await.expect("allow");
         assert_eq!(recording.count(), 1);
+    }
+
+    // ── Resource-parameter extraction ────────────────────────────
+
+    #[tokio::test]
+    async fn extractor_stamps_resource_on_interception_request() {
+        let interposer: Arc<FixedInterposer> = Arc::new(FixedInterposer::allow());
+        let recording = Arc::new(RecordingHostCall::default());
+        let extractor = extract_string_arg(vec!["read".into(), "write".into()], 0);
+        let wrap = build_wrap_with_extractor(
+            interposer.clone() as Arc<dyn Interposer + Send + Sync>,
+            recording.clone() as Arc<dyn HostCall>,
+            extractor,
+        );
+        let mut fake = FakeCtx;
+        let mut ctx = HostCallContext::new(&mut fake);
+        wrap.call(&mut ctx, "read", vec![Value::String("github://x/y".into())])
+            .await
+            .expect("allow");
+        let requests = interposer.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].resource.as_deref(), Some("github://x/y"));
+    }
+
+    #[tokio::test]
+    async fn extractor_leaves_resource_none_when_method_not_in_allowlist() {
+        let interposer: Arc<FixedInterposer> = Arc::new(FixedInterposer::allow());
+        let recording = Arc::new(RecordingHostCall::default());
+        // Extractor only fires for `read`; `write` sees no extraction.
+        let extractor = extract_string_arg(vec!["read".into()], 0);
+        let wrap = build_wrap_with_extractor(
+            interposer.clone() as Arc<dyn Interposer + Send + Sync>,
+            recording.clone() as Arc<dyn HostCall>,
+            extractor,
+        );
+        let mut fake = FakeCtx;
+        let mut ctx = HostCallContext::new(&mut fake);
+        wrap.call(&mut ctx, "write", vec![Value::String("github://x/y".into())])
+            .await
+            .expect("allow");
+        let requests = interposer.requests();
+        assert_eq!(requests[0].resource, None);
+    }
+
+    #[tokio::test]
+    async fn extractor_leaves_resource_none_when_arg_index_out_of_range() {
+        let interposer: Arc<FixedInterposer> = Arc::new(FixedInterposer::allow());
+        let recording = Arc::new(RecordingHostCall::default());
+        // Ask for arg 5, only 1 supplied.
+        let extractor = extract_string_arg(vec!["read".into()], 5);
+        let wrap = build_wrap_with_extractor(
+            interposer.clone() as Arc<dyn Interposer + Send + Sync>,
+            recording.clone() as Arc<dyn HostCall>,
+            extractor,
+        );
+        let mut fake = FakeCtx;
+        let mut ctx = HostCallContext::new(&mut fake);
+        wrap.call(&mut ctx, "read", vec![Value::String("only-one".into())])
+            .await
+            .expect("allow");
+        assert_eq!(interposer.requests()[0].resource, None);
+    }
+
+    #[tokio::test]
+    async fn extractor_leaves_resource_none_when_arg_wrong_type() {
+        let interposer: Arc<FixedInterposer> = Arc::new(FixedInterposer::allow());
+        let recording = Arc::new(RecordingHostCall::default());
+        let extractor = extract_string_arg(vec!["read".into()], 0);
+        let wrap = build_wrap_with_extractor(
+            interposer.clone() as Arc<dyn Interposer + Send + Sync>,
+            recording.clone() as Arc<dyn HostCall>,
+            extractor,
+        );
+        let mut fake = FakeCtx;
+        let mut ctx = HostCallContext::new(&mut fake);
+        wrap.call(&mut ctx, "read", vec![Value::U64(42)])
+            .await
+            .expect("allow");
+        // Not a String → skip extraction, leave None.
+        assert_eq!(interposer.requests()[0].resource, None);
+    }
+
+    #[tokio::test]
+    async fn extractor_empty_allowlist_matches_every_method() {
+        // FC-0031 §Phase 8 convention: an empty methods list means
+        // "every method on this interface has resource-scope
+        // semantics". Handy for interfaces where every operation
+        // takes the same resource-id shape as its first arg.
+        let interposer: Arc<FixedInterposer> = Arc::new(FixedInterposer::allow());
+        let recording = Arc::new(RecordingHostCall::default());
+        let extractor = extract_string_arg(Vec::new(), 0);
+        let wrap = build_wrap_with_extractor(
+            interposer.clone() as Arc<dyn Interposer + Send + Sync>,
+            recording.clone() as Arc<dyn HostCall>,
+            extractor,
+        );
+        let mut fake = FakeCtx;
+        let mut ctx = HostCallContext::new(&mut fake);
+        wrap.call(&mut ctx, "any-method", vec![Value::String("res".into())])
+            .await
+            .expect("allow");
+        assert_eq!(interposer.requests()[0].resource.as_deref(), Some("res"));
+    }
+
+    #[tokio::test]
+    async fn bespoke_extractor_closure_can_reach_into_records() {
+        // Real workloads sometimes carry the resource id inside a
+        // record parameter; the closure API is the seam that
+        // handles those without adding more helpers.
+        let interposer: Arc<FixedInterposer> = Arc::new(FixedInterposer::allow());
+        let recording = Arc::new(RecordingHostCall::default());
+        let extractor: ResourceExtractor = Arc::new(|_method: &str, args: &[Value]| {
+            let Value::Record(fields) = args.first()? else { return None };
+            for (name, value) in fields {
+                if name == "resource-id" {
+                    if let Value::String(s) = value {
+                        return Some(s.clone());
+                    }
+                }
+            }
+            None
+        });
+        let wrap = build_wrap_with_extractor(
+            interposer.clone() as Arc<dyn Interposer + Send + Sync>,
+            recording.clone() as Arc<dyn HostCall>,
+            extractor,
+        );
+        let mut fake = FakeCtx;
+        let mut ctx = HostCallContext::new(&mut fake);
+        wrap.call(
+            &mut ctx,
+            "read",
+            vec![Value::Record(vec![
+                ("kind".into(), Value::String("blob".into())),
+                ("resource-id".into(), Value::String("nested-repo/x".into())),
+            ])],
+        )
+        .await
+        .expect("allow");
+        assert_eq!(
+            interposer.requests()[0].resource.as_deref(),
+            Some("nested-repo/x")
+        );
     }
 
     #[tokio::test]
