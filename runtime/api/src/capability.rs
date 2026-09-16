@@ -361,4 +361,13 @@ pub mod well_known {
     /// declare this capability.
     pub const WASMOS_TABLE_FUNCREF_FORWARD: CapabilityId =
         CapabilityId(Cow::Borrowed("wasmos:table-funcref-forward"));
+
+    /// Multi-instance shared-Store instantiation via
+    /// [`crate::Runtime::multi_instantiate`] (Phase 6.20).
+    /// Motivating workload: fiji-jit-broker's dylink loader
+    /// which needs peer + guest instances in one shared store
+    /// so their exports can be forwarded via
+    /// `install_funcref_into_table`.
+    pub const WASMOS_MULTI_INSTANTIATE: CapabilityId =
+        CapabilityId(Cow::Borrowed("wasmos:multi-instantiate"));
 }

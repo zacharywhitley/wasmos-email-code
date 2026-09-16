@@ -90,6 +90,43 @@ pub trait Runtime: Send + Sync + 'static {
         context: ExecutionContext,
     ) -> RuntimeResult<ModuleInstance>;
 
+    /// Phase 6.20 — instantiate multiple core modules into a
+    /// single shared adapter-internal Store.
+    ///
+    /// Motivating workload: fiji-jit-broker's dylink loader
+    /// which needs `libc.so` peer + `fiji_jit_guest.wasm` to
+    /// share ONE store so their exported functions can be
+    /// forwarded into a shared function table via Phase 6.19's
+    /// `install_funcref_into_table` primitive. Wasmtime's
+    /// funcref rules require source + destination in the same
+    /// store; today `instantiate_module` creates a fresh store
+    /// per instance, so cross-instance funcref sharing is
+    /// impossible without this primitive.
+    ///
+    /// Each `plan` entry specifies a module + its context
+    /// (imports, consumer_state, etc.). Adapters instantiate
+    /// them in-order into one shared internal store; each
+    /// returned `ModuleInstance` observes the same store's
+    /// state. The instances share the store's fuel/deadline/
+    /// resource-limits — per-instance limits from each
+    /// context are merged with the shared runtime defaults
+    /// following the existing precedence rules.
+    ///
+    /// **Status**: API surface stub. Wire-up deferred to a
+    /// consuming workload (fiji-jit-broker migration).
+    /// Adapters return `CapabilityUnavailable(wasmos:multi-
+    /// instantiate)`. See design doc
+    /// `docs/design/runtime-abstraction/phase-6-20-multi-instantiate.md`.
+    async fn multi_instantiate(
+        &self,
+        _plan: Vec<MultiInstantiatePlanItem<'_>>,
+    ) -> RuntimeResult<Vec<ModuleInstance>> {
+        Err(RuntimeError::CapabilityUnavailable(CapabilityError::new(
+            crate::capability::well_known::WASMOS_MULTI_INSTANTIATE,
+            self.metadata().capabilities.iter().cloned().collect(),
+        )))
+    }
+
     /// Allocate a shared-memory region owned by this runtime (Phase
     /// 8e / ADR §12 `wasmos:shared-memory`).
     ///
@@ -1275,6 +1312,42 @@ pub trait TableImpl: Send + Sync + 'static {
     /// ADR §8 downcast seam — recover the adapter's concrete
     /// type (e.g. a `wasmtime::Table` wrapper).
     fn as_any(&self) -> &dyn ::std::any::Any;
+}
+
+/// Phase 6.20 — one entry in a
+/// [`Runtime::multi_instantiate`] plan.
+///
+/// Groups a compiled module with the [`ExecutionContext`]
+/// that carries its imports (via
+/// [`ExecutionContext::core_global_imports`] etc.) and
+/// per-instance limits. The `'a` lifetime is on the module
+/// borrow — the plan's items reference caller-owned modules
+/// so the runtime doesn't have to take ownership of them.
+pub struct MultiInstantiatePlanItem<'a> {
+    /// The compiled module to instantiate.
+    pub module: &'a CompiledModule,
+    /// Per-instance context (imports, consumer_state,
+    /// per-instance limits). The `core_*_imports` maps here
+    /// are wired inside the SHARED store — meaning a global
+    /// declared in item[0]'s context is visible ONLY to
+    /// item[0]'s instance, but every instance sees the same
+    /// underlying store state (fuel counter, resource limits).
+    pub context: ExecutionContext,
+}
+
+impl<'a> MultiInstantiatePlanItem<'a> {
+    /// Construct a plan item.
+    pub fn new(module: &'a CompiledModule, context: ExecutionContext) -> Self {
+        Self { module, context }
+    }
+}
+
+impl std::fmt::Debug for MultiInstantiatePlanItem<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MultiInstantiatePlanItem")
+            .field("module", &self.module.name())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Phase 6.18 — opaque handle to a partially-configured
