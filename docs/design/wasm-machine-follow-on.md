@@ -198,6 +198,42 @@ the wasm-machine top-level Cargo.toml comment block that today
 justifies the 46/47 pins deserves a status note pointing at whichever
 outcome landed.
 
+## D. Toolchain gating on the zerofs-host bump (2026-09-16 finding)
+
+An attempt during the 2026-09-16 session to bump `zerofs-host` +
+`v86-fs-host` from wasmtime `=47.0.2` to `=48.0.1` (option "fork
+zerofs-host" from B above) revealed that `~/git/zerofs-wasm/`
+pins rustc `1.93.0` (through the ambient toolchain the user's
+shell resolves to when inside that directory tree — no
+`rust-toolchain.toml` was found), while wasmtime `48.0.1`'s
+crates require rustc `>= 1.95.0`. The bump therefore requires
+a rustc bump on the zerofs-wasm side first — a toolchain-scope
+decision beyond a routine dep bump.
+
+The v48 `wasm-machine`-side pieces (fuel capability, WasiStdinPipe,
+webmachine-execd port) all landed with wasmtime 48.0.1 through the
+wasmos-runtime-wasmtime-v48 adapter; v86-fs-host stays at
+wasmtime 47.0.2 privately, and the wasmos workspace neither
+builds nor tests it. If a wasmos consumer eventually needs
+v86-fs-host (e.g. a machine that must serve a real filesystem
+through a wasmos-runtime-api boundary rather than through raw
+wasmtime), the sequence is:
+
+1. Coordinate a zerofs-wasm rustc bump (1.93 → 1.95+).
+2. Bump `zerofs-host` and every workspace member of zerofs-wasm
+   to wasmtime `=48.0.1`.
+3. Bump `v86-fs-host`'s pin the same way.
+4. Optionally port v86-fs-host onto `wasmos-runtime-api` — this
+   needs a new runtime-api primitive for cross-interface
+   bindgen `with:`-mapped resource sharing (today
+   `wasmtime::component::bindgen!` is the only surface that
+   ties `wasi:filesystem`'s streams to `wasi:http`'s streams,
+   which is v86-fs-host's whole reason to exist). That's a
+   real API design exercise, not a mechanical port.
+
+Until then, v86-fs-host is a dormant, off-workspace crate — no
+active build, no wasmos consumer, no drift risk.
+
 ## Order of execution
 
 The natural sequence — all landed in one session (2026-09-16):

@@ -458,7 +458,7 @@ mod tests {
             ])
         );
         // Round trip back into wasmtime.
-        let lowered = value_to_wasmtime(&lifted, &mut s).expect("lower ok");
+        let lowered = value_to_wasmtime(&lifted, &mut s, None).expect("lower ok");
         // Byte-for-byte equal to the input Val::Map.
         match lowered {
             Val::Map(entries) => {
@@ -485,7 +485,7 @@ mod tests {
             lifted,
             Value::FixedLengthList(vec![Value::S32(10), Value::S32(20), Value::S32(30)])
         );
-        let lowered = value_to_wasmtime(&lifted, &mut s).expect("lower ok");
+        let lowered = value_to_wasmtime(&lifted, &mut s, None).expect("lower ok");
         match lowered {
             Val::FixedLengthList(elems) => {
                 assert_eq!(elems.len(), 3);
@@ -508,7 +508,7 @@ mod tests {
             store_id: s.store_id,
             handle_id: 999,
         };
-        let err = value_to_wasmtime(&bogus, &mut s).unwrap_err();
+        let err = value_to_wasmtime(&bogus, &mut s, None).unwrap_err();
         assert!(err.to_string().contains("not registered"), "err was: {err}");
         assert!(err.to_string().contains("ErrorContext"), "err was: {err}");
     }
@@ -520,7 +520,7 @@ mod tests {
             store_id: s.store_id,
             handle_id: 999,
         };
-        let err = value_to_wasmtime(&bogus, &mut s).unwrap_err();
+        let err = value_to_wasmtime(&bogus, &mut s, None).unwrap_err();
         assert!(err.to_string().contains("not registered"), "err was: {err}");
         assert!(err.to_string().contains("Future"), "err was: {err}");
     }
@@ -532,7 +532,7 @@ mod tests {
             store_id: s.store_id,
             handle_id: 999,
         };
-        let err = value_to_wasmtime(&bogus, &mut s).unwrap_err();
+        let err = value_to_wasmtime(&bogus, &mut s, None).unwrap_err();
         assert!(err.to_string().contains("not registered"), "err was: {err}");
         assert!(err.to_string().contains("Stream"), "err was: {err}");
     }
@@ -547,7 +547,7 @@ mod tests {
         use bytes::Bytes;
         let orig = Value::Bytes(Bytes::from_static(b"hello world"));
         let mut s = state();
-        let lowered = value_to_wasmtime(&orig, &mut s).expect("lower ok");
+        let lowered = value_to_wasmtime(&orig, &mut s, None).expect("lower ok");
         match lowered {
             Val::List(elems) => {
                 assert_eq!(elems.len(), 11);
@@ -625,7 +625,7 @@ mod tests {
         use bytes::Bytes;
         let list_form = Value::List(vec![Value::U8(0x42), Value::U8(0x00), Value::U8(0xff)]);
         let mut s = state();
-        let lowered = value_to_wasmtime(&list_form, &mut s).expect("lower ok");
+        let lowered = value_to_wasmtime(&list_form, &mut s, None).expect("lower ok");
         let lifted = wasmtime_to_value(&lowered, &mut s).expect("lift ok");
         assert_eq!(
             lifted,
@@ -642,7 +642,7 @@ mod tests {
             store_id: s.store_id.wrapping_add(1),
             handle_id: 0,
         };
-        let err = value_to_wasmtime(&bogus, &mut s).unwrap_err();
+        let err = value_to_wasmtime(&bogus, &mut s, None).unwrap_err();
         assert!(err.to_string().contains("cross-store"), "err was: {err}");
     }
 }

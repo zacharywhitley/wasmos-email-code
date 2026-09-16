@@ -80,9 +80,13 @@ async fn runtime_metadata_matches_adapter_identity() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn constructor_rejects_missing_capabilities() {
     // Require a capability the LTS adapter deliberately does NOT
-    // declare — `wasmos:fuel` has zero inventory consumers.
+    // declare. `wasi:p3` is the edge adapter's job — the LTS
+    // adapter explicitly excludes it from `default_capabilities()`.
+    // (This test used to use `wasmos:fuel` as the example, but
+    // that capability got declared in the 2026-09-16 build_engine
+    // consume_fuel(true) change.)
     let required =
-        RuntimeCapabilities::from_iter([wasmos_runtime_api::capability::well_known::WASMOS_FUEL]);
+        RuntimeCapabilities::from_iter([wasmos_runtime_api::capability::well_known::WASI_P3]);
 
     let err = WasmtimeV48Runtime::new(RuntimeConfig {
         required_capabilities: Some(required),
@@ -94,7 +98,7 @@ async fn constructor_rejects_missing_capabilities() {
     // available (ADR §57).
     match err {
         wasmos_runtime_api::RuntimeError::CapabilityUnavailable(inner) => {
-            assert_eq!(inner.required.as_str(), "wasmos:fuel");
+            assert_eq!(inner.required.as_str(), "wasi:p3");
             assert!(!inner.available.is_empty());
             assert!(inner.available.contains(&WASM_COMPONENT_MODEL));
         }
