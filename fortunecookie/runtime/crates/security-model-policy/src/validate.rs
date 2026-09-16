@@ -149,7 +149,7 @@ fn walk_rule(rule_id: &str, r: &IssuanceRule, model: &CompiledModel) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::{PolicyAst, RuleAst};
+    use crate::ast::{GrantAst, PolicyAst, RuleAst};
     use security_model_core::{
         compile, AttributeDef, AttributeType, CapabilityDef, ModelSource, PrincipalType,
         RelationshipDef, SecurityModel,
