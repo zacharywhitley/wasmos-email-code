@@ -219,6 +219,21 @@ impl AdapterHostState {
         self.resources.remove(&handle_id)
     }
 
+    /// Keep-alive peek: return a copy of the `ResourceAny` for
+    /// (store_id, handle_id) WITHOUT removing the store entry. Used
+    /// when the target WIT param is `borrow<T>` — the guest gets a
+    /// transient borrow, wasmtime's canonical ABI does not invalidate
+    /// the host handle (see `ResourceAny::lower_to_index` -> the
+    /// `InterfaceType::Borrow` arm calls `host_resource_lift_borrow`),
+    /// and subsequent borrow-lowers of the same `Value::Resource`
+    /// succeed. `ResourceAny` is `Copy`, so this is a plain lookup.
+    pub(crate) fn peek_resource(&self, store_id: u64, handle_id: u64) -> Option<ResourceAny> {
+        if store_id != self.store_id {
+            return None;
+        }
+        self.resources.get(&handle_id).copied()
+    }
+
     // ── ErrorContext / Future / Stream ─────────────────────────────
     //
     // Each opaque handle is stored as a whole `Val` (see the field

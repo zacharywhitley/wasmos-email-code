@@ -397,9 +397,12 @@ impl InstanceImpl for WasmtimeInstance {
         // `wasmtime::Error` for a PreemptionRequestedTrap
         // downcast before deciding whether to surface as
         // `Preempted` or `Trapped`.
+        let param_types: Vec<wasmtime::component::Type> =
+            func.ty(&self.store).params().map(|(_, t)| t).collect();
         let mut wt_args: Vec<wasmtime::component::Val> = Vec::with_capacity(args.len());
-        for v in args {
-            wt_args.push(value_to_wasmtime(v, self.store.data_mut())?);
+        for (i, v) in args.iter().enumerate() {
+            let target = param_types.get(i);
+            wt_args.push(value_to_wasmtime(v, self.store.data_mut(), target)?);
         }
         let results_len = func.ty(&self.store).results().len();
         let mut wt_results: Vec<wasmtime::component::Val> = (0..results_len)
@@ -483,9 +486,16 @@ async fn invoke_func(
     store: &mut Store<AdapterHostState>,
     args: &[Value],
 ) -> RuntimeResult<Vec<Value>> {
+    // Snapshot the WIT param types so `value_to_wasmtime` can dispatch on
+    // Own vs Borrow at the resource-lowering site. For `borrow<T>` params
+    // the store entry is preserved (keep-alive lower); for `own<T>` it's
+    // consumed as before.
+    let param_types: Vec<wasmtime::component::Type> =
+        func.ty(&*store).params().map(|(_, t)| t).collect();
     let mut wt_args: Vec<wasmtime::component::Val> = Vec::with_capacity(args.len());
-    for v in args {
-        wt_args.push(value_to_wasmtime(v, store.data_mut())?);
+    for (i, v) in args.iter().enumerate() {
+        let target = param_types.get(i);
+        wt_args.push(value_to_wasmtime(v, store.data_mut(), target)?);
     }
 
     let results_len = func.ty(&*store).results().len();

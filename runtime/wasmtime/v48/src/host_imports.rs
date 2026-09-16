@@ -379,8 +379,12 @@ pub(crate) fn wire_host_imports(
                                     wt_results.len(),
                                 )));
                             }
+                            // Host-import returns are lowered as own<T> from
+                            // the guest's perspective (the host is giving up
+                            // any handle it returns), so pass None to keep
+                            // the pre-Phase-6 single-consume semantics.
                             for (i, v) in out.into_iter().enumerate() {
-                                let wt = value_to_wasmtime(&v, store.data_mut()).map_err(|e| {
+                                let wt = value_to_wasmtime(&v, store.data_mut(), None).map_err(|e| {
                                     wasmtime::Error::msg(format!(
                                         "host return marshalling failed: {e}"
                                     ))

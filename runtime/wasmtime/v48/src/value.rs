@@ -15,7 +15,7 @@
 //! same-variant check.
 
 use wasmos_runtime_api::{RuntimeError, RuntimeResult, Value};
-use wasmtime::component::Val;
+use wasmtime::component::{Type, Val};
 
 use crate::host_state::AdapterHostState;
 
@@ -24,12 +24,70 @@ use crate::host_state::AdapterHostState;
 /// The wasmtime side of a `call_export` call — every arg on the way
 /// in gets lowered here.
 ///
+/// End-to-end proof of the borrow keep-alive path lives in the
+/// `z3-wasm` reactor smoke: 15 z3 opaque types are WIT resources,
+/// the same `own<Z3_context>` handle is threaded through hundreds of
+/// `borrow<z3-context>` params across a full solve, and all nine
+/// smoke phases succeed. See
+/// `~/git/z3-wasm/host/smoke/src/main.rs::phase3_propagator_full_surface`.
+///
 /// The `state` argument is the store's [`AdapterHostState`], needed
-/// only for `Value::Resource { store_id, handle_id }` marshalling —
-/// the fn calls `state.take_resource(...)` (single-consume) and
-/// wraps the yielded `ResourceAny` in a `Val::Resource`. All other
-/// variants ignore `state`; nested collections thread it through.
-pub(crate) fn value_to_wasmtime(value: &Value, state: &mut AdapterHostState) -> RuntimeResult<Val> {
+/// only for `Value::Resource { store_id, handle_id }` marshalling.
+/// The `target` argument, when supplied, is the wasmtime component
+/// [`Type`] of the parameter this value is being lowered into. It
+/// only affects handle-consumption semantics:
+///
+///   * `Type::Own(_)`  — consume via `take_resource` (single-consume,
+///     matching pre-Phase-6 behaviour).
+///   * `Type::Borrow(_)` — keep-alive lower via `peek_resource`. The
+///     store entry survives, so the same `Value::Resource` can be
+///     lowered into subsequent `borrow<T>` positions without tripping
+///     the double-consume error. Wasmtime's canonical ABI does the
+///     right thing on its side (see `ResourceAny::lower_to_index`).
+///   * `None` — fall back to single-consume, preserving the old
+///     signature for callers that don't have a param-type available
+///     (host imports, nested collections whose element type is not
+///     yet plumbed through). Callers that DO have a type should pass
+///     it so `borrow<T>` params work correctly.
+pub(crate) fn value_to_wasmtime(
+    value: &Value,
+    state: &mut AdapterHostState,
+    target: Option<&Type>,
+) -> RuntimeResult<Val> {
+    // For nested collections, dig the appropriate child type out of `target`
+    // so borrow-shaped element types propagate. When the shape doesn't line
+    // up (unlikely in practice, but not impossible for `Value::Variant`
+    // constructed by hand), we pass None and fall back to take_resource.
+    let elem_target = |target: Option<&Type>| -> Option<Type> {
+        match target {
+            Some(Type::List(lt)) => Some(lt.ty()),
+            _ => None,
+        }
+    };
+    let tuple_target = |target: Option<&Type>, i: usize| -> Option<Type> {
+        match target {
+            Some(Type::Tuple(tt)) => tt.types().nth(i),
+            _ => None,
+        }
+    };
+    let option_target = |target: Option<&Type>| -> Option<Type> {
+        match target {
+            Some(Type::Option(ot)) => Some(ot.ty()),
+            _ => None,
+        }
+    };
+    let result_target = |target: Option<&Type>, ok: bool| -> Option<Type> {
+        match target {
+            Some(Type::Result(rt)) => if ok { rt.ok() } else { rt.err() },
+            _ => None,
+        }
+    };
+    let record_field_target = |target: Option<&Type>, name: &str| -> Option<Type> {
+        match target {
+            Some(Type::Record(rt)) => rt.fields().find(|f| f.name == name).map(|f| f.ty),
+            _ => None,
+        }
+    };
     Ok(match value {
         Value::Unit => Val::Tuple(Vec::new()),
         Value::Bool(b) => Val::Bool(*b),
@@ -46,9 +104,10 @@ pub(crate) fn value_to_wasmtime(value: &Value, state: &mut AdapterHostState) -> 
         Value::Char(c) => Val::Char(*c),
         Value::String(s) => Val::String(s.clone()),
         Value::List(elems) => {
+            let etype = elem_target(target);
             let mut out = Vec::with_capacity(elems.len());
             for v in elems {
-                out.push(value_to_wasmtime(v, state)?);
+                out.push(value_to_wasmtime(v, state, etype.as_ref())?);
             }
             Val::List(out)
         }
@@ -65,14 +124,16 @@ pub(crate) fn value_to_wasmtime(value: &Value, state: &mut AdapterHostState) -> 
         Value::Record(fields) => {
             let mut out = Vec::with_capacity(fields.len());
             for (name, val) in fields {
-                out.push((name.clone(), value_to_wasmtime(val, state)?));
+                let ftype = record_field_target(target, name);
+                out.push((name.clone(), value_to_wasmtime(val, state, ftype.as_ref())?));
             }
             Val::Record(out)
         }
         Value::Tuple(elems) => {
             let mut out = Vec::with_capacity(elems.len());
-            for v in elems {
-                out.push(value_to_wasmtime(v, state)?);
+            for (i, v) in elems.iter().enumerate() {
+                let etype = tuple_target(target, i);
+                out.push(value_to_wasmtime(v, state, etype.as_ref())?);
             }
             Val::Tuple(out)
         }
@@ -82,39 +143,61 @@ pub(crate) fn value_to_wasmtime(value: &Value, state: &mut AdapterHostState) -> 
         } => {
             let inner = match payload {
                 None => None,
-                Some(v) => Some(Box::new(value_to_wasmtime(v, state)?)),
+                // Variant payload types are per-case; wasmtime's Type::Variant
+                // exposes cases() but resolving the right case here requires
+                // looking up by discriminant. Fall back to None; borrow<T>
+                // inside a variant is not currently in scope for the reactor.
+                Some(v) => Some(Box::new(value_to_wasmtime(v, state, None)?)),
             };
             Val::Variant(discriminant.clone(), inner)
         }
         Value::Enum(name) => Val::Enum(name.clone()),
         Value::Option(inner) => match inner {
             None => Val::Option(None),
-            Some(v) => Val::Option(Some(Box::new(value_to_wasmtime(v, state)?))),
+            Some(v) => {
+                let itype = option_target(target);
+                Val::Option(Some(Box::new(value_to_wasmtime(v, state, itype.as_ref())?)))
+            }
         },
         Value::Result(r) => match r {
             Ok(None) => Val::Result(Ok(None)),
-            Ok(Some(v)) => Val::Result(Ok(Some(Box::new(value_to_wasmtime(v, state)?)))),
+            Ok(Some(v)) => {
+                let itype = result_target(target, true);
+                Val::Result(Ok(Some(Box::new(value_to_wasmtime(v, state, itype.as_ref())?))))
+            }
             Err(None) => Val::Result(Err(None)),
-            Err(Some(v)) => Val::Result(Err(Some(Box::new(value_to_wasmtime(v, state)?)))),
+            Err(Some(v)) => {
+                let itype = result_target(target, false);
+                Val::Result(Err(Some(Box::new(value_to_wasmtime(v, state, itype.as_ref())?))))
+            }
         },
         Value::Flags(names) => Val::Flags(names.clone()),
         Value::Resource {
             store_id,
             handle_id,
         } => {
-            // Phase 5.2 — id-mediated resource marshal. Single-
-            // consume: take_resource removes the entry, so a
-            // subsequent lower of a clone of this Value::Resource
-            // returns `None` and we surface a clean double-consume
-            // error rather than a UAF.
-            let ra = state.take_resource(*store_id, *handle_id).ok_or_else(|| {
-                RuntimeError::msg(format!(
-                    "Value::Resource {{ store_id: {store_id}, handle_id: {handle_id} }} \
-                     not registered in this store — either a cross-store misuse (store_id \
-                     mismatch) or a double-consume (handle_id already taken by an earlier \
-                     lowering)"
-                ))
-            })?;
+            // Own vs Borrow dispatch: for a borrow-shaped target, peek
+            // (keep-alive) so subsequent lowers of the same handle still
+            // succeed. For own-shaped or unknown targets, keep the pre-
+            // Phase-6 single-consume behaviour.
+            let ra = if matches!(target, Some(Type::Borrow(_))) {
+                state.peek_resource(*store_id, *handle_id).ok_or_else(|| {
+                    RuntimeError::msg(format!(
+                        "Value::Resource {{ store_id: {store_id}, handle_id: {handle_id} }} \
+                         not registered in this store (borrow lower) — cross-store misuse or \
+                         a handle that was already consumed by an earlier own<T> lower"
+                    ))
+                })?
+            } else {
+                state.take_resource(*store_id, *handle_id).ok_or_else(|| {
+                    RuntimeError::msg(format!(
+                        "Value::Resource {{ store_id: {store_id}, handle_id: {handle_id} }} \
+                         not registered in this store — either a cross-store misuse (store_id \
+                         mismatch) or a double-consume (handle_id already taken by an earlier \
+                         lowering)"
+                    ))
+                })?
+            };
             Val::Resource(ra)
         }
         // Phase 5.3 — the preview3-adjacent Val flavours the
@@ -124,16 +207,23 @@ pub(crate) fn value_to_wasmtime(value: &Value, state: &mut AdapterHostState) -> 
         // use the same id-mediated indirection as Value::Resource
         // above.
         Value::Map(entries) => {
+            // wasmtime::component::Type doesn't expose map key/value types
+            // via a public accessor we can easily thread through here; the
+            // downstream target-plumbing is a follow-up. Map arguments are
+            // rare in wasi:*/z3-shaped APIs, so pass None for now.
             let mut out = Vec::with_capacity(entries.len());
             for (k, v) in entries {
-                out.push((value_to_wasmtime(k, state)?, value_to_wasmtime(v, state)?));
+                out.push((
+                    value_to_wasmtime(k, state, None)?,
+                    value_to_wasmtime(v, state, None)?,
+                ));
             }
             Val::Map(out)
         }
         Value::FixedLengthList(elems) => {
             let mut out = Vec::with_capacity(elems.len());
             for v in elems {
-                out.push(value_to_wasmtime(v, state)?);
+                out.push(value_to_wasmtime(v, state, None)?);
             }
             Val::FixedLengthList(out)
         }
