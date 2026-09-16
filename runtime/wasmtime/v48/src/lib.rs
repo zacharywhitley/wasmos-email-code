@@ -40,7 +40,7 @@
 #![allow(unsafe_code)]
 
 pub mod async_bridge;
-mod compiled;
+pub mod compiled;
 pub mod core_import_bridge;
 mod core_import_ctx;
 mod error;
@@ -56,6 +56,7 @@ pub mod sync_bridge_resource;
 pub mod sync_export_bridge;
 mod value;
 
+pub use compiled::{WasmtimeCompiledComponent, WasmtimeCompiledModule};
 pub use runtime::{WasmtimeV48Runtime, precompile_component};
 
 /// The wasmtime crate version this adapter is built against. Reported

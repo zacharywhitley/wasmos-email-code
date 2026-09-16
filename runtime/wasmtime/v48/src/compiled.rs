@@ -21,25 +21,21 @@ use wasmos_runtime_api::{RuntimeError, RuntimeResult};
 /// [`wasmos_runtime_api::CompiledComponent`] handle; this type is
 /// wrapped in `Arc<dyn CompiledComponentImpl>` before it leaves the
 /// crate.
-pub(crate) struct WasmtimeCompiledComponent {
-    /// The wasmtime component. Public within the crate so
-    /// [`crate::runtime`] can reach in for `instantiate`.
-    // TODO(phase-1b, workload=hello-world): consumed once instantiate()
-    // grows a real body. Present now so Component::from_binary /
-    // deserialize actually stores its output — the field goes live
-    // the moment Phase 1b lands.
-    #[allow(dead_code)]
-    pub(crate) inner: wasmtime::component::Component,
+pub struct WasmtimeCompiledComponent {
+    /// The wasmtime component. Public since Phase 6.15b — the
+    /// ADR §8 downcast seam for consumers that need the raw
+    /// wasmtime handle.
+    pub inner: wasmtime::component::Component,
     /// Human-readable name from the source
     /// [`wasmos_runtime_api::ComponentSource`]. Rendered in
     /// diagnostics.
-    pub(crate) name: String,
+    pub name: String,
     /// Engine ref kept for imports/exports introspection — Phase 6.1
     /// (component-metadata surface). `Component::component_type()
     /// .imports(engine)` requires the Engine to resolve type
     /// descriptors; wasmtime's Engine is `Arc<Inner>` internally so
     /// the clone stored here is a refcount bump, not a real copy.
-    pub(crate) engine: wasmtime::Engine,
+    pub engine: wasmtime::Engine,
 }
 
 impl CompiledComponentImpl for WasmtimeCompiledComponent {
@@ -66,15 +62,18 @@ impl CompiledComponentImpl for WasmtimeCompiledComponent {
 /// [`wasmos_runtime_api::CompiledModule`]. Owns the underlying
 /// `wasmtime::Module` (core-Wasm path — used by tvm-wasm + girder
 /// SIR + wasmos test harnesses per the Phase 0 inventory).
-pub(crate) struct WasmtimeCompiledModule {
+///
+/// **Made `pub` at Phase 6.15b (2026-09-16)** — the ADR §8
+/// downcast seam. Consumers that need the raw wasmtime handle
+/// (e.g. Fiji's `openjdk-core::artifacts.rs` bridging cache
+/// output back into wasmtime instantiation paths) reach it via
+/// `compiled.as_any().downcast_ref::<WasmtimeCompiledModule>()
+/// .map(|w| &w.inner)`.
+pub struct WasmtimeCompiledModule {
     /// The wasmtime module.
-    // TODO(phase-1b, workload=tvm-wasm): consumed once instantiate()
-    // grows a core-module path. Same rationale as
-    // WasmtimeCompiledComponent.inner above.
-    #[allow(dead_code)]
-    pub(crate) inner: wasmtime::Module,
+    pub inner: wasmtime::Module,
     /// Human-readable name from the source.
-    pub(crate) name: String,
+    pub name: String,
 }
 
 impl CompiledModuleImpl for WasmtimeCompiledModule {
