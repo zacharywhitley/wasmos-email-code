@@ -142,18 +142,25 @@ exclude = [
     # (~11 members: v86-{component,core,devices,host-shim,posix-host,
     # posix-stub,posix-wire} + webmachine-{types,daemon,controld,execd},
     # plus the off-workspace v86-fs-host crate whose own Cargo.toml
-    # pins wasmtime 47.0.2 and needs a bespoke [patch] block). The
-    # workspace itself pins wasmtime 46.0.1 — kept divergent from
-    # wasmos's 48.0.1 by nesting rather than by bumping.
+    # pins wasmtime 47.0.2 to match its zerofs-host sibling dep).
+    # Nested per the same convention as fortunecookie/, girder/,
+    # wasm-cm/, etc. — not because of a wasmtime version divergence
+    # (2026-09-16: webmachine-execd was ported to
+    # wasmos-runtime-api and the workspace-level wasmtime pin
+    # dropped; see docs/design/wasm-machine-follow-on.md § A + B).
     #
     # Outward path deps into still-sibling repos were retargeted from
     # "../../../<repo>/…" to "../../../../<repo>/…" on import (+1 ../,
     # matching vela-wasm/crates/identity-passkeys and
     # fortunecookie/runtime/crates/fc-issuer-server): wireguard-wasm,
-    # passkey-server, zerofs-wasm, ZeroFS, slatedb, wasmtime-wit
-    # (the last is a pre-existing broken dep in webmachine-execd —
-    # not resolved on any known checkout; the consolidation preserves
-    # the failure rather than introducing it, per the design doc).
+    # passkey-server, zerofs-wasm, ZeroFS, slatedb, wasmtime-wit.
+    #
+    # `wasmtime-wit` remains a broken dep on v86-fs-host's
+    # historical Cargo.toml line (never checked out on any known
+    # host); v86-fs-host is off-workspace so cargo never resolves
+    # it during the top-level walk. See the follow-on doc for how
+    # v86-fs-host might migrate through the runtime-api seam
+    # eventually.
     #
     # The `vendor/v86` submodule (from tegmentum/v86) is registered
     # in wasmos's own .gitmodules so `git submodule update --init

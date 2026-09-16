@@ -1,8 +1,8 @@
 # wasm-machine — follow-on work after consolidation
 
-**Status:** Plan. No code changes yet. Companion to
-`wasm-machine-consolidation.md`; documents the two follow-ons the
-2026-09-16 consolidation deferred.
+**Status:** LANDED 2026-09-16 (commit `76ef8db1` for A + this doc's
+edits for B/C). All three items complete; the deferred wasmtime pin
+divergence dissolved. Companion to `wasm-machine-consolidation.md`.
 
 ## A. Port `webmachine-execd` off raw wasmtime, onto `wasmos-runtime-api`
 
@@ -200,16 +200,32 @@ outcome landed.
 
 ## Order of execution
 
-The natural sequence:
+The natural sequence — all landed in one session (2026-09-16):
 
-1. **A** first (execd port). Small-to-medium, no external repo
-   dependencies, unlocks B's "workspace-level wasmtime dep has zero
-   consumers" claim.
-2. **B** second, after zerofs-host publishes a 48-compatible release
-   OR after a decision to fork/drop.
-3. **C** last — spec/documentation cleanup once both are settled.
+1. **A** — execd port to wasmos-runtime-api. Landed as commit
+   `76ef8db1`; all 6 `webmachine-execd/tests/wasm_backend.rs`
+   integration tests pass, including the spinning-guest interrupt
+   acid test (proves `EpochCallback` + `RuntimeConfig::epoch_tick_period`
+   deliver cooperative yield on par with the previous wasmtime
+   epoch bumper).
+2. **B** — workspace-level wasmtime dep dropped from
+   `wasm-machine/Cargo.toml`. `v86-fs-host` stays as-is (still
+   pins 47.0.2 to match its `zerofs-host` sibling, but that's a
+   private coupling — not a workspace concern). No zerofs-host
+   bump needed at this stage; if a workload eventually wants
+   v86-fs-host to consume through the wasmos runtime seam too,
+   that's an additional follow-on tracked separately.
+3. **C** — the consolidation doc's "wasmtime pins kept divergent
+   by nesting" note was updated to reflect that the divergence
+   is gone (only the per-crate v86-fs-host ↔ zerofs-host coupling
+   remains).
 
-Both A and B are workload-gated in the sense that neither blocks
-day-to-day work on wasmos itself; they're worth doing when someone
-picks up wasm-machine as a first-class execution target rather than
-a checked-in artifact.
+## Outcome
+
+- webmachine-execd un-excluded from the wasm-machine workspace and
+  building through wasmos-runtime-api.
+- wasm-machine's workspace-level `[workspace.dependencies]` no
+  longer carries any wasmtime pin.
+- The consolidation-doc rationale for keeping wasm-machine nested
+  is now "per-workspace convention" (matches every other peer),
+  not "wasmtime version divergence" (which no longer applies).

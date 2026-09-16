@@ -35,15 +35,21 @@ license = "BSD-2-Clause"
 repository = "https://github.com/zacharywhitley/v86"
 
 [workspace.dependencies]
-# Host-side wasmtime — embedded runtime for execd cells (Phase 1+ of the
-# wasmtime embedding plan). 46.0.1 chosen for wasi 0.3 draft
-# rc-2026-03-15 support and empirical virtiofs test compatibility
-# (docs/virtiofs-root-coldboot-hang.md:190; docs/wasip3-migration.md:165).
-# Not consumed today — added so any future host crate (webmachine-runtime,
-# webmachine-execd Phase 1+) shares the same major.
-wasmtime           = { version = "46.0.1", default-features = false, features = ["component-model", "async", "cranelift", "cache", "parallel-compilation", "runtime"] }
-wasmtime-wasi      = { version = "46.0.1", default-features = false, features = ["p2"] }
-wasmtime-wasi-http = { version = "46.0.1", default-features = false }
+# Host-side wasmtime was previously pinned at 46.0.1 here "so any
+# future host crate shares the same major." The
+# `webmachine-execd` port to `wasmos-runtime-api` (follow-on-A,
+# 2026-09-16, docs/design/wasm-machine-follow-on.md § A)
+# eliminated this workspace's only host-side wasmtime consumer;
+# the runtime now flows in through
+# `wasmos-runtime-wasmtime-v48`'s 48.0.1 pin, isolated inside
+# `webmachine-execd`'s dep graph. New host crates should follow
+# the same runtime-api pattern rather than reintroduce a
+# workspace-level wasmtime pin.
+#
+# `crates/v86-fs-host` (excluded from this workspace) still pins
+# wasmtime 47.0.2 privately to match its `zerofs-host` sibling
+# dep — that pin is a coupling-to-zerofs concern, not a
+# workspace-level pin.
 
 # Guest-side wit-bindgen — unified at 0.54.0 across the workspace. 0.54 is
 # required transitively by wasip3 0.5.0; codifying it here prevents drift
@@ -59,7 +65,11 @@ wasmtime-wasi-http = { version = "46.0.1", default-features = false }
 # `wit_bindgen::rt::bitflags::*`) and let each consumer alias it.
 wit-bindgen = { version = "0.54.0", default-features = false, features = ["async", "bitflags"] }
 
-# Host-side introspection — aligned with wasmtime 46's wit-parser.
+# Host-side introspection — used by v86-* crates for compile-time WIT
+# analysis (not runtime wasmtime). Version stays at 0.245 for
+# compatibility with the vendored v86 tooling; the workspace-level
+# wasmtime dep was dropped when webmachine-execd ported to
+# wasmos-runtime-api.
 wit-component = { version = "0.245" }
 
 # wasip3 pin explicit at the workspace level so v86-component and

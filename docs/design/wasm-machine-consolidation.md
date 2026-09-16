@@ -39,14 +39,29 @@ retargets outward path deps on import with a documented rule.
 
 wasm-machine fits this pattern cleanly:
 
-- Its wasmtime 46/47 pins would clash with the outer workspace's 48. The
-  nested-workspace layout preserves the divergence exactly the way
-  `fortunecookie/runtime/`'s workspace does today.
 - Its edition-2024 + BSD-2-Clause `[workspace.package]` block doesn't
   need to match wasmos's (each nested workspace has its own).
 - Its build recipes (`scripts/build-wasip3.sh`, custom `.cargo/config.toml`
   with per-target linker overrides, `plans/python-v86.json`) survive
   a subtree add without modification.
+
+### Note on wasmtime pins (2026-09-16 update)
+
+The original justification here cited wasm-machine's wasmtime 46/47
+pins as a divergence that nesting isolated from wasmos's 48. That
+divergence dissolved after follow-on-A landed
+(`docs/design/wasm-machine-follow-on.md` § A, commit `76ef8db1`):
+`webmachine-execd` — the workspace's only wasmtime consumer — moved
+onto `wasmos-runtime-api`, and the workspace-level `wasmtime = "46.0.1"`
+pin was dropped (follow-on-B, same commit as this doc's update).
+
+The nested workspace still exists — but not for wasmtime-pin
+isolation any more. `crates/v86-fs-host` remains excluded because
+it privately pins wasmtime 47.0.2 to match its `zerofs-host`
+sibling; that's a per-crate coupling to a specific downstream, not
+a workspace-wide requirement. Every other member consumes
+whatever runtime `wasmos-runtime-wasmtime-v48` provides in its own
+dep graph.
 
 ## Outward path-dep retargeting
 
