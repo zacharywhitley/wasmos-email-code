@@ -3514,6 +3514,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "v86-fs-host"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "tokio",
+ "wasmos-runtime-api",
+ "wasmos-runtime-wasmtime-v48",
+]
+
+[[package]]
 name = "v86-host-shim"
 version = "0.1.0"
 dependencies = [

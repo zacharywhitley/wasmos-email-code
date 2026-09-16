@@ -198,41 +198,76 @@ the wasm-machine top-level Cargo.toml comment block that today
 justifies the 46/47 pins deserves a status note pointing at whichever
 outcome landed.
 
-## D. Toolchain gating on the zerofs-host bump (2026-09-16 finding)
+## D. v86-fs-host migrated to wasmos-runtime-api
 
-An attempt during the 2026-09-16 session to bump `zerofs-host` +
-`v86-fs-host` from wasmtime `=47.0.2` to `=48.0.1` (option "fork
-zerofs-host" from B above) revealed that `~/git/zerofs-wasm/`
-pins rustc `1.93.0` (through the ambient toolchain the user's
-shell resolves to when inside that directory tree — no
-`rust-toolchain.toml` was found), while wasmtime `48.0.1`'s
-crates require rustc `>= 1.95.0`. The bump therefore requires
-a rustc bump on the zerofs-wasm side first — a toolchain-scope
-decision beyond a routine dep bump.
+Landed 2026-09-16 in the same session. The original follow-on
+sketched three options (wait / fork zerofs-host / drop
+v86-fs-host); the resolution turned out to be a fourth: rewrite
+v86-fs-host as a plain wasmos-runtime-api consumer, dropping the
+custom-wasi:filesystem + ZeroFS machinery entirely.
 
-The v48 `wasm-machine`-side pieces (fuel capability, WasiStdinPipe,
-webmachine-execd port) all landed with wasmtime 48.0.1 through the
-wasmos-runtime-wasmtime-v48 adapter; v86-fs-host stays at
-wasmtime 47.0.2 privately, and the wasmos workspace neither
-builds nor tests it. If a wasmos consumer eventually needs
-v86-fs-host (e.g. a machine that must serve a real filesystem
-through a wasmos-runtime-api boundary rather than through raw
-wasmtime), the sequence is:
+The custom filesystem's raison d'être was the `wac` composition
+limitation on cross-interface resource identity: bindgen's
+`with:` mapping in v86-fs-host tied its custom wasi:filesystem's
+stream resource types to wasmtime-wasi's wasi:io + wasi:http
+streams so `read/write-via-stream` results could flow into
+`wasi:http/outgoing-body`. Inside `wasmos-runtime-api` this
+concern goes away — wasi:filesystem, wasi:io, and wasi:http all
+flow from the same wasmtime-wasi crate the v48 adapter
+installs, so their stream types share resource identity by
+construction. Filesystem access now comes from host preopens
+declared on `WasiEnvironment::with_preopen(...)`; wasi:http
+from `env.with_network()`.
 
-1. Coordinate a zerofs-wasm rustc bump (1.93 → 1.95+).
-2. Bump `zerofs-host` and every workspace member of zerofs-wasm
-   to wasmtime `=48.0.1`.
-3. Bump `v86-fs-host`'s pin the same way.
-4. Optionally port v86-fs-host onto `wasmos-runtime-api` — this
-   needs a new runtime-api primitive for cross-interface
-   bindgen `with:`-mapped resource sharing (today
-   `wasmtime::component::bindgen!` is the only surface that
-   ties `wasi:filesystem`'s streams to `wasi:http`'s streams,
-   which is v86-fs-host's whole reason to exist). That's a
-   real API design exercise, not a mechanical port.
+The rewrite dropped:
 
-Until then, v86-fs-host is a dormant, off-workspace crate — no
-active build, no wasmos consumer, no drift risk.
+- The direct `wasmtime` / `wasmtime-wasi` / `wasmtime-wasi-http`
+  deps (bumped to 48 briefly during exploration; unbumped when
+  the port made them unnecessary).
+- The `zerofs` + `zerofs-host` + native ZeroFS integration.
+- The custom `wasi:filesystem/types` + `preopens` bindgen `with:`
+  wiring plus its `FsDescriptor` / `ZfsDirStream` resource types
+  and `HostState` bookkeeping.
+- The `--cfg tokio_unstable` cargo config (was needed only by
+  the ZeroFS transitive dep).
+- The bespoke `[patch."https://github.com/Barre/slatedb.git"]`
+  block.
+
+The rewrite added:
+
+- `wasmos-runtime-api` + `wasmos-runtime-wasmtime-v48` as the
+  only host deps.
+- A CLI parser accepting `--preopen HOST:GUEST[:ro]`, `--env
+  KEY=VAL`, `--network`, `--no-stdio` — the launcher's new
+  interface.
+- `main` builds a `WasiEnvironment` from those flags, hands it
+  through an `ExecutionContext` to
+  `runtime.instantiate(&component, ctx)`, drives
+  `instance.call_wasi_command()`, exits with the guest's exit
+  shape.
+
+Result: v86-fs-host went from 1,840 LoC (five modules) to
+211 LoC (one module). It rejoined wasm-machine's `[workspace]`
+`members = [...]` list (previously excluded to isolate its
+wasmtime 47.0.2 pin) — the workspace now has zero excluded
+crates.
+
+### ZeroFS as future work
+
+An object-store-backed filesystem for v86 guests is still a
+plausible future feature. In the wasmos runtime seam it lands
+as a `WasiFilesystemProvider` primitive on runtime-api — a
+callback-based interface the adapter installs INSTEAD of the
+default wasmtime-wasi filesystem, wired to share resource
+types with wasi:io + wasi:http via the adapter's internal
+plumbing rather than through bindgen `with:`. Not urgent — no
+wasmos consumer today needs it. When a consumer does, the
+runtime-api extension shape is: one trait
+(`WasiFilesystemProvider`) with per-method callbacks (open-at,
+read-via-stream, write-via-stream, stat, unlink, sync, plus the
+preopens list); `ExecutionContext::with_wasi_filesystem_provider(...)`
+attaches it; the v48 adapter's `build_wasi_ctx` picks up the
+provider and installs it in place of the default.
 
 ## Order of execution
 
