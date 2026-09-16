@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use wasmos_runtime_api::capability::well_known::{
     WASI_FILESYSTEM, WASI_HTTP, WASI_P2, WASM_BULK_MEMORY, WASM_COMPONENT_MODEL, WASM_EXCEPTIONS,
     WASM_GC, WASM_REFERENCE_TYPES, WASM_THREADS, WASMOS_ASYNC, WASMOS_COMPILE_CACHE,
-    WASMOS_COOPERATIVE_PREEMPTION, WASMOS_EPOCH_INTERRUPTION, WASMOS_FUEL,
+    WASMOS_COOPERATIVE_PREEMPTION, WASMOS_EPOCH_INTERRUPTION, WASMOS_FUEL, WASMOS_MEMORY_VIEW,
     WASMOS_POOLING_ALLOCATOR, WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS, WASMOS_SHARED_MEMORY,
     WASMOS_SHARED_MEMORY_IMPORTS,
 };
@@ -297,6 +297,7 @@ fn default_capabilities() -> RuntimeCapabilities {
         WASMOS_RESOURCE_LIMITS, // Phase 6.1 — impl ResourceLimiter
         WASMOS_SHARED_MEMORY, // Phase 8e — SharedMemory::new via create_shared_memory
         WASMOS_SHARED_MEMORY_IMPORTS, // Phase 6.11 Session 4 — wire host-allocated SharedMemory to guest via Linker::define
+        WASMOS_MEMORY_VIEW, // Phase 6.13 — zero-copy MemoryView via wasmtime::Memory::data
         WASMOS_COOPERATIVE_PREEMPTION, // Phase 6.10 D1 Session 2 — yield-import trampoline + typed-trap catch (see preemption.rs)
                                        //
                                        // Deliberately NOT declared (Phase 7 capability-honesty

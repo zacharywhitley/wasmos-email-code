@@ -701,6 +701,22 @@ impl ModuleInstance {
         self.inner.grow_memory(name, delta_pages).await
     }
 
+    /// Phase 6.13 — zero-copy borrow-scoped view of a guest-
+    /// exported memory. The returned [`MemoryView`] borrows this
+    /// `ModuleInstance` for its lifetime; the view's `.bytes()` /
+    /// `.bytes_mut()` accessors hand out `&[u8]` / `&mut [u8]`
+    /// slices into the underlying linear-memory buffer without
+    /// copying.
+    ///
+    /// Adapters that cannot provide zero-copy access should
+    /// return [`crate::RuntimeError::CapabilityUnavailable`]
+    /// naming `wasmos:memory-view`. See
+    /// `docs/design/runtime-abstraction/phase-6-13-guest-memory-view.md`
+    /// for the design motivation and consumer contract.
+    pub fn memory_view(&mut self, name: &str) -> RuntimeResult<MemoryView<'_>> {
+        self.inner.memory_view(name)
+    }
+
     /// Call an exported function via a guest-exported function-
     /// table slot, in a `call_indirect`-shaped pattern. Consumer-
     /// side analogue to the wasm `call_indirect` opcode.
@@ -871,6 +887,19 @@ pub trait ModuleInstanceImpl: Send + 'static {
         ))
     }
 
+    /// Phase 6.13 — zero-copy borrow-scoped memory view.
+    /// Default returns `CapabilityUnavailable(wasmos:memory-view)`;
+    /// adapters that expose the guest linear-memory buffer as
+    /// a `&[u8]` under a borrow lifetime override this.
+    fn memory_view(&mut self, _name: &str) -> RuntimeResult<MemoryView<'_>> {
+        Err(crate::error::RuntimeError::CapabilityUnavailable(
+            crate::error::CapabilityError::new(
+                crate::capability::well_known::WASMOS_MEMORY_VIEW,
+                Vec::new(),
+            ),
+        ))
+    }
+
     /// Call a guest-exported function-table slot with the given
     /// args (`call_indirect` shape).
     async fn call_indirect(
@@ -935,4 +964,64 @@ pub trait ModuleInstanceImpl: Send + 'static {
             ),
         ))
     }
+}
+
+/// Phase 6.13 — borrow-scoped zero-copy view of a guest-
+/// exported memory. Returned by [`ModuleInstance::memory_view`].
+///
+/// The `'a` lifetime is tied to the borrow of the parent
+/// [`ModuleInstance`]. While the view is live, the parent
+/// instance's memory buffer cannot be grown or invalidated by
+/// wasm execution — the borrow checker enforces this at the
+/// Rust level.
+///
+/// See `docs/design/runtime-abstraction/phase-6-13-guest-memory-view.md`.
+pub struct MemoryView<'a> {
+    inner: Box<dyn MemoryViewImpl + 'a>,
+}
+
+impl<'a> MemoryView<'a> {
+    /// Adapter-facing constructor.
+    pub fn from_impl(inner: Box<dyn MemoryViewImpl + 'a>) -> Self {
+        Self { inner }
+    }
+
+    /// Read-only slice of the memory's current pages.
+    pub fn bytes(&self) -> &[u8] {
+        self.inner.bytes()
+    }
+
+    /// Mutable slice of the memory's current pages. Consumers
+    /// MUST NOT call any parent-instance method that could
+    /// grow the memory or execute guest code while this borrow
+    /// is live — the borrow checker enforces this.
+    pub fn bytes_mut(&mut self) -> &mut [u8] {
+        self.inner.bytes_mut()
+    }
+
+    /// Size in Wasm pages (64 KiB each).
+    pub fn size_pages(&self) -> u64 {
+        self.inner.size_pages()
+    }
+}
+
+impl<'a> std::fmt::Debug for MemoryView<'a> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemoryView")
+            .field("size_pages", &self.size_pages())
+            .field("size_bytes", &self.bytes().len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Adapter-facing trait — implemented by each adapter for its
+/// concrete memory-view backing. Not consumer-visible; consumers
+/// call [`MemoryView`]'s methods, which forward here.
+pub trait MemoryViewImpl {
+    /// See [`MemoryView::bytes`].
+    fn bytes(&self) -> &[u8];
+    /// See [`MemoryView::bytes_mut`].
+    fn bytes_mut(&mut self) -> &mut [u8];
+    /// See [`MemoryView::size_pages`].
+    fn size_pages(&self) -> u64;
 }

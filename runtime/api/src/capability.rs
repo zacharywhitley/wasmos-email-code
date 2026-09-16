@@ -307,4 +307,14 @@ pub mod well_known {
     /// `WASMOS_SHARED_MEMORY`.
     pub const WASMOS_SHARED_MEMORY_IMPORTS: CapabilityId =
         CapabilityId(Cow::Borrowed("wasmos:shared-memory-imports"));
+
+    /// Zero-copy borrow-scoped view of a guest-exported memory
+    /// via [`crate::ModuleInstance::memory_view`]. Motivating
+    /// workload: openjdk-core's `GuestMemory` type in the
+    /// fiji-substrate → wasmos-runtime-api migration (Phase
+    /// 6.13). Adapters that can expose the guest linear-memory
+    /// buffer as a Rust `&[u8]` / `&mut [u8]` under a borrow
+    /// lifetime declare this capability.
+    pub const WASMOS_MEMORY_VIEW: CapabilityId =
+        CapabilityId(Cow::Borrowed("wasmos:memory-view"));
 }

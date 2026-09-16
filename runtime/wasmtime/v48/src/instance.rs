@@ -12,7 +12,8 @@ use wasmos_runtime_api::preemption::{
     BoxedPreemptionHandler, PreemptionOutcome, cooperative_preemption_unavailable,
 };
 use wasmos_runtime_api::runtime::{
-    CallerExportImport, ExportHandle, ExportHandleImpl, InstanceImpl, ModuleInstanceImpl,
+    CallerExportImport, ExportHandle, ExportHandleImpl, InstanceImpl, MemoryView, MemoryViewImpl,
+    ModuleInstanceImpl,
 };
 use wasmos_runtime_api::{
     CoreValue, HttpRequest, HttpResponse, RuntimeError, RuntimeResult, Value,
@@ -628,6 +629,17 @@ impl ModuleInstanceImpl for WasmtimeModuleInstance {
             .map_err(|e| internal(e, Some("grow_memory")))
     }
 
+    fn memory_view(&mut self, name: &str) -> RuntimeResult<MemoryView<'_>> {
+        // NB: export_memory returns a Copy handle. The mut borrow of
+        // `self` released on return; borrowing `self.store` separately
+        // now is fine.
+        let memory = self.export_memory(name)?;
+        Ok(MemoryView::from_impl(Box::new(WasmtimeMemoryView {
+            memory,
+            store: &mut self.store,
+        })))
+    }
+
     async fn call_indirect(
         &mut self,
         table_name: &str,
@@ -794,5 +806,27 @@ fn default_val_for(vt: wasmtime::ValType) -> wasmtime::Val {
         // actual result is discarded via wasmtime_val_to_core's
         // error path.
         _ => wasmtime::Val::I32(0),
+    }
+}
+
+/// Phase 6.13 — wasmtime-backed concrete for
+/// [`wasmos_runtime_api::MemoryView`]. Holds the (Copy) memory
+/// handle plus a mutable borrow of the module instance's store;
+/// the `'a` lifetime is tied to the `&mut ModuleInstance` borrow
+/// that created the view.
+struct WasmtimeMemoryView<'a> {
+    memory: wasmtime::Memory,
+    store: &'a mut Store<()>,
+}
+
+impl<'a> MemoryViewImpl for WasmtimeMemoryView<'a> {
+    fn bytes(&self) -> &[u8] {
+        self.memory.data(&*self.store)
+    }
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        self.memory.data_mut(&mut *self.store)
+    }
+    fn size_pages(&self) -> u64 {
+        self.memory.size(&*self.store)
     }
 }
