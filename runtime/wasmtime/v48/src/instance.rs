@@ -12,7 +12,7 @@ use wasmos_runtime_api::preemption::{
     BoxedPreemptionHandler, PreemptionOutcome, cooperative_preemption_unavailable,
 };
 use wasmos_runtime_api::runtime::{
-    ExportHandle, ExportHandleImpl, InstanceImpl, ModuleInstanceImpl,
+    CallerExportImport, ExportHandle, ExportHandleImpl, InstanceImpl, ModuleInstanceImpl,
 };
 use wasmos_runtime_api::{
     CoreValue, HttpRequest, HttpResponse, RuntimeError, RuntimeResult, Value,
@@ -665,6 +665,73 @@ impl ModuleInstanceImpl for WasmtimeModuleInstance {
             .await
             .map_err(|e| internal(e, Some("call_indirect")))?;
         results.iter().map(wasmtime_val_to_core).collect()
+    }
+
+    async fn compile_module_and_install_into_table(
+        &mut self,
+        module_bytes: &[u8],
+        export_func_name: &str,
+        table_name: &str,
+        imports: &[CallerExportImport],
+    ) -> RuntimeResult<u32> {
+        let table = self.export_table(table_name)?;
+
+        let engine = self.store.engine().clone();
+        let inner_module = wasmtime::Module::new(&engine, module_bytes).map_err(|e| {
+            RuntimeError::msg(format!(
+                "compile_module_and_install_into_table: Module::new: {e}"
+            ))
+        })?;
+
+        let mut linker: wasmtime::Linker<()> = wasmtime::Linker::new(&engine);
+        for imp in imports {
+            let ext = self
+                .instance
+                .get_export(&mut self.store, &imp.caller_export)
+                .ok_or_else(|| {
+                    RuntimeError::msg(format!(
+                        "compile_module_and_install_into_table: parent instance has no \
+                         export named {:?} (needed to bind {}.{})",
+                        imp.caller_export, imp.inner_module, imp.inner_field,
+                    ))
+                })?;
+            linker
+                .define(&self.store, &imp.inner_module, &imp.inner_field, ext)
+                .map_err(|e| {
+                    RuntimeError::msg(format!(
+                        "compile_module_and_install_into_table: linker.define({}.{}) \
+                         from parent export {:?}: {e}",
+                        imp.inner_module, imp.inner_field, imp.caller_export,
+                    ))
+                })?;
+        }
+
+        let inner_instance =
+            linker
+                .instantiate(&mut self.store, &inner_module)
+                .map_err(|e| {
+                    RuntimeError::msg(format!(
+                        "compile_module_and_install_into_table: Instance::new: {e}"
+                    ))
+                })?;
+
+        let func = inner_instance
+            .get_func(&mut self.store, export_func_name)
+            .ok_or_else(|| {
+                RuntimeError::msg(format!(
+                    "compile_module_and_install_into_table: inner module has no exported \
+                     function named {export_func_name:?}"
+                ))
+            })?;
+
+        let old_size = table
+            .grow(&mut self.store, 1, wasmtime::Ref::Func(Some(func)))
+            .map_err(|e| {
+                RuntimeError::msg(format!(
+                    "compile_module_and_install_into_table: Table::grow ({table_name}): {e}"
+                ))
+            })?;
+        Ok(old_size as u32)
     }
 }
 

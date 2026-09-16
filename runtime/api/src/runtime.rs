@@ -691,6 +691,38 @@ impl ModuleInstance {
     ) -> RuntimeResult<Vec<CoreValue>> {
         self.inner.call_indirect(table_name, slot, args).await
     }
+
+    /// Host-side compile-and-install primitive. See
+    /// [`ModuleInstanceImpl::compile_module_and_install_into_table`]
+    /// for full contract.
+    ///
+    /// Compiles `module_bytes` into a nested module, wires the
+    /// `imports` (each binding an inner-module import to a caller
+    /// export), instantiates into this instance's store, retrieves
+    /// the exported function `export_func_name`, grows the table
+    /// `table_name` by 1 with that function as the initial value,
+    /// and returns the new slot index (which the caller can
+    /// register for later `call_indirect` dispatch).
+    ///
+    /// Pass an empty `imports` slice for fully self-contained inner
+    /// modules (same shape as the callback-scope
+    /// `compile_module_and_install_into_table`).
+    pub async fn compile_module_and_install_into_table(
+        &mut self,
+        module_bytes: &[u8],
+        export_func_name: &str,
+        table_name: &str,
+        imports: &[CallerExportImport],
+    ) -> RuntimeResult<u32> {
+        self.inner
+            .compile_module_and_install_into_table(
+                module_bytes,
+                export_func_name,
+                table_name,
+                imports,
+            )
+            .await
+    }
 }
 
 impl std::fmt::Debug for ModuleInstance {
@@ -698,6 +730,49 @@ impl std::fmt::Debug for ModuleInstance {
         f.debug_struct("ModuleInstance")
             .field("name", &self.name())
             .finish_non_exhaustive()
+    }
+}
+
+/// Import binding used by
+/// [`ModuleInstance::compile_module_and_install_into_table`].
+///
+/// Wires one of the inner (nested) module's imports to an export
+/// already present on the parent [`ModuleInstance`]. The parent's
+/// `caller_export` (e.g. its `"memory"` or
+/// `"__indirect_function_table"` export) is bound as the inner
+/// module's `(inner_module, inner_field)` import (e.g. `("env",
+/// "memory")`).
+///
+/// Motivating workload: fiji-jit-broker's `arm_threshold` /
+/// `drain_once` install path (host-driven, outside a guest
+/// callback). Its emitted modules import `env.memory` (field
+/// access, W3-α) and `env.__indirect_function_table`
+/// (pre-resolved invokes, W3-β) — both satisfied by the parent
+/// JVM instance's own exports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallerExportImport {
+    /// Import module name on the inner module (e.g. `"env"`).
+    pub inner_module: String,
+    /// Import field name on the inner module (e.g. `"memory"`).
+    pub inner_field: String,
+    /// Export name on the parent [`ModuleInstance`] used to
+    /// satisfy that import.
+    pub caller_export: String,
+}
+
+impl CallerExportImport {
+    /// Convenience constructor from three string-ish inputs. Any
+    /// `Into<String>` works — literals, owned strings, borrowed.
+    pub fn new(
+        inner_module: impl Into<String>,
+        inner_field: impl Into<String>,
+        caller_export: impl Into<String>,
+    ) -> Self {
+        Self {
+            inner_module: inner_module.into(),
+            inner_field: inner_field.into(),
+            caller_export: caller_export.into(),
+        }
     }
 }
 
@@ -779,6 +854,55 @@ pub trait ModuleInstanceImpl: Send + 'static {
         Err(crate::error::RuntimeError::CapabilityUnavailable(
             crate::error::CapabilityError::new(
                 crate::capability::CapabilityId::from("wasmos:module-instance-call-indirect"),
+                Vec::new(),
+            ),
+        ))
+    }
+
+    /// Compile a nested wasm module from bytes, wire the requested
+    /// imports from this instance's own exports, instantiate INTO
+    /// this instance's store, retrieve the named exported function,
+    /// grow the named table by 1 with that function as the initial
+    /// value, and return the new slot index.
+    ///
+    /// Host-side counterpart of
+    /// [`CoreImportContext::compile_module_and_install_into_table`] —
+    /// callable from consumer code outside a guest callback. Unlike
+    /// the callback-scope variant, this one lets the caller specify
+    /// which of the parent instance's exports satisfy which imports
+    /// on the inner module, so it can compile modules that are not
+    /// self-contained (e.g. JIT-emitted bodies that import
+    /// `env.memory` and `env.__indirect_function_table`).
+    ///
+    /// Motivating workload: fiji-jit-broker's `JitBroker::arm_threshold`
+    /// / `drain_once` — the host-driven JIT install path. The host
+    /// owns compilation (translator runs in Rust) and needs to
+    /// install compiled bodies into the guest's indirect-function
+    /// table with `env.memory` + `env.__indirect_function_table`
+    /// wired from the JVM substrate's own exports.
+    ///
+    /// ## Errors
+    ///
+    /// - `CapabilityUnavailable` — the adapter does not support
+    ///   nested-module compilation into the instance's store.
+    /// - `Internal` — module compile / instantiate failure, missing
+    ///   inner export, missing caller export, import type mismatch,
+    ///   table not found, table grow rejected.
+    ///
+    /// ## Default
+    ///
+    /// Returns `CapabilityUnavailable`. Adapters that support the
+    /// pattern (wasmtime v48) override.
+    async fn compile_module_and_install_into_table(
+        &mut self,
+        _module_bytes: &[u8],
+        _export_func_name: &str,
+        _table_name: &str,
+        _imports: &[CallerExportImport],
+    ) -> RuntimeResult<u32> {
+        Err(crate::error::RuntimeError::CapabilityUnavailable(
+            crate::error::CapabilityError::new(
+                crate::capability::CapabilityId::from("wasmos:jit-install-into-table"),
                 Vec::new(),
             ),
         ))
