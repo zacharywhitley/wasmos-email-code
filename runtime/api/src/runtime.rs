@@ -113,6 +113,34 @@ pub trait Runtime: Send + Sync + 'static {
         )))
     }
 
+    /// Deserialise a previously-serialised core-module artifact.
+    ///
+    /// Round-trip counterpart of [`CompiledModule::serialize`]: consumes
+    /// bytes produced by an earlier `serialize` call under this
+    /// runtime's capability set. Adapters route to their own native
+    /// deserialisation (`wasmtime::Module::deserialize`,
+    /// `girder::Sir::from_bytes`, …).
+    ///
+    /// **Trust boundary**: bytes are trusted (the consumer previously
+    /// serialised them; the adapter's format is opaque). Consumers
+    /// wanting cross-run cache safety should include a runtime
+    /// fingerprint in their cache key alongside the bytes — see
+    /// `wasmos:compile-cache` capability contract.
+    ///
+    /// Landed for the fiji-substrate → wasmos migration
+    /// (`doctrine/forks/wasmos-migration-2026-09-15/openjdk-core-interior-audit-2026-09-16.md`)
+    /// to unblock openjdk-core's `artifacts.rs::try_deserialize` after
+    /// the wider compile-instantiate chain lands.
+    async fn deserialize_module(
+        &self,
+        _bytes: Vec<u8>,
+    ) -> RuntimeResult<CompiledModule> {
+        Err(RuntimeError::CapabilityUnavailable(CapabilityError::new(
+            crate::capability::well_known::WASMOS_COMPILE_CACHE,
+            self.metadata().capabilities.iter().cloned().collect(),
+        )))
+    }
+
     // TODO(phase-3, workload=ducklink): add `register_host_interface`
     //   — the ADR §9 note that the abstraction should expose "an
     //   import registration mechanism", NOT a `linker()` getter.

@@ -220,6 +220,14 @@ impl CompiledModule {
     pub fn as_any(&self) -> &dyn Any {
         self.inner.as_any()
     }
+
+    /// Serialise this compiled module to bytes suitable for later
+    /// [`crate::Runtime::deserialize_module`]. Adapters that don't
+    /// implement `wasmos:compile-cache` return
+    /// [`crate::RuntimeError::CapabilityUnavailable`].
+    pub fn serialize(&self) -> crate::RuntimeResult<Vec<u8>> {
+        self.inner.serialize()
+    }
 }
 
 impl std::fmt::Debug for CompiledModule {
@@ -237,4 +245,16 @@ pub trait CompiledModuleImpl: Send + Sync + 'static {
     fn name(&self) -> &str;
     /// See [`CompiledComponentImpl::as_any`]. Adapter-facing.
     fn as_any(&self) -> &dyn Any;
+
+    /// Serialise this compiled module. Adapters that don't implement
+    /// `wasmos:compile-cache` should keep the default body returning
+    /// [`crate::RuntimeError::CapabilityUnavailable`].
+    fn serialize(&self) -> crate::RuntimeResult<Vec<u8>> {
+        Err(crate::RuntimeError::CapabilityUnavailable(
+            crate::CapabilityError::new(
+                crate::capability::well_known::WASMOS_COMPILE_CACHE,
+                Vec::new(),
+            ),
+        ))
+    }
 }

@@ -11,6 +11,7 @@
 use std::any::Any;
 
 use wasmos_runtime_api::component::{CompiledComponentImpl, CompiledModuleImpl};
+use wasmos_runtime_api::{RuntimeError, RuntimeResult};
 
 /// LTS-adapter concrete backing for
 /// [`wasmos_runtime_api::CompiledComponent`]. Owns the underlying
@@ -82,5 +83,10 @@ impl CompiledModuleImpl for WasmtimeCompiledModule {
     }
     fn as_any(&self) -> &dyn Any {
         self
+    }
+    fn serialize(&self) -> RuntimeResult<Vec<u8>> {
+        self.inner
+            .serialize()
+            .map_err(|e| RuntimeError::msg(format!("wasmtime Module::serialize: {e}")))
     }
 }

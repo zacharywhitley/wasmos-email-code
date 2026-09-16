@@ -516,6 +516,31 @@ impl Runtime for WasmtimeV48Runtime {
         Ok(CompiledModule::from_impl(handle))
     }
 
+    async fn deserialize_module(
+        &self,
+        bytes: Vec<u8>,
+    ) -> RuntimeResult<CompiledModule> {
+        // SAFETY: `wasmtime::Module::deserialize` is unsafe because it
+        // trusts the bytes were produced by a compatible wasmtime
+        // build. Callers reach this method via
+        // `wasmos_runtime_api::Runtime::deserialize_module`, whose
+        // contract requires the bytes be from an earlier `serialize`
+        // call under the same runtime capability set — that closes the
+        // trust loop wasmtime asks for.
+        let module = unsafe {
+            wasmtime::Module::deserialize(&self.engine, &bytes)
+                .map_err(|e| RuntimeError::msg(format!(
+                    "wasmtime Module::deserialize: {e}"
+                )))?
+        };
+        let handle: Arc<dyn wasmos_runtime_api::component::CompiledModuleImpl> =
+            Arc::new(WasmtimeCompiledModule {
+                inner: module,
+                name: "<deserialized>".to_string(),
+            });
+        Ok(CompiledModule::from_impl(handle))
+    }
+
     async fn instantiate(
         &self,
         component: &CompiledComponent,
