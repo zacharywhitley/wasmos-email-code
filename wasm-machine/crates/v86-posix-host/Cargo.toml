@@ -1,0 +1,22 @@
+[package]
+name = "v86-posix-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Host-side wasm component exporting v86:posix/process v0.1.0 — backed by an in-guest helper reachable through a virtiofs file mailbox."
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+# Workspace-unified pin — same version v86-posix-stub uses so the
+# workspace stays on one copy of wit-bindgen (0.54.0, matching what
+# wasip3 0.5 requires transitively). Runtime symbols including
+# `wit_bindgen::rt::bitflags::bitflags!` come from the `bitflags` and
+# `async` features enabled at the workspace pin.
+wit-bindgen.workspace = true
+# Wire types shared with the in-guest helper.
+v86-posix-wire = { path = "../v86-posix-wire" }
+
+[package.metadata.component]
+package = "v86:posix-host"

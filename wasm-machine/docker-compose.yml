@@ -1,0 +1,24 @@
+services:
+  controld:
+    image: webmachine-controld
+    ports:
+      - "9090:9090"
+    environment:
+      RUST_LOG: webmachine_controld=info
+
+  execd:
+    image: webmachine-execd
+    ports:
+      - "9091:9091"
+    environment:
+      RUST_LOG: webmachine_execd=info
+    volumes:
+      - execd-data:/var/lib/webmachine/execd
+    depends_on:
+      - controld
+
+volumes:
+  execd-data:
+
+# Build with: scripts/docker-build.sh
+# Then: docker compose up

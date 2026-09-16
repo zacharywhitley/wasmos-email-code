@@ -1,0 +1,43 @@
+[package]
+name = "webmachine-controld"
+version = "0.1.0"
+edition = "2021"
+description = "WebMachine control plane — identity, policy, admission, placement, transport"
+
+[[bin]]
+name = "webmachine-controld"
+path = "src/main.rs"
+
+[dependencies]
+webmachine-types = { path = "../webmachine-types" }
+# Passkey server crate — extracted from the previous inline webauthn
+# stack. Provides `PasskeyState`, `PasskeyConfig`, `InMemorySessionBackend`,
+# `AuthedPrincipal`, and the `/register/begin`, `/register/finish`,
+# `/assert/begin`, `/assert/finish` axum sub-router mounted at `/v1/auth`.
+passkey-server = { path = "../../../passkey-server" }
+wireguard-core = { path = "../../../wireguard-wasm/wireguard-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+blake3 = "1.8"
+sha2 = "0.10"
+tokio = { version = "1", features = ["full"] }
+axum = "0.8"
+tower-http = { version = "0.6", features = ["cors"] }
+clap = { version = "4", features = ["derive"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+base64 = "0.22"
+
+[dev-dependencies]
+axum-test = "17"
+tempfile = "3"
+# SoftPasskey drives the full register→assert ceremony against the
+# mounted `passkey-server` sub-router — proves the mount + gate combo
+# works end-to-end without leaving the controld crate.
+webauthn-authenticator-rs = { version = "0.5", features = ["softpasskey"] }
+tokio = { version = "1", features = ["full", "test-util", "macros"] }

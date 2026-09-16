@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>WebMachine Demo</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
+      background: #1a1a2e;
+      color: #e0e0e0;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      overflow: hidden;
+    }
+    header {
+      padding: 8px 20px;
+      background: #16213e;
+      border-bottom: 1px solid #0f3460;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-shrink: 0;
+    }
+    header h1 { font-size: 16px; font-weight: 600; }
+    #status {
+      font-size: 13px;
+      color: #a0a0a0;
+      margin-left: auto;
+    }
+    #controls {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    button {
+      background: #0f3460;
+      color: #e0e0e0;
+      border: 1px solid #533483;
+      padding: 6px 14px;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    button:hover { background: #533483; }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    select {
+      background: #16213e;
+      color: #e0e0e0;
+      border: 1px solid #0f3460;
+      padding: 6px 10px;
+      border-radius: 4px;
+      font-size: 13px;
+    }
+    #terminal-container {
+      flex: 1 1 0;
+      padding: 8px;
+      overflow: hidden;
+      min-height: 0;
+    }
+    #log { display: none; }
+  </style>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.css">
+</head>
+<body>
+  <header>
+    <h1>WebMachine</h1>
+    <div id="controls">
+      <select id="entry-select">
+        <option value="">Loading...</option>
+      </select>
+      <button id="btn-start" disabled>Start</button>
+      <button id="btn-stop" disabled>Stop</button>
+    </div>
+    <span id="status">Initializing...</span>
+  </header>
+  <div id="terminal-container"></div>
+  <div id="log"></div>
+
+  <script type="module" src="./demo.js"></script>
+</body>
+</html>

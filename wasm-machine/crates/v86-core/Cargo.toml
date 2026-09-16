@@ -1,0 +1,20 @@
+[package]
+name = "v86-core"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = ["no_jit"]
+# Skip all JIT machinery (jit, jit_instructions, codegen, control_flow,
+# analysis, wasmgen, cpu_context, modrm) and run interpreter-only. The JIT
+# path is incompatible with wasip2 because a component cannot dynamically
+# instantiate the wasm modules the JIT would emit.
+no_jit = []
+# Stub-compat with upstream's `profiler` feature. Not wired through yet;
+# keeping the feature name so upstream files' cfg!(feature = "profiler")
+# checks resolve to false without code changes.
+profiler = []

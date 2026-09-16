@@ -1,0 +1,53 @@
+# Primary build target is wasm32-wasip2.  rustc's wasip2 std emits a native
+# component with wasi:cli@0.2.x imports directly — no `wasm-tools component
+# new` step required.  Its default std layout already places static data
+# above v86's hardcoded pointer region (reg8..reg32 at 64, memory_size at
+# 812, highest at ~1152), so no custom linker flags are needed for wasip2.
+# Adding --global-base=4096 / --no-stack-first via a homebrew wasm-ld
+# override actively breaks componentization — wasmtime then complains about
+# mismatched wasi:clocks versions because the adapter's version mapping
+# depends on rustc's stock linker invocation.
+#
+# The wasm32-wasip1 section below is kept for back-compat with the old
+# module-style build.  wasip1 *does* need the custom linker flags because
+# upstream v86's Rust core hardcodes raw pointers to low wasm linear-memory
+# addresses and rustc's wasip1 std places static data low enough to collide
+# with them:
+#   * --global-base=4096  reserve 0..4096 for v86's hardcoded pointers
+#   * --no-stack-first    place the stack AFTER static data (rustc's default
+#                         --stack-first parks the 1 MiB stack at address 0
+#                         and immediately corrupts reg8..reg32).
+#
+# --no-stack-first requires LLD >= 22.1, newer than rustc 1.93's bundled
+# rust-lld (LLD 21.1.8), so we point wasip1 at Homebrew's wasm-ld, which
+# also understands the `-flavor wasm` prefix rustc prepends.
+
+[target.wasm32-wasip1]
+linker = "/opt/homebrew/bin/wasm-ld"
+rustflags = [
+    "-C", "link-arg=--no-stack-first",
+    "-C", "link-arg=--global-base=4096",
+]
+
+# wasip3 target — experimental.  Rust's nightly toolchain knows
+# about the triple but ships no prebuilt `rust-std` for it, so we
+# need `-Z build-std` at cargo invocation time.  The wasi-libc
+# objects (crt1-command.o, libc.a) are borrowed from wasip2 via
+# a symlink at:
+#
+#   ~/.rustup/toolchains/nightly-*/lib/rustlib/wasm32-wasip3/lib/
+#       self-contained -> ../../wasm32-wasip2/lib/self-contained
+#
+# Build with:
+#
+#   cargo build --release \
+#       --target wasm32-wasip3 \
+#       -Z build-std=std,panic_abort \
+#       -p v86-component
+#
+# (The `+nightly` prefix is unnecessary because rust-toolchain.toml
+# pins nightly for this branch.)  Runtime needs `wasmtime -S p3`
+# for the WASIp3 host APIs.  `build-std` is *not* set globally in
+# this config file — it would force every wasip2 build to
+# recompile std too, which is slow.  Use `scripts/build-wasip3.sh`
+# or pass `-Z build-std=std,panic_abort` on the command line.

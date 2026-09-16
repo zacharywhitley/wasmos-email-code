@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SQLink demo  WebMachine</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: #1a1a2e;
+    color: #e0e0e0;
+    margin: 0;
+    padding: 24px;
+    line-height: 1.5;
+  }
+  .container { max-width: 960px; margin: 0 auto; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .subtitle { color: #a0a0a0; font-size: 13px; margin-bottom: 24px; }
+  .panel {
+    background: #16213e;
+    border: 1px solid #0f3460;
+    border-radius: 6px;
+    padding: 16px;
+    margin-bottom: 16px;
+  }
+  .panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 1px; color: #a0a0a0; margin: 0 0 12px; }
+  textarea {
+    width: 100%;
+    background: #0f1419;
+    color: #e0e0e0;
+    border: 1px solid #0f3460;
+    border-radius: 4px;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 13px;
+    padding: 10px;
+    resize: vertical;
+    min-height: 140px;
+  }
+  textarea:focus { outline: none; border-color: #533483; }
+  button {
+    background: #533483;
+    color: #fff;
+    border: none;
+    padding: 8px 18px;
+    border-radius: 4px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    margin-top: 10px;
+  }
+  button:hover { background: #6b3fab; }
+  button:disabled { opacity: 0.4; cursor: not-allowed; }
+  pre.output {
+    background: #0f1419;
+    border: 1px solid #0f3460;
+    border-radius: 4px;
+    padding: 12px;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 12px;
+    overflow-x: auto;
+    margin: 0;
+    min-height: 80px;
+    color: #4ade80;
+    white-space: pre-wrap;
+  }
+  .status {
+    font-size: 12px;
+    color: #a0a0a0;
+    margin-top: 6px;
+  }
+  .status.error { color: #f87171; }
+  a { color: #8b9cd6; }
+  .meta {
+    display: flex;
+    gap: 16px;
+    font-size: 12px;
+    color: #7a7a7a;
+    margin-bottom: 24px;
+    flex-wrap: wrap;
+  }
+  .meta .item { display: flex; flex-direction: column; gap: 2px; }
+  .meta .label { color: #4a4a5a; text-transform: uppercase; font-size: 10px; letter-spacing: 1px; }
+  .meta code { background: #0f1419; padding: 2px 6px; border-radius: 3px; color: #c0c0c0; }
+  .demo-buttons { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+  .demo-buttons button { background: #0f3460; margin: 0; padding: 4px 10px; font-size: 11px; font-weight: normal; }
+  .demo-buttons button:hover { background: #533483; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>SQLink demo</h1>
+  <div class="subtitle">SQLite + ~219 extensions in a single WASI p2 component, running in your browser.</div>
+
+  <div class="meta">
+    <div class="item"><span class="label">Component</span><code>sqlink.core.wasm</code></div>
+    <div class="item"><span class="label">Size</span><code id="meta-size">computing</code></div>
+    <div class="item"><span class="label">World</span><code>wasi:cli/run@0.2.6</code></div>
+    <div class="item"><span class="label">Registry</span><code>../../packages/sqlink.json</code></div>
+  </div>
+
+  <div class="panel">
+    <h2>SQL</h2>
+    <div class="demo-buttons">
+      <button data-preset="taste">Quick taste</button>
+      <button data-preset="json">JSON functions</button>
+      <button data-preset="json1">json1 deep dive</button>
+      <button data-preset="series">generate_series</button>
+      <button data-preset="catalog">catalog walk</button>
+    </div>
+    <textarea id="sql">-- Click a preset above, edit, then Run.
+SELECT sqlite_version(), 'hello from SQLink' AS greeting;</textarea>
+    <button id="run">Run</button>
+    <div class="status" id="status">Idle.</div>
+  </div>
+
+  <div class="panel">
+    <h2>Output</h2>
+    <pre class="output" id="out">(empty)</pre>
+  </div>
+
+  <div class="panel">
+    <h2>About this demo</h2>
+    <p style="font-size: 13px; color: #c0c0c0;">
+      This page loads <code>sqlink.js</code>, the JCO-transpiled JS bindings for the
+      SQLink CLI component. The component imports WASI Preview 2 (cli, clocks,
+      filesystem, io) plus the SQLink-specific contracts
+      (<code>sqlite:wasm/extension-loader</code>, <code>sqlite:wasm/dispatch</code>).
+      For an interactive REPL with persistent storage, see
+      <a href="../app.html">the WebMachine session UI</a>; for the catalog of all
+      shipped extensions, see <a href="http://localhost:8080/">the registry site</a>.
+    </p>
+    <p style="font-size: 12px; color: #a0a0a0; margin-top: 8px;">
+      <strong>Status:</strong> Component loads. Wiring stdin/stdout to this page's
+      textarea/output is staged behind the WASI shim work tracked in this folder's
+      <code>README.md</code>  the <em>Run</em> button currently reports "shim not
+      yet wired" until that lands. Until then, the canonical way to drive SQLink
+      is the native <code>sqlink</code> binary; see
+      <a href="https://github.com/tegmentum/sqlite-wasm#quick-taste">the README</a>.
+    </p>
+  </div>
+</div>
+
+<script type="module">
+  const PRESETS = {
+    taste: `SELECT sqlite_version(), 'hello from SQLink' AS greeting;`,
+    json: `SELECT json_array(1, 2, 3) AS arr,
+       json_object('name', 'sqlink', 'extensions', 219) AS obj;`,
+    json1: `WITH catalog(payload) AS (VALUES
+  ('{"name":"sha3","kind":"UDF"}'),
+  ('{"name":"vec0","kind":"index"}'),
+  ('{"name":"fts5","kind":"index"}'))
+SELECT
+  json_extract(payload, '$.name') AS name,
+  json_extract(payload, '$.kind') AS kind
+FROM catalog;`,
+    series: `SELECT value FROM generate_series(1, 20)
+WHERE value % 3 = 0;`,
+    catalog: `-- After loading the catalog snapshot:
+SELECT plugin, COUNT(*) AS fn_count
+FROM sql_function
+GROUP BY plugin
+ORDER BY fn_count DESC
+LIMIT 10;`,
+  }
+
+  const sqlEl    = document.getElementById('sql')
+  const runBtn   = document.getElementById('run')
+  const statusEl = document.getElementById('status')
+  const outEl    = document.getElementById('out')
+  const sizeEl   = document.getElementById('meta-size')
+
+  for (const btn of document.querySelectorAll('.demo-buttons button')) {
+    btn.addEventListener('click', () => {
+      sqlEl.value = PRESETS[btn.dataset.preset]
+    })
+  }
+
+  fetch('./sqlink.core.wasm', { method: 'HEAD' }).then(resp => {
+    const sz = parseInt(resp.headers.get('content-length') || '0', 10)
+    sizeEl.textContent = sz ? `${(sz / 1024 / 1024).toFixed(2)} MiB` : 'unknown'
+  }).catch(() => { sizeEl.textContent = 'fetch failed' })
+
+  runBtn.addEventListener('click', async () => {
+    statusEl.textContent = 'Loading sqlink.js'
+    statusEl.classList.remove('error')
+    try {
+      const mod = await import('./sqlink.js')
+      statusEl.textContent = `Loaded. Exports: ${Object.keys(mod).join(', ')}`
+      outEl.textContent =
+        'Module loaded. The interactive driver (WASI stdin/stdout shim, ' +
+        'SQLink import stubs) is staged but not yet wired in this page  ' +
+        'see ./README.md for the work item.\n\n' +
+        'SQL submitted:\n' +
+        '----------------------------------------\n' +
+        sqlEl.value +
+        '\n----------------------------------------'
+    } catch (e) {
+      statusEl.textContent = `Error: ${e.message}`
+      statusEl.classList.add('error')
+      outEl.textContent = e.stack || String(e)
+    }
+  })
+</script>
+</body>
+</html>

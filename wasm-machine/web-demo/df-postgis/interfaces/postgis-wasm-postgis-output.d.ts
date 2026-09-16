@@ -1,0 +1,23 @@
+/** @module Interface postgis:wasm/postgis-output@0.1.0 **/
+export function stAsText(geom: Geometry): string;
+export function stAsEwkt(geom: Geometry): string;
+export function stAsBinary(geom: Geometry): Uint8Array;
+export function stAsEwkb(geom: Geometry): Uint8Array;
+export function stAsHexewkb(geom: Geometry): string;
+export function stAsTwkb(geom: Geometry, precision: number | undefined): Uint8Array;
+export function stAsGeojson(geom: Geometry): string;
+export function stAsSvg(geom: Geometry): string;
+export function stAsKml(geom: Geometry): string;
+export function stAsGml(geom: Geometry, version: number | undefined, precision: number | undefined): string;
+export function stAsX3d(geom: Geometry): string;
+export function stAsEncodedPolyline(geom: Geometry, precision: number | undefined): string;
+export function stAsLatLonText(point: Geometry, format: string | undefined): string;
+export function stGeohash(geom: Geometry, maxchars: number | undefined): string;
+export function stSummary(geom: Geometry): string;
+export function stAsMvtGeom(geom: Geometry, boundsMinx: number, boundsMiny: number, boundsMaxx: number, boundsMaxy: number, extent: number | undefined, buffer: number | undefined, clip: boolean | undefined): Geometry;
+export function stAsMvt(geoms: Array<Geometry>, layerName: string, extent: number | undefined): Uint8Array;
+export function stAsFlatgeobuf(geoms: Array<Geometry>, layerName: string): Uint8Array;
+export function stAsGeobuf(geoms: Array<Geometry>, precision: number | undefined): Uint8Array;
+export function stAsMarc21(geom: Geometry): string;
+export type Geometry = import('./postgis-wasm-postgis-types.js').Geometry;
+export type PostgisError = import('./postgis-wasm-postgis-types.js').PostgisError;

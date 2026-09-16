@@ -1,0 +1,10 @@
+[package]
+name = "v86-posix-wire"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared encoder/decoder for the v86:posix/process mailbox protocol — used by v86-posix-host (wasm32-wasip2). The Phase-1 wire is a line-oriented plaintext format so a busybox shell helper inside the v86 guest can read/write it without a parser dep."
+
+[dependencies]
+# Pure-Rust, no serde / bincode — the wire is line-oriented plaintext, and
+# the helper is a busybox shell script. Pure-stdlib keeps both ends simple.

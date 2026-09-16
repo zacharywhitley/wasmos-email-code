@@ -1,0 +1,16 @@
+{
+  "profile_name": "virtiofs",
+  "kernel_version": "6.8.12",
+  "source_identity": "kernel.org/linux-6.8.12.tar.xz",
+  "fragment_hash": "5b8aac174bd7e410",
+  "final_config_hash": "788a9d3052d7ed74",
+  "artifact_path": "artifacts/kernels/virtiofs/6.8.12/5b8aac174bd7e410/bzImage",
+  "artifact_size": 1356288,
+  "build_timestamp": "2026-04-27T01:36:45Z",
+  "build_host": "aarch64-linux-docker",
+  "cross_compile": "i686-linux-gnu-",
+  "networking": false,
+  "modules": false,
+  "block_ata": false,
+  "ne2k_pci": false
+}

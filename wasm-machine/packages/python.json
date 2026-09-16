@@ -1,0 +1,80 @@
+{
+  "name": "python",
+  "version": "3.14.3",
+  "kind": "application",
+  "description": "CPython 3.14 \u2014 wasm32-wasip2 interpreter component (from ~/git/python-wasm)",
+  "components": [
+    {
+      "name": "python",
+      "artifact": {
+        "digest": "sha256:51c0ae056172f6f78e0d39007cf6851b51362ef52e491f675ae4ae06f479b0de",
+        "size": 34871552,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/python-wasm/deps/cpython/cross-build/wasm32-wasip2/python.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    }
+  ],
+  "entrypoints": [
+    {
+      "name": "python",
+      "component": "python",
+      "path": "/bin/python",
+      "args": []
+    }
+  ],
+  "requires": [
+    "wasi:cli/command@0.2.0",
+    "wasi:filesystem/types@0.2.0",
+    "wasi:filesystem/preopens@0.2.0",
+    "wasi:io/streams@0.2.0",
+    "wasi:clocks/wall-clock@0.2.0",
+    "wasi:clocks/monotonic-clock@0.2.0",
+    "wasi:random/random@0.2.0"
+  ],
+  "provides": [],
+  "filesystem": [
+    {
+      "path": "/opt/python/stdlib.tar.gz",
+      "artifact": {
+        "digest": "sha256:18c5a54cedfa634cdc9f7639968db1ee3479362055c8ce867dcf880a24cec28d",
+        "size": 2606859,
+        "media_type": "application/gzip",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/python-wasm/web/public/stdlib.tar.gz"
+          }
+        ]
+      }
+    }
+  ],
+  "default_capabilities": {
+    "filesystem": [
+      {
+        "path": "/workspace/**",
+        "mode": "read-write"
+      }
+    ],
+    "commands": [],
+    "network": [
+      {
+        "domain": "*",
+        "ports": [
+          443,
+          80
+        ]
+      }
+    ],
+    "repository": [],
+    "model": [],
+    "deny": []
+  },
+  "dependencies": [],
+  "identity": null
+}

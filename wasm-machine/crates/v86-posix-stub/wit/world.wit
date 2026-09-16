@@ -1,0 +1,23 @@
+// Stub component that exports the `v86:posix/process` interface with
+// every operation returning the transient `guest-not-ready` error.
+//
+// Why a stub. The python-wasm side (cpython-ext/_v86_posix) and the
+// composectl plan (plans/python-v86.json) are both wired against
+// `v86:posix/process@0.1.0`. Until v86-component itself implements
+// the interface (dispatching `spawn` into a real guest-side execve),
+// composing the python+v86 plan needs *something* to plug into that
+// import slot. This stub is that something — a 1-KB-ish wasm that
+// satisfies the interface structurally so the plan is instantiable
+// end-to-end. Every spawn call returns `guest-not-ready`; that's
+// honest about what the system can do today and matches the
+// retriable-transient semantics documented on the WIT variant.
+//
+// See:
+//   * wit/posix.wit (the contract)
+//   * docs/posix-extension-wit.md
+//   * python-wasm docs/tier1-v86-integration.md
+package v86:posix-stub@0.1.0;
+
+world v86-posix-stub {
+    export v86:posix/process@0.1.0;
+}

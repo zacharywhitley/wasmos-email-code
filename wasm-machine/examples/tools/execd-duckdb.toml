@@ -1,0 +1,43 @@
+# Example webmachine-execd config that runs the duckdb cli-tool
+# (examples/tools/duckdb.tool.json -> /bin/duckdb) under the ducklink runtime
+# instead of plain wasmtime, so a `LOAD <name>` inside the real DuckDB shell
+# dispatches shell -> ducklink runtime -> resident componentized extension wasm.
+#
+# Proven round-trip (through `ducklink run-tool`, which this config makes execd
+# spawn for /bin/duckdb):
+#   LOAD aba; SELECT aba_validate('021000021');  ->  true   (native duckbox)
+#
+# Build the inputs first:
+#   - the extension-aware shell component:
+#       duckdb-wasm/scripts/build-shell-ext-wasm.sh  -> duckdb-shell-ext.wasm
+#   - the ducklink host binary (provides `ducklink run-tool`):
+#       cargo build -p ducklink-host --bin ducklink   (ducklink repo)
+#   - the componentized extensions in extensions_dir (aba.wasm, ascii85.wasm, ...)
+
+id = "exec-duckdb"
+listen = "127.0.0.1:9091"
+
+# Launch the shell with an interactive pty (cooked-mode line editing: echo,
+# backspace) instead of the batch Stdio::piped() capture path. execd hands the
+# pty slave to the shell as stdin/stdout/stderr and bridges the master to the
+# cell stream protocol:
+#   POST /v1/cells/{id}/input           body bytes -> the pty master (typed SQL)
+#   GET  /v1/cells/{id}/output?from=N   -> the bytes the shell writes (duckbox)
+# so `SELECT 42;` returns a live duckbox and `.tables` works in a real REPL.
+# Plain batch tools omit this flag and keep the unchanged piped-capture path.
+interactive = true
+
+# The cli-tool component execd launches (the real DuckDB shell built as a
+# wasi:cli/run command that imports the extension surface).
+component_path = "/path/to/duckdb-wasm/build/duckdb-shell-ext/duckdb-shell-ext.wasm"
+
+# Select the ducklink runtime: execd spawns `ducklink run-tool <component>
+# --extensions-dir <dir>` (see crates/webmachine-execd/src/cell.rs).
+runtime = "ducklink"
+
+# Optional: explicit path to the ducklink binary (else DUCKLINK_PATH env, else
+# `ducklink` on PATH).
+runtime_path = "/path/to/ducklink/target/debug/ducklink"
+
+# Componentized extensions resolved by `LOAD <name>` (-> <dir>/<name>.wasm).
+extensions_dir = "/path/to/ducklink/artifacts/extensions"

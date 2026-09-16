@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Register — WebMachine Consent</title>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<nav id="nav" class="nav"></nav>
+<main>
+    <section class="card">
+        <h1>Register a passkey</h1>
+        <p class="lead">
+            Pick a username and your authenticator will create a passkey bound
+            to this origin.
+        </p>
+        <form id="reg-form">
+            <div class="form-row">
+                <label for="username">Username</label>
+                <input id="username" type="text" autocomplete="username webauthn"
+                       required minlength="1" maxlength="128"
+                       autocapitalize="none" autocorrect="off" spellcheck="false">
+            </div>
+            <div style="display:flex; gap:10px;">
+                <button class="btn btn-primary" type="submit" id="submit-btn">
+                    Register
+                </button>
+                <a class="btn btn-secondary" href="./login.html">I already have a passkey</a>
+            </div>
+        </form>
+        <div class="status" id="status" data-kind="idle"></div>
+    </section>
+</main>
+
+<script type="module">
+    import { renderNav, $, setStatus } from "./app.js";
+    import { register } from "./webauthn.js";
+
+    renderNav();
+
+    const form = $("#reg-form");
+    const usernameInput = $("#username");
+    const btn = $("#submit-btn");
+    const status = $("#status");
+
+    form.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const username = usernameInput.value.trim();
+        if (!username) {
+            setStatus(status, "error", "username is required");
+            return;
+        }
+        btn.disabled = true;
+        setStatus(status, "info", "Talking to your authenticator…");
+        try {
+            const result = await register(username);
+            setStatus(
+                status,
+                "ok",
+                `Registered as ${result.username || username}. `,
+            );
+            // Offer a "log in now" link inline.
+            const a = document.createElement("a");
+            a.href = "./login.html";
+            a.textContent = "Log in now →";
+            a.style.marginLeft = "8px";
+            status.appendChild(a);
+        } catch (e) {
+            setStatus(status, "error", e.message || String(e));
+        } finally {
+            btn.disabled = false;
+        }
+    });
+</script>
+</body>
+</html>

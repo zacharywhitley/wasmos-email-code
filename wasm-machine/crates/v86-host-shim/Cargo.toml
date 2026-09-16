@@ -1,0 +1,11 @@
+[package]
+name = "v86-host-shim"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+v86-devices = { path = "../v86-devices" }

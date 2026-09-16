@@ -1,0 +1,11 @@
+[toolchain]
+# The `wasip3` branch targets `wasm32-wasip3`, which currently
+# requires a nightly toolchain plus `-Z build-std` — the prebuilt
+# `rust-std-wasm32-wasip3` component hasn't shipped yet, and the
+# self-contained `wasi-libc` for wasip3 isn't bundled either (we
+# symlink the wasip2 one at ~/.rustup/.../wasm32-wasip3/lib/
+# self-contained/ as a manual workaround).  On `main` we're back
+# to stable 1.93 with the prebuilt wasip2 components.
+channel = "nightly"
+components = ["rustc", "cargo", "rust-src"]
+targets = ["wasm32-wasip2"]

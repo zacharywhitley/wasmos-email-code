@@ -1,0 +1,93 @@
+{
+  "name": "claude-code",
+  "version": "0.1.0",
+  "kind": "application",
+  "description": "Claude Code AI agent \u2014 filesystem, git, command execution, HTTP, terminal",
+  "components": [
+    {
+      "name": "claude-code",
+      "artifact": {
+        "digest": "sha256:1e19ff585949503da49001db1b16e1a672ae0a3dd01eab483428234c625a8827",
+        "size": 13688394,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/v86/agent-component/agent.component.wasm"
+          }
+        ]
+      },
+      "wit_world": "webmachine:agent/agent"
+    }
+  ],
+  "entrypoints": [
+    {
+      "name": "claude",
+      "component": "claude-code",
+      "path": "/bin/claude",
+      "args": []
+    }
+  ],
+  "requires": [
+    "wasi:cli/command@0.2.0",
+    "wasi:filesystem/types@0.2.0",
+    "wasi:sockets/tcp@0.2.0",
+    "wasi:http/outgoing-handler@0.2.0",
+    "webmachine:terminal",
+    "webmachine:ai/model-broker"
+  ],
+  "provides": [],
+  "filesystem": [],
+  "default_capabilities": {
+    "filesystem": [
+      {
+        "path": "/workspace/**",
+        "mode": "read-write"
+      }
+    ],
+    "commands": [
+      {
+        "command": "*",
+        "allowed_args": []
+      }
+    ],
+    "network": [
+      {
+        "domain": "api.anthropic.com",
+        "ports": [
+          443
+        ]
+      },
+      {
+        "domain": "*.githubusercontent.com",
+        "ports": [
+          443
+        ]
+      }
+    ],
+    "repository": [
+      {
+        "repo": "*",
+        "operations": [
+          "status",
+          "diff",
+          "commit",
+          "push",
+          "pr"
+        ]
+      }
+    ],
+    "model": [
+      {
+        "provider": "anthropic",
+        "models": [
+          "claude-sonnet-4-20250514",
+          "claude-opus-4-20250514"
+        ]
+      }
+    ],
+    "deny": []
+  },
+  "dependencies": [],
+  "identity": null
+}

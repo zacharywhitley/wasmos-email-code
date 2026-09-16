@@ -1,0 +1,26 @@
+/** @module Interface postgis:wasm/postgis-transformations@0.1.0 **/
+export function stTranslate(geom: Geometry, dx: number, dy: number): Geometry;
+export function stScale(geom: Geometry, sx: number, sy: number): Geometry;
+export function stTransscale(geom: Geometry, dx: number, dy: number, sx: number, sy: number): Geometry;
+export function stRotate(geom: Geometry, angle: number): Geometry;
+export function stRotateX(geom: Geometry, angle: number): Geometry;
+export function stRotateY(geom: Geometry, angle: number): Geometry;
+export function stRotateZ(geom: Geometry, angle: number): Geometry;
+export function stAffine(geom: Geometry, a: number, b: number, c: number, d: number, e: number, f: number): Geometry;
+export function stFlipCoordinates(geom: Geometry): Geometry;
+export function stSwapOrdinates(geom: Geometry, ords: string): Geometry;
+export function stForceTwod(geom: Geometry): Geometry;
+export function stForceThreed(geom: Geometry): Geometry;
+export function stForceThreedz(geom: Geometry): Geometry;
+export function stForceThreedm(geom: Geometry): Geometry;
+export function stForceFourd(geom: Geometry): Geometry;
+export function stForceCollection(geom: Geometry): Geometry;
+export function stShiftLongitude(geom: Geometry): Geometry;
+export function stWrapX(geom: Geometry, wrap: number, moveVal: number): Geometry;
+export function stQuantizeCoordinates(geom: Geometry, precX: number, precY: number): Geometry;
+export function stForceSfs(geom: Geometry): Geometry;
+export function stTransform(geom: Geometry, toSrid: number): Geometry;
+export function stTransformPipeline(geom: Geometry, pipeline: string): Geometry;
+export function stInverseTransformPipeline(geom: Geometry, pipeline: string): Geometry;
+export type Geometry = import('./postgis-wasm-postgis-types.js').Geometry;
+export type PostgisError = import('./postgis-wasm-postgis-types.js').PostgisError;

@@ -1,0 +1,87 @@
+/// model-broker: brokered model API access for WebMachine guests.
+///
+/// The guest never holds API keys. The host-side broker enforces:
+///   - token budget per session
+///   - model allowlist
+///   - per-machine attribution
+///   - logging and redaction
+///   - revocation
+///
+/// Guest → model-broker WIT → host broker → LiteLLM/API gateway → vendor
+
+package webmachine:ai@0.1.0;
+
+interface model-broker {
+    /// A message in a conversation.
+    record message {
+        role: string,
+        content: string,
+    }
+
+    /// Completion request.
+    record completion-request {
+        /// Model identifier (e.g., "claude-sonnet-4-20250514").
+        model: string,
+        /// Conversation messages.
+        messages: list<message>,
+        /// Maximum output tokens.
+        max-tokens: u32,
+        /// Sampling temperature (0.0 - 1.0).
+        temperature: f32,
+        /// Session ID for attribution.
+        session-id: string,
+    }
+
+    /// Completion response.
+    record completion-response {
+        /// Generated text.
+        content: string,
+        /// Model that was used.
+        model: string,
+        /// Input tokens consumed.
+        input-tokens: u64,
+        /// Output tokens generated.
+        output-tokens: u64,
+        /// Stop reason (end_turn, max_tokens, etc.).
+        stop-reason: option<string>,
+    }
+
+    /// Budget status.
+    record budget-status {
+        /// Maximum tokens allowed.
+        max-tokens: u64,
+        /// Tokens used so far.
+        tokens-used: u64,
+        /// Maximum cost in cents.
+        max-cost-cents: u64,
+        /// Cost used so far.
+        cost-used-cents: u64,
+        /// Maximum requests.
+        max-requests: u32,
+        /// Requests made.
+        requests-made: u32,
+    }
+
+    /// Broker errors.
+    enum broker-error {
+        /// Budget exhausted.
+        budget-exceeded,
+        /// Model not in allowlist.
+        model-not-allowed,
+        /// Session revoked.
+        session-revoked,
+        /// Upstream API error.
+        api-error,
+        /// Rate limited.
+        rate-limited,
+    }
+
+    /// Request a model completion.
+    complete: func(request: completion-request) -> result<completion-response, broker-error>;
+
+    /// Check remaining budget.
+    budget: func(session-id: string) -> result<budget-status, broker-error>;
+
+    /// List allowed models for this session.
+    allowed-models: func(session-id: string) -> list<string>;
+}

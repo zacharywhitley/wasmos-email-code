@@ -1,0 +1,60 @@
+[package]
+name = "v86-devices"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+v86-core = { path = "../v86-core" }
+# wasip2 provides the stable `wasi:sockets@0.2.x` bindings used by
+# the existing `udp_gateway` / `tcp_gateway` implementations on
+# `main`.  We keep it around even on the `wasip3` branch because
+# wasip3 is still draft and we want to flip gateways over one at
+# a time.
+wasip2 = "1.0"
+# wasip3 provides async bindings to `wasi:sockets@0.3.0-rc-*` via
+# wit-bindgen's async_support runtime.  Experimental — only used
+# on the `wasip3` branch to prototype gateway rewrites.  The
+# sockets module here has a much cleaner API than wasip2's
+# poll-based surface (single `bind` / `connect` calls, stream-
+# based send/receive).
+wasip3.workspace = true
+# Direct dep on wit-bindgen so this crate can name the runtime types
+# (`StreamReader<u8>`, `StreamWriter<u8>`, `FutureReader`, `StreamResult`,
+# `block_on`) that live under the base `async` feature.  Version is
+# unified with the workspace pin (0.54.0, forced transitively by
+# wasip3 0.5); async-spawn was declared but never actually invoked, so
+# it was dropped as a hygiene step — block_on / StreamReader /
+# StreamWriter live under `async` and continue to work.
+wit-bindgen.workspace = true
+# futures-lite is already in the transitive dep graph via wstd;
+# we import it directly to get `future::race` for timing out
+# async `receive()` calls on the wasip3 side.
+futures-lite = "1"
+# smoltcp drives the in-bridge TCP state machine for the gateway
+# `tcp_gateway` backend — it terminates the guest's TCP segments,
+# tracks sequence numbers / windows / FIN-handshake correctly, and
+# hands us byte streams which we then forward to wasi-sockets.
+# We disable `default-features` to drop the Linux-only phy-* and
+# tuntap_interface adapters and pull in only the protocol layers
+# we actually use.
+wireguard-core = { path = "../../../wireguard-wasm/wireguard-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+smoltcp = { version = "0.13", default-features = false, features = [
+    "std",
+    "medium-ethernet",
+    "proto-ipv4",
+    "socket-tcp",
+] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# wstd is used by http_fast_path.rs to issue wasi:http requests from
+# the TCP gateway when the guest opens a plaintext HTTP connection.
+# Only available on wasm32 — the non-wasm stub in http_fast_path.rs
+# returns None without calling any wstd functions.
+wstd = "0.6"

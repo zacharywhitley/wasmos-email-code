@@ -1,0 +1,49 @@
+  SYNC    include/config/auto.conf
+  HOSTCC  scripts/basic/fixdep
+  HOSTCC  scripts/kconfig/conf.o
+  HOSTCC  scripts/kconfig/confdata.o
+  HOSTCC  scripts/kconfig/expr.o
+  HOSTCC  scripts/kconfig/lexer.lex.o
+  HOSTCC  scripts/kconfig/symbol.o
+  HOSTCC  scripts/kconfig/menu.o
+  HOSTCC  scripts/kconfig/preprocess.o
+  HOSTCC  scripts/kconfig/parser.tab.o
+  HOSTCC  scripts/kconfig/util.o
+  HOSTLD  scripts/kconfig/conf
+*
+* Restart config...
+*
+*
+* Kernel hardening options
+*
+Randomize layout of sensitive kernel structures
+> 1. Disable structure layout randomization (RANDSTRUCT_NONE)
+  2. Fully randomize structure layout (RANDSTRUCT_FULL) (NEW)
+choice[1-2?]: 
+Error in reading or end of file.
+  HOSTCC  arch/x86/tools/relocs_64.o
+  HOSTCC  arch/x86/tools/relocs_32.o
+  HOSTCC  arch/x86/tools/relocs_common.o
+  HOSTCC  scripts/sorttable
+In file included from arch/x86/tools/relocs_64.c:2:
+arch/x86/tools/relocs.h:18:10: fatal error: 'tools/le_byteshift.h' file not found
+   18 | #include <tools/le_byteshift.h>
+      |          ^~~~~~~~~~~~~~~~~~~~~~
+In file included from arch/x86/tools/relocs_common.c:2:
+arch/x86/tools/relocs.h:18:10: fatal error: 'tools/le_byteshift.h' file not found
+   18 | #include <tools/le_byteshift.h>
+      |          ^~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+1 error generated.
+In file included from arch/x86/tools/relocs_32.c:2:
+arch/x86/tools/relocs.h:18:10: fatal error: 'tools/le_byteshift.h' file not found
+   18 | #include <tools/le_byteshift.h>
+      |          ^~~~~~~~~~~~~~~~~~~~~~
+gmake[2]: *** [scripts/Makefile.host:133: arch/x86/tools/relocs_common.o] Error 1
+gmake[2]: *** Waiting for unfinished jobs....
+gmake[2]: *** [scripts/Makefile.host:133: arch/x86/tools/relocs_64.o] Error 1
+1 error generated.
+gmake[2]: *** [scripts/Makefile.host:133: arch/x86/tools/relocs_32.o] Error 1
+gmake[1]: *** [arch/x86/Makefile:243: archscripts] Error 2
+gmake[1]: *** Waiting for unfinished jobs....
+gmake: *** [Makefile:240: __sub-make] Error 2

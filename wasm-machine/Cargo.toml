@@ -1,0 +1,65 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/v86-component",
+    "crates/v86-core",
+    "crates/v86-devices",
+    "crates/v86-host-shim",
+    "crates/v86-posix-host",
+    "crates/v86-posix-stub",
+    "crates/v86-posix-wire",
+    "crates/webmachine-types",
+    "crates/webmachine-daemon",
+    "crates/webmachine-controld",
+    "crates/webmachine-execd",
+]
+# `crates/v86-fs-host` is deliberately NOT a member of this workspace: it
+# pins wasmtime to 47.0.2 (matching zerofs-host) while the rest of the
+# workspace targets 46.0.1, and its slatedb transitive dep needs its own
+# `[patch]` (which lives in that crate's own Cargo.toml). Exclude prevents
+# cargo from auto-attaching it via directory descent.
+exclude = ["crates/v86-fs-host"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "BSD-2-Clause"
+repository = "https://github.com/zacharywhitley/v86"
+
+[workspace.dependencies]
+# Host-side wasmtime — embedded runtime for execd cells (Phase 1+ of the
+# wasmtime embedding plan). 46.0.1 chosen for wasi 0.3 draft
+# rc-2026-03-15 support and empirical virtiofs test compatibility
+# (docs/virtiofs-root-coldboot-hang.md:190; docs/wasip3-migration.md:165).
+# Not consumed today — added so any future host crate (webmachine-runtime,
+# webmachine-execd Phase 1+) shares the same major.
+wasmtime           = { version = "46.0.1", default-features = false, features = ["component-model", "async", "cranelift", "cache", "parallel-compilation", "runtime"] }
+wasmtime-wasi      = { version = "46.0.1", default-features = false, features = ["p2"] }
+wasmtime-wasi-http = { version = "46.0.1", default-features = false }
+
+# Guest-side wit-bindgen — unified at 0.54.0 across the workspace. 0.54 is
+# required transitively by wasip3 0.5.0; codifying it here prevents drift
+# and lets us drop async-spawn without breaking consumers (block_on /
+# StreamReader / StreamWriter live under `async`).
+#
+# Note: the historic `wit-bindgen-rt` crate stopped publishing separately
+# at 0.44.0; from 0.45+ the runtime symbols (`Cleanup::new`,
+# `run_ctors_once`, `maybe_link_cabi_realloc`, `bitflags::bitflags!`) live
+# inside the `wit-bindgen` crate itself, gated on the `bitflags` feature.
+# We therefore pin a single `wit-bindgen` at workspace level (with the
+# `bitflags` feature enabled for consumers whose generated code uses
+# `wit_bindgen::rt::bitflags::*`) and let each consumer alias it.
+wit-bindgen = { version = "0.54.0", default-features = false, features = ["async", "bitflags"] }
+
+# Host-side introspection — aligned with wasmtime 46's wit-parser.
+wit-component = { version = "0.245" }
+
+# wasip3 pin explicit at the workspace level so v86-component and
+# v86-devices never diverge on the draft revision.
+wasip3 = { version = "0.5" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = "debuginfo"

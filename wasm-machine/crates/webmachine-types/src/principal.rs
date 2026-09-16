@@ -1,0 +1,73 @@
+//! Principal and session types.
+//!
+//! The Principal identifies who is calling controld — populated from a valid
+//! passkey-server-minted session. Attached to admission requests so execd
+//! can audit who admitted a machine.
+
+/// A caller identity. Opaque outside of controld — inside, it maps to a
+/// credential set + audit trail.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct PrincipalId(pub String);
+
+impl PrincipalId {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Session identifier — the bearer token minted by /v1/auth/assert/finish.
+/// Opaque to callers; controld maps it to a Principal and expiry.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct SessionId(pub String);
+
+impl SessionId {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A validated caller — populated by the axum Principal extractor from a bearer
+/// token. Passed into admission handlers and threaded into ExecutionRequest.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Principal {
+    pub id: PrincipalId,
+    pub session_id: SessionId,
+    /// Milliseconds since epoch; extractor rejects sessions past this.
+    pub expires_at_ms: u64,
+    /// Base64url-encoded credential id (WebAuthn `credentialId`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_id: Option<String>,
+}
+
+impl Principal {
+    pub fn is_expired(&self, now_ms: u64) -> bool {
+        now_ms >= self.expires_at_ms
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn principal_expiry_boundary() {
+        let p = Principal {
+            id: PrincipalId::new("user-1"),
+            session_id: SessionId::new("sess-abc"),
+            expires_at_ms: 1000,
+            credential_id: None,
+        };
+        assert!(!p.is_expired(999));
+        assert!(p.is_expired(1000));
+        assert!(p.is_expired(1001));
+    }
+
+}

@@ -1,0 +1,39 @@
+{
+  "name": "duckdb",
+  "version": "1.5.4",
+  "kind": "cli-tool",
+  "digest": "sha256:54b66e9328b24a5755acbee70a87993c80099e600da2eca14cf3bb996d5b3bdc",
+  "entrypoint": {
+    "component": "sha256:54b66e9328b24a5755acbee70a87993c80099e600da2eca14cf3bb996d5b3bdc",
+    "command": "duckdb"
+  },
+  "capabilities": {
+    "filesystem_read": true,
+    "filesystem_write": true,
+    "network_fetch": true,
+    "stdout_write": true,
+    "stderr_write": true,
+    "stdin_read": true
+  },
+  "console": {
+    "interactive": true,
+    "comment": "The DuckDB shell is a REPL: when launched through execd it wants an interactive pty (cooked-mode line editing) so typed SQL reaches the shell and duckbox results stream back. The runtime gate is execd's `interactive = true` (examples/tools/execd-duckdb.toml)."
+  },
+  "projection": {
+    "path": "/bin/duckdb",
+    "agent_visible": true,
+    "shell_visible": true
+  },
+  "policy": {
+    "default": "sandboxed",
+    "requires_grant": ["network.fetch"]
+  },
+  "docs": {
+    "summary": "The real DuckDB shell (v1.5.4) compiled to wasm as a wasi:cli/run component. Native CLI behaviour: duckbox output, dot commands, -csv/-json/-box/-line/-markdown, -readonly, -s/-c/-f/-init.",
+    "examples": [
+      "duckdb -c \"SELECT 42 AS answer;\"",
+      "duckdb -csv -s \"SELECT * FROM range(3);\"",
+      "duckdb mydata.db -readonly"
+    ]
+  }
+}

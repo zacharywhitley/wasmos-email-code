@@ -1,0 +1,31 @@
+{
+  "schema_version": "1.0",
+  "name": "webmachine-demo",
+  "kernel_profile": {
+    "profile_name": "kernel-agent",
+    "profile_version": 1,
+    "config_hash": "auto"
+  },
+  "capability_profile": {
+    "trust_mode": "strict",
+    "filesystem": true,
+    "network": false,
+    "compute": false,
+    "repository": false,
+    "memory_bytes": 67108864,
+    "cpus": 1
+  },
+  "kernel_ref": {
+    "digest": "blake3:auto",
+    "size": 0,
+    "media_type": "application/x-bzimage"
+  },
+  "restore_policy": {
+    "mode": "snapshot",
+    "hydration": "tiered"
+  },
+  "deployment_hints": [
+    { "key": "preferred_target", "value": "browser" },
+    { "key": "workspace", "value": "virtiofs" }
+  ]
+}

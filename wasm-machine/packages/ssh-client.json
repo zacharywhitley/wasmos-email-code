@@ -1,0 +1,62 @@
+{
+  "name": "ssh-client",
+  "version": "0.1.0",
+  "kind": "application",
+  "description": "SSH client for WebMachine \u2014 pure Rust, curve25519-sha256, ed25519, chacha20-poly1305",
+  "components": [
+    {
+      "name": "ssh-client",
+      "artifact": {
+        "digest": "sha256:e2177e294a8002c53c2d4be2e96dd60ca44bd5d4ea63752715b5fe28f101b8d7",
+        "size": 160356,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/ssh-wasm/target/wasm32-wasip2/release/ssh_wasm.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    }
+  ],
+  "entrypoints": [
+    {
+      "name": "ssh",
+      "component": "ssh-client",
+      "path": "/bin/ssh",
+      "args": []
+    }
+  ],
+  "requires": [
+    "wasi:cli/command@0.2.0",
+    "wasi:filesystem/types@0.2.0",
+    "wasi:sockets/tcp@0.2.0",
+    "webmachine:terminal"
+  ],
+  "provides": [],
+  "filesystem": [],
+  "default_capabilities": {
+    "filesystem": [
+      {
+        "path": "~/.ssh/**",
+        "mode": "read"
+      }
+    ],
+    "commands": [],
+    "network": [
+      {
+        "domain": "*",
+        "ports": [
+          22,
+          2222
+        ]
+      }
+    ],
+    "repository": [],
+    "model": [],
+    "deny": []
+  },
+  "dependencies": [],
+  "identity": null
+}

@@ -1,0 +1,43 @@
+[package]
+name = "webmachine-daemon"
+version = "0.1.0"
+edition = "2021"
+description = "WebMachine daemon — machine lifecycle, transport, and WireGuard peering"
+
+[[bin]]
+name = "webmachine"
+path = "src/main.rs"
+
+[dependencies]
+webmachine-types = { path = "../webmachine-types", features = ["introspect"] }
+wireguard-core = { path = "../../../wireguard-wasm/wireguard-core" }
+
+# Async runtime
+tokio = { version = "1", features = ["full"] }
+
+# HTTP server
+axum = "0.8"
+tower-http = { version = "0.6", features = ["cors"] }
+
+# CLI
+clap = { version = "4", features = ["derive"] }
+
+# Config
+toml = "0.8"
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Crypto
+blake3 = "1.8"
+
+# HTTP client (for daemon-to-daemon transport)
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Utilities
+uuid = { version = "1", features = ["v4"] }

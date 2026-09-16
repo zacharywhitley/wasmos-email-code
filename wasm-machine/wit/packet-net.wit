@@ -1,0 +1,57 @@
+/// packet-net: abstract network authority interface.
+///
+/// Network is an attachment, not a device. This interface defines the
+/// boundary between machine-level networking and host network authority.
+///
+/// Modes:
+///   TUN — L3 IP packets (VPNs, overlay networks, per-machine routing)
+///   TAP — L2 Ethernet frames (bridging, DHCP, ARP, LAN behavior)
+///
+/// Doctrine: Do not make the guest think it owns a NIC unless you
+/// need guest-kernel compatibility. Network is authority, not hardware.
+
+package webmachine:network@0.1.0;
+
+interface packet-net {
+    /// Packet transport mode.
+    enum packet-mode {
+        /// L3: raw IP packets.
+        tun,
+        /// L2: Ethernet frames.
+        tap,
+    }
+
+    /// Network operation errors.
+    enum net-error {
+        /// Destination unreachable.
+        unreachable,
+        /// Operation denied by policy.
+        permission-denied,
+        /// Transmit buffer full.
+        buffer-full,
+        /// No data available (non-blocking).
+        would-block,
+        /// Interface not connected.
+        not-connected,
+    }
+
+    /// Transmit a packet (IP for TUN, Ethernet frame for TAP).
+    transmit: func(data: list<u8>) -> result<_, net-error>;
+
+    /// Receive a packet. Returns the packet data.
+    /// Returns would-block if no packet is available.
+    receive: func(max-bytes: u32) -> result<list<u8>, net-error>;
+
+    /// Check if there are pending packets to receive.
+    has-pending: func() -> bool;
+
+    /// Maximum transmission unit (bytes).
+    mtu: func() -> u32;
+
+    /// Transport mode (TUN or TAP).
+    mode: func() -> packet-mode;
+
+    /// Process pending I/O (called from main loop tick).
+    /// Returns number of packets ready to receive.
+    poll: func() -> u32;
+}

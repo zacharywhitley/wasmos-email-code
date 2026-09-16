@@ -1,0 +1,19 @@
+#!ipxe
+# Local HTTP netboot script — used to exercise the wasi-http cache
+# miss path end-to-end.  Pair with a local HTTP server rooted at
+# the assets/netboot directory:
+#
+#   cd assets/netboot && python3 -m http.server 8765 --bind 127.0.0.1
+#
+# Then clear the cache and run netboot mode:
+#
+#   rm -f assets/netboot/v86/bzImage
+#   V86_MODE=netboot V86_IPXE_SCRIPT=/assets/boot-url-local.ipxe \
+#     scripts/run.sh
+#
+# The resolver logs a cache miss, fetches via wasi-http, persists
+# the bytes back into the cache, and proceeds to boot Linux.
+
+kernel http://127.0.0.1:8765/v86/bzImage console=ttyS0 earlyprintk=serial,ttyS0,115200 panic=-1
+initrd initramfs
+boot

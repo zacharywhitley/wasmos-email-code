@@ -1,0 +1,458 @@
+// v86 Device Plane Contract Layer WIT package.
+//
+// Documentation-quality specification of the Device Plane Contract
+// Layer, distilled from the Rust implementation in
+// `crates/v86-component/src/device/`.  Not yet wired into the
+// component build — the v86-component binary still exports a plain
+// wasi:cli/command world.  This WIT is the contract that future
+// codegen (via wit-bindgen or the component model's bindgen) will
+// consume, and the canonical description of what an external host
+// needs to know to observe and drive the device subsystem.
+//
+// Design sources:
+//   * §19 Q&A locked decisions (data-plane split, raw frames, DMA
+//     hints, display deferred, bus model advisory-only)
+//   * crates/v86-component/src/device/types.rs
+//   * crates/v86-component/src/device/contract.rs
+//   * crates/v86-component/src/device/registry.rs
+//   * crates/v86-component/src/device/network.rs
+//
+// Versioning: 0.1.0 tracks the substrate's current DeviceContract
+// trait shape.  Breaking changes to the Rust types bump the minor
+// version; additive changes (new device classes, new non-determinism
+// sources) are backward-compatible.
+
+package v86:device@0.1.0;
+
+// ---------------------------------------------------------------------
+// Types — the canonical external vocabulary.
+// ---------------------------------------------------------------------
+
+interface types {
+    // --- DeviceClass --------------------------------------------------
+
+    /// Abstract class of a device.  A device may declare one primary
+    /// class and zero or more auxiliary classes.  The validator checks
+    /// for presence of classes, not specific drivers; a concrete IDE
+    /// controller may satisfy both `block-device` and `pci-root` if
+    /// it integrates the host bridge.
+    ///
+    /// Stability: variants may only be added; renaming or removing any
+    /// variant requires a new package version.
+    enum device-class {
+        /// A CPU core the execution substrate can drive.
+        cpu-core,
+        /// Guest RAM backing store.
+        memory,
+        /// Programmable Interrupt Controller (8259 master+slave or APIC).
+        interrupt-controller,
+        /// Programmable interval timer (PIT, HPET, or APIC timer).
+        timer,
+        /// A block storage device (collapses storage-controller and
+        /// block-device in v1; will split in v2 for AHCI/NVMe).
+        block-device,
+        /// An Ethernet (or other L2) network device.
+        network-device,
+        /// A low-level text console surface (typically serial/UART).
+        console,
+        /// A framebuffer / graphics surface.  Optional in v1 profiles.
+        display,
+        /// A keyboard, pointer, or equivalent input surface.
+        input,
+        /// A persistent firmware variable store (NVRAM / UEFI vars).
+        firmware-vars,
+        /// A PCI host bridge / root complex.
+        pci-root,
+        /// A real-time clock / date source (e.g. MC146818 CMOS).
+        rtc,
+    }
+
+    // --- LifecycleState -----------------------------------------------
+
+    /// Lifecycle state of a device contract.
+    ///
+    /// The allowed transition graph is:
+    ///
+    ///   declared → attached → ready ↔ suspended → detached
+    ///                ↑_______↓
+    ///
+    /// `detached` is a terminal state; no further transitions are
+    /// allowed.  Invalid transitions return `contract-error.invalid-
+    /// transition`.
+    enum lifecycle-state {
+        /// Declared to the registry but not yet attached to the
+        /// machine substrate.
+        declared,
+        /// Substrate handles are held; initialisation in progress.
+        attached,
+        /// Fully initialised and active.
+        ready,
+        /// Suspended (power-management sleep); may return to `ready`.
+        suspended,
+        /// Detached and substrate handles released.  Terminal.
+        detached,
+    }
+
+    // --- Resource primitives -----------------------------------------
+
+    /// A Memory-Mapped I/O region owned by a device.
+    ///
+    /// In v1 these are advisory declarations recorded for diagnostics
+    /// and conflict detection.  No exclusivity is enforced at runtime.
+    record mmio-range {
+        /// Guest physical address of the first byte.
+        base: u64,
+        /// Length in bytes.
+        size: u64,
+        /// Human-readable label, e.g. "NE2000 BAR0".
+        label: string,
+    }
+
+    /// An IRQ line claimed by a device.
+    record irq-line {
+        /// IRQ number (0-based; ISA IRQs 0–15, PCI INTx 0–3 by
+        /// convention).
+        irq: u8,
+        /// Whether the line is level-triggered (`true`) or
+        /// edge-triggered (`false`).
+        level-triggered: bool,
+        /// Human-readable label, e.g. "NE2000 IRQ9".
+        label: string,
+    }
+
+    /// DMA transfer direction from the device's perspective.
+    enum dma-direction {
+        /// Device reads from the guest memory region (host → guest:
+        /// device consumes data the guest wrote).
+        host-read,
+        /// Device writes to the guest memory region (host → guest:
+        /// device produces data the guest reads).
+        host-write,
+        /// Device both reads and writes the region.
+        bidirectional,
+    }
+
+    /// An advisory DMA region declaration.
+    ///
+    /// Recorded for diagnostics and future determinism tooling.  No
+    /// runtime enforcement is applied in v1.  A `size` of 0 means the
+    /// region is dynamic (e.g. a ring buffer the guest programs at
+    /// runtime).
+    record dma-hint {
+        /// Guest physical address of the start of the region.
+        guest-pa: u64,
+        /// Region size in bytes; 0 means dynamic.
+        size: u64,
+        /// Transfer direction.
+        direction: dma-direction,
+        /// Human-readable label, e.g. "NE2000 RX ring".
+        label: string,
+    }
+
+    /// The complete resource footprint declared by one device.
+    ///
+    /// Built by the device implementation during attach and handed to
+    /// the registry.  All lists may be empty (e.g. a pure-software
+    /// device with no address-space footprint).
+    record resource-declaration {
+        /// MMIO ranges owned by this device.
+        mmio: list<mmio-range>,
+        /// IRQ lines claimed by this device.
+        irq: list<irq-line>,
+        /// DMA regions this device may access (advisory).
+        dma: list<dma-hint>,
+    }
+
+    // --- Diagnostics -------------------------------------------------
+
+    /// Health snapshot for one registered device contract.
+    record contract-diagnostics {
+        /// Device id as registered (e.g. "ne2k-pci-0", "ide0").
+        device-id: string,
+        /// Primary class this contract satisfies.
+        device-class: device-class,
+        /// Current lifecycle state.
+        state: lifecycle-state,
+        /// Last error message recorded against this contract, if any.
+        /// Set by the registry on a failed lifecycle hook or a
+        /// device-reported fault.
+        last-error: option<string>,
+        /// Declared resource footprint at attach time.
+        resources: resource-declaration,
+    }
+
+    // --- Determinism -------------------------------------------------
+
+    /// A category of host-side non-determinism a device introduces.
+    ///
+    /// Declared by device implementations; collected by the registry
+    /// and surfaced via `contract-registry.determinism-violations`.
+    /// Callers apply mode-dependent severity:
+    ///
+    ///   best-effort → log as info/note
+    ///   pinned       → log as warning
+    ///   strict       → treat as fatal error
+    enum non-determinism-source {
+        /// Device reads wall-clock time from the host (e.g. RTC/CMOS).
+        /// Two runs with different host times produce different guest
+        /// state.
+        wall-clock,
+        /// Device sends or receives real traffic on the host network.
+        /// Packet timing and content vary between runs.
+        host-network,
+        /// Device reads from storage whose contents are not fixed —
+        /// the disk-image path is an external input that may change
+        /// between runs.
+        host-storage,
+        /// Device reads or produces host-sourced entropy.
+        host-entropy,
+    }
+
+    /// A device that introduces non-determinism into the machine.
+    ///
+    /// Produced by `contract-registry.determinism-violations`.
+    record determinism-violation {
+        /// Device id as registered.
+        device-id: string,
+        /// Primary class of the device.
+        device-class: device-class,
+        /// The sources of non-determinism this device declares.
+        sources: list<non-determinism-source>,
+    }
+
+    // --- Conflict types ----------------------------------------------
+
+    /// An overlap between two devices' declared MMIO ranges.
+    ///
+    /// Produced by `contract-registry.mmio-conflicts`.  In v1
+    /// conflicts are reported but not rejected — the underlying PC
+    /// emulator allocates I/O ports statically and the overlap may
+    /// be intentional (e.g. the IDE alt-status register at 0x3F6
+    /// technically lies within the floppy controller's window on
+    /// real hardware, but the floppy is not modelled here).
+    record mmio-conflict {
+        /// First device id (lexicographically lower).
+        device-a: string,
+        /// Label of the MMIO range from device-a that overlaps.
+        range-a-label: string,
+        /// Second device id.
+        device-b: string,
+        /// Label of the MMIO range from device-b that overlaps.
+        range-b-label: string,
+        /// Start of the overlapping region (guest physical address).
+        overlap-base: u64,
+        /// Length of the overlapping region in bytes.
+        overlap-size: u64,
+    }
+
+    /// Two devices claiming the same IRQ line.
+    ///
+    /// Produced by `contract-registry.irq-conflicts`.  Edge-triggered
+    /// IRQ sharing is not valid on the 8259 PIC; any two distinct
+    /// devices on the same edge-triggered line are flagged.  Level-
+    /// triggered conflicts (PCI INTx) are also reported but are less
+    /// critical.
+    record irq-conflict {
+        /// First device id (lexicographically lower).
+        device-a: string,
+        /// Second device id.
+        device-b: string,
+        /// The shared IRQ number.
+        irq: u8,
+        /// `true` if both lines are level-triggered (PCI INTx
+        /// sharing — less severe than ISA edge-triggered conflicts).
+        both-level-triggered: bool,
+    }
+
+    // --- Contract errors ---------------------------------------------
+
+    /// Errors returned by contract registry operations.
+    variant contract-error {
+        /// A device with the given id is already registered.
+        already-registered(string),
+        /// No device with the given id is known to the registry.
+        not-found(string),
+        /// The requested lifecycle transition is not allowed from the
+        /// current state.  Payload is "device-id: from → to".
+        invalid-transition(string),
+        /// The device reported an internal fault during a lifecycle
+        /// hook.  Payload is "device-id: message".
+        device-fault(string),
+    }
+
+    // --- Network types -----------------------------------------------
+
+    /// Whether the network link is logically up or down.
+    enum link-state {
+        /// Link is up — frames may be sent and received.
+        up,
+        /// Link is down — `send-frame` returns `network-error.link-down`.
+        down,
+    }
+
+    /// Cumulative frame and byte counters for one network device.
+    ///
+    /// All counters are saturating — they never wrap on overflow.
+    /// Reset only when the device is detached and re-attached.
+    record network-statistics {
+        /// Frames received from the guest (guest-transmitted frames
+        /// dequeued by the host stack via `recv-frame`).
+        rx-frames: u64,
+        /// Bytes received from the guest.
+        rx-bytes: u64,
+        /// Frames sent toward the guest (injected into the guest NIC's
+        /// RX ring via `send-frame`).
+        tx-frames: u64,
+        /// Bytes sent toward the guest.
+        tx-bytes: u64,
+        /// Frames dropped at the receive side (buffer full, link down).
+        rx-errors: u64,
+        /// Frames dropped at the send side (buffer full, oversized).
+        tx-errors: u64,
+    }
+
+    /// Errors returned by network data-plane operations.
+    variant network-error {
+        /// The link is down; no frames may be transferred.
+        link-down,
+        /// The frame exceeds the maximum frame size (1514 bytes).
+        /// Payload is the actual size in bytes.
+        frame-too-large(u64),
+        /// The guest NIC's receive ring is full; the frame was dropped.
+        rx-buffer-full,
+    }
+}
+
+// ---------------------------------------------------------------------
+// contract-registry — lifecycle management and diagnostics surface.
+// ---------------------------------------------------------------------
+
+interface contract-registry {
+    use types.{
+        device-class, lifecycle-state, contract-diagnostics,
+        mmio-conflict, irq-conflict, determinism-violation,
+        contract-error,
+    };
+
+    // --- Lifecycle ---------------------------------------------------
+
+    /// Advance a registered device to `attached`.
+    ///
+    /// Calls the device's `on-attach` hook.  On hook failure the
+    /// device is rolled back to `declared` and `contract-error.device-
+    /// fault` is returned.
+    attach: func(id: string) -> result<_, contract-error>;
+
+    /// Advance an attached device to `ready`.
+    ///
+    /// Calls the device's `on-ready` hook.  On hook failure the
+    /// device is rolled back to `attached` and `contract-error.device-
+    /// fault` is returned.
+    ready: func(id: string) -> result<_, contract-error>;
+
+    /// Suspend a ready device.
+    ///
+    /// No hook is defined for suspend in v1; the state transition is
+    /// recorded and the device continues to hold its substrate handles.
+    suspend: func(id: string) -> result<_, contract-error>;
+
+    /// Resume a suspended device back to `ready`.
+    resume: func(id: string) -> result<_, contract-error>;
+
+    /// Detach a device.
+    ///
+    /// Calls the device's `on-detach` hook.  Even if the hook returns
+    /// an error the device is moved to `detached` — detach always
+    /// succeeds at the state-machine level.  `contract-error.device-
+    /// fault` is returned alongside the transition if the hook erred.
+    detach: func(id: string) -> result<_, contract-error>;
+
+    // --- Diagnostics -------------------------------------------------
+
+    /// Return a health snapshot for every registered device, sorted
+    /// by device id.
+    diagnostics: func() -> list<contract-diagnostics>;
+
+    /// Return all MMIO range overlaps across registered devices, in
+    /// canonical (lexicographic device-id pair) order.
+    ///
+    /// In v1 conflicts are advisory — they are reported but do not
+    /// prevent the machine from running.
+    mmio-conflicts: func() -> list<mmio-conflict>;
+
+    /// Return all IRQ line conflicts across registered devices, in
+    /// canonical order.
+    irq-conflicts: func() -> list<irq-conflict>;
+
+    /// Return every device that introduces host non-determinism, sorted
+    /// by device id.  The caller applies mode-dependent severity
+    /// (best-effort / pinned / strict) from the boot request's
+    /// `determinism-mode` field.
+    determinism-violations: func() -> list<determinism-violation>;
+
+    /// Return device ids whose primary class matches `class`.
+    devices-for-class: func(class: device-class) -> list<string>;
+}
+
+// ---------------------------------------------------------------------
+// network-data-plane — raw Ethernet frame transfer.
+//
+// This is the hot-path interface agreed in §19 Q1/Q3: raw Ethernet
+// frames at the L2 boundary, no structured packet objects.  The
+// host network stack holds a reference to this interface and drives
+// it every emulator tick; no lock is held across the call.
+//
+// Directions are from the host stack's perspective:
+//   send-frame  — host → guest  (inject into NIC's RX ring)
+//   recv-frame  — guest → host  (dequeue from NIC's TX queue)
+//
+// In the current NE2000 model TX frames are dispatched synchronously
+// by the TXP interrupt handler, so recv-frame always returns none in
+// v1.  A future pass that buffers TX frames will return some(_) here.
+// ---------------------------------------------------------------------
+
+interface network-data-plane {
+    use types.{link-state, network-statistics, network-error};
+
+    /// Inject a raw Ethernet frame into the guest NIC's receive ring.
+    ///
+    /// The frame must be between 60 and 1514 bytes (no FCS, no
+    /// 802.3 preamble).  Returns `ok` if the frame was queued; the
+    /// guest driver will see it on the next receive interrupt.
+    ///
+    /// If the guest has not yet initialised its ring (early boot),
+    /// the underlying NE2000 may silently drop the frame — this is
+    /// not an error condition.
+    send-frame: func(frame: list<u8>) -> result<_, network-error>;
+
+    /// Dequeue a raw Ethernet frame the guest NIC transmitted.
+    ///
+    /// Returns `some(frame)` if a guest-TX frame is pending, or `none`
+    /// if the TX queue is empty.  In the current synchronous-bridge
+    /// model this always returns `none`; future buffered-TX
+    /// implementations will return frames here.
+    recv-frame: func() -> option<list<u8>>;
+
+    /// Current link state.
+    link-state: func() -> link-state;
+
+    /// The 6-byte hardware MAC address of the guest NIC.
+    mac-address: func() -> tuple<u8, u8, u8, u8, u8, u8>;
+
+    /// Cumulative statistics since last attach.
+    statistics: func() -> network-statistics;
+}
+
+// ---------------------------------------------------------------------
+// World — what a v86 component exports to its embedder.
+// ---------------------------------------------------------------------
+
+world device-component {
+    include wasi:cli/command@0.2.3;
+
+    /// Read-only diagnostic and lifecycle view of the device plane.
+    export contract-registry;
+
+    /// Raw Ethernet data-plane for the guest NIC.
+    export network-data-plane;
+}

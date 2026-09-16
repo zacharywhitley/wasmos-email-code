@@ -1,0 +1,32 @@
+{
+  "format_version": 1,
+  "snapshot_ref": "snap-v86-machine-0002",
+  "machine_id": "v86-machine",
+  "parent_ref": null,
+  "machine_config_hash": "sha256:44bff81e6ac64a2fb0a9aaeb4cc7b677ba8ca24280b93b96348ed4a5d1f461f4",
+  "cpu_state": {
+    "segment_count": 2,
+    "total_bytes": 549,
+    "digest": "sha256:64eb8d284ad6479f193ad2eec34aea8d6d4ebc76c098d439a938ae09252b39e2"
+  },
+  "memory_state": {
+    "segment_count": 64,
+    "total_bytes": 11534336,
+    "digest": "sha256:5a6fc0a3cca1c6ab9ca69174dc80acb6f06d29fc6be03ca32eea0a82d83f6964"
+  },
+  "storage_state": {
+    "segment_count": 0,
+    "total_bytes": 0,
+    "digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "device_state": {
+    "segment_count": 7,
+    "total_bytes": 18428,
+    "digest": "sha256:0aec78619f023c9129f8e61c6f9a77d59bd46254d3c3a2272f25126bf1aca5f9"
+  },
+  "block_restore_index_ref": null,
+  "memory_restore_index_ref": "sha256:152bd6be4ddc4b91350e4d31602313b3b6d07a513a97fa3fd8a3082e0cbbc00f",
+  "hotset_profile_ref": null,
+  "integrity_root": "sha256:af3932fe897ba63b61bdd6d0b0d5419d490bbe1caccdadad728c3d808854613d",
+  "created_at": "seq-2"
+}

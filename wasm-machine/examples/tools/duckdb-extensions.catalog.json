@@ -1,0 +1,34 @@
+{
+  "$comment": "Phase 2 (feat/shell-extensions): name -> content-digest catalog for ducklink duckdb:extension components, projected into the WebMachine content store (~/.webmachine/cache/sha256/<2>/<hex>). The ducklink-host runtime that hosts the duckdb shell resolves `LOAD <name>` -> digest -> blob here, verifies the @MAJOR contract before instantiate (datalink-contract), then drains register-* and bridges callback-dispatch. These four are pure scalar extensions (no host capabilities) from ducklink's catalog, used as the single-extension round-trip proof + a small catalog. Source blobs: ~/git/ducklink/artifacts/extensions/<name>.wasm.",
+  "contract": {
+    "package": "duckdb:extension",
+    "major": 2
+  },
+  "extensions": {
+    "aba": {
+      "digest": "sha256:366cdfd56dee914e74148455b1e74eabb55cac5918489cd372e80766c2fc74f4",
+      "contract_major": 2,
+      "kind": "scalar",
+      "functions": ["aba_validate"],
+      "proof": "LOAD aba; SELECT aba_validate('021000021'); -- true"
+    },
+    "ascii85": {
+      "digest": "sha256:99455929d6e6976985a5e0610daded6c31cc4a7d46b60fb49b6d35bd97464f9c",
+      "contract_major": 2,
+      "kind": "scalar",
+      "functions": ["ascii85_encode", "ascii85_decode"]
+    },
+    "atbash": {
+      "digest": "sha256:3635a936bb7ee35823c3ad12052300dc5df4f0c5defb1679dae946629681a013",
+      "contract_major": 2,
+      "kind": "scalar",
+      "functions": ["atbash"]
+    },
+    "base45": {
+      "digest": "sha256:7ae274f95e74e026285b0cfec3814a5b2e575b06bf76953f695c1d58384eedf2",
+      "contract_major": 2,
+      "kind": "scalar",
+      "functions": ["base45_encode", "base45_decode"]
+    }
+  }
+}

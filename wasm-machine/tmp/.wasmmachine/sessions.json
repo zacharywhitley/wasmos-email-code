@@ -1,0 +1,2220 @@
+{
+  "sessions": {
+    "ses-00af2175bc0d": {
+      "id": "ses-00af2175bc0d",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779933329211ms",
+      "terminated_at": "1779933332722ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-05cf3ce9ae4c": {
+      "id": "ses-05cf3ce9ae4c",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:f4be357cc8711d607b9e6cf1419b9da34b4fab857108d729b57f8c921e30e4f2",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777293690971ms",
+      "terminated_at": "1777293691291ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-07cd80d45ffa": {
+      "id": "ses-07cd80d45ffa",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:a9bee95150a42ae6a00f58071e7a7e2d3be4603a5aca3adee59c02ea38ddc6d0",
+      "snapshot_dir": "./snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1776708801478ms",
+      "terminated_at": "1776708865444ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-0925d97aa6b9": {
+      "id": "ses-0925d97aa6b9",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:8b6bd3f11ad247375093eaa2252533d14df7b8364254774ba00ccf6c9fc16981",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777288377474ms",
+      "terminated_at": "1777288377790ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-0cd8dadfabb0": {
+      "id": "ses-0cd8dadfabb0",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779935784259ms",
+      "terminated_at": "1779935804406ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-11181b751b23": {
+      "id": "ses-11181b751b23",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:aade39e881738a92f96ca710afccb6b296b4e4fc8aa499e43025319a58cfe1cf",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777286863552ms",
+      "terminated_at": "1777286863942ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-158a33009e0d": {
+      "id": "ses-158a33009e0d",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:0762aacb6fb65a1003d955b4f59e20cf71774e3a69e31a3e189c1a6d665014b2",
+      "snapshot_dir": "./snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1776707838105ms",
+      "terminated_at": "1776707899846ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-1a8152016f0b": {
+      "id": "ses-1a8152016f0b",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779935373870ms",
+      "terminated_at": "1779935393976ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-1e8b3d7dec09": {
+      "id": "ses-1e8b3d7dec09",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779934970400ms",
+      "terminated_at": "1779934990996ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-23462bed197d": {
+      "id": "ses-23462bed197d",
+      "state": "created",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779935050938ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-275c54d01034": {
+      "id": "ses-275c54d01034",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779934211468ms",
+      "terminated_at": "1779934228852ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-276e34a034ef": {
+      "id": "ses-276e34a034ef",
+      "state": "created",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779932781796ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-285cf9970ec1": {
+      "id": "ses-285cf9970ec1",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:a9bee95150a42ae6a00f58071e7a7e2d3be4603a5aca3adee59c02ea38ddc6d0",
+      "snapshot_dir": "./snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1776708606193ms",
+      "terminated_at": "1776708636826ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-333d318c2b8b": {
+      "id": "ses-333d318c2b8b",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:af1f38e0f3cb13f37c995925d14db99613553a5056b6eed2af59f43823124fda",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777237210230ms",
+      "terminated_at": "1777237210585ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-396536529df2": {
+      "id": "ses-396536529df2",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:a9bee95150a42ae6a00f58071e7a7e2d3be4603a5aca3adee59c02ea38ddc6d0",
+      "snapshot_dir": "./snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1776708680793ms",
+      "terminated_at": "1776708742450ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-4124c2cd0d37": {
+      "id": "ses-4124c2cd0d37",
+      "state": "created",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:d0c00afaaa7d0f34f4a0cf07635c82151a64dc8a14c39e384345a515ce6d1bdd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779668455721ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-434c5cae4865": {
+      "id": "ses-434c5cae4865",
+      "state": "created",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:d0c00afaaa7d0f34f4a0cf07635c82151a64dc8a14c39e384345a515ce6d1bdd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779661138681ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-45c9508dfd50": {
+      "id": "ses-45c9508dfd50",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779937156041ms",
+      "terminated_at": "1779937176597ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-47c47e74d7e7": {
+      "id": "ses-47c47e74d7e7",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:b89700cfb08a5e762a62129a2aa7ff198b619a04a5e897cb31e56a8a48d979b1",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777286185907ms",
+      "terminated_at": "1777286186236ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-496dfcc7c16e": {
+      "id": "ses-496dfcc7c16e",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:4132cbe8a01ad7de3c3bf221fe310d7ace52a0be6381a8694fa477f8b71eb6af",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777245620038ms",
+      "terminated_at": "1777245620406ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-4afa25b64903": {
+      "id": "ses-4afa25b64903",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:6b87700bf265dba4488d1cb4301a725d3a0917596bee5299f141b160d407dc49",
+      "snapshot_dir": "./snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1776684756842ms",
+      "terminated_at": "1776684756843ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-4e9f6fe95393": {
+      "id": "ses-4e9f6fe95393",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:86203b02fd073c7ab79ad355c4172d71f1e8642e6df1f28cf6371464f1529260",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777235927662ms",
+      "terminated_at": "1777235927988ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-4f39459dc153": {
+      "id": "ses-4f39459dc153",
+      "state": "created",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:d0c00afaaa7d0f34f4a0cf07635c82151a64dc8a14c39e384345a515ce6d1bdd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779668599782ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-510de7237d63": {
+      "id": "ses-510de7237d63",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:cd59f66360e8d84dc543bbeb14d5eaa9d62694be1ea6970c322c143e20862b6a",
+      "snapshot_dir": "./snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1776734455347ms",
+      "terminated_at": "1776734455356ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-5453c173a92c": {
+      "id": "ses-5453c173a92c",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:be7b956709dddf81e8697dca47ac240725abe6aa88dfe9a4b087dd523c0f6bb9",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777235279968ms",
+      "terminated_at": "1777235280278ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-548e0f3418c8": {
+      "id": "ses-548e0f3418c8",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:464d812e58421a1eb37f2ea642e7ef26770a44fca942c8abd41d4f485111c462",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777291240127ms",
+      "terminated_at": "1777291240462ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-58c3ba392876": {
+      "id": "ses-58c3ba392876",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:6b87700bf265dba4488d1cb4301a725d3a0917596bee5299f141b160d407dc49",
+      "snapshot_dir": "./snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": [
+          {
+            "volume_id": "vol-8f8b0b6535db",
+            "attach_point": "/data",
+            "mode": "read-write",
+            "required": true
+          },
+          {
+            "volume_id": "vol-3ca3ce240f40",
+            "attach_point": "/cache",
+            "mode": "copy-on-write",
+            "required": true
+          }
+        ]
+      },
+      "created_at": "1776684807225ms",
+      "terminated_at": "1776684807227ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-5905345610fb": {
+      "id": "ses-5905345610fb",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:92150207f2a83b9b674212a799f951a8e2ba07f9bd9a6cba56023ffa25f83e28",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777236122623ms",
+      "terminated_at": "1777236122973ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-5ba7814c582b": {
+      "id": "ses-5ba7814c582b",
+      "state": "created",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:d0c00afaaa7d0f34f4a0cf07635c82151a64dc8a14c39e384345a515ce6d1bdd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779668374695ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-5bbd5b505651": {
+      "id": "ses-5bbd5b505651",
+      "state": "created",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779931658351ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-5c03327c27bd": {
+      "id": "ses-5c03327c27bd",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:6cb6e08c77ff02935a924ff311e3b0f7cee0ac9e1c4a2dcdfd261a8acd7af406",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777328438661ms",
+      "terminated_at": "1777328438722ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-5f2bae091457": {
+      "id": "ses-5f2bae091457",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779934061661ms",
+      "terminated_at": "1779934079215ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-5fa725f36091": {
+      "id": "ses-5fa725f36091",
+      "state": "created",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779932789718ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-600f6c34ad0f": {
+      "id": "ses-600f6c34ad0f",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:b4dd69390bc05b025e8ea4581cc45c0b5cf17a32a5c9de9d6973858ef57daacf",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777236470203ms",
+      "terminated_at": "1777236470553ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-6062a2c28c8a": {
+      "id": "ses-6062a2c28c8a",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:6b87700bf265dba4488d1cb4301a725d3a0917596bee5299f141b160d407dc49",
+      "snapshot_dir": "./snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": [
+          {
+            "volume_id": "vol-8f8b0b6535db",
+            "attach_point": "/data",
+            "mode": "read-write",
+            "required": true
+          },
+          {
+            "volume_id": "vol-3ca3ce240f40",
+            "attach_point": "/cache",
+            "mode": "copy-on-write",
+            "required": true
+          }
+        ]
+      },
+      "created_at": "1776684798797ms",
+      "terminated_at": "1776684798801ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-60b77e79d692": {
+      "id": "ses-60b77e79d692",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:3f010315684654de5ca7a39c9515e13c1bd77c8dc228c0ba4fc3c7c158b5b710",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777294965135ms",
+      "terminated_at": "1777294965478ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-65b425622f2f": {
+      "id": "ses-65b425622f2f",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:dc3e4bf17f1c798a59bdbcd00a9e9c18a548e11e3def4dc2dd76cceb50906e94",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777293707857ms",
+      "terminated_at": "1777293708180ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-6618c33c6b65": {
+      "id": "ses-6618c33c6b65",
+      "state": "created",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:e8e1dc40b940f2e9d10b8a5a154ad47fa4c2fb05c19f90c6d62e409e3a35ee4d",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779671745166ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-6bbbd9224036": {
+      "id": "ses-6bbbd9224036",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:c2483efce3c7cd379c9302492ee92bda97a51c26da3bbfa96126100ec76f3d1e",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777237963543ms",
+      "terminated_at": "1777237963863ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-6e3380f67103": {
+      "id": "ses-6e3380f67103",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:83f60208fe40650698158e7d97d2ee8ee4c936d6751cf702d0ccd660deba9328",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777256190039ms",
+      "terminated_at": "1777256190444ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-6e86b5005869": {
+      "id": "ses-6e86b5005869",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:46fea0d70fb393f8c28edf453d391c328eea06c263b8b271d3adab6628767a89",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1776653111938ms",
+      "terminated_at": "1776653112416ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-6f0d5ae11948": {
+      "id": "ses-6f0d5ae11948",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:776c52e45a77afbc9aee571b4b6d9f0fccfbdd376ca9d4a0350ed26d0076b94a",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777284965032ms",
+      "terminated_at": "1777284965355ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-6f95475d3ffc": {
+      "id": "ses-6f95475d3ffc",
+      "state": "created",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:88f7fefcfd0d85fd74aab7d02148d8c0266ca435b15da06880a522a96081d1d0",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779669584576ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-7017fe54ca69": {
+      "id": "ses-7017fe54ca69",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:8caf8cf05211c8ace501ccae66d03d04fbea807b0971a44c7bf539a82c24c9d8",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777239322401ms",
+      "terminated_at": "1777239322714ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-71ff3fb9fbfa": {
+      "id": "ses-71ff3fb9fbfa",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:7ab3fd4000b5c35739ee2ac81ba066cd2c25e0c28f81be4740262161a24761bb",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777244371167ms",
+      "terminated_at": "1777244371480ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-720c486b0b97": {
+      "id": "ses-720c486b0b97",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:6b87700bf265dba4488d1cb4301a725d3a0917596bee5299f141b160d407dc49",
+      "snapshot_dir": "./snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": [
+          {
+            "volume_id": "vol-8f8b0b6535db",
+            "attach_point": "/data",
+            "mode": "read-write",
+            "required": true
+          },
+          {
+            "volume_id": "vol-3ca3ce240f40",
+            "attach_point": "/cache",
+            "mode": "copy-on-write",
+            "required": true
+          }
+        ]
+      },
+      "created_at": "1776684815480ms",
+      "terminated_at": "1776684815482ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-79fe872900f3": {
+      "id": "ses-79fe872900f3",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:6687df932b72bbf29bc681030596e633d2af2cc255fd0e1f9c454db8110a6cf9",
+      "snapshot_dir": "./snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1776707502601ms",
+      "terminated_at": "1776707533643ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-7cf9da614785": {
+      "id": "ses-7cf9da614785",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:6b87700bf265dba4488d1cb4301a725d3a0917596bee5299f141b160d407dc49",
+      "snapshot_dir": "./snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": [
+          {
+            "volume_id": "vol-8f8b0b6535db",
+            "attach_point": "/data",
+            "mode": "read-write",
+            "required": true
+          },
+          {
+            "volume_id": "vol-3ca3ce240f40",
+            "attach_point": "/cache",
+            "mode": "copy-on-write",
+            "required": true
+          }
+        ]
+      },
+      "created_at": "1776684822290ms",
+      "terminated_at": "1776684822292ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-7e2371f295ca": {
+      "id": "ses-7e2371f295ca",
+      "state": "terminated",
+      "workload_name": "dev-shell",
+      "workload_version": "1.0.0",
+      "contract_digest": "blake3:ba1e3c6fb70a340343c573386819567b41d9f272a55b424476d619c25f29e9ad",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:f9e7a8d7ce9725761a3010b015e5e224d9caf2b103645523597e1abf70e55f9a",
+      "snapshot_dir": "./snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1776649517347ms",
+      "terminated_at": "1776649517366ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": true,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-7ee0af94a29c": {
+      "id": "ses-7ee0af94a29c",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:ece3f95b666c60ebf885451abf3968e999f51990473a040dffce551e515677aa",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777248301820ms",
+      "terminated_at": "1777248302159ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-8262027a0fb0": {
+      "id": "ses-8262027a0fb0",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:8079011a1702fbeb474ab3450dac54556530c7d6addcaa115b98404a4a3568ca",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1776650965622ms",
+      "terminated_at": "1776650966248ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-87edc3efe1f8": {
+      "id": "ses-87edc3efe1f8",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:bc8e527f0beaa1e64df07ab88a4c0a58d48996f73ff362ad5c2e299affabf566",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777249636582ms",
+      "terminated_at": "1777249636899ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-891baa4c38fa": {
+      "id": "ses-891baa4c38fa",
+      "state": "created",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:9dcd67bfb6dad11a81b369025bc0bac5a80d70d21cfe101e0d9fd6c8a3ddd54c",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779671161324ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-89c2c5e3d81b": {
+      "id": "ses-89c2c5e3d81b",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:61a6c7280ed55603b6a29a8a54f8b83d97abb224f8aaeff0fdef7c4cda5ebc8b",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777292380421ms",
+      "terminated_at": "1777292380944ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-8b2799b8b55d": {
+      "id": "ses-8b2799b8b55d",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:119e37898aca861871bad5b42920b5081004871425a241701762b6cf26a0cb7c",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777292577751ms",
+      "terminated_at": "1777292578091ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-8c586c7d4f52": {
+      "id": "ses-8c586c7d4f52",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:cd59f66360e8d84dc543bbeb14d5eaa9d62694be1ea6970c322c143e20862b6a",
+      "snapshot_dir": "./snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1776734440108ms",
+      "terminated_at": "1776734440115ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-8d8be04562c4": {
+      "id": "ses-8d8be04562c4",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:b6eeda4cd26ab7652ad2013a507644a775bd03f45b869a0cf633aa2ed7441ea8",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1776653141076ms",
+      "terminated_at": "1776653141567ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-8d92078a42c1": {
+      "id": "ses-8d92078a42c1",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:72d48afc04fa6e013b0f3acc0bf0992c87f4a2f81232d3bfb3f3d656021fccba",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777232763254ms",
+      "terminated_at": "1777232763577ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-8da11ed1d055": {
+      "id": "ses-8da11ed1d055",
+      "state": "created",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:d0c00afaaa7d0f34f4a0cf07635c82151a64dc8a14c39e384345a515ce6d1bdd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779668164138ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-8dd7d30ef78f": {
+      "id": "ses-8dd7d30ef78f",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:a9bee95150a42ae6a00f58071e7a7e2d3be4603a5aca3adee59c02ea38ddc6d0",
+      "snapshot_dir": "./snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1776708470793ms",
+      "terminated_at": "1776708532661ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-90da34192c0c": {
+      "id": "ses-90da34192c0c",
+      "state": "created",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:2226107fdf56e0a52d33c3bedc1f2d4bab4e8a3722e40922b02dd88496eea758",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779931702000ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-917fccda7d21": {
+      "id": "ses-917fccda7d21",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779934237335ms",
+      "terminated_at": "1779934254861ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-94551fa11549": {
+      "id": "ses-94551fa11549",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:9d111de46a2d3a848847d0625d231923b1696f32354f0fd535eb538207d9692c",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777233984823ms",
+      "terminated_at": "1777233986086ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-98c246ab6676": {
+      "id": "ses-98c246ab6676",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:21aa130a3762de2ec3d5e2ab0145fe2a48c7d3a9ce953bb2ab72fde8a0e25146",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777292494079ms",
+      "terminated_at": "1777292494457ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-98e84ecbf3c9": {
+      "id": "ses-98e84ecbf3c9",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779933499204ms",
+      "terminated_at": "1779933502665ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-9c177c6d5e8b": {
+      "id": "ses-9c177c6d5e8b",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:aceb0d7f5bf6ac2d50580215f599f92e8087ee4bcf225cfaa4cb2124b0f40bab",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777259004829ms",
+      "terminated_at": "1777259005154ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-9f0bc2148ae0": {
+      "id": "ses-9f0bc2148ae0",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:313e108cc6e15ab817fa6e21c9fe2e3ef17be141c47937acdfdd59a7d54b8d57",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777245319450ms",
+      "terminated_at": "1777245319791ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-a16697e9335f": {
+      "id": "ses-a16697e9335f",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:05f5e887b2e4a4b5cf55bb113752e61259035db0b091a8d683847bcea932b4ef",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777295010670ms",
+      "terminated_at": "1777295010993ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-a798ff64e281": {
+      "id": "ses-a798ff64e281",
+      "state": "created",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779931664958ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-aad6519f0e56": {
+      "id": "ses-aad6519f0e56",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:f4193d08d39dc78beead5ae884427819d69aa586288c76ad82e0bff5f9e3734a",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777255474429ms",
+      "terminated_at": "1777255474764ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-acd7ab8db8f5": {
+      "id": "ses-acd7ab8db8f5",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:902fb18ace34b517741b021a3968be324575074e417e176447b0958a8cf8d7a8",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777237275999ms",
+      "terminated_at": "1777237276338ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-ad0d1df07c2c": {
+      "id": "ses-ad0d1df07c2c",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:7325e9a0c4e0ef4151b2058bc56e3d755d1fb360c9d15601f0eb5b153347c7bb",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777292723091ms",
+      "terminated_at": "1777292723428ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-ada0627ffed9": {
+      "id": "ses-ada0627ffed9",
+      "state": "created",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779931649855ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-adfe10769898": {
+      "id": "ses-adfe10769898",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:0d825097d23a2bfccebddd1ef2f8a088f0135c123c5787ef8a8b90e08b7c6f82",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777286203156ms",
+      "terminated_at": "1777286203503ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-afcce5ca2f67": {
+      "id": "ses-afcce5ca2f67",
+      "state": "created",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:fb0f5ad0e865fe649314bee7cd5005518650195dcc0fb6cfcfa124798feeba0f",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777292354066ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-b00e6c1cbae8": {
+      "id": "ses-b00e6c1cbae8",
+      "state": "created",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:5def0c6d400b1cba119d2365ac426a0cb14b2eb4eabf95176ecfebc1fe5be4f3",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779672681043ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-b2c1cd004523": {
+      "id": "ses-b2c1cd004523",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:10e7c55107f03b6d0c333969fa446e10298700e5233c020fae8b1016c0323c9c",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777237263416ms",
+      "terminated_at": "1777237263734ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-b5d3f3d6b74b": {
+      "id": "ses-b5d3f3d6b74b",
+      "state": "created",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779935925665ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-b72d0dab1143": {
+      "id": "ses-b72d0dab1143",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779934091196ms",
+      "terminated_at": "1779934108720ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-b7d166ebd1aa": {
+      "id": "ses-b7d166ebd1aa",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:c7753d3b3aad3ef58ca94bde1a918ac5d35786fe2967a31dad8c5a22101f78f8",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777237335259ms",
+      "terminated_at": "1777237335582ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-bf464e638eac": {
+      "id": "ses-bf464e638eac",
+      "state": "created",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779935215716ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-c36182d8b1f4": {
+      "id": "ses-c36182d8b1f4",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:ff4182b2450c0cc68b4d6da9b70330d12d54c069ce4777f23d95ba21db768b4f",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777255147462ms",
+      "terminated_at": "1777255147779ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-ca28feb7a5bb": {
+      "id": "ses-ca28feb7a5bb",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779937260764ms",
+      "terminated_at": "1779937281943ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-cf1f2d93d98c": {
+      "id": "ses-cf1f2d93d98c",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779933982238ms",
+      "terminated_at": "1779933996272ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-cfec4d2662dc": {
+      "id": "ses-cfec4d2662dc",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:cd59f66360e8d84dc543bbeb14d5eaa9d62694be1ea6970c322c143e20862b6a",
+      "snapshot_dir": "./snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1776734440016ms",
+      "terminated_at": "1776734440024ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-d5a77436bdb2": {
+      "id": "ses-d5a77436bdb2",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779937236851ms",
+      "terminated_at": "1779937257725ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-d66302504c33": {
+      "id": "ses-d66302504c33",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:bfcdad1d56340467ef3451fc5b2614136df8e6995d4e71745c02bcd730cc0a35",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1776651318151ms",
+      "terminated_at": "1776651321259ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-d76a95cd1fc7": {
+      "id": "ses-d76a95cd1fc7",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:c617405aa8b66818c1288af0c74902b8f71c810e35d4f69ce2adfd8d96a3d105",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777234562158ms",
+      "terminated_at": "1777234562514ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-d888ffd8d402": {
+      "id": "ses-d888ffd8d402",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779934183599ms",
+      "terminated_at": "1779934201068ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-dcde322da0f5": {
+      "id": "ses-dcde322da0f5",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:034b3d14416faf497803953f04c99df4aa8ebaf55e9238923a32dfb57551a27f",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777237230306ms",
+      "terminated_at": "1777237230653ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-de75482d1a84": {
+      "id": "ses-de75482d1a84",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779934741577ms",
+      "terminated_at": "1779934764208ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-de79ba4e6d1a": {
+      "id": "ses-de79ba4e6d1a",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:61dc917f0902173a3120d07ef7f698e521cce2a9943594f5552974797f8cf8c1",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1777285217847ms",
+      "terminated_at": "1777285218188ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-dfcc397c142a": {
+      "id": "ses-dfcc397c142a",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:6687df932b72bbf29bc681030596e633d2af2cc255fd0e1f9c454db8110a6cf9",
+      "snapshot_dir": "./snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1776707447370ms",
+      "terminated_at": "1776707478428ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-e06183056c3f": {
+      "id": "ses-e06183056c3f",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:eee5ffb2a62272d374ddb4d070d4b20be2eb3df113ecec408adcdd0e4ba4b897",
+      "snapshot_dir": "./snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1776708177453ms",
+      "terminated_at": "1776708238881ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-e2ea8f404d13": {
+      "id": "ses-e2ea8f404d13",
+      "state": "created",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779935572628ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-e6f2b2f5dfdc": {
+      "id": "ses-e6f2b2f5dfdc",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779934581116ms",
+      "terminated_at": "1779934601307ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-eac349005916": {
+      "id": "ses-eac349005916",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779936776956ms",
+      "terminated_at": "1779936797712ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-eb1f6c0dcca3": {
+      "id": "ses-eb1f6c0dcca3",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:e54a9b362bd605c1e70b7a88b69238a521e1bcda1fd8fb09cb0781833f1bf3e3",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1776651537710ms",
+      "terminated_at": "1776651540717ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-edf42335c687": {
+      "id": "ses-edf42335c687",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:a9bee95150a42ae6a00f58071e7a7e2d3be4603a5aca3adee59c02ea38ddc6d0",
+      "snapshot_dir": "./snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1776708532785ms",
+      "terminated_at": "1776708594545ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-eee31e0c8d1b": {
+      "id": "ses-eee31e0c8d1b",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0001",
+      "artifact_identity": "blake3:85b6df13cf44549279815e3ad439ae02097147c3edea1a27b26b83ba40b3f1dd",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0001",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1779932926260ms",
+      "terminated_at": "1779932929756ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-f3034aefcb45": {
+      "id": "ses-f3034aefcb45",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:5b37c472ddc784e66d758667c6a85726a5563d6bcc3087db81cdb5e312ad0a4b",
+      "snapshot_dir": "./snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1776802367782ms",
+      "terminated_at": "1776802367840ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-f471d2ad1e30": {
+      "id": "ses-f471d2ad1e30",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:b26252597577a3af70a319e93cb77a7a64bc836a5ed8e01b045caabae44fac50",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1776652314460ms",
+      "terminated_at": "1776652315367ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-f936407bc4fe": {
+      "id": "ses-f936407bc4fe",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:0762aacb6fb65a1003d955b4f59e20cf71774e3a69e31a3e189c1a6d665014b2",
+      "snapshot_dir": "./snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1776707899960ms",
+      "terminated_at": "1776707961391ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    },
+    "ses-fd285f73a868": {
+      "id": "ses-fd285f73a868",
+      "state": "terminated",
+      "workload_name": "anonymous",
+      "workload_version": "0.0.0",
+      "contract_digest": "",
+      "snapshot_ref": "v86-machine/snap-v86-machine-0002",
+      "artifact_identity": "blake3:e6f273efbe91edd2e2208d07ccd722499235dead4cb3399f6a4c3c1157d62582",
+      "snapshot_dir": "/snapshots/v86-machine/snap-v86-machine-0002",
+      "storage": {
+        "bindings": []
+      },
+      "created_at": "1776650797160ms",
+      "terminated_at": "1776650797678ms",
+      "reset_count": 0,
+      "total_cycles": 0,
+      "restore_policy": "strict",
+      "workload_admitted": false,
+      "signed": false,
+      "metadata": {}
+    }
+  }
+}

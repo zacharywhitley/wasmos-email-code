@@ -1,0 +1,15 @@
+#!/bin/busybox sh
+/bin/busybox --install -s /bin 2>/dev/null
+/bin/busybox --install -s /sbin 2>/dev/null
+mount -t proc proc /proc 2>/dev/null
+mount -t sysfs sysfs /sys 2>/dev/null
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mount -t tmpfs tmpfs /tmp 2>/dev/null
+export PATH=/bin:/sbin
+export HOME=/root
+export TERM=xterm
+export PS1='wm \w> '
+echo ''
+echo '  WebMachine (virtiofs root)'
+echo ''
+exec sh </dev/ttyS0 >/dev/ttyS0 2>&1

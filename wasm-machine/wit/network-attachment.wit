@@ -1,0 +1,75 @@
+/// network-attachment: declarative network realization backends.
+///
+/// A network attachment is an admitted capability — the machine gets
+/// permitted reachability, the VPN/tunnel/bridge is a deployment detail.
+///
+/// Backends:
+///   wireguard-vpn  — WireGuard overlay network
+///   host-network   — host routing/bridging
+///   packet-net     — direct TUN/TAP
+///   wasi-sockets   — component-level WASI sockets (no kernel NIC)
+
+package webmachine:network@0.1.0;
+
+interface network-attachment {
+    use packet-net.{packet-mode, net-error};
+
+    /// Network backend kind.
+    enum backend-kind {
+        /// WireGuard VPN overlay.
+        wireguard-vpn,
+        /// Host-provided routing.
+        host-network,
+        /// Direct packet-net (TUN/TAP).
+        packet-net,
+        /// WASI sockets only (no kernel NIC).
+        wasi-sockets,
+    }
+
+    /// A peer in a WireGuard VPN.
+    record wireguard-peer {
+        /// Human-readable name.
+        name: string,
+        /// Base64-encoded public key.
+        public-key: string,
+        /// Optional endpoint (host:port).
+        endpoint: option<string>,
+        /// Routable CIDRs for this peer.
+        allowed-ips: list<string>,
+        /// Keepalive interval (seconds, 0 = disabled).
+        keepalive: u16,
+    }
+
+    /// Network authority for an attachment.
+    record network-authority {
+        /// May establish outbound connections.
+        may-connect: bool,
+        /// May accept inbound connections.
+        may-listen: bool,
+        /// Routable destination CIDRs.
+        may-route: list<string>,
+        /// May resolve DNS.
+        may-resolve-dns: bool,
+    }
+
+    /// An admitted network attachment.
+    record attachment-config {
+        /// Attachment name.
+        name: string,
+        /// Backend kind.
+        backend: backend-kind,
+        /// Interface name (e.g., "wg0").
+        interface: option<string>,
+        /// Assigned IP addresses.
+        addresses: list<string>,
+        /// Authority.
+        authority: network-authority,
+    }
+
+    /// Realize a network attachment from configuration.
+    /// Returns a handle for the realized attachment.
+    realize: func(config: attachment-config) -> result<u32, string>;
+
+    /// Tear down a realized attachment.
+    teardown: func(handle: u32) -> result<_, string>;
+}

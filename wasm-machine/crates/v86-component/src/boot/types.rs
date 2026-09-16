@@ -1,0 +1,573 @@
+//! Core boot subsystem types.
+//!
+//! All four canonical structures from §22.4 of the design doc plus
+//! the supporting enums and small structs.  Pure data — no I/O, no
+//! references to v86-core, no JSON escape hatches.  This module is
+//! intentionally substrate-agnostic so a future implementation can
+//! reuse the same types behind a different CPU model.
+//!
+//! Some types in this file are not yet read by any v1 code path
+//! (e.g. `BootDiagnostics`, `ProviderMetadata`, `BootReport`).  They
+//! are part of the spec'd contract — additional providers and the
+//! eventual diagnostics recorder will populate them.
+
+#![allow(dead_code)]
+//!
+//! Decisions captured from the spec clarification round:
+//!
+//! 1. `MemorySegment::tag` is purely advisory (diagnostics only).
+//!    The substrate's `apply_handoff` ignores it.
+//! 2. Providers receive eager bytes via `ArtifactSource::Bytes(_)`.
+//!    The resolver layer (in `main.rs`) reads files before the
+//!    request reaches a provider.  Disks are NOT artifacts.
+//! 3. `CpuInit` is a typed struct covering exactly v86's
+//!    `global_pointers` surface (~30 fields).  No JSON escape hatch.
+
+use std::time::Duration;
+
+// ----------------------------------------------------------------------
+// BootRequest — what the control plane hands to the boot manager.
+// ----------------------------------------------------------------------
+
+/// A complete boot intent: which provider, against which machine
+/// profile, with which artifacts and what configuration.
+///
+/// Profile identity is three flat fields (`profile_id`,
+/// `profile_version`, `guest_memory_bytes`) used to resolve a
+/// [`crate::profile::MachineProfileDescriptor`] at validation
+/// time.  The `devices` field carries the control plane's
+/// per-request assembly — the boot manager validates it against
+/// the descriptor before any provider runs.
+#[derive(Debug, Clone)]
+pub struct BootRequest {
+    /// Profile id to validate against (e.g. `"linux-direct-v1"`).
+    /// Stable string that must match an entry in
+    /// [`crate::profile::registry`].
+    pub profile_id: &'static str,
+    /// Expected profile version — rejected if it doesn't match
+    /// the registry's current version for `profile_id`.
+    pub profile_version: u32,
+    /// Declared guest RAM size.  Used by the provider to size
+    /// its memory segments and by the validator's
+    /// `min_ram_bytes` check.
+    pub guest_memory_bytes: u64,
+    pub provider_id: String,
+    pub artifacts: Vec<BootArtifact>,
+    pub config: BootConfig,
+    pub capabilities: CapabilitySet,
+    pub fallback_policy: FallbackPolicy,
+    pub determinism: DeterminismMode,
+    /// Structured device declarations for the Machine Profile
+    /// Component validator.  Populated by the control plane
+    /// from its per-mode assembly knowledge
+    /// (`main.rs::devices_for_mode`).
+    pub devices: Vec<crate::profile::DeviceDecl>,
+}
+
+impl BootRequest {
+    /// Look up an artifact by id.  Used by providers that need a
+    /// specific named input (e.g. linux-direct asks for "kernel").
+    pub fn artifact(&self, id: &str) -> Option<&BootArtifact> {
+        self.artifacts.iter().find(|a| a.artifact_id == id)
+    }
+}
+
+// ----------------------------------------------------------------------
+// BootArtifact — a typed input the provider consumes.
+// ----------------------------------------------------------------------
+
+/// A single typed boot input — kernel image, initrd, firmware blob,
+/// boot script, etc.  In v1 the resolver always populates `source`
+/// as `Bytes(_)` before the request reaches a provider; future
+/// versions may add `Path` / `Url` variants for lazy resolution.
+#[derive(Debug, Clone)]
+pub struct BootArtifact {
+    pub artifact_id: String,
+    pub artifact_type: ArtifactType,
+    pub source: ArtifactSource,
+    pub content_hash: Option<String>,
+    pub format_hint: Option<String>,
+    pub trust_state: TrustState,
+}
+
+impl BootArtifact {
+    /// Provider-facing accessor.  Panics if the source isn't
+    /// `Bytes(_)` — the resolver is required to read every artifact
+    /// before the request reaches the provider.  This invariant
+    /// keeps providers I/O-free and easy to test.
+    pub fn bytes(&self) -> &[u8] {
+        match &self.source {
+            ArtifactSource::Bytes(b) => b,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.bytes().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bytes().is_empty()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum ArtifactSource {
+    /// Already-loaded bytes — the only variant the provider sees in v1.
+    Bytes(Vec<u8>),
+    // Future: Path(PathBuf), Url(String), Stream(...)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ArtifactType {
+    /// Linux kernel bzImage.
+    LinuxKernel,
+    /// Linux initrd / initramfs (cpio archive, optionally compressed).
+    Initrd,
+    /// BIOS / firmware ROM image (SeaBIOS, OVMF, VGA BIOS, option ROMs).
+    FirmwareImage,
+    /// Firmware variable store (e.g. OVMF NVRAM).
+    FirmwareVars,
+    /// iPXE-compatible boot script.
+    BootScript,
+    /// Higher-level boot manifest (JSON / TOML).
+    BootManifest,
+    /// Opaque configuration blob.
+    ConfigBlob,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum TrustState {
+    Unknown,
+    Unverified,
+    Verified,
+    Rejected,
+}
+
+// ----------------------------------------------------------------------
+// BootConfig — provider-namespaced configuration.
+// ----------------------------------------------------------------------
+
+/// Configuration values the boot manager passes through to the
+/// provider.  Top-level fields are common to all providers; the
+/// `provider_specific` map is the per-provider extension point.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BootConfig {
+    /// Kernel / firmware command line.  Empty if not used.
+    pub cmdline: String,
+}
+
+// ----------------------------------------------------------------------
+// CapabilitySet — coarse v1 capability flags (intentionally simple).
+// ----------------------------------------------------------------------
+
+/// Coarse-grained capability flags.  v1 uses booleans because there's
+/// only one resolver and one substrate; v2 will replace these with
+/// typed handles for per-artifact least-privilege.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize,
+)]
+pub struct CapabilitySet {
+    pub artifact_read: bool,
+    pub storage_read: bool,
+    pub storage_write: bool,
+    pub network_read: bool,
+    pub network_write: bool,
+    pub persistent_vars: bool,
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize,
+)]
+pub enum FallbackPolicy {
+    /// Fail immediately if the chosen provider fails.
+    #[default]
+    Strict,
+    /// If the primary provider fails at any phase before the handoff,
+    /// retry the full pipeline with this secondary provider id.  The
+    /// secondary runs against the same `BootRequest` — same machine
+    /// profile, same artifacts, same capabilities.  Chains started by
+    /// the primary do NOT fall back; only the top-level dispatch does.
+    TrySecondary { provider_id: String },
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize,
+)]
+pub enum DeterminismMode {
+    /// No additional determinism enforcement.  v1 default.
+    #[default]
+    BestEffort,
+    /// Pin all artifact hashes; fail if any input changes.
+    Pinned,
+    /// Pin everything *and* refuse non-deterministic providers.
+    Strict,
+}
+
+// ----------------------------------------------------------------------
+// BootHandoff — what the provider returns to the manager.
+// ----------------------------------------------------------------------
+
+/// The state the substrate needs to start executing the guest.  Pure
+/// data — no v86-specific types, no pointers, no I/O.  The substrate
+/// applies it via `boot::apply::apply_handoff`.
+#[derive(Debug, Clone)]
+pub struct BootHandoff {
+    /// How to initialise the CPU before execution starts.
+    /// `Reset` means "use the v86 substrate's reset_cpu defaults
+    /// verbatim" — what firmware-based providers (SeaBIOS, OVMF)
+    /// want, since the firmware does its own real-mode setup.
+    /// `Explicit(_)` means "apply this typed CpuInit on top of the
+    /// reset state" — what firmware-bypass providers like
+    /// linux-direct want.
+    pub cpu: CpuStartState,
+    /// Memory regions the substrate must populate before execution
+    /// starts.  Each segment carries its own bytes.
+    pub memory: Vec<MemorySegment>,
+    /// Diagnostic metadata about how the handoff was constructed.
+    pub metadata: BootMetadata,
+    /// If `Some`, the boot manager should treat this as a
+    /// `Chain(NextStageRequest)` rather than a final handoff.  v1
+    /// providers all return `None`.
+    pub next_stage: Option<NextStageRequest>,
+}
+
+/// How the substrate should set up the CPU before running.
+#[derive(Debug, Clone)]
+pub enum CpuStartState {
+    /// Use v86's reset_cpu defaults verbatim — real-mode entry at
+    /// CS:IP = 0xF000:0xFFF0.  Used by firmware boot.
+    Reset,
+    /// Apply this typed CPU state on top of reset.  Used by
+    /// firmware-bypass boot like linux-direct.
+    Explicit(CpuInit),
+}
+
+#[derive(Debug, Clone)]
+pub struct MemorySegment {
+    pub guest_pa: u64,
+    pub data: Vec<u8>,
+    /// Diagnostic back-reference: which artifact (if any) the bytes
+    /// in this segment came from.
+    pub artifact_id: Option<String>,
+    pub writable: bool,
+    pub executable: bool,
+    /// Free-form label for diagnostics.  The substrate ignores this.
+    pub tag: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BootMetadata {
+    pub provider_id: String,
+    pub machine_profile_id: String,
+    pub entry_point_description: String,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NextStageRequest {
+    pub provider_id: String,
+    pub profile_id: &'static str,
+    pub profile_version: u32,
+    pub guest_memory_bytes: u64,
+    pub artifacts: Vec<BootArtifact>,
+    pub config: BootConfig,
+}
+
+// ----------------------------------------------------------------------
+// CpuInit — typed CPU state covering v86's global_pointers surface.
+// ----------------------------------------------------------------------
+
+/// Initial CPU state the substrate writes to v86's `global_pointers`
+/// before `main_loop` starts.  ~30 fields covering exactly the
+/// register surface our four planned providers exercise:
+/// linux-direct, seabios, ovmf, and ipxe-script-chain-to-linux.
+///
+/// Explicitly *not* in scope for v1 (add when a provider asks):
+///   * FPU state (st0..st7, control/status/tag, fpu_ip)
+///   * SSE/MMX (xmm0..7, mxcsr)
+///   * MSRs (sysenter_*, IA32_*)
+///   * Debug registers
+///   * Per-CPU state for SMP
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CpuInit {
+    // General purpose
+    pub eax: u32,
+    pub ebx: u32,
+    pub ecx: u32,
+    pub edx: u32,
+    pub esi: u32,
+    pub edi: u32,
+    pub ebp: u32,
+    pub esp: u32,
+
+    // Instruction pointer + flags
+    pub eip: u32,
+    pub eflags: u32,
+
+    // Control registers
+    pub cr0: u32,
+    pub cr2: u32,
+    pub cr3: u32,
+    pub cr4: u32,
+
+    // Segments — six of them, all with cached descriptor state.
+    pub cs: SegmentReg,
+    pub ds: SegmentReg,
+    pub es: SegmentReg,
+    pub ss: SegmentReg,
+    pub fs: SegmentReg,
+    pub gs: SegmentReg,
+
+    // Descriptor table registers.
+    pub gdtr: DescriptorTableReg,
+    pub idtr: DescriptorTableReg,
+
+    // CPU mode flags.
+    pub protected_mode: bool,
+    pub is_32: bool,
+    pub stack_size_32: bool,
+    pub cpl: u8,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SegmentReg {
+    pub selector: u16,
+    pub base: u32,
+    pub limit: u32,
+    pub access: u8,
+    pub is_null: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DescriptorTableReg {
+    pub base: u32,
+    pub limit: u16,
+}
+
+// ----------------------------------------------------------------------
+// BootStageResult — provider returns either a final handoff or a
+// chain request that the manager dispatches to a different provider.
+// ----------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub enum BootStageResult {
+    Final(BootHandoff),
+    Chain(NextStageRequest),
+}
+
+// ----------------------------------------------------------------------
+// BootDiagnostics — structured record of how the boot went.
+// ----------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default)]
+pub struct BootDiagnostics {
+    pub provider_id: String,
+    pub machine_profile_id: String,
+    pub phases: Vec<BootPhaseRecord>,
+    pub artifacts: Vec<ResolvedArtifactRecord>,
+    pub warnings: Vec<String>,
+    pub notes: Vec<String>,
+    pub errors: Vec<BootError>,
+    pub timeline: Vec<TimedCheckpoint>,
+    pub determinism_notes: Vec<String>,
+    /// §19.3 measured boot events emitted by the provider's
+    /// `measured_boot_events` hook.  The manager never looks at
+    /// these; they're passthrough data for a future attestation
+    /// consumer to read from.
+    pub measured_events: Vec<MeasuredBootEvent>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BootPhaseRecord {
+    pub phase: BootPhase,
+    pub at: Duration,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootPhase {
+    Unconfigured,
+    Configured,
+    Validated,
+    ArtifactsResolved,
+    Preparing,
+    HandoffReady,
+    Transferred,
+    Failed,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedArtifactRecord {
+    pub artifact_id: String,
+    pub artifact_type: ArtifactType,
+    pub size: usize,
+    pub hash: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TimedCheckpoint {
+    pub label: String,
+    pub at: Duration,
+}
+
+// ----------------------------------------------------------------------
+// BootError — structured failure classes (§22.10).
+// ----------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BootError {
+    ConfigurationError(String),
+    ProfileIncompatibility(String),
+    ArtifactMissing { artifact_id: String },
+    ArtifactTypeMismatch { artifact_id: String, expected: ArtifactType, actual: ArtifactType },
+    ArtifactTrustFailure { artifact_id: String },
+    CapabilityDenied(String),
+    ProviderPreparationFailed(String),
+    HandoffConstructionFailed(String),
+    NextStageRejected(String),
+    ChainHopLimitExceeded { limit: u32 },
+    Unsupported(String),
+}
+
+impl std::fmt::Display for BootError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BootError::ConfigurationError(s) => write!(f, "configuration error: {}", s),
+            BootError::ProfileIncompatibility(s) => write!(f, "profile incompatibility: {}", s),
+            BootError::ArtifactMissing { artifact_id } => {
+                write!(f, "artifact missing: {}", artifact_id)
+            }
+            BootError::ArtifactTypeMismatch { artifact_id, expected, actual } => write!(
+                f,
+                "artifact type mismatch for {}: expected {:?}, got {:?}",
+                artifact_id, expected, actual,
+            ),
+            BootError::ArtifactTrustFailure { artifact_id } => {
+                write!(f, "artifact trust failure: {}", artifact_id)
+            }
+            BootError::CapabilityDenied(s) => write!(f, "capability denied: {}", s),
+            BootError::ProviderPreparationFailed(s) => {
+                write!(f, "provider preparation failed: {}", s)
+            }
+            BootError::HandoffConstructionFailed(s) => {
+                write!(f, "handoff construction failed: {}", s)
+            }
+            BootError::NextStageRejected(s) => write!(f, "next stage rejected: {}", s),
+            BootError::ChainHopLimitExceeded { limit } => {
+                write!(f, "chain hop limit exceeded (limit = {})", limit)
+            }
+            BootError::Unsupported(s) => write!(f, "unsupported: {}", s),
+        }
+    }
+}
+
+impl std::error::Error for BootError {}
+
+// ----------------------------------------------------------------------
+// ProviderMetadata + ValidationResult — what providers describe and
+// return from validate().
+// ----------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct ProviderMetadata {
+    pub provider_id: &'static str,
+    pub provider_version: &'static str,
+    pub required_artifact_types: &'static [ArtifactType],
+    pub required_capabilities: CapabilitySet,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ValidationResult {
+    pub ok: bool,
+    pub messages: Vec<ValidationMessage>,
+}
+
+impl ValidationResult {
+    pub fn pass() -> Self {
+        Self { ok: true, messages: vec![] }
+    }
+
+    pub fn fail(msg: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            messages: vec![ValidationMessage { fatal: true, message: msg.into() }],
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ValidationMessage {
+    pub fatal: bool,
+    pub message: String,
+}
+
+// ----------------------------------------------------------------------
+// BootReport — what providers return from report() after prepare.
+// ----------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default)]
+pub struct BootReport {
+    pub provider_id: String,
+    pub warnings: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+// ----------------------------------------------------------------------
+// MeasuredBootEvent — §19.3 of the boot component design, no-op by
+// default.  A measured-boot event is a record "this boot step
+// observed these exact bytes at this exact address", the kind of
+// thing TPM-backed attestation systems extend into PCRs.  Providers
+// can optionally emit events describing the artifacts they consumed
+// and the memory regions they populated; the manager collects them
+// into `BootDiagnostics::measured_events` without otherwise
+// interpreting them.
+//
+// v1 does *not* hash anything, sign anything, or talk to a TPM.  The
+// events exist so that a future attestation hook has a stable place
+// to read from, and so that the spec arc (§19.3) has a concrete
+// anchor rather than a TODO.
+// ----------------------------------------------------------------------
+
+/// A single observation recorded by a provider during `prepare`.
+#[derive(Debug, Clone)]
+pub struct MeasuredBootEvent {
+    /// Human-readable label for the thing being measured
+    /// (e.g. "kernel", "initrd", "ovmf", "cpu-init").
+    pub label: String,
+    /// What kind of measurement this is.  v1 ships two kinds;
+    /// future versions can add more.
+    pub kind: MeasuredEventKind,
+    /// Content-addressed digest of the measured bytes, if any.
+    /// `None` means the provider wanted to mark the event without
+    /// actually hashing (either because the artifact is already
+    /// hashed by the resolver, or because hashing is deferred).
+    /// The format is a hex string prefixed by algorithm name,
+    /// e.g. `"sha256:abcdef…"`.
+    pub digest: Option<String>,
+    /// Byte size of the measured content.  `None` if not applicable
+    /// (e.g. a CPU-init record has no natural size).
+    pub size: Option<u64>,
+    /// Provider-specific free-form note.  Not interpreted by the
+    /// manager; useful for a human reading `BootDiagnostics`.
+    pub note: Option<String>,
+}
+
+/// Discriminates the different kinds of measurement a provider
+/// might want to record.  Kept intentionally small in v1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeasuredEventKind {
+    /// A boot artifact was consumed — firmware, kernel, initrd,
+    /// OVMF image, etc.  Typically carries a content digest.
+    Artifact,
+    /// A CPU-initial-state record — the handoff's
+    /// `CpuInit` fields, or equivalent.
+    CpuInit,
+    /// A memory-map entry — the handoff installed content at
+    /// a particular guest-physical address.
+    MemorySegment,
+    /// A catch-all for provider-specific events that don't fit
+    /// into the above.  The `label` and `note` fields carry the
+    /// meaning.
+    Other,
+}
+

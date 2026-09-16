@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebMachine Consent</title>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<nav id="nav" class="nav"></nav>
+<main>
+    <section class="card" id="signed-in-card" hidden>
+        <h1>Signed in</h1>
+        <p class="lead">You are signed in as <strong id="who"></strong>.</p>
+        <p class="lead" id="expiry"></p>
+        <div style="display:flex; gap:10px;">
+            <a class="btn btn-primary" href="./consent.html">Open consent listener</a>
+            <button class="btn btn-secondary" id="logout-btn" type="button">Log out</button>
+        </div>
+    </section>
+
+    <section class="card" id="signed-out-card" hidden>
+        <h1>WebMachine Consent</h1>
+        <p class="lead">
+            This is where you approve or reject WebAuthn ceremonies your
+            machines have delegated to you as their admitting user.
+        </p>
+        <div style="display:flex; gap:10px;">
+            <a class="btn btn-primary" href="./login.html">Log in</a>
+            <a class="btn btn-secondary" href="./register.html">Register a passkey</a>
+        </div>
+    </section>
+</main>
+
+<script type="module">
+    import { renderNav, getLiveSession, clearSession, $ } from "./app.js";
+
+    renderNav();
+    const s = getLiveSession();
+    if (s) {
+        $("#signed-in-card").hidden = false;
+        $("#who").textContent = s.principal_id;
+        const rem = Math.max(0, s.expires_at_ms - Date.now());
+        const mins = Math.round(rem / 60000);
+        $("#expiry").textContent = `Session expires in about ${mins} minute${mins === 1 ? "" : "s"}.`;
+        $("#logout-btn").addEventListener("click", () => {
+            clearSession();
+            window.location.reload();
+        });
+    } else {
+        $("#signed-out-card").hidden = false;
+    }
+</script>
+</body>
+</html>

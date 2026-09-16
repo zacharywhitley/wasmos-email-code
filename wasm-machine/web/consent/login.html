@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Log in — WebMachine Consent</title>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<nav id="nav" class="nav"></nav>
+<main>
+    <section class="card">
+        <h1>Log in</h1>
+        <p class="lead">
+            Sign in with your passkey to open a consent listener.
+        </p>
+        <form id="login-form">
+            <div class="form-row">
+                <label for="username">Username</label>
+                <input id="username" type="text" autocomplete="username webauthn"
+                       required minlength="1" maxlength="128"
+                       autocapitalize="none" autocorrect="off" spellcheck="false">
+            </div>
+            <div style="display:flex; gap:10px;">
+                <button class="btn btn-primary" type="submit" id="submit-btn">
+                    Log in
+                </button>
+                <a class="btn btn-secondary" href="./register.html">Register a passkey</a>
+            </div>
+        </form>
+        <div class="status" id="status" data-kind="idle"></div>
+    </section>
+</main>
+
+<script type="module">
+    import { renderNav, $, setStatus, setSession, clearSession } from "./app.js";
+    import { login } from "./webauthn.js";
+
+    renderNav();
+
+    const form = $("#login-form");
+    const usernameInput = $("#username");
+    const btn = $("#submit-btn");
+    const status = $("#status");
+
+    form.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const username = usernameInput.value.trim();
+        if (!username) {
+            setStatus(status, "error", "username is required");
+            return;
+        }
+        btn.disabled = true;
+        setStatus(status, "info", "Talking to your authenticator…");
+        try {
+            const result = await login(username);
+            setSession({
+                session_token: result.session_token,
+                expires_at_ms: result.expires_at_ms,
+                principal_id: result.principal_id,
+            });
+            setStatus(status, "ok", `Signed in as ${result.principal_id}. Opening consent listener…`);
+            window.location.href = "./consent.html";
+        } catch (e) {
+            // Any non-200 (including 401) is treated as authentication failed;
+            // wipe any stale session artefacts.
+            if (e && e.status === 401) clearSession();
+            setStatus(status, "error", (e && e.message) || String(e));
+        } finally {
+            btn.disabled = false;
+        }
+    });
+</script>
+</body>
+</html>

@@ -1,0 +1,309 @@
+// v86 boot subsystem WIT package.
+//
+// This is a documentation-quality specification of the boot manager's
+// external API, distilled from the Rust boot types in
+// `crates/v86-component/src/boot/`.  It is not yet wired into the
+// component build — the v86-component binary still exports a plain
+// wasi:cli/command world.  This WIT is the contract that future
+// codegen (via wit-bindgen or the component model's bindgen) will
+// consume, and the canonical description of what an external host
+// needs to know to drive the boot subsystem.
+//
+// Design sources:
+//   * §22.4 of the "WebMachine Boot Component Design" spec
+//   * crates/v86-component/src/boot/types.rs
+//   * crates/v86-component/src/boot/provider.rs
+//   * crates/v86-component/src/boot/manager.rs
+//
+// Versioning: 0.1.0 tracks the substrate's current `BootProvider`
+// trait shape.  Breaking changes to the Rust types bump the minor
+// version; additive changes (new profile ids, new artifact types,
+// new diagnostic phases) are backward-compatible.
+
+package v86:boot@0.1.0;
+
+// ---------------------------------------------------------------------
+// Types — the canonical external vocabulary.  These mirror the Rust
+// `types.rs` module but omit purely-internal fields (CpuInit,
+// MemorySegment, BootStageResult) that external callers don't need.
+// ---------------------------------------------------------------------
+
+interface types {
+    /// Identifier of a known machine profile.  v1 values include
+    /// `linux-direct-v1`, `legacy-pc-v1`, `uefi-pc-v1`, `netboot-v1`,
+    /// `test-payload-v1`, and `pcitest-v1`.  New profiles can be added
+    /// without breaking the WIT.
+    type profile-id = string;
+
+    /// Identifier of a known provider.  v1 values mirror
+    /// `default_lookup` in manager.rs.
+    type provider-id = string;
+
+    /// Artifact content-addressed hash (hex string, algorithm-
+    /// prefixed e.g. "sha256:abc...").  Used by Pinned / Strict
+    /// determinism modes to verify inputs haven't drifted.
+    type content-hash = string;
+
+    /// Coarse artifact classification.  Providers declare which types
+    /// they consume in their metadata; the manager rejects requests
+    /// whose artifacts don't match.
+    enum artifact-type {
+        linux-kernel,
+        initrd,
+        firmware-image,
+        firmware-vars,
+        boot-script,
+        boot-manifest,
+        config-blob,
+    }
+
+    /// Per-artifact trust signal.  The resolver populates this as
+    /// part of reading the artifact from its source; the manager
+    /// rejects artifacts tagged `rejected` and `determinism-mode`
+    /// may additionally require `verified`.
+    enum trust-state {
+        unknown,
+        unverified,
+        verified,
+        rejected,
+    }
+
+    /// How strictly the manager enforces reproducibility.
+    ///
+    /// * `best-effort` — no additional checks (default).
+    /// * `pinned` — every artifact must carry a `content-hash`.
+    /// * `strict` — `pinned` plus every artifact must be `verified`.
+    enum determinism-mode {
+        best-effort,
+        pinned,
+        strict,
+    }
+
+    /// Fallback behaviour when the primary provider fails.
+    ///
+    /// Only the top-level dispatch is eligible for fallback; chained
+    /// stages always run under `strict`.  The retry itself is forced
+    /// to `strict` to prevent infinite fallback chains.
+    variant fallback-policy {
+        /// Fail immediately if the chosen provider fails.
+        strict,
+        /// If the primary fails, retry once with this provider id.
+        try-secondary(provider-id),
+    }
+
+    /// Coarse capability flags the request grants to providers.  v1
+    /// is intentionally bool-based; v2 will replace these with per-
+    /// artifact typed handles for least-privilege.
+    record capability-set {
+        artifact-read: bool,
+        storage-read: bool,
+        storage-write: bool,
+        network-read: bool,
+        network-write: bool,
+        persistent-vars: bool,
+    }
+
+    /// A single typed input the provider consumes.  The source is
+    /// always already-resolved bytes — the resolver layer reads
+    /// files / URLs / etc. before the request reaches a provider,
+    /// so providers never do I/O themselves.
+    record boot-artifact {
+        /// Stable id the provider uses to look the artifact up (e.g.
+        /// "kernel", "initrd", "seabios").
+        artifact-id: string,
+        artifact-type: artifact-type,
+        /// The artifact's bytes, already resolved.
+        bytes: list<u8>,
+        /// Optional content-addressed hash for pinning/verification.
+        content-hash: option<content-hash>,
+        /// Free-form hint about the byte format ("bzImage",
+        /// "cpio newc", "ipxe", ...).
+        format-hint: option<string>,
+        trust-state: trust-state,
+    }
+
+    /// Provider-namespaced configuration.  Top-level fields are
+    /// common to all providers; future versions may add a typed
+    /// per-provider extension.
+    record boot-config {
+        /// Kernel / firmware command line.  Empty if not used.
+        cmdline: string,
+    }
+
+    /// Feature flags describing what the machine profile supports.
+    record profile-features {
+        supports-pci: bool,
+        supports-ide: bool,
+        supports-serial: bool,
+        supports-legacy-bios: bool,
+        supports-uefi: bool,
+        supports-linux-boot-protocol-32: bool,
+        supports-persistent-vars: bool,
+    }
+
+    /// A typed description of the guest machine shape.  Distinct from
+    /// `boot-request` because the hardware view is decided by the
+    /// control plane independently of which boot intent runs on it.
+    record machine-profile {
+        id: profile-id,
+        version: u32,
+        guest-memory-bytes: u64,
+        features: profile-features,
+    }
+
+    /// A complete boot intent: which provider, against which machine
+    /// profile, with which artifacts and what configuration.
+    record boot-request {
+        machine-profile: machine-profile,
+        provider-id: provider-id,
+        artifacts: list<boot-artifact>,
+        config: boot-config,
+        capabilities: capability-set,
+        fallback-policy: fallback-policy,
+        determinism: determinism-mode,
+    }
+
+    /// Point-in-time state in the boot pipeline.  The manager
+    /// records each transition into `boot-diagnostics.phases` with
+    /// a timestamp so callers can build a boot timeline.
+    enum boot-phase {
+        unconfigured,
+        configured,
+        validated,
+        artifacts-resolved,
+        preparing,
+        handoff-ready,
+        transferred,
+        failed,
+    }
+
+    /// A single phase transition observed by the manager.
+    record boot-phase-record {
+        phase: boot-phase,
+        /// Milliseconds elapsed since the manager entered the
+        /// `configured` state for this boot.
+        at-ms: u64,
+        /// Optional free-form annotation — e.g. the chain hop
+        /// number for chained stages, or an error string for
+        /// failed transitions.
+        note: option<string>,
+    }
+
+    /// Catalog entry for one resolved artifact.  The manager
+    /// populates this from the request's artifact list when it
+    /// reaches `artifacts-resolved`.
+    record resolved-artifact-record {
+        artifact-id: string,
+        artifact-type: artifact-type,
+        size: u64,
+        hash: option<content-hash>,
+    }
+
+    /// A structured failure.  `configuration-error` covers most
+    /// input validation failures; the other variants carry
+    /// enough context for callers to distinguish substrate /
+    /// capability / chain problems.
+    variant boot-error {
+        configuration-error(string),
+        profile-incompatibility(string),
+        artifact-missing(string),
+        artifact-type-mismatch(string),
+        artifact-trust-failure(string),
+        capability-denied(string),
+        provider-preparation-failed(string),
+        handoff-construction-failed(string),
+        next-stage-rejected(string),
+        chain-hop-limit-exceeded(u32),
+        unsupported(string),
+    }
+
+    /// Structured record of how the boot went.  Always populated,
+    /// even on failure, so callers can build error UIs without
+    /// additional logging channels.
+    record boot-diagnostics {
+        provider-id: provider-id,
+        machine-profile-id: profile-id,
+        phases: list<boot-phase-record>,
+        artifacts: list<resolved-artifact-record>,
+        warnings: list<string>,
+        notes: list<string>,
+        errors: list<boot-error>,
+    }
+
+    /// Outcome of a boot-manager run.  `diagnostics` is always
+    /// populated; `outcome` carries either a short human-readable
+    /// description of the handoff (for successful boots) or a
+    /// structured `boot-error`.  The substrate has already been
+    /// configured at the point this value is returned — the host
+    /// doesn't need to apply anything further.
+    record boot-outcome {
+        outcome: result<string, boot-error>,
+        diagnostics: boot-diagnostics,
+    }
+
+    /// Static declaration of what a provider supports.  Surface
+    /// this via `boot-manager.list-providers` so external callers
+    /// can discover the available options without hardcoding
+    /// provider ids.
+    record provider-metadata {
+        provider-id: provider-id,
+        provider-version: string,
+        supported-profiles: list<profile-id>,
+        required-artifact-types: list<artifact-type>,
+        required-capabilities: capability-set,
+    }
+}
+
+// ---------------------------------------------------------------------
+// boot-manager — the main interface a host imports to run boots.
+// ---------------------------------------------------------------------
+
+interface boot-manager {
+    use types.{
+        boot-request, boot-outcome, provider-id, profile-id,
+        machine-profile, provider-metadata,
+    };
+
+    /// Run a boot request to completion.  This:
+    ///   1. Looks up the provider by id.
+    ///   2. Runs manager-level metadata checks (profile, capability,
+    ///      trust, determinism).
+    ///   3. Calls `provider.validate()`.
+    ///   4. Calls `provider.prepare()`.
+    ///   5. If the result is `chain`, recurses on the next stage.
+    ///   6. Applies the final handoff to the substrate.
+    ///
+    /// On failure at any step, `boot-outcome.error` is populated and
+    /// the substrate is left in whatever state the failing step
+    /// reached — callers must assume the guest is not runnable
+    /// without a second successful `run` call.
+    ///
+    /// Top-level `fallback-policy.try-secondary` retries the whole
+    /// pipeline once with the secondary provider before reporting
+    /// failure.
+    run: func(request: boot-request) -> boot-outcome;
+
+    /// List every provider known to the manager.  Useful for
+    /// hosts that want to present a picker UI or discover
+    /// available profiles before building a request.
+    list-providers: func() -> list<provider-metadata>;
+
+    /// Fetch metadata for a specific provider, or `none` if the
+    /// provider id is unknown.
+    get-provider: func(id: provider-id) -> option<provider-metadata>;
+
+    /// Fetch a machine profile by id from the built-in catalog.
+    /// Returns `none` if the id isn't known.  Callers typically
+    /// use this to discover `guest-memory-bytes` and feature
+    /// flags before assembling a `boot-request`.
+    get-profile: func(id: profile-id) -> option<machine-profile>;
+}
+
+// ---------------------------------------------------------------------
+// World — what a v86 component exports to its embedder.
+// ---------------------------------------------------------------------
+
+world boot-component {
+    include wasi:cli/command@0.2.3;
+    export boot-manager;
+}

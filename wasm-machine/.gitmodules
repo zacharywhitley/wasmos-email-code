@@ -1,0 +1,3 @@
+[submodule "vendor/v86"]
+	path = vendor/v86
+	url = git@github.com:tegmentum/v86.git

@@ -1,0 +1,15 @@
+{
+  "name": "webmachine-agent",
+  "version": "0.1.0",
+  "description": "WebMachine agent component — Claude Code in a wasip2 sandbox",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.js",
+    "componentize": "node componentize.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.90.0",
+    "@bytecodealliance/componentize-js": "^0.20.0"
+  }
+}

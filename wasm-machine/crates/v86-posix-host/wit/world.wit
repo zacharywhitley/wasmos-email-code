@@ -1,0 +1,22 @@
+// Host-side component that exports `v86:posix/process` for real — backed
+// by a file mailbox in `/workspace/posix-mailbox/` that an in-guest
+// helper drains via fork/execve. Drop-in replacement for
+// `v86-posix-stub`: same export world, different content digest. Swap
+// V86_POSIX_COMPONENT_WASM at compose time to switch from stub to this.
+//
+// See ~/git/v86/docs/posix-spawn-impl.md for the full design.
+
+package v86:posix-host@0.1.0;
+
+world v86-posix-host {
+    // wasi:filesystem is imported explicitly (in addition to the implicit
+    // use via Rust's std::fs) because Phase 2 take_stdout / take_stderr
+    // need to open a captured-output file and return its `input-stream`
+    // handle across the WIT boundary. wit-bindgen only generates bindings
+    // for things the world references, so without these imports the
+    // wasi::filesystem types aren't available to the impl.
+    import wasi:filesystem/types@0.2.0;
+    import wasi:filesystem/preopens@0.2.0;
+
+    export v86:posix/process@0.1.0;
+}

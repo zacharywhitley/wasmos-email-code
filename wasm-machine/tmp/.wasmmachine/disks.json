@@ -1,0 +1,26 @@
+{
+  "disks": {
+    "disk-add1348f1df3": {
+      "id": "disk-add1348f1df3",
+      "name": "test-data",
+      "backing_path": "/tmp/.wasmmachine/disks/disk-add1348f1df3.img",
+      "size_bytes": 2097152,
+      "bus": "ide",
+      "mode": "read-write",
+      "lifecycle": "external",
+      "created_at": "1776734470009ms",
+      "metadata": {}
+    },
+    "disk-c0df730dacd5": {
+      "id": "disk-c0df730dacd5",
+      "name": "durable-data",
+      "backing_path": "/tmp/.wasmmachine/disks/disk-c0df730dacd5.img",
+      "size_bytes": 2097152,
+      "bus": "ide",
+      "mode": "read-write",
+      "lifecycle": "external",
+      "created_at": "1776725708544ms",
+      "metadata": {}
+    }
+  }
+}

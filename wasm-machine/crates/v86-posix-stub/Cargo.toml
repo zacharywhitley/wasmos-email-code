@@ -1,0 +1,44 @@
+[package]
+name = "v86-posix-stub"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Stub component that exports v86:posix/process v0.1.0 with every spawn returning guest-not-ready. Drop-in placeholder while the real v86-component impl is being written."
+
+[lib]
+# cdylib for the wasm32-wasip2 component artifact wit-bindgen wraps; rlib
+# for tests and so the workspace can resolve cross-crate deps.
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+# Provides the `wit_bindgen::rt::*` symbols + the `export!` macro the
+# generated bindings reference. Workspace-unified at 0.54.0 (matching
+# what wasip3 0.5 requires transitively). The standalone
+# `wit-bindgen-rt` crate stopped at 0.44.0; the runtime now lives inside
+# `wit-bindgen` itself, gated on the `bitflags` and `async` features
+# enabled at the workspace pin.
+wit-bindgen.workspace = true
+
+[package.metadata.component]
+package = "v86:posix-stub"
+
+# Explicit target + dependency declarations so cargo-component 0.21+
+# resolves the wit/deps/ vendored packages. Without the `dependencies`
+# table cargo-component silently ignores deps subdirectories — the
+# target-merge step then can't find `v86:posix@0.1.0` and errors:
+#
+#   package 'v86:posix@0.1.0' not found. known packages: v86:posix-stub@0.1.0
+#     --> wit/world.wit:22:12
+#          export v86:posix/process@0.1.0;
+#                 ^--------
+#
+# (Worth noting: wit-bindgen handles this same wit/ tree fine when
+# invoked directly with `--generate-all`. The issue is purely
+# cargo-component's deps-discovery, not the WIT itself.)
+[package.metadata.component.target]
+path  = "wit"
+world = "v86-posix-stub"
+
+[package.metadata.component.target.dependencies]
+"v86:posix" = { path = "wit/deps/v86-posix" }
+"wasi:io"   = { path = "wit/deps/io" }

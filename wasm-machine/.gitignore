@@ -1,0 +1,13 @@
+/target
+**/*.rs.bk
+Cargo.lock.bak
+.DS_Store
+.vscode/
+snapshots/
+demo/
+.bench-snapshots/
+
+# criterion writes reports + raw samples under target/criterion/ —
+# already covered by /target above; explicit line as a reminder for
+# the phase3 parity benches (scripts/bench-phase3.sh).
+target/criterion/

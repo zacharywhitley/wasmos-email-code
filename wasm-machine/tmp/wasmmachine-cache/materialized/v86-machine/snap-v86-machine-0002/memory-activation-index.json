@@ -1,0 +1,55 @@
+{
+  "format_version": 1,
+  "extent_size": 65536,
+  "extents": [
+    {
+      "guest_phys_start": 0,
+      "size": 65536,
+      "path": "activation/extent-00000000.bin",
+      "sha256": "sha256:c6a740f1bd8ce34717b0d67dbebf7a07e3c7a9f9c7508e512492bc4e1465e1fe"
+    },
+    {
+      "guest_phys_start": 1048576,
+      "size": 65536,
+      "path": "activation/extent-00100000.bin",
+      "sha256": "sha256:46e5a50ed03d86bc00c8a39999c5795baef1d628f71ff4bdac8b37e16d77a1e2"
+    },
+    {
+      "guest_phys_start": 1900544,
+      "size": 65536,
+      "path": "activation/extent-001d0000.bin",
+      "sha256": "sha256:f685ca76ff7c0fe1275792d5d60f8482edf16ca7c61fe1757a43df5ba058389a"
+    },
+    {
+      "guest_phys_start": 1966080,
+      "size": 65536,
+      "path": "activation/extent-001e0000.bin",
+      "sha256": "sha256:f58b812dc487e5c1851b81d2ad44d1206f7b97656ce926fbcecd3fb7251a2feb"
+    },
+    {
+      "guest_phys_start": 18481152,
+      "size": 65536,
+      "path": "activation/extent-011a0000.bin",
+      "sha256": "sha256:f6a174d7c9534cb763e1ac2f9b49fb5da032467112e9794c643dd03dab8cfb99"
+    },
+    {
+      "guest_phys_start": 18743296,
+      "size": 65536,
+      "path": "activation/extent-011e0000.bin",
+      "sha256": "sha256:57fa7c3a0264471d746c24a2e3ecd876497726b828cd41f6c96d59f776c82520"
+    },
+    {
+      "guest_phys_start": 19529728,
+      "size": 65536,
+      "path": "activation/extent-012a0000.bin",
+      "sha256": "sha256:0289c3229adb289719b1454f85f41676cef964f5ab050613f0d990c291b1ecac"
+    },
+    {
+      "guest_phys_start": 19791872,
+      "size": 65536,
+      "path": "activation/extent-012e0000.bin",
+      "sha256": "sha256:9d299193670d2dc20355244c180d621b6f58da704e8ef9748fe24d1588787d20"
+    }
+  ],
+  "integrity_digest": "sha256:152bd6be4ddc4b91350e4d31602313b3b6d07a513a97fa3fd8a3082e0cbbc00f"
+}

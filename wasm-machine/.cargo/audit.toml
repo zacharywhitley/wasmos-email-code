@@ -1,0 +1,73 @@
+# cargo-audit configuration — workspace supply-chain freeze policy.
+#
+# Read alongside `deny.toml` at the repo root and
+# `docs/wasmtime-supply-chain.md`.  cargo-deny is the primary gate (it
+# enforces the wasmtime major-version pin under `[bans]` in addition to
+# advisories); cargo-audit is retained as a lighter-weight CI cross-check
+# because RustSec publishes its DB directly.
+#
+# Policy (see docs/wasmtime-supply-chain.md § 30-day SLO):
+#
+#   * Any advisory (vulnerability, unsound, unmaintained, notice) that
+#     transitively affects the wasmtime tree — wasmtime,
+#     wasmtime-wasi, wasmtime-wasi-http, wasmtime-internal-*,
+#     cranelift-*, winch-codegen, pulley-interpreter — is treated as
+#     hard-blocking.  We ship a patched Cargo.lock (via `cargo update
+#     -p <crate>`) or a major bump within 30 days of the advisory
+#     publication date.
+#
+#   * Advisories on non-wasmtime deps are still fail-by-default; an
+#     entry below is the only way to defer them, and every entry MUST
+#     carry an expiration comment (`expires: YYYY-MM-DD`).  An
+#     expired entry is treated as a policy break and blocks CI.
+#
+#   * Exceptions are reviewed at each dependency bump.  A cargo update
+#     that no longer resolves the ignored crate deletes its ignore
+#     entry in the same commit.
+
+[advisories]
+# Fail on any advisory unless explicitly listed here with an expiration.
+ignore = [
+    # RUSTSEC-2024-0384 — `instant` is unmaintained.  Reached via
+    #   v86-devices → wstd 0.6.6 → futures-lite 1.13.0 → fastrand 1.9.0
+    #     → instant 0.1.13
+    # instant is a wasm-time-shim; wstd 0.7 drops it (upstream tracked
+    # in wstd#…).  Guest-side only (compiled for wasm32-wasip2 inside
+    # the v86 component), no host attack surface.
+    # expires: 2026-10-06  (90 days — bounded by the next wstd bump)
+    "RUSTSEC-2024-0384",
+
+    # RUSTSEC-2026-0173 — `proc-macro-error2` is unmaintained.
+    # Reached via v86-devices → smoltcp 0.13.0 → defmt 0.3.100
+    #   → defmt-macros 1.0.1 → proc-macro-error2 2.0.1
+    # Proc-macro build-time only; not linked into the guest binary.
+    # defmt 1.0 drops the dep; upstream smoltcp 0.14 will pull it in.
+    # expires: 2026-10-06
+    "RUSTSEC-2026-0173",
+]
+
+# Everything below "none" — informational / unmaintained / unsound /
+# notice / vulnerability — is surfaced.  Combined with the `[output]`
+# deny list below this makes cargo-audit exit non-zero on any finding
+# that is not on the ignore list.
+severity_threshold = "none"
+informational_warnings = ["unmaintained", "unsound", "notice"]
+
+[database]
+# Leave `path` unset — cargo-audit resolves the default
+# `$CARGO_HOME/advisory-db` correctly for the current user.  Setting a
+# literal `~/...` here is a footgun: cargo-audit does *not* expand
+# tilde, so the DB ends up cloned into a `./~/` directory next to the
+# lockfile.
+url = "https://github.com/RustSec/advisory-db.git"
+fetch = true
+# CI must reject stale DBs — an out-of-date DB defeats the whole point
+# of the freeze.  Local devs can pass `--stale` to work offline.
+stale = false
+
+[output]
+# Any finding not on the ignore list flips the exit code.
+deny = ["warnings", "unmaintained", "unsound", "yanked"]
+format = "terminal"
+show_tree = true
+quiet = false

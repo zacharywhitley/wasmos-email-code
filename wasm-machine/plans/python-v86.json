@@ -1,0 +1,43 @@
+{
+  "version": "1",
+  "root": "python",
+  "components": [
+    { "id": "python",          "digest": [210,255,76,114,143,104,151,91,94,39,215,111,174,202,19,31,218,248,106,134,234,68,53,26,171,7,165,255,95,198,165,4] },
+    { "id": "compression",     "digest": [204,210,146,137,133,182,95,228,94,187,53,22,77,69,29,66,211,92,119,141,183,177,154,130,97,142,45,37,74,142,16,78] },
+    { "id": "crypto-hash",     "digest": [198,62,178,35,73,166,22,108,109,32,71,25,182,242,103,27,209,15,247,57,213,93,228,82,255,85,52,245,205,99,121,132] },
+    { "id": "hashing",         "digest": [198,101,203,217,201,194,254,159,248,227,248,85,101,66,80,109,74,255,33,252,122,160,40,2,137,255,131,250,162,50,75,222] },
+    { "id": "v86",             "digest": [249,116,208,33,235,166,60,147,218,231,130,149,0,48,216,179,111,244,74,52,186,38,220,1,221,204,225,172,186,186,249,204] }
+  ],
+  "bindings": [
+    {
+      "consumer_id": "python",
+      "import_name": "tegmentum:compression-multiplexer/compression-dispatcher@0.1.0",
+      "provider_id": "compression",
+      "export_name": "tegmentum:compression-multiplexer/compression-dispatcher@0.1.0"
+    },
+    {
+      "consumer_id": "python",
+      "import_name": "tegmentum:crypto-hash-multiplexer/hash-dispatcher@0.1.0",
+      "provider_id": "crypto-hash",
+      "export_name": "tegmentum:crypto-hash-multiplexer/hash-dispatcher@0.1.0"
+    },
+    {
+      "consumer_id": "python",
+      "import_name": "tegmentum:hashing-multiplexer/hashing-dispatcher@0.1.0",
+      "provider_id": "hashing",
+      "export_name": "tegmentum:hashing-multiplexer/hashing-dispatcher@0.1.0"
+    },
+    {
+      "consumer_id": "python",
+      "import_name": "v86:posix/process@0.1.0",
+      "provider_id": "v86",
+      "export_name": "v86:posix/process@0.1.0"
+    }
+  ],
+  "secrets": [],
+  "policy": {
+    "determinism": "relaxed",
+    "capabilities": [],
+    "limits": {}
+  }
+}

@@ -1,0 +1,46 @@
+[package]
+name = "v86-component"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+
+[[bin]]
+name = "v86"
+path = "src/main.rs"
+
+[dependencies]
+# Runtime symbols for wit-bindgen-generated code live inside the
+# `wit-bindgen` crate itself from 0.45+ (the standalone `wit-bindgen-rt`
+# stopped at 0.44.0). Pull in the workspace-pinned `wit-bindgen` so any
+# transitive bindings resolve `wit_bindgen::rt::*` at 0.54.0.
+wit-bindgen.workspace = true
+wasi = "0.11"
+wstd = "0.6"
+# wasip3 is used from main.rs on the `wasip3` branch to attach an
+# experimental async-lifted `wasi:cli/run@0.3.*#run` export
+# alongside rust std's default sync main.  The goal is to be able
+# to `.await` wasip3 async imports without hitting the canonical
+# ABI's "cannot block a synchronous task" trap.
+wasip3.workspace = true
+v86-core = { path = "../v86-core" }
+v86-devices = { path = "../v86-devices" }
+wireguard-core = { path = "../../../wireguard-wasm/wireguard-core" }
+v86-host-shim = { path = "../v86-host-shim" }
+# SHA-256 for the control plane's content-hash verification path.
+# Pure Rust, no extra deps; compiles cleanly on wasm32-wasip2.
+sha2 = "0.10"
+# Serde derives for MachineSpecification / MachineManifest so
+# control-plane records can round-trip through JSON for cross-
+# launch replay and audit.  `derive` pulls in the proc-macro.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+flate2 = "1"
+blake3 = "1.8.4"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+hex = "0.4"
+
+[package.metadata.component]
+package = "v86:platform"
+
+[package.metadata.component.dependencies]

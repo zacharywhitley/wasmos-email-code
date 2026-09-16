@@ -1,0 +1,43 @@
+# K2.E — Linux kernel build environment for WebMachine.
+#
+# Builds x86_32 (i386) Linux kernels from K1 synthesized fragments.
+# Runs on any Docker host (x86_64 or arm64).
+#
+# Usage:
+#   docker build -t webmachine/kernel-build -f docker/Dockerfile.kernel-build .
+#   docker run --rm -v $(pwd):/work webmachine/kernel-build <profile-name>
+
+FROM debian:bookworm-slim
+
+# Install build dependencies.
+# gcc-12-i686-linux-gnu may not exist on all architectures;
+# fall back to gcc-11 or whatever is available.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    bc bison flex \
+    libelf-dev libssl-dev \
+    cpio xz-utils wget ca-certificates \
+    && (apt-get install -y --no-install-recommends gcc-i686-linux-gnu binutils-i686-linux-gnu 2>/dev/null \
+        || apt-get install -y --no-install-recommends gcc-12-i686-linux-gnu binutils-i686-linux-gnu 2>/dev/null \
+        || apt-get install -y --no-install-recommends gcc-11-i686-linux-gnu binutils-i686-linux-gnu) \
+    && rm -rf /var/lib/apt/lists/* \
+    && (which i686-linux-gnu-gcc || ln -s $(which i686-linux-gnu-gcc-11 2>/dev/null || which i686-linux-gnu-gcc-12) /usr/bin/i686-linux-gnu-gcc)
+
+# Download and extract kernel source
+ARG KERNEL_VERSION=6.8.12
+RUN wget -q "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KERNEL_VERSION}.tar.xz" \
+    -O /tmp/linux.tar.xz \
+    && tar xf /tmp/linux.tar.xz -C /opt/ \
+    && rm /tmp/linux.tar.xz
+
+ENV LINUX_DIR=/opt/linux-${KERNEL_VERSION}
+ENV ARCH=x86
+ENV CROSS_COMPILE=i686-linux-gnu-
+
+WORKDIR /work
+
+# Entrypoint: build a named profile
+COPY docker/kernel-build-entry.sh /usr/local/bin/kernel-build
+RUN chmod +x /usr/local/bin/kernel-build
+
+ENTRYPOINT ["kernel-build"]
