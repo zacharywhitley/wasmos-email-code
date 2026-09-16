@@ -168,6 +168,26 @@ pub trait CoreImportCtxImpl: Send {
     /// initialize that slot with the funcref. Returns the new slot
     /// index (0-based).
     ///
+    /// # Security posture
+    ///
+    /// **This is a dynamic wasm-code loading primitive** invoked
+    /// from inside a guest host-callback scope. Unlike the
+    /// host-side [`crate::Runtime::compile_module_and_install_into_table`]
+    /// variant, callback-scope calls have the guest as the ultimate
+    /// initiator — the guest calls a host import that then invokes
+    /// this method. The trust model is: the guest is the one
+    /// requesting the install, so the guest-supplied bytes are
+    /// self-generated. Adapters MUST NOT let this primitive be
+    /// invoked with bytes originating outside the guest's own
+    /// execution.
+    ///
+    /// The self-contained (empty-imports) shape means the installed
+    /// child module can only touch state via what its own exports
+    /// let the guest reach; it cannot import parent memory or
+    /// table directly. This is stricter than the host-side
+    /// [`crate::Runtime::compile_module_and_install_into_table`]
+    /// variant.
+    ///
     /// Motivating workload: fiji-substrate's
     /// `fiji_jit_instantiate_into_table` host import. The guest
     /// emits a nested wasm module per JIT-compiled method (single
@@ -178,8 +198,9 @@ pub trait CoreImportCtxImpl: Send {
     ///
     /// ## Errors
     ///
-    /// - `CapabilityUnavailable` — the adapter does not support
-    ///   nested-module compilation into the caller's store.
+    /// - `CapabilityUnavailable(wasmos:jit-install-into-table)` —
+    ///   the adapter does not support nested-module compilation
+    ///   into the caller's store.
     /// - `Internal` — module compile / instantiate failure, missing
     ///   named export, table not found, table grow rejected.
     ///
@@ -199,7 +220,7 @@ pub trait CoreImportCtxImpl: Send {
     ) -> RuntimeResult<u32> {
         Err(crate::error::RuntimeError::CapabilityUnavailable(
             crate::error::CapabilityError::new(
-                crate::capability::CapabilityId::from("wasmos:jit-install-into-table"),
+                crate::capability::well_known::WASMOS_JIT_INSTALL_INTO_TABLE,
                 Vec::new(),
             ),
         ))

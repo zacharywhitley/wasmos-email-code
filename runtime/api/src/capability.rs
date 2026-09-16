@@ -341,4 +341,29 @@ pub mod well_known {
     // the concrete handle inside its own store and wires it as
     // a named import without ever exposing the handle to the
     // consumer.
+
+    /// Dynamic wasm-code loading into a running instance
+    /// (`Runtime::compile_module_and_install_into_table` +
+    /// `CoreImportContext::compile_module_and_install_into_table`).
+    ///
+    /// **This is a code-injection primitive.** Consumers can
+    /// compile arbitrary wasm bytes, wire imports from the
+    /// parent instance's exports, and install the child module's
+    /// export into a slot the guest reaches via `call_indirect`.
+    /// Wasmtime allows the same pattern via
+    /// `Linker::instantiate(inner_module)` + `table.grow(&mut
+    /// store, 1, Ref::Func(...))`; the wasmos primitive
+    /// preserves the same trust model — the caller must own
+    /// `&mut ModuleInstance` (or be inside a
+    /// `CoreImportContext` scope), and the child module can
+    /// only reach state the parent already exposes as exports.
+    ///
+    /// Motivating workload: fiji-jit-broker's JIT install path
+    /// where the host compiles emitted method bodies + installs
+    /// them into the guest's `__indirect_function_table`.
+    ///
+    /// Adapters that implement dynamic nested-module
+    /// instantiation declare this capability.
+    pub const WASMOS_JIT_INSTALL_INTO_TABLE: CapabilityId =
+        CapabilityId(Cow::Borrowed("wasmos:jit-install-into-table"));
 }

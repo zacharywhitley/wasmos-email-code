@@ -965,6 +965,32 @@ pub trait ModuleInstanceImpl: Send + 'static {
     /// grow the named table by 1 with that function as the initial
     /// value, and return the new slot index.
     ///
+    /// # Security posture
+    ///
+    /// **This is a dynamic wasm-code loading primitive.** The
+    /// caller supplies arbitrary `module_bytes` which the adapter
+    /// compiles, instantiates inside this instance's store, and
+    /// installs into the parent's exported table so the guest can
+    /// reach it via `call_indirect`. Wasmtime allows the same
+    /// pattern via `Linker::instantiate(inner_module)` +
+    /// `table.grow(&mut store, 1, Ref::Func(...))`; the wasmos
+    /// primitive preserves the same trust model:
+    ///
+    ///   1. Caller owns `&mut self` on the parent instance, so
+    ///      capability enforcement is the same as any other
+    ///      instance mutation.
+    ///   2. Child module can only reach state the parent already
+    ///      exposes as exports (via [`CallerExportImport`]).
+    ///   3. Child module runs inside the parent's fuel /
+    ///      deadline / resource-limits — no isolation dodge.
+    ///
+    /// However, the primitive IS a code-injection surface — a
+    /// consumer with `&mut ModuleInstance` can install arbitrary
+    /// wasm inside it. The gating capability is
+    /// [`crate::capability::well_known::WASMOS_JIT_INSTALL_INTO_TABLE`];
+    /// adapters that don't declare it MUST return
+    /// `CapabilityUnavailable`.
+    ///
     /// Host-side counterpart of
     /// [`CoreImportContext::compile_module_and_install_into_table`] —
     /// callable from consumer code outside a guest callback. Unlike
@@ -983,8 +1009,9 @@ pub trait ModuleInstanceImpl: Send + 'static {
     ///
     /// ## Errors
     ///
-    /// - `CapabilityUnavailable` — the adapter does not support
-    ///   nested-module compilation into the instance's store.
+    /// - `CapabilityUnavailable(wasmos:jit-install-into-table)` —
+    ///   the adapter does not support dynamic nested-module
+    ///   instantiation into the parent's store.
     /// - `Internal` — module compile / instantiate failure, missing
     ///   inner export, missing caller export, import type mismatch,
     ///   table not found, table grow rejected.
@@ -1002,7 +1029,7 @@ pub trait ModuleInstanceImpl: Send + 'static {
     ) -> RuntimeResult<u32> {
         Err(crate::error::RuntimeError::CapabilityUnavailable(
             crate::error::CapabilityError::new(
-                crate::capability::CapabilityId::from("wasmos:jit-install-into-table"),
+                crate::capability::well_known::WASMOS_JIT_INSTALL_INTO_TABLE,
                 Vec::new(),
             ),
         ))
