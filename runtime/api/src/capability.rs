@@ -343,12 +343,4 @@ pub mod well_known {
     /// primitive declare this capability.
     pub const WASMOS_TABLE: CapabilityId =
         CapabilityId(Cow::Borrowed("wasmos:table"));
-
-    /// Two-phase instantiation via [`crate::PreparedInstance`]
-    /// (Phase 6.18). Motivating workload: activate Phase 6.16
-    /// Global + Phase 6.17 Table stubs by giving consumers a
-    /// linker-install builder shape. Adapters that implement
-    /// the builder declare this capability.
-    pub const WASMOS_PREPARED_INSTANCE: CapabilityId =
-        CapabilityId(Cow::Borrowed("wasmos:prepared-instance"));
 }
