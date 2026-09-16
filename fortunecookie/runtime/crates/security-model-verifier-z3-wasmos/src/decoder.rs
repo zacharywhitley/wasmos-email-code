@@ -24,7 +24,7 @@ use security_model_verifier::{
     SolverResult,
 };
 
-use crate::encoder::EncodingMetadata;
+use crate::encoder::{EncodingMetadata, EncodingMode};
 
 /// Errors produced by [`decode_output`].
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -119,7 +119,7 @@ fn extract_unknown_reason(output: &str) -> String {
 }
 
 fn build_counterexample(
-    _output: &str,
+    output: &str,
     metadata: &EncodingMetadata,
 ) -> Option<Counterexample> {
     // The encoder emits its predicates as `define-fun`s over
@@ -130,8 +130,16 @@ fn build_counterexample(
     // any (c, a, r) satisfying the property's violation
     // predicate is a valid witness, and the encoder guaranteed
     // one exists when z3 returned sat.
+    //
+    // Phase 4d exception: in `StringTheory` mode the resource
+    // is a symbolic `String` and z3 produces the concrete
+    // witness through `(get-value (r))`. The decoder parses
+    // that output and pins the witness onto the counterexample.
     match metadata.property {
         VerificationProperty::AuthorityContainment => {
+            if metadata.mode == EncodingMode::StringTheory {
+                return build_string_theory_v1_counterexample(output, metadata);
+            }
             // Find any active triple that's either NOT in allow
             // or IS in deny — that's the violation.
             let (ci, ai, ri) = metadata
@@ -193,6 +201,69 @@ fn build_counterexample(
             })
         }
     }
+}
+
+/// Phase 4d: extract the concrete `r` witness from z3's
+/// `(get-value (r))` output and stamp it as the Counterexample's
+/// resource. When the parse fails (unexpected model shape),
+/// falls back to the first known grant's capability with an
+/// unknown resource string.
+fn build_string_theory_v1_counterexample(
+    output: &str,
+    metadata: &EncodingMetadata,
+) -> Option<Counterexample> {
+    let resource = extract_r_value(output).unwrap_or_else(|| "<unparsed>".into());
+    // We don't know which specific (cap, action) pair z3 chose;
+    // pick the first cap in the metadata as the "witness"
+    // capability. Auditors can widen this later by asking z3
+    // for get-value on additional variables — future work.
+    let (_ci, cap) = metadata.capabilities.iter().next()?;
+    let (_ai, action) = metadata.actions.iter().next()?;
+    let grant_id_hex = grant_matching(metadata, *cap);
+    Some(Counterexample::Envelope {
+        violation: EnvelopeViolation {
+            capability: *cap,
+            action: Action::from(action.as_str()),
+            resource,
+            grant_id_hex,
+        },
+    })
+}
+
+/// Parse z3's `(get-value (r))` output. Typical shape is
+/// `((r "some-resource-id"))`; older releases may split across
+/// lines. Returns the string value inside the quotes, or `None`
+/// when the shape doesn't match.
+fn extract_r_value(output: &str) -> Option<String> {
+    // Look for an `((r ...))`-shaped line or expression.
+    // Collapse whitespace and grep for the pattern.
+    let flat = output.replace('\n', " ");
+    let needle = "((r ";
+    let start = flat.find(needle)?;
+    let after = &flat[start + needle.len()..];
+    // The value starts with `"` and ends at the matching `"`.
+    // SMT-LIB2 escapes `"` as `""` inside strings; account for
+    // that when scanning.
+    let bytes = after.as_bytes();
+    if bytes.first().copied() != Some(b'"') {
+        return None;
+    }
+    let mut i = 1;
+    let mut out = String::new();
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c == b'"' {
+            if bytes.get(i + 1).copied() == Some(b'"') {
+                out.push('"');
+                i += 2;
+                continue;
+            }
+            return Some(out);
+        }
+        out.push(c as char);
+        i += 1;
+    }
+    None
 }
 
 fn grant_matching(metadata: &EncodingMetadata, capability: security_model_core::CapabilityId) -> String {
@@ -407,4 +478,66 @@ mod tests {
     // some tests touch.
     #[allow(dead_code)]
     fn _keep_maps(_m: BTreeMap<u32, String>) {}
+
+    // ─── Phase 4d — string-theory decoding ─────────────────────
+
+    #[test]
+    fn extract_r_value_reads_single_line_get_value() {
+        let out = "sat\n((r \"github://x/y\"))\n";
+        assert_eq!(
+            extract_r_value(out),
+            Some("github://x/y".to_string())
+        );
+    }
+
+    #[test]
+    fn extract_r_value_handles_escaped_double_quote_inside_string() {
+        // SMT-LIB2 escapes `"` as `""`. The decoder must unescape.
+        let out = "sat\n((r \"a\"\"b\"))\n";
+        assert_eq!(extract_r_value(out), Some("a\"b".into()));
+    }
+
+    #[test]
+    fn extract_r_value_returns_none_on_missing_get_value() {
+        assert!(extract_r_value("sat\n").is_none());
+    }
+
+    #[test]
+    fn string_theory_v1_sat_produces_envelope_witness_with_z3_value() {
+        use security_model_core::{CapabilityId, ENTITY_ID_LEN};
+        let mut m = EncodingMetadata::for_property_and_mode(
+            VerificationProperty::AuthorityContainment,
+            EncodingMode::StringTheory,
+        );
+        m.capabilities.insert(0, CapabilityId([0x11; ENTITY_ID_LEN]));
+        m.actions.insert(0, "read".into());
+        m.grants_by_id.insert("abc".into(), fake_grant());
+        // Feed in a realistic z3 sat + get-value trace. The decoder
+        // must lift the concrete witness onto the counterexample.
+        let out = "sat\n((r \"github://x/z\"))\n";
+        let decoded = decode_output(out, &m).unwrap();
+        match decoded {
+            SolverResult::Violated {
+                counterexample: Counterexample::Envelope { violation },
+            } => {
+                assert_eq!(violation.resource, "github://x/z");
+                assert_eq!(violation.grant_id_hex, "abc");
+                assert_eq!(violation.action.as_str(), "read");
+            }
+            other => panic!("expected Envelope violation, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn string_theory_v1_unsat_still_maps_to_verified() {
+        use security_model_core::{CapabilityId, ENTITY_ID_LEN};
+        let mut m = EncodingMetadata::for_property_and_mode(
+            VerificationProperty::AuthorityContainment,
+            EncodingMode::StringTheory,
+        );
+        m.capabilities.insert(0, CapabilityId([0x11; ENTITY_ID_LEN]));
+        m.actions.insert(0, "read".into());
+        let decoded = decode_output("unsat\n", &m).unwrap();
+        assert_eq!(decoded, SolverResult::Verified);
+    }
 }

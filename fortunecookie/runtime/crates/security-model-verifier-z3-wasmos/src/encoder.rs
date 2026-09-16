@@ -56,11 +56,47 @@
 //! against a specific envelope allow list, a grant Prefix
 //! subsumed by an envelope Glob, and so on. Cases that require
 //! genuine string-theory reasoning (glob-vs-glob equivalence
-//! with no shared witness) still fall to `Unknown` — the
-//! encoder marks them by returning z3 a fully-closed set of
-//! candidate witnesses, and any pattern-pattern gap that no
-//! witness covers is a soundness quiet-spot future work
-//! (Phase 4d) can close with z3's `Strings` theory + `re.*`.
+//! with no shared witness) still fall to `Unknown` in
+//! [`EncodingMode::Propositional`] — Phase 4d's
+//! [`EncodingMode::StringTheory`] closes the pattern-vs-pattern
+//! gap for V1 by lifting resources into z3's `String` sort with
+//! regex-encoded pattern predicates.
+//!
+//! # String-theory reasoning (Phase 4d)
+//!
+//! Selectable via [`EncodingMode::StringTheory`] on
+//! [`encode_with_mode`]. Resources become symbolic `String`s;
+//! `active` / `envelope-allow` / `envelope-deny` become
+//! `define-fun`s over `(Cap, Action, String) -> Bool` whose
+//! bodies OR together per-grant / per-rule clauses of the shape
+//!
+//! ```text
+//!   (and (= c cap-i) (= a act-j) <pattern-predicate on r>)
+//! ```
+//!
+//! where `<pattern-predicate on r>` is
+//!
+//! - `(= r "value")`                for Exact,
+//! - `(str.prefixof "prefix" r)`    for Prefix,
+//! - `(str.in_re r <regex>)`        for Glob (see
+//!   [`glob_to_regex`]),
+//! - `true`                         for Any.
+//!
+//! The check-sat query introduces a single symbolic
+//! `(declare-const r String)` and asks whether there exists an
+//! `r` that satisfies the violation predicate. On `sat`, the
+//! script requests `(get-value (r))` so the decoder can lift the
+//! concrete witness back to a
+//! [`security_model_authority::EnvelopeViolation.resource`].
+//! `unsat` is the verified answer; `unknown` — z3's string
+//! solver isn't complete — is surfaced faithfully per FC-0032
+//! §9.
+//!
+//! StringTheory currently applies only to
+//! `VerificationProperty::AuthorityContainment`. V2 (delegation
+//! containment) and V4 (deny invariants) fall back to the
+//! propositional encoding: neither exercises pattern-vs-pattern
+//! reasoning in a way string theory would improve.
 //!
 //! # What this crate does NOT encode
 //!
@@ -76,6 +112,29 @@ use security_model_authority::{
 };
 use security_model_core::CapabilityId;
 use security_model_verifier::{property::VerificationProperty, SolverInput};
+
+/// Which SMT-LIB2 encoding shape the encoder produces.
+///
+/// - [`EncodingMode::Propositional`] (default): the Phase 4b +
+///   4c encoding. Resources are an interned finite `Resource`
+///   sort; the predicates are `define-fun`s over closed truth
+///   tables computed by running the pattern matcher against
+///   representative witnesses. Cheap; z3 decides propositionally.
+/// - [`EncodingMode::StringTheory`] (Phase 4d): resources are
+///   z3's built-in `String` sort; patterns become string /
+///   regex predicates. z3 reasons about pattern-vs-pattern
+///   containment even when no shared representative witness
+///   exists. Applies only to
+///   `VerificationProperty::AuthorityContainment` today —
+///   V2 / V4 fall back to Propositional.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum EncodingMode {
+    /// Closed-world propositional check-sat (Phase 4b + 4c).
+    #[default]
+    Propositional,
+    /// z3 Strings-theory encoding (Phase 4d).
+    StringTheory,
+}
 
 /// The encoded script + a metadata sidecar the decoder consults
 /// when translating a SAT counterexample back to concrete
@@ -104,6 +163,11 @@ pub struct EncodingMetadata {
     /// The verification property the script asks about — the
     /// decoder needs to know how to shape the counterexample.
     pub property: VerificationProperty,
+    /// Which encoding shape was used. The decoder consults this
+    /// to know whether to project a SAT witness from the truth
+    /// tables (Propositional) or parse the `(get-value (r))`
+    /// output (StringTheory).
+    pub mode: EncodingMode,
     /// The grants indexed by their content-addressed hex id;
     /// the decoder reaches for these when the SAT witness names
     /// a grant.
@@ -133,11 +197,19 @@ impl EncodingMetadata {
     /// doesn't derive Default (it's an enum with no obvious
     /// canonical variant) so callers construct explicitly.
     pub fn for_property(property: VerificationProperty) -> Self {
+        Self::for_property_and_mode(property, EncodingMode::default())
+    }
+
+    /// Fresh metadata for a specific property + encoding mode.
+    /// [`Self::for_property`] uses the default mode
+    /// ([`EncodingMode::Propositional`]).
+    pub fn for_property_and_mode(property: VerificationProperty, mode: EncodingMode) -> Self {
         Self {
             capabilities: BTreeMap::new(),
             actions: BTreeMap::new(),
             resources: BTreeMap::new(),
             property,
+            mode,
             grants_by_id: BTreeMap::new(),
             active_triples: BTreeSet::new(),
             allow_triples: BTreeSet::new(),
@@ -165,29 +237,53 @@ pub enum EncodeError {
 }
 
 /// Encode `input` + `property` into an SMT-LIB2 script + decoder
-/// metadata.
+/// metadata using the default [`EncodingMode::Propositional`]. See
+/// [`encode_with_mode`] for the Phase-4d string-theory shape.
 pub fn encode_solver_input(
     input: &SolverInput,
     property: &VerificationProperty,
 ) -> Result<EncodedProblem, EncodeError> {
-    let mut meta = EncodingMetadata::for_property(property.clone());
-    // Populate metadata tables. Deterministic ordering — every
-    // CapabilityId / action / resource that appears anywhere in
-    // the input gets a stable numeric label.
+    encode_with_mode(input, property, EncodingMode::Propositional)
+}
+
+/// Encode `input` + `property` in `mode`. Falls back to
+/// [`EncodingMode::Propositional`] for properties whose Phase-4d
+/// string-theory encoding is not implemented (V2 delegation,
+/// V4 deny invariants); the metadata's `mode` field reflects
+/// what actually got emitted so the decoder projects a witness
+/// with the right strategy.
+pub fn encode_with_mode(
+    input: &SolverInput,
+    property: &VerificationProperty,
+    mode: EncodingMode,
+) -> Result<EncodedProblem, EncodeError> {
+    let effective_mode = match (mode, property) {
+        // StringTheory only implemented for V1 today; every other
+        // property silently downgrades to Propositional so
+        // consumers who set a global mode don't get surprises.
+        (EncodingMode::StringTheory, VerificationProperty::AuthorityContainment) => {
+            EncodingMode::StringTheory
+        }
+        _ => EncodingMode::Propositional,
+    };
+    let mut meta = EncodingMetadata::for_property_and_mode(property.clone(), effective_mode);
     collect_metadata(input, &mut meta);
     for g in input.active.iter() {
         meta.grants_by_id.insert(g.id.to_string(), g.clone());
     }
 
-    let script = match property {
-        VerificationProperty::AuthorityContainment => encode_v1(input, &mut meta),
-        VerificationProperty::DelegationContainment => {
+    let script = match (effective_mode, property) {
+        (EncodingMode::StringTheory, VerificationProperty::AuthorityContainment) => {
+            encode_v1_string_theory(input, &mut meta)
+        }
+        (_, VerificationProperty::AuthorityContainment) => encode_v1(input, &mut meta),
+        (_, VerificationProperty::DelegationContainment) => {
             if input.delegation_delta.is_none() {
                 return Err(EncodeError::MissingDelegationDelta);
             }
             encode_v2(input, &mut meta)
         }
-        VerificationProperty::DenyInvariants => {
+        (_, VerificationProperty::DenyInvariants) => {
             if input.deny_invariants.is_empty() {
                 return Err(EncodeError::NoInvariants);
             }
@@ -661,6 +757,193 @@ fn encode_v4(input: &SolverInput, meta: &mut EncodingMetadata) -> String {
     s
 }
 
+// ─── Phase 4d — z3 Strings-theory encoding ───────────────────────
+
+/// Encode a V1 (AuthorityContainment) problem using SMT-LIB2
+/// strings + regex. See the module docs' "String-theory
+/// reasoning" section for the shape.
+fn encode_v1_string_theory(input: &SolverInput, meta: &mut EncodingMetadata) -> String {
+    let mut s = String::new();
+    s.push_str(";; FC-0032 verifier — z3-wasm encoded problem (Phase 4d string-theory)\n");
+    s.push_str(&format!(";; property : {:?}\n", meta.property));
+    s.push_str(&format!(
+        ";; caps={} actions={}\n",
+        meta.capabilities.len(),
+        meta.actions.len(),
+    ));
+    // ALL logic is z3's superset containing Strings + UF; QF_S
+    // would suffice for the propositional shape here but ALL is
+    // what z3-cli defaults to and avoids friction on other SMT
+    // solvers with different quantifier-free lookups.
+    s.push_str("(set-logic ALL)\n");
+    s.push_str("(declare-sort Cap 0)\n");
+    s.push_str("(declare-sort Action 0)\n");
+    for k in meta.capabilities.keys() {
+        s.push_str(&format!("(declare-const cap-{k} Cap)\n"));
+    }
+    for k in meta.actions.keys() {
+        s.push_str(&format!("(declare-const act-{k} Action)\n"));
+    }
+    if meta.capabilities.len() >= 2 {
+        let terms: Vec<String> = meta.capabilities.keys().map(|k| format!("cap-{k}")).collect();
+        s.push_str(&format!("(assert (distinct {}))\n", terms.join(" ")));
+    }
+    if meta.actions.len() >= 2 {
+        let terms: Vec<String> = meta.actions.keys().map(|k| format!("act-{k}")).collect();
+        s.push_str(&format!("(assert (distinct {}))\n", terms.join(" ")));
+    }
+
+    // active: (or per-grant-clauses)
+    let mut active_clauses: Vec<String> = Vec::new();
+    for g in input.active.iter() {
+        let ci = resolve_cap(meta, g.capability).expect("cap interned");
+        for a in g.actions.iter() {
+            let ai = resolve_act(meta, a.as_str()).expect("action interned");
+            for pat in &g.resources.patterns {
+                let pred = pattern_predicate(pat, "r");
+                active_clauses.push(format!(
+                    "(and (= c cap-{ci}) (= a act-{ai}) {pred})"
+                ));
+            }
+        }
+    }
+    s.push_str(&format!(
+        "(define-fun active ((c Cap) (a Action) (r String)) Bool {})\n",
+        or_body(active_clauses)
+    ));
+
+    // envelope-allow and envelope-deny: same shape.
+    s.push_str(&format!(
+        "(define-fun envelope-allow ((c Cap) (a Action) (r String)) Bool {})\n",
+        or_body(envelope_clauses(input.envelope.allow.iter(), meta)),
+    ));
+    s.push_str(&format!(
+        "(define-fun envelope-deny ((c Cap) (a Action) (r String)) Bool {})\n",
+        or_body(envelope_clauses(input.envelope.deny.iter(), meta)),
+    ));
+
+    // Symbolic resource — z3 picks the concrete witness.
+    s.push_str("(declare-const r String)\n");
+    let mut violation: Vec<String> = Vec::new();
+    for (&ci, _) in &meta.capabilities {
+        for (&ai, _) in &meta.actions {
+            violation.push(format!(
+                "(and (active cap-{ci} act-{ai} r) (or (not (envelope-allow cap-{ci} act-{ai} r)) (envelope-deny cap-{ci} act-{ai} r)))"
+            ));
+        }
+    }
+    if violation.is_empty() {
+        s.push_str("(check-sat)\n");
+        return s;
+    }
+    s.push_str(&format!("(assert {})\n", or_body(violation)));
+    s.push_str("(check-sat)\n");
+    s.push_str("(get-value (r))\n");
+    s
+}
+
+fn envelope_clauses<'a, I: Iterator<Item = &'a EnvelopeRule>>(
+    rules: I,
+    meta: &EncodingMetadata,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for rule in rules {
+        let ci = match resolve_cap(meta, rule.capability) {
+            Some(ci) => ci,
+            None => continue,
+        };
+        let action_ids: Vec<u32> = if rule.actions.is_empty() {
+            meta.actions.keys().copied().collect()
+        } else {
+            rule.actions
+                .iter()
+                .filter_map(|a| resolve_act(meta, a.as_str()))
+                .collect()
+        };
+        for pat in &rule.resources.patterns {
+            let pred = pattern_predicate(pat, "r");
+            for ai in &action_ids {
+                out.push(format!(
+                    "(and (= c cap-{ci}) (= a act-{ai}) {pred})"
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Wrap a list of Bool clauses in `(or c1 c2 ...)`. Empty list
+/// collapses to `false`, single element to itself — small
+/// simplifications that keep the emitted script legible.
+fn or_body(clauses: Vec<String>) -> String {
+    match clauses.len() {
+        0 => "false".into(),
+        1 => clauses.into_iter().next().unwrap(),
+        _ => format!("(or {})", clauses.join(" ")),
+    }
+}
+
+/// Compile one ResourcePattern into an SMT-LIB2 Bool predicate
+/// over the resource variable named `var` (typically `"r"`).
+fn pattern_predicate(pat: &ResourcePattern, var: &str) -> String {
+    match pat {
+        ResourcePattern::Any => "true".into(),
+        ResourcePattern::Exact { value } => {
+            format!("(= {var} \"{}\")", smt_escape(value))
+        }
+        ResourcePattern::Prefix { prefix } => {
+            format!("(str.prefixof \"{}\" {var})", smt_escape(prefix))
+        }
+        ResourcePattern::Glob { pattern } => {
+            format!("(str.in_re {var} {})", glob_to_regex(pattern))
+        }
+    }
+}
+
+/// Translate one of the encoder's globs into an SMT-LIB2 regex
+/// literal (v2.6 `RegLan`-family primitives). `**` → any span
+/// including `/`; `*` → any span *not* including `/`; every
+/// other character is matched literally.
+///
+/// See the module docs' "String-theory reasoning" section for
+/// how the returned regex is consumed by `(str.in_re r <regex>)`.
+pub fn glob_to_regex(pattern: &str) -> String {
+    let bytes = pattern.as_bytes();
+    let mut parts: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'*' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                parts.push("(re.* re.allchar)".into());
+                i += 2;
+            } else {
+                parts.push("(re.* (re.diff re.allchar (str.to_re \"/\")))".into());
+                i += 1;
+            }
+        } else {
+            let start = i;
+            while i < bytes.len() && bytes[i] != b'*' {
+                i += 1;
+            }
+            let literal = &pattern[start..i];
+            parts.push(format!("(str.to_re \"{}\")", smt_escape(literal)));
+        }
+    }
+    match parts.len() {
+        0 => "(str.to_re \"\")".into(),
+        1 => parts.into_iter().next().unwrap(),
+        _ => format!("(re.++ {})", parts.join(" ")),
+    }
+}
+
+/// SMT-LIB2 v2.6 string escape. `"` doubles to `""`; every other
+/// byte is passed through as-is (the encoder writes only ASCII
+/// literals from grant/envelope authoring, and z3 accepts UTF-8
+/// bytes in string literals verbatim).
+fn smt_escape(s: &str) -> String {
+    s.replace('"', "\"\"")
+}
+
 fn resolve_cap(meta: &EncodingMetadata, cap: CapabilityId) -> Option<u32> {
     for (k, v) in &meta.capabilities {
         if *v == cap {
@@ -995,6 +1278,153 @@ mod tests {
         assert!(w.contains('/'));
         // Any yields no witness of its own.
         assert!(expand_pattern_to_witnesses(&ResourcePattern::Any).is_empty());
+    }
+
+    // ─── Phase 4d — string-theory encoding ────────────────────
+
+    #[test]
+    fn glob_to_regex_shapes() {
+        assert_eq!(
+            glob_to_regex("**"),
+            "(re.* re.allchar)"
+        );
+        assert_eq!(
+            glob_to_regex("*"),
+            "(re.* (re.diff re.allchar (str.to_re \"/\")))"
+        );
+        assert_eq!(glob_to_regex(""), "(str.to_re \"\")");
+        assert_eq!(glob_to_regex("foo"), "(str.to_re \"foo\")");
+        // Mixed: literal + `**` + literal + `*` + literal.
+        let mixed = glob_to_regex("dir/**/f*.txt");
+        assert!(mixed.starts_with("(re.++ "));
+        assert!(mixed.contains("(re.* re.allchar)"));
+        assert!(mixed.contains("(str.to_re \"dir/\")"));
+        // Literal segments are contiguous runs between `*`
+        // sequences, so `**/f` becomes `**` + `/f`.
+        assert!(mixed.contains("(str.to_re \"/f\")"));
+        assert!(mixed.contains("(str.to_re \".txt\")"));
+    }
+
+    #[test]
+    fn string_theory_v1_uses_string_sort_and_declares_r() {
+        let g = read_grant(0x11, ResourcePattern::glob("dir/**"));
+        let input = compile_solver_input(
+            AuthoritySet::from_iter_canonical([g]),
+            envelope(cap(0x11), "dir/x"),
+            None,
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+        let p = encode_with_mode(
+            &input,
+            &VerificationProperty::AuthorityContainment,
+            EncodingMode::StringTheory,
+        )
+        .unwrap();
+        assert!(p.script.contains("(set-logic ALL)"));
+        // Sort declarations for Cap + Action but NOT Resource —
+        // resources live in the built-in String sort.
+        assert!(p.script.contains("(declare-sort Cap 0)"));
+        assert!(!p.script.contains("(declare-sort Resource"));
+        // Predicates are define-fun over (Cap Action String).
+        assert!(p.script.contains("(define-fun active ((c Cap) (a Action) (r String))"));
+        assert!(p.script.contains("(define-fun envelope-allow"));
+        assert!(p.script.contains("(define-fun envelope-deny"));
+        // Symbolic resource variable + get-value request.
+        assert!(p.script.contains("(declare-const r String)"));
+        assert!(p.script.contains("(get-value (r))"));
+        // Metadata carries the mode so the decoder projects
+        // witnesses with the right strategy.
+        assert_eq!(p.metadata.mode, EncodingMode::StringTheory);
+    }
+
+    #[test]
+    fn string_theory_v1_glob_produces_regex_body() {
+        let g = read_grant(0x11, ResourcePattern::glob("dir/**"));
+        let input = compile_solver_input(
+            AuthoritySet::from_iter_canonical([g]),
+            AuthorityEnvelope::new("agent"),
+            None,
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+        let p = encode_with_mode(
+            &input,
+            &VerificationProperty::AuthorityContainment,
+            EncodingMode::StringTheory,
+        )
+        .unwrap();
+        assert!(
+            p.script.contains("(str.in_re r"),
+            "expected str.in_re on the glob path: {}",
+            p.script
+        );
+        assert!(p.script.contains("(re.* re.allchar)"));
+    }
+
+    #[test]
+    fn string_theory_v1_prefix_produces_str_prefixof() {
+        let g = GrantBuilder::new()
+            .subject(PrincipalSelector::Component { name: "agent".into() })
+            .capability(cap(0x11))
+            .actions(ActionSet::from_iter_impl(["read"]))
+            .resources(ResourceSelector::single(ResourcePattern::prefix("foo/")))
+            .delegation(DelegationPolicy::forbidden())
+            .validity(ValidityInterval::open())
+            .provenance(Provenance::single(
+                ProvenanceOrigin::MachineRoot { machine_id: "m".into() },
+                0,
+            ))
+            .build()
+            .unwrap();
+        let input = compile_solver_input(
+            AuthoritySet::from_iter_canonical([g]),
+            AuthorityEnvelope::new("agent"),
+            None,
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+        let p = encode_with_mode(
+            &input,
+            &VerificationProperty::AuthorityContainment,
+            EncodingMode::StringTheory,
+        )
+        .unwrap();
+        assert!(
+            p.script.contains("(str.prefixof \"foo/\" r)"),
+            "expected str.prefixof clause: {}",
+            p.script
+        );
+    }
+
+    #[test]
+    fn string_theory_falls_back_to_propositional_for_v2() {
+        use security_model_authority::AuthorityDelta;
+        let held = read_grant(0x11, ResourcePattern::any());
+        let extra = read_grant(0x22, ResourcePattern::any());
+        let active = AuthoritySet::from_iter_canonical([held.clone()]);
+        let after = AuthoritySet::from_iter_canonical([held, extra]);
+        let delta = AuthorityDelta::between(&active, &after);
+        let input = compile_solver_input(
+            active,
+            AuthorityEnvelope::new("agent"),
+            Some(delta),
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+        let p = encode_with_mode(
+            &input,
+            &VerificationProperty::DelegationContainment,
+            EncodingMode::StringTheory,
+        )
+        .unwrap();
+        // The V2 encoder is unchanged — the mode silently downgrades.
+        assert_eq!(p.metadata.mode, EncodingMode::Propositional);
+        assert!(p.script.contains("(define-fun held"));
     }
 
     #[test]

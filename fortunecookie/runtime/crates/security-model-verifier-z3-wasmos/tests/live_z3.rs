@@ -31,7 +31,7 @@ use security_model_verifier::{
     compile_solver_input, property::VerificationProperty, ResourceLimits, Solver, SolverResult,
 };
 use security_model_verifier_z3_wasmos::{
-    WasmosZ3Config, WasmosZ3Runner, Z3Runner, Z3Solver,
+    encode_with_mode, EncodingMode, WasmosZ3Config, WasmosZ3Runner, Z3Runner, Z3Solver,
 };
 use wasmos_runtime_api::{Runtime, RuntimeConfig};
 use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
@@ -227,5 +227,125 @@ impl Z3Runner for MockRunnerYieldingRaw {
     }
     fn identity(&self) -> String {
         "z3-live-wrapper".into()
+    }
+}
+
+// ─── Phase 4d — string-theory end-to-end ─────────────────────────
+
+/// Grant scoped to a `Prefix("foo/")`. Envelope allows the same
+/// prefix. In Phase 4c the propositional encoder handles this;
+/// in Phase 4d the string-theory encoder decides it via z3's
+/// `str.prefixof`. Both must return Verified.
+#[tokio::test]
+async fn live_z3_string_theory_v1_verified_when_grant_prefix_subset_of_envelope_prefix() {
+    let Some(runner) = build_runner().await else {
+        return;
+    };
+    use security_model_authority::{
+        grant::GrantBuilder, resource::ResourceSelector,
+    };
+    let g = GrantBuilder::new()
+        .subject(PrincipalSelector::Component { name: "agent".into() })
+        .capability(cap(0x11))
+        .actions(ActionSet::from_iter_impl(["read"]))
+        .resources(ResourceSelector::single(ResourcePattern::prefix("foo/")))
+        .delegation(DelegationPolicy::forbidden())
+        .validity(ValidityInterval::open())
+        .provenance(Provenance::single(
+            ProvenanceOrigin::MachineRoot { machine_id: "m".into() },
+            0,
+        ))
+        .build()
+        .unwrap();
+    let mut env = AuthorityEnvelope::new("agent");
+    env.allow.push(EnvelopeRule {
+        capability: cap(0x11),
+        actions: ActionSet::from_iter_impl(["read"]),
+        resources: ResourceSelector::single(ResourcePattern::prefix("foo/")),
+    });
+    let input = compile_solver_input(
+        AuthoritySet::from_iter_canonical([g]),
+        env,
+        None,
+        Vec::new(),
+        None,
+    )
+    .unwrap();
+    let encoded = encode_with_mode(
+        &input,
+        &VerificationProperty::AuthorityContainment,
+        EncodingMode::StringTheory,
+    )
+    .expect("encode");
+    let raw = runner
+        .run_async(&encoded.script, Duration::from_secs(60))
+        .await
+        .expect("run z3");
+    let decoded = security_model_verifier_z3_wasmos::decode_output(&raw, &encoded.metadata)
+        .expect("decode");
+    assert_eq!(
+        decoded,
+        SolverResult::Verified,
+        "expected Verified for prefix ⊆ prefix; raw z3 output was: {raw}"
+    );
+}
+
+/// Grant scoped to `Prefix("foo/")` but envelope only allows
+/// `Prefix("bar/")`. z3's string theory recognises that "foo/…"
+/// strings are not prefixed by "bar/" and reports SAT with a
+/// witness. Both the reference solver and Phase 4c can also
+/// decide this via witness (the prefix's own sample); this test
+/// confirms the string-theory path returns a shape consistent
+/// with the propositional one.
+#[tokio::test]
+async fn live_z3_string_theory_v1_violated_when_prefix_disjoint_from_envelope() {
+    let Some(runner) = build_runner().await else {
+        return;
+    };
+    use security_model_authority::{
+        grant::GrantBuilder, resource::ResourceSelector,
+    };
+    let g = GrantBuilder::new()
+        .subject(PrincipalSelector::Component { name: "agent".into() })
+        .capability(cap(0x11))
+        .actions(ActionSet::from_iter_impl(["read"]))
+        .resources(ResourceSelector::single(ResourcePattern::prefix("foo/")))
+        .delegation(DelegationPolicy::forbidden())
+        .validity(ValidityInterval::open())
+        .provenance(Provenance::single(
+            ProvenanceOrigin::MachineRoot { machine_id: "m".into() },
+            0,
+        ))
+        .build()
+        .unwrap();
+    let mut env = AuthorityEnvelope::new("agent");
+    env.allow.push(EnvelopeRule {
+        capability: cap(0x11),
+        actions: ActionSet::from_iter_impl(["read"]),
+        resources: ResourceSelector::single(ResourcePattern::prefix("bar/")),
+    });
+    let input = compile_solver_input(
+        AuthoritySet::from_iter_canonical([g]),
+        env,
+        None,
+        Vec::new(),
+        None,
+    )
+    .unwrap();
+    let encoded = encode_with_mode(
+        &input,
+        &VerificationProperty::AuthorityContainment,
+        EncodingMode::StringTheory,
+    )
+    .expect("encode");
+    let raw = runner
+        .run_async(&encoded.script, Duration::from_secs(60))
+        .await
+        .expect("run z3");
+    let decoded = security_model_verifier_z3_wasmos::decode_output(&raw, &encoded.metadata)
+        .expect("decode");
+    match decoded {
+        SolverResult::Violated { .. } => {}
+        other => panic!("expected Violated, got {other:?}. raw z3 output: {raw}"),
     }
 }

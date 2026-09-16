@@ -43,7 +43,7 @@ pub mod runner;
 pub mod solver;
 
 pub use decoder::{decode_output, DecodeError};
-pub use encoder::{encode_solver_input, EncodeError};
+pub use encoder::{encode_solver_input, encode_with_mode, EncodeError, EncodingMode};
 pub use runner::{MockZ3Runner, RunnerError, SubprocessZ3Runner, Z3Runner};
 pub use solver::Z3Solver;
 
