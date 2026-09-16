@@ -501,6 +501,30 @@ fn generate_sdk_module_override_wins() {
 }
 
 #[test]
+fn generate_sdk_typescript_produces_es_module() {
+    let dir = tempdir("fc-model-gensdk-ts");
+    let model = write_file(&dir, "model.json", &compiled_model_json());
+    let out = Command::new(bin())
+        .arg("generate-sdk")
+        .arg("--model")
+        .arg(&model)
+        .arg("--language")
+        .arg("typescript")
+        .output()
+        .expect("spawn fc-model");
+    assert!(out.status.success());
+    let s = String::from_utf8(out.stdout).unwrap();
+    assert!(s.contains("export const MODEL_ID"));
+    assert!(s.contains("export const capabilities = {"));
+    assert!(s.contains("\"wasi:fs/read@1.0.0\""));
+    assert!(s.contains(
+        "export type Capability = typeof capabilities[keyof typeof capabilities];"
+    ));
+    let _ = std::fs::remove_file(&model);
+    let _ = std::fs::remove_dir(&dir);
+}
+
+#[test]
 fn generate_sdk_unknown_language_exits_config() {
     let dir = tempdir("fc-model-gensdk-bad");
     let model = write_file(&dir, "model.json", &compiled_model_json());
@@ -509,7 +533,7 @@ fn generate_sdk_unknown_language_exits_config() {
         .arg("--model")
         .arg(&model)
         .arg("--language")
-        .arg("typescript")
+        .arg("python")
         .status()
         .expect("spawn fc-model");
     assert_eq!(status.code(), Some(65));

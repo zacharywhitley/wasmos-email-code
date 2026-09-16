@@ -57,6 +57,14 @@ pub struct GenerateSdkArgs {
 pub enum Language {
     /// Rust `mod` tree with `pub const` string literals.
     Rust,
+    /// TypeScript ES module — `export const` scalars plus grouped
+    /// `as const` object literals for principals / relationships /
+    /// resources / capabilities. `as const` gives consumers narrow
+    /// string-literal types, so a caller writing
+    /// `capabilities.TEGMENTUM_GIT_REPOSITORY_READ` gets a type
+    /// like `"tegmentum:git/repository.read@1.0.0"` — not `string`
+    /// — which is what a downstream TS type-checker expects.
+    TypeScript,
 }
 
 impl std::str::FromStr for Language {
@@ -64,7 +72,10 @@ impl std::str::FromStr for Language {
     fn from_str(s: &str) -> Result<Self, String> {
         match s.trim().to_ascii_lowercase().as_str() {
             "rust" | "rs" => Ok(Language::Rust),
-            other => Err(format!("unknown language `{other}` (only `rust` is supported today)")),
+            "typescript" | "ts" => Ok(Language::TypeScript),
+            other => Err(format!(
+                "unknown language `{other}` (expected `rust` or `typescript`)"
+            )),
         }
     }
 }
@@ -81,6 +92,7 @@ pub fn run(args: &GenerateSdkArgs, stdout: &mut dyn Write, stderr: &mut dyn Writ
         .unwrap_or_else(|| default_module_name(&model));
     let out = match args.language {
         Language::Rust => render_rust(&model, &module),
+        Language::TypeScript => render_typescript(&model),
     };
     if let Err(e) = stdout.write_all(out.as_bytes()) {
         let _ = writeln!(stderr, "fc-model generate-sdk: writing output: {e}");
@@ -292,6 +304,150 @@ fn escape_rust_doc(s: &str) -> String {
     s.replace('\n', " ")
 }
 
+// ─── TypeScript emitter ────────────────────────────────────────
+
+/// Emit a TypeScript ES module for `model`.
+///
+/// Shape:
+///
+/// ```ts
+/// export const MODEL_ID = "…" as const;
+/// export const NAMESPACE = "…" as const;
+/// export const VERSION = "…" as const;
+///
+/// export const principals = { USER: "user", … } as const;
+/// export const relationships = { MEMBER_OF: "member-of", … } as const;
+/// export const resources = { REPO: "repo", … } as const;
+/// export const capabilities = {
+///   TEGMENTUM_GIT_REPOSITORY_READ: "tegmentum:git/repository.read@1.0.0",
+///   …
+/// } as const;
+///
+/// export type Capability = typeof capabilities[keyof typeof capabilities];
+/// export type Principal = typeof principals[keyof typeof principals];
+/// export type Relationship = typeof relationships[keyof typeof relationships];
+/// export type Resource = typeof resources[keyof typeof resources];
+/// ```
+///
+/// The `as const` idiom gives narrow string-literal types on
+/// every constant — consumers get the same tightness a hand-
+/// authored SDK would provide. The four exported `type`
+/// aliases let a caller write function signatures like
+/// `fn allow(op: Capability)` with the exact discriminated
+/// union baked in.
+pub fn render_typescript(model: &CompiledModel) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "// Auto-generated from security model `{}@{}`.\n\
+         //\n\
+         // Do not hand-edit — regenerate with `fc-model generate-sdk --language typescript`.\n\
+         // Model id: `{}`.",
+        model.source.namespace, model.source.version, model.id,
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "/** SHA-256 model id (hex). Bind a decision to this specific model version. */"
+    );
+    let _ = writeln!(
+        out,
+        "export const MODEL_ID = \"{}\" as const;",
+        model.id
+    );
+    let _ = writeln!(
+        out,
+        "/** Model namespace as declared in the source (e.g. `ai.tegmentum.git`). */"
+    );
+    let _ = writeln!(
+        out,
+        "export const NAMESPACE = \"{}\" as const;",
+        escape_ts_str(&model.source.namespace)
+    );
+    let _ = writeln!(out, "/** Model version as declared in the source. */");
+    let _ = writeln!(
+        out,
+        "export const VERSION = \"{}\" as const;",
+        escape_ts_str(&model.source.version)
+    );
+
+    render_ts_object(&mut out, "principals", &collect_principals(model));
+    render_ts_object(&mut out, "relationships", &collect_relationships(model));
+    render_ts_object(&mut out, "resources", &collect_resources(model));
+    render_ts_object(&mut out, "capabilities", &collect_capabilities(model));
+
+    // Exported union types — one per vocabulary category. The
+    // `keyof typeof` pattern produces the discriminated union of
+    // string literals a consumer can then use in function
+    // signatures (e.g. `function allow(cap: Capability)`).
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "/** Union of all capability operation strings declared by the model. */"
+    );
+    let _ = writeln!(
+        out,
+        "export type Capability = typeof capabilities[keyof typeof capabilities];"
+    );
+    let _ = writeln!(
+        out,
+        "/** Union of all principal category names. */"
+    );
+    let _ = writeln!(
+        out,
+        "export type Principal = typeof principals[keyof typeof principals];"
+    );
+    let _ = writeln!(
+        out,
+        "/** Union of all relationship names. */"
+    );
+    let _ = writeln!(
+        out,
+        "export type Relationship = typeof relationships[keyof typeof relationships];"
+    );
+    let _ = writeln!(
+        out,
+        "/** Union of all resource names. */"
+    );
+    let _ = writeln!(
+        out,
+        "export type Resource = typeof resources[keyof typeof resources];"
+    );
+    out
+}
+
+fn render_ts_object(
+    out: &mut String,
+    name: &str,
+    entries: &[(String, String, Option<String>)],
+) {
+    let _ = writeln!(out);
+    let _ = writeln!(out, "/** {name} vocabulary from the model. */");
+    let _ = writeln!(out, "export const {name} = {{");
+    for (ident, value, note) in entries {
+        if let Some(note) = note {
+            let _ = writeln!(out, "  /** {} */", escape_ts_doc(note));
+        }
+        let _ = writeln!(
+            out,
+            "  {ident}: \"{value}\",",
+            value = escape_ts_str(value)
+        );
+    }
+    let _ = writeln!(out, "}} as const;");
+}
+
+fn escape_ts_str(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn escape_ts_doc(s: &str) -> String {
+    // JSDoc block comments — collapse newlines and escape the
+    // `*/` sequence so an interior slash-star doesn't close the
+    // comment early.
+    s.replace('\n', " ").replace("*/", "*\\/")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -455,6 +611,86 @@ mod tests {
         use std::str::FromStr;
         assert_eq!(Language::from_str("rust").unwrap(), Language::Rust);
         assert_eq!(Language::from_str("RS").unwrap(), Language::Rust);
-        assert!(Language::from_str("typescript").is_err());
+        assert_eq!(Language::from_str("typescript").unwrap(), Language::TypeScript);
+        assert_eq!(Language::from_str("TS").unwrap(), Language::TypeScript);
+        assert!(Language::from_str("python").is_err());
+    }
+
+    // ── TS emitter ─────────────────────────────────────────────
+
+    #[test]
+    fn render_typescript_produces_es_module_with_every_section() {
+        let m = build_model();
+        let out = render_typescript(&m);
+        assert!(out.contains(&format!("export const MODEL_ID = \"{}\" as const;", m.id)));
+        assert!(out.contains("export const NAMESPACE = \"ai.tegmentum.git\" as const;"));
+        assert!(out.contains("export const principals = {"));
+        assert!(out.contains("export const relationships = {"));
+        assert!(out.contains("export const resources = {"));
+        assert!(out.contains("export const capabilities = {"));
+        assert!(out.contains("} as const;"));
+        // Sample constants.
+        assert!(out.contains("USER: \"user\","));
+        assert!(out.contains("MEMBER_OF: \"member-of\","));
+        assert!(out.contains(
+            "TEGMENTUM_GIT_REPOSITORY_READ: \"tegmentum:git/repository.read@1.0.0\","
+        ));
+        assert!(out.contains(
+            "TEGMENTUM_GIT_REPOSITORY_WRITE: \"tegmentum:git/repository.write@1.0.0\","
+        ));
+    }
+
+    #[test]
+    fn render_typescript_emits_union_type_aliases() {
+        // The four `export type X = typeof x[keyof typeof x]`
+        // lines give consumers a discriminated string-literal
+        // union per vocabulary category — the whole reason to
+        // emit TS instead of just a JSON file.
+        let m = build_model();
+        let out = render_typescript(&m);
+        assert!(out.contains(
+            "export type Capability = typeof capabilities[keyof typeof capabilities];"
+        ));
+        assert!(out.contains(
+            "export type Principal = typeof principals[keyof typeof principals];"
+        ));
+        assert!(out.contains(
+            "export type Relationship = typeof relationships[keyof typeof relationships];"
+        ));
+        assert!(
+            out.contains("export type Resource = typeof resources[keyof typeof resources];")
+        );
+    }
+
+    #[test]
+    fn render_typescript_carries_resource_scope_annotation_in_jsdoc() {
+        let m = build_model();
+        let out = render_typescript(&m);
+        // Docs use JSDoc `/** ... */`; the resource-scope note
+        // survives the escape pass.
+        assert!(out.contains("Resource-scoped on `repo`."));
+    }
+
+    #[test]
+    fn render_typescript_escapes_star_slash_in_docs() {
+        // A doc string that contained `*/` would prematurely
+        // close the JSDoc block — the escape pass replaces it
+        // with `*\/`.
+        let mut m = build_model();
+        // Force a resource whose WIT type contains `*/`.
+        m.source.resources.push(security_model_core::ResourceDef {
+            name: "sneaky".into(),
+            wit_type: "close */ me".into(),
+        });
+        let out = render_typescript(&m);
+        assert!(!out.contains("close */ me"), "unescaped */ would close the JSDoc block");
+        assert!(out.contains("close *\\/ me"));
+    }
+
+    #[test]
+    fn render_typescript_braces_balance() {
+        let m = build_model();
+        let out = render_typescript(&m);
+        assert_eq!(out.matches('{').count(), out.matches('}').count());
     }
 }
