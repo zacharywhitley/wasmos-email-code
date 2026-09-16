@@ -2,7 +2,7 @@
 
 End-to-end demo of the [`AttenuationBroker`](../../runtime/crates/fc-broker-attenuation)
 from FC-0007. A parent cookie declares a grant surface
-(`wasi:filesystem/types@0.2.3` over `/allowed` with ops
+(`wasi:filesystem/types@0.2.6` over `/allowed` with ops
 `[read, stat, list]`) and the broker mints an attenuated child cookie
 narrowed to `/allowed/subdir` and ops `[read]`. Both signers use fixed
 Ed25519 seeds, so every byte in the transcript is deterministic across

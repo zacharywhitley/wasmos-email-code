@@ -210,10 +210,10 @@ mod generated {
             // shared with the pollables that `add_to_linker_sync`
             // registers, so a guest that mixes both sources of
             // pollables observes a single, consistent resource table.
-            "wasi:random/random@0.2.3": wasmtime_wasi::p2::bindings::random::random,
-            "wasi:clocks/wall-clock@0.2.3": wasmtime_wasi::p2::bindings::clocks::wall_clock,
-            "wasi:clocks/monotonic-clock@0.2.3": wasmtime_wasi::p2::bindings::clocks::monotonic_clock,
-            "wasi:io/poll@0.2.3": wasmtime_wasi::p2::bindings::sync::io::poll,
+            "wasi:random/random@0.2.6": wasmtime_wasi::p2::bindings::random::random,
+            "wasi:clocks/wall-clock@0.2.6": wasmtime_wasi::p2::bindings::clocks::wall_clock,
+            "wasi:clocks/monotonic-clock@0.2.6": wasmtime_wasi::p2::bindings::clocks::monotonic_clock,
+            "wasi:io/poll@0.2.6": wasmtime_wasi::p2::bindings::sync::io::poll,
         },
         // The generated ctx host trait methods can fail (bad resource
         // handle → wasmtime::Error). Mark imports trappable so the
@@ -417,7 +417,7 @@ impl wit_context::Host for WasmtimeHost {}
 // for it in addition to the empty core-side re-export shim above.
 impl wit_shared_context::Host for WasmtimeHost {}
 
-// Delegate the widened FC-0004 `wasi:random/random@0.2.3` import onto
+// Delegate the widened FC-0004 `wasi:random/random@0.2.6` import onto
 // wasmtime-wasi's own `WasiRandomCtx` implementation, sourced from the
 // [`wasmtime_wasi::WasiCtx`] this host already carries. Guests that
 // import `wasi:random/random` see the standard CSPRNG-backed
@@ -435,7 +435,7 @@ impl wasmtime_wasi::p2::bindings::random::random::Host for WasmtimeHost {
     }
 }
 
-// Delegate the widened FC-0004 `wasi:clocks/wall-clock@0.2.3` import
+// Delegate the widened FC-0004 `wasi:clocks/wall-clock@0.2.6` import
 // onto wasmtime-wasi's `WasiClocksCtxView` implementation. The
 // underlying wall-clock provider is configured by the
 // [`wasmtime_wasi::WasiCtxBuilder`] this host constructs at startup;
@@ -463,7 +463,7 @@ impl wasmtime_wasi::p2::bindings::clocks::wall_clock::Host for WasmtimeHost {
     }
 }
 
-// Delegate the widened FC-0004 `wasi:clocks/monotonic-clock@0.2.3`
+// Delegate the widened FC-0004 `wasi:clocks/monotonic-clock@0.2.6`
 // import the same way `wall-clock` above is delegated. The
 // bindgen-generated Host trait signatures use
 // `Instant`/`Duration` type aliases from the aliased module and
@@ -519,7 +519,7 @@ impl wasmtime_wasi::p2::bindings::clocks::monotonic_clock::Host for WasmtimeHost
     }
 }
 
-// Delegate the aliased `wasi:io/poll@0.2.3` Host + HostPollable
+// Delegate the aliased `wasi:io/poll@0.2.6` Host + HostPollable
 // traits onto wasmtime-wasi's `ResourceTable` implementation. Only
 // the sync poll surface is aliased here — the `Verifier::add_to_linker`
 // bindgen call uses the sync signatures, and the runtime never spins

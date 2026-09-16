@@ -45,7 +45,7 @@
 //!   "depth": 1,
 //!   "delegation_constraints": [
 //!     {
-//!       "interface": "wasi:filesystem/types@0.2.3",
+//!       "interface": "wasi:filesystem/types@0.2.6",
 //!       "constraints": [
 //!         { "key": "root",       "value": { "kind": "string",      "value": "/allowed" } },
 //!         { "key": "operations", "value": { "kind": "list-string", "value": ["read"]  } }
@@ -761,7 +761,7 @@ mod tests {
             components: vec![],
             depth: 1,
             delegation_constraints: vec![JsonDelegationConstraint {
-                interface: "wasi:filesystem/types@0.2.3".into(),
+                interface: "wasi:filesystem/types@0.2.6".into(),
                 constraints: vec![
                     JsonInterfaceConstraint {
                         key: "root".into(),
@@ -780,7 +780,7 @@ mod tests {
             static_grants: vec![],
         };
         let (manifest, _) = spec.into_manifest(&dummy_parent_info()).unwrap();
-        let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
+        let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.6");
         let list = manifest
             .delegation_constraints
             .get(&iface)
@@ -807,7 +807,7 @@ mod tests {
             components: vec![],
             depth: 1,
             delegation_constraints: vec![JsonDelegationConstraint {
-                interface: "wasi:filesystem/types@0.2.3".into(),
+                interface: "wasi:filesystem/types@0.2.6".into(),
                 constraints: vec![
                     JsonInterfaceConstraint {
                         key: "root".into(),

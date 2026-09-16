@@ -175,7 +175,7 @@ fn allow_when_grants_list_non_empty() {
             namespace: "wasi".to_string(),
             package: "filesystem".to_string(),
             interface: "types".to_string(),
-            version: "0.2.3".to_string(),
+            version: "0.2.6".to_string(),
         },
         resource: None,
         operations: Vec::new(),

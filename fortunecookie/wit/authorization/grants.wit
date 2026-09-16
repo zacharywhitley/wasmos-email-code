@@ -23,12 +23,12 @@ interface grants {
 
     /// Canonical WIT identity of an interface. Renders as
     /// `namespace:package/interface@version` (e.g.
-    /// `wasi:filesystem/types@0.2.3`).
+    /// `wasi:filesystem/types@0.2.6`).
     record interface-id {
         namespace: string,                 // e.g. "wasi"
         %package:   string,                 // e.g. "filesystem"
         %interface: string,                 // e.g. "types"
-        version:   string,                 // e.g. "0.2.3"
+        version:   string,                 // e.g. "0.2.6"
     }
 
     /// Typed key/value constraint attached to a grant. The variant case

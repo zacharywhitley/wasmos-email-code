@@ -69,7 +69,7 @@ WebMachine's stance: contribute upstream first, avoid divergence. WebMachine's o
 Proposed scope for the crate:
 
 - Store construction with a wasmtime `Engine` configured for component model + async (`Config::async_support(true)`, `Config::wasm_component_model(true)`)
-- Verifier-world imports plumbed: `context`, `evidence/signatures`, `authorization/grants`, WASI baseline (`wasi:clocks/wall-clock`, `wasi:clocks/monotonic-clock`, `wasi:random/random` at `0.2.3`), `fortunecookie:broker/audit`
+- Verifier-world imports plumbed: `context`, `evidence/signatures`, `authorization/grants`, WASI baseline (`wasi:clocks/wall-clock`, `wasi:clocks/monotonic-clock`, `wasi:random/random` at `0.2.6`), `fortunecookie:broker/audit`
 - Per-instance capability imports declared in the manifest, wired via a caller-provided broker registry (an `Arc<dyn BrokerRegistry>` trait)
 - Execution-graph driver: traverses `Verification::graph::verify_order` (topological batches), runs each batch concurrently on a `tokio::JoinSet`, aggregates `Decision` values per FC-0005 rules
 - Decision aggregation: any `deny(reason)` → deny with reason; all `allow` or `abstain` → allow; any `challenge` → surface to caller, retry once caller satisfies

@@ -49,12 +49,12 @@ world verifier {
     // `wasmtime-wasi`'s `p2::add_to_linker_sync`; guests may import
     // them at instantiation time and observe the standard WASI shapes.
     // `monotonic-clock` returns `pollable` handles from
-    // `wasi:io/poll@0.2.3`, whose resource type is bindgen-aliased to
+    // `wasi:io/poll@0.2.6`, whose resource type is bindgen-aliased to
     // `wasmtime_wasi_io::poll::DynPollable` in the runtime so the
     // pollable identity is shared with wasmtime-wasi's own registration.
-    import wasi:clocks/wall-clock@0.2.3;
-    import wasi:clocks/monotonic-clock@0.2.3;
-    import wasi:random/random@0.2.3;
+    import wasi:clocks/wall-clock@0.2.6;
+    import wasi:clocks/monotonic-clock@0.2.6;
+    import wasi:random/random@0.2.6;
 
     // A guest component exports whichever roles it opts into.
     //
@@ -141,9 +141,9 @@ world verifier-verify-only {
     // FC-0004 § World WASI baseline. Same subset the wide `verifier`
     // world imports — the narrowing here is on the export surface,
     // not on the imports a guest can reach.
-    import wasi:clocks/wall-clock@0.2.3;
-    import wasi:clocks/monotonic-clock@0.2.3;
-    import wasi:random/random@0.2.3;
+    import wasi:clocks/wall-clock@0.2.6;
+    import wasi:clocks/monotonic-clock@0.2.6;
+    import wasi:random/random@0.2.6;
 
     // Only the FC-0004 baseline export. A guest targeting this world
     // MUST implement `verify` and MUST NOT implement `produce`,

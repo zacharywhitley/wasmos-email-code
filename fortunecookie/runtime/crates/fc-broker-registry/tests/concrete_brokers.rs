@@ -27,7 +27,7 @@
 //! 3. `known_interfaces()` matches the canonically-sorted vector of the
 //!    three interfaces;
 //! 4. registering a second `RestrictedDirectory` under the same
-//!    `wasi:filesystem/types@0.2.3` id is rejected with
+//!    `wasi:filesystem/types@0.2.6` id is rejected with
 //!    [`RegistryError::DuplicateInterface`] and the incumbent broker
 //!    stays in place.
 
@@ -67,11 +67,11 @@ const CHILD_SIGNER_SEED: [u8; 32] = [0xBB; 32];
 /// the string constants each broker crate publishes; the assertions
 /// below double-check the round-trip.
 fn iface_fs() -> InterfaceId {
-    InterfaceId::new("wasi", "filesystem", "types", "0.2.3")
+    InterfaceId::new("wasi", "filesystem", "types", "0.2.6")
 }
 
 fn iface_http() -> InterfaceId {
-    InterfaceId::new("wasi", "http", "types", "0.2.3")
+    InterfaceId::new("wasi", "http", "types", "0.2.6")
 }
 
 fn iface_attenuation() -> InterfaceId {
@@ -222,10 +222,10 @@ fn concrete_brokers_register_and_look_up() {
     let mut registry = BrokerRegistry::new();
     registry
         .register(fs.clone())
-        .expect("register RestrictedDirectory under wasi:filesystem/types@0.2.3");
+        .expect("register RestrictedDirectory under wasi:filesystem/types@0.2.6");
     registry
         .register(http.clone())
-        .expect("register RestrictedOutgoingHandler under wasi:http/types@0.2.3");
+        .expect("register RestrictedOutgoingHandler under wasi:http/types@0.2.6");
     registry
         .register(attenuation.clone())
         .expect("register AttenuationBroker under fortunecookie:broker/attenuation-broker@0.1.0");
@@ -272,8 +272,8 @@ fn concrete_brokers_register_and_look_up() {
     // known_interfaces is sorted by canonical form.
     // Canonical strings:
     //   "fortunecookie:broker/attenuation-broker@0.1.0"
-    //   "wasi:filesystem/types@0.2.3"
-    //   "wasi:http/types@0.2.3"
+    //   "wasi:filesystem/types@0.2.6"
+    //   "wasi:http/types@0.2.6"
     // — which sort lexicographically in that order (`f` < `w`, and
     // within `wasi:` `filesystem` < `http`).
     let known = registry.known_interfaces();
@@ -288,7 +288,7 @@ fn concrete_brokers_register_and_look_up() {
 fn concrete_brokers_reject_duplicate_registration() {
     // Register a first RestrictedDirectory, then attempt to register a
     // second (materially different) RestrictedDirectory under the same
-    // wasi:filesystem/types@0.2.3 id. The registry must refuse the
+    // wasi:filesystem/types@0.2.6 id. The registry must refuse the
     // duplicate with RegistryError::DuplicateInterface and leave the
     // incumbent broker in place — silent overwrites would corrupt the
     // "one interface, one broker" FC-0010 invariant.

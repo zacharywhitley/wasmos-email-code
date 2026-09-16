@@ -15,7 +15,7 @@ ManifestBuilder ──► Ed25519Signer ──► fc_issuer::issue ──► .fc
                             fc_verify::Verifier (trusted_signer_key)
                                                                 │
                                                                 ▼
-                   EffectiveGrant { wasi:http/types@0.2.3 }
+                   EffectiveGrant { wasi:http/types@0.2.6 }
                                                                 │
                                                                 ▼
               RestrictedOutgoingHandler::materialise(&grant, NOW)
@@ -36,7 +36,7 @@ The normative references for what this example exercises are:
   — the `EffectiveGrant` record and its FC-0014 wire form.
 - [FC-0010 — Runtime Capability Broker](../../spec/FC-0010-runtime-capability-broker.md)
   — the broker's role in materialising grants into host resources.
-- [FC-0011 § `wasi:http/types@0.2.3`](../../spec/FC-0011-standard-capability-vocabulary.md)
+- [FC-0011 § `wasi:http/types@0.2.6`](../../spec/FC-0011-standard-capability-vocabulary.md)
   — the operation (`send`), constraint keys (`authorities`,
   `methods`, `path-prefix`, `max-body-bytes`), and narrowing rules
   this broker enforces.

@@ -58,7 +58,7 @@ for the wasmtime layer:
    `RegistryError::UnknownInterface { requested, known }` naming
    the missing interface and the currently-registered set.
 5. **Run 1 — good grant.** An `EffectiveGrant` for
-   `wasi:filesystem/types@0.2.3` anchored at `<tempdir>/allowed`, with
+   `wasi:filesystem/types@0.2.6` anchored at `<tempdir>/allowed`, with
    operations `{read, stat, list}`, is materialised into a
    `RestrictedDirectory` and inserted into a `FilesystemBrokerHost`. The
    demo drives wasmtime directly: build an `Engine`, compile the

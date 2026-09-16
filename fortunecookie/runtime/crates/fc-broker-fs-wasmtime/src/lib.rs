@@ -6,7 +6,7 @@
 //! - FC-0010 — Runtime Capability Broker. This crate wraps
 //!   [`fc_broker_fs::RestrictedDirectory`] (the pure-Rust materialisation)
 //!   in the wasmtime component-model plumbing a guest actually calls.
-//! - FC-0011 § `wasi:filesystem/types@0.2.3` — the operations subset the
+//! - FC-0011 § `wasi:filesystem/types@0.2.6` — the operations subset the
 //!   underlying broker enforces.
 //!
 //! # Scope

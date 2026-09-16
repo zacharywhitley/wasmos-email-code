@@ -17,7 +17,7 @@
 //! 1. Author a Verify guest (`Phase6GuestBuilder::verify_only_allow`)
 //!    and an Authorize guest
 //!    (`Phase6GuestBuilder::authorize_ok(&[RequestedGrantSpec])`) that
-//!    emits a canned FC-0011 `wasi:filesystem/types@0.2.3` grant
+//!    emits a canned FC-0011 `wasi:filesystem/types@0.2.6` grant
 //!    anchored at a tempdir subpath.
 //! 2. Build a manifest declaring both components and print its shape.
 //! 3. Sign the manifest with real Ed25519 crypto, verify the envelope,
@@ -44,7 +44,7 @@
 //! * FC-0009 — authorize dispatch. Wave-11 § widened authorize signature.
 //! * FC-0010 — capability broker. The `RestrictedDirectory` materialised
 //!   in step 5 is the FC-0010 fs broker's concrete surface.
-//! * FC-0011 § `wasi:filesystem/types@0.2.3` — the constraint keys
+//! * FC-0011 § `wasi:filesystem/types@0.2.6` — the constraint keys
 //!   (`root`, `follow-symlinks`) the guest bakes into its emitted
 //!   [`RequestedGrant`].
 //!
@@ -127,12 +127,12 @@ fn signer_principal() -> Principal {
 ///
 /// The spec names the Verify component (`target_component`) as the
 /// grant's target, tags the WIT interface as FC-0011's canonical
-/// `wasi:filesystem/types@0.2.3`, and anchors the fs constraint at
+/// `wasi:filesystem/types@0.2.6`, and anchors the fs constraint at
 /// the tempdir subpath the driver prepared.
 fn make_grant_spec(target_component: [u8; 32], root: &Path) -> RequestedGrantSpec {
     RequestedGrantSpec {
         component_id: target_component,
-        interface: InterfaceIdSpec::new("wasi", "filesystem", "types", "0.2.3"),
+        interface: InterfaceIdSpec::new("wasi", "filesystem", "types", "0.2.6"),
         resource: Some(DESCRIPTOR_RESOURCE.into()),
         operations: vec!["read".into(), "stat".into(), "list".into()],
         constraints: vec![

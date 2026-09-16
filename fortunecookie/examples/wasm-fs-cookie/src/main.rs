@@ -897,7 +897,7 @@ fn main() {
     let mut registry = BrokerRegistry::new();
     registry
         .register(good_dir_broker.clone())
-        .expect("register RestrictedDirectory under wasi:filesystem/types@0.2.3");
+        .expect("register RestrictedDirectory under wasi:filesystem/types@0.2.6");
     let registry = Arc::new(registry);
     println!(
         "  known_interfaces = {:?}",
@@ -913,11 +913,11 @@ fn main() {
     // interface. The sanity assertions guard against a future refactor
     // of the constants going out of sync with what the broker's
     // `interface_id()` returns.
-    let fs_iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
+    let fs_iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.6");
     assert_eq!(fs_iface.canonical(), WASI_FILESYSTEM_TYPES);
     let looked_up = registry
         .get_or_error(&fs_iface)
-        .expect("lookup by wasi:filesystem/types@0.2.3 must succeed");
+        .expect("lookup by wasi:filesystem/types@0.2.6 must succeed");
     println!("  lookup({}) = ok", WASI_FILESYSTEM_TYPES);
     assert!(
         Arc::ptr_eq(&(good_dir_broker.clone() as Arc<dyn Broker>), &looked_up),

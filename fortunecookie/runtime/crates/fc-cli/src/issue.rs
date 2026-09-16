@@ -927,7 +927,7 @@ mod tests {
             delegation: None,
             constraints: vec![],
             delegation_constraints: vec![JsonDelegationConstraint {
-                interface: "wasi:filesystem/types@0.2.3".into(),
+                interface: "wasi:filesystem/types@0.2.6".into(),
                 constraints: vec![JsonInterfaceConstraint {
                     key: "root".into(),
                     value: JsonConstraintValue::String {
@@ -938,7 +938,7 @@ mod tests {
             static_grants: vec![],
         };
         let (manifest, _) = m.into_manifest().unwrap();
-        let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
+        let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.6");
         let list = manifest
             .delegation_constraints
             .get(&iface)

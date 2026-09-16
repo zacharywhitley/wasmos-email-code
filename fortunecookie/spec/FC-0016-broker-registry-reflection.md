@@ -225,7 +225,7 @@ remains untouched.
   no new information — it only reveals it more cheaply.
 - **Reflection does not reveal grants.** No grant material, no
   cookie ids, no session state travels across the interface. A guest
-  observing that `wasi:filesystem/types@0.2.3` is registered learns
+  observing that `wasi:filesystem/types@0.2.6` is registered learns
   that a broker exists for it; it does not learn whether its own
   cookie authorises use of that interface. FC-0010 § Audit records
   every actual materialisation, which is where the guest's

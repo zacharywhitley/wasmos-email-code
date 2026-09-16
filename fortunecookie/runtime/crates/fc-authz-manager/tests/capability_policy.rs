@@ -69,7 +69,7 @@ fn build_manager() -> AuthorizationRequestManager {
 /// — the invocation-time verification input.
 fn sample_op() -> Operation {
     Operation {
-        interface: "wasi:filesystem/types@0.2.3".into(),
+        interface: "wasi:filesystem/types@0.2.6".into(),
         method: "read-file".into(),
         resource: Some("descriptor:42".into()),
         arguments: vec![1, 2, 3, 4],

@@ -92,10 +92,10 @@ interface:
     namespace: "wasi"
     package:   "filesystem"
     interface: "types"
-    version:   "0.2.3"
+    version:   "0.2.6"
 ```
 
-Renders as `wasi:filesystem/types@0.2.3` — the string the WIT tooling
+Renders as `wasi:filesystem/types@0.2.6` — the string the WIT tooling
 uses. Runtimes SHOULD accept both the four-field form (canonical) and the
 string form (input); they SHALL emit only the four-field form when
 producing grant descriptions.
@@ -112,9 +112,9 @@ coarse. Two orthogonal refinements:
   (`descriptor`, `outgoing-handler`, `session`).
 - `operations` lists the permitted operations against that resource.
 
-Neither is required. A grant of `wasi:clocks/wall-clock@0.2.3` needs
+Neither is required. A grant of `wasi:clocks/wall-clock@0.2.6` needs
 neither because the interface is small and non-mutating; a grant of
-`wasi:filesystem/types@0.2.3` almost always names a `descriptor`
+`wasi:filesystem/types@0.2.6` almost always names a `descriptor`
 resource and a restricted operation set.
 
 ### Constraints
@@ -239,11 +239,11 @@ Attenuation is monotone across all three points. Formally, for a grant
 Interfaces SHALL define, in their FC-0011 vocabulary entry, what
 "narrowing" means for each of their well-known constraint keys. Example:
 
-- `wasi:filesystem/types@0.2.3` — `path-prefix` narrows when the child
+- `wasi:filesystem/types@0.2.6` — `path-prefix` narrows when the child
   prefix is a prefix-string of the parent prefix.
 - `wasi:http/outgoing-handler@0.2.0` — `authority` list narrows when
   the child list is a subset; `methods` narrows the same way.
-- `wasi:sockets/tcp@0.2.3` — `authority-cidr` narrows when the child
+- `wasi:sockets/tcp@0.2.6` — `authority-cidr` narrows when the child
   CIDR is contained in the parent.
 
 A grant that is not a valid attenuation of its predecessor is a
@@ -355,14 +355,14 @@ delegate-emitted grants at runtime.
 
 ### Example
 
-A parent narrowing `wasi:filesystem/types@0.2.3` to
+A parent narrowing `wasi:filesystem/types@0.2.6` to
 `root = "/allowed"`; a child delegate further narrowing to
 `operations = ["read"]`:
 
 ```json
 {
     "delegation-constraints": {
-        "wasi:filesystem/types@0.2.3": [
+        "wasi:filesystem/types@0.2.6": [
             ["string-value",       "root",       "/allowed"],
             ["list-string-value",  "operations", ["read"]]
         ]
@@ -372,7 +372,7 @@ A parent narrowing `wasi:filesystem/types@0.2.3` to
 
 A verifier evaluating the delegate sees both narrowings under the
 same interface; any grant it materialises for
-`wasi:filesystem/types@0.2.3` is bounded by both.
+`wasi:filesystem/types@0.2.6` is bounded by both.
 
 ## Standard capability vocabulary
 
@@ -381,13 +381,13 @@ Each entry names the WIT interface, the well-known constraint keys, and
 their narrowing semantics. The complete catalogue for the ecosystem
 lives in FC-0011; this section is the mandatory core.
 
-### `wasi:clocks/wall-clock@0.2.3`
+### `wasi:clocks/wall-clock@0.2.6`
 
 - Constraints: none defined.
 - Runtimes always grant this in a deterministic manner (FC-0005
   §Determinism).
 
-### `wasi:random/random@0.2.3`
+### `wasi:random/random@0.2.6`
 
 - Constraints: `deterministic` (bool). When `true`, the broker returns a
   seeded generator; the seed source is a broker configuration.
@@ -402,7 +402,7 @@ lives in FC-0011; this section is the mandatory core.
   - `max-request-body-bytes` (`integer`) — narrowing: `≤`.
   - `max-response-body-bytes` (`integer`) — narrowing: `≤`.
 
-### `wasi:filesystem/types@0.2.3`
+### `wasi:filesystem/types@0.2.6`
 
 - Resource: `descriptor`.
 - Constraints:
@@ -431,16 +431,16 @@ predictable. The complete pinned set for `fortunecookie:*@0.1.0`:
 
 | WIT package                          | Pinned version |
 | ------------------------------------ | -------------- |
-| `wasi:clocks/wall-clock`             | `0.2.3`        |
-| `wasi:clocks/monotonic-clock`        | `0.2.3`        |
-| `wasi:random/random`                 | `0.2.3`        |
-| `wasi:filesystem/types`              | `0.2.3`        |
-| `wasi:filesystem/preopens`           | `0.2.3`        |
+| `wasi:clocks/wall-clock`             | `0.2.6`        |
+| `wasi:clocks/monotonic-clock`        | `0.2.6`        |
+| `wasi:random/random`                 | `0.2.6`        |
+| `wasi:filesystem/types`              | `0.2.6`        |
+| `wasi:filesystem/preopens`           | `0.2.6`        |
 | `wasi:http/types`                    | `0.2.0`        |
 | `wasi:http/outgoing-handler`         | `0.2.0`        |
 | `wasi:http/incoming-handler`         | `0.2.0`        |
-| `wasi:sockets/tcp`                   | `0.2.3`        |
-| `wasi:sockets/udp`                   | `0.2.3`        |
+| `wasi:sockets/tcp`                   | `0.2.6`        |
+| `wasi:sockets/udp`                   | `0.2.6`        |
 
 Amendment policy:
 

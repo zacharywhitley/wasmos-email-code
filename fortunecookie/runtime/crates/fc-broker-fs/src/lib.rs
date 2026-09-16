@@ -7,7 +7,7 @@
 //!   [`fc_broker::EffectiveGrant`]s into concrete host resources; this
 //!   crate is the std-backed materialisation for the WASI filesystem
 //!   interface.
-//! - FC-0011 § `wasi:filesystem/types@0.2.3` — the operations subset,
+//! - FC-0011 § `wasi:filesystem/types@0.2.6` — the operations subset,
 //!   constraint keys, and narrowing rules this crate enforces.
 //!
 //! # Scope
@@ -62,8 +62,8 @@ use thiserror::Error;
 
 /// Canonical WIT interface this broker materialises.
 ///
-/// Corresponds to FC-0011's `wasi:filesystem/types@0.2.3` entry.
-pub const WASI_FILESYSTEM_TYPES: &str = "wasi:filesystem/types@0.2.3";
+/// Corresponds to FC-0011's `wasi:filesystem/types@0.2.6` entry.
+pub const WASI_FILESYSTEM_TYPES: &str = "wasi:filesystem/types@0.2.6";
 
 /// Structured [`InterfaceId`] view of [`WASI_FILESYSTEM_TYPES`].
 ///
@@ -73,7 +73,7 @@ pub const WASI_FILESYSTEM_TYPES: &str = "wasi:filesystem/types@0.2.3";
 /// [`WASI_FILESYSTEM_TYPES`] — the equivalence is asserted by the unit
 /// tests below.
 static WASI_FILESYSTEM_TYPES_ID: LazyLock<InterfaceId> =
-    LazyLock::new(|| InterfaceId::new("wasi", "filesystem", "types", "0.2.3"));
+    LazyLock::new(|| InterfaceId::new("wasi", "filesystem", "types", "0.2.6"));
 
 /// Canonical resource class within the WIT interface.
 pub const DESCRIPTOR_RESOURCE: &str = "descriptor";
@@ -104,7 +104,7 @@ pub const CONSTRAINT_MAX_BODY_BYTES: &str = "max-body-bytes";
 // FsOp + OpSet
 // ---------------------------------------------------------------------------
 
-/// The six filesystem operations enumerated by FC-0011 § `wasi:filesystem/types@0.2.3`.
+/// The six filesystem operations enumerated by FC-0011 § `wasi:filesystem/types@0.2.6`.
 ///
 /// A grant's `operations` list is a subset of these; unknown values in the
 /// list raise [`FsBrokerError::UnknownOperation`] at materialise time.
@@ -231,8 +231,8 @@ impl fmt::Display for OpSet {
 /// Errors surfaced by [`RestrictedDirectory`] materialisation and I/O.
 #[derive(Debug, Error)]
 pub enum FsBrokerError {
-    /// The grant's interface is not `wasi:filesystem/types@0.2.3`.
-    #[error("wrong interface: expected wasi:filesystem/types@0.2.3, got {0}")]
+    /// The grant's interface is not `wasi:filesystem/types@0.2.6`.
+    #[error("wrong interface: expected wasi:filesystem/types@0.2.6, got {0}")]
     WrongInterface(String),
     /// The grant's resource class is not `"descriptor"`.
     #[error("wrong resource: expected \"descriptor\", got {0:?}")]
@@ -377,7 +377,7 @@ impl RestrictedDirectory {
     ///
     /// Enforces, in order:
     ///
-    /// - The grant's interface is `wasi:filesystem/types@0.2.3`.
+    /// - The grant's interface is `wasi:filesystem/types@0.2.6`.
     /// - The grant's resource class is `"descriptor"`.
     /// - The grant's `operations` list is a subset of the six FC-0011
     ///   filesystem operations.
@@ -747,7 +747,7 @@ fn reject_lexical_escape(rel_path: &Path) -> Result<(), FsBrokerError> {
 
 /// Implement [`Broker`] so a [`RestrictedDirectory`] can be registered in
 /// a [`fc_broker_registry::BrokerRegistry`] against the FC-0011
-/// `wasi:filesystem/types@0.2.3` interface.
+/// `wasi:filesystem/types@0.2.6` interface.
 ///
 /// The trait is a marker for registry lookup — the concrete filesystem
 /// surface (`read_file`, `write_file`, ...) still lives on the inherent
@@ -778,11 +778,11 @@ mod tests {
     // ------------------------------------------------------------------
 
     fn iface_fs() -> InterfaceId {
-        InterfaceId::new("wasi", "filesystem", "types", "0.2.3")
+        InterfaceId::new("wasi", "filesystem", "types", "0.2.6")
     }
 
     fn iface_http() -> InterfaceId {
-        InterfaceId::new("wasi", "http", "types", "0.2.3")
+        InterfaceId::new("wasi", "http", "types", "0.2.6")
     }
 
     fn provenance() -> GrantProvenance {
@@ -921,7 +921,7 @@ mod tests {
         let err = RestrictedDirectory::materialise(&grant, 0).unwrap_err();
         match err {
             FsBrokerError::WrongInterface(s) => {
-                assert_eq!(s, "wasi:http/types@0.2.3");
+                assert_eq!(s, "wasi:http/types@0.2.6");
             }
             other => panic!("expected WrongInterface, got {other:?}"),
         }

@@ -711,7 +711,7 @@ fn write_phase6_authorize(root: &Path) -> Result<(), Box<dyn std::error::Error>>
     let signer = Ed25519Signer::from_seed(seed_for(CAT_PHASE6_AUTHORIZE, 0), principal.clone());
 
     // grant-emit: authorize guest emits Ok(vec![RequestedGrant { … }]).
-    let iface = InterfaceIdSpec::new("wasi", "filesystem", "types", "0.2.3");
+    let iface = InterfaceIdSpec::new("wasi", "filesystem", "types", "0.2.6");
     // Component id here is only load-bearing for the runtime's length
     // guard; use the "allow" verify component's id so the fixture is
     // internally consistent.
@@ -741,7 +741,7 @@ fn write_phase6_authorize(root: &Path) -> Result<(), Box<dyn std::error::Error>>
         &signer,
     )?;
     let mut toml = ok_toml("Allow", 1, 0);
-    toml.push_str(&grant_block("wasi:filesystem/types@0.2.3", None, &["read"]));
+    toml.push_str(&grant_block("wasi:filesystem/types@0.2.6", None, &["read"]));
     write_pair(&dir, "grant-emit", &ok_env, &toml)?;
 
     // deny-advisory: authorize guest emits Err(explanation).

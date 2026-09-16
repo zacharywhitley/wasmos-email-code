@@ -366,7 +366,7 @@ struct WitGrant<'a> {
     expires_at: Option<i64>,
 }
 
-/// A well-formed grant matching the wasi:filesystem/types@0.2.3 shape,
+/// A well-formed grant matching the wasi:filesystem/types@0.2.6 shape,
 /// with the tempdir path as root and the given ops. Used as a base for
 /// the grant-directory tests; individual tests mutate one field to
 /// probe a specific failure mode.
@@ -375,7 +375,7 @@ fn ok_wit_grant<'a>(root: &Path, ops: Vec<&'a str>) -> WitGrant<'a> {
         interface_namespace: "wasi",
         interface_package: "filesystem",
         interface_name: "types",
-        interface_version: "0.2.3",
+        interface_version: "0.2.6",
         resource_name: Some("descriptor"),
         operations: ops,
         root: root.to_string_lossy().into_owned(),
@@ -1228,7 +1228,7 @@ fn guest_calls_grant_directory_and_reads_file() {
 
 #[test]
 fn grant_directory_wrong_interface_returns_error() {
-    // interface = wasi:http/types@0.2.3 — materialise fails
+    // interface = wasi:http/types@0.2.6 — materialise fails
     // WrongInterface, which fs_error_to_wit folds into fs-error::io.
     // The io variant is disc 4 -> guest returns 5.
     let dir = make_dir();

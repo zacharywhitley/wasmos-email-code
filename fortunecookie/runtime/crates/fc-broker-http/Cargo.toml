@@ -1,7 +1,7 @@
 [package]
 name        = "fc-broker-http"
 version     = "0.1.0"
-description = "FortuneCookie native HTTP broker — materialises wasi:http/types@0.2.3 EffectiveGrants into an attenuated outgoing-handler that enforces authority / method / path-prefix / body-size caps (FC-0010, FC-0011)."
+description = "FortuneCookie native HTTP broker — materialises wasi:http/types@0.2.6 EffectiveGrants into an attenuated outgoing-handler that enforces authority / method / path-prefix / body-size caps (FC-0010, FC-0011)."
 edition.workspace      = true
 license.workspace      = true
 repository.workspace   = true
@@ -9,7 +9,7 @@ rust-version.workspace = true
 publish = false
 
 # fc-broker-http is the runtime-agnostic (no wasmtime) materialisation
-# crate for the `wasi:http/types@0.2.3` capability defined in FC-0011.
+# crate for the `wasi:http/types@0.2.6` capability defined in FC-0011.
 # It takes a constraint-carrying `EffectiveGrant` from `fc-broker` and
 # produces a `RestrictedOutgoingHandler` that re-checks authorisation on
 # every request.

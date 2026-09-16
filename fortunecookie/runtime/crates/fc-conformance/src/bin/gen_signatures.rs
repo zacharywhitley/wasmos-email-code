@@ -606,7 +606,7 @@ fn gen_parity(dir: &Path) {
         bag.insert(fc_artifact::component_id(&component_bytes), component_bytes);
         let bytes = fc_issuer::issue(&manifest, &bag, &signer).expect("issue");
         let expected = format!(
-            "[verification]\ndecision = \"Allow\"\ntrusted_signature_count = 1\nverified_signature_count = 1\n\n[[grants]]\ninterface = \"wasi:filesystem/types@0.2.3\"\noperations = [\"read\", \"stat\"]\nresource = \"descriptor\"\n\n[[grants.constraints]]\nkey = \"root\"\nkind = \"string-value\"\nvalue = \"/allowed\"\n\n[parity]\nassert_grants = true\n"
+            "[verification]\ndecision = \"Allow\"\ntrusted_signature_count = 1\nverified_signature_count = 1\n\n[[grants]]\ninterface = \"wasi:filesystem/types@0.2.6\"\noperations = [\"read\", \"stat\"]\nresource = \"descriptor\"\n\n[[grants.constraints]]\nkey = \"root\"\nkind = \"string-value\"\nvalue = \"/allowed\"\n\n[parity]\nassert_grants = true\n"
         );
         write_pair(dir, "native-and-wasmtime-same-grants.fc", &bytes, &expected);
     }

@@ -383,10 +383,10 @@ fn main() {
     );
     println!();
 
-    // ── 3. Grant with wasi:http/types@0.2.3 ──────────────────────────
-    println!("## 3. Construct EffectiveGrant (wasi:http/types@0.2.3)");
+    // ── 3. Grant with wasi:http/types@0.2.6 ──────────────────────────
+    println!("## 3. Construct EffectiveGrant (wasi:http/types@0.2.6)");
     let grant = EffectiveGrant {
-        interface: InterfaceId::new("wasi", "http", "types", "0.2.3"),
+        interface: InterfaceId::new("wasi", "http", "types", "0.2.6"),
         resource: Some(OUTGOING_HANDLER_RESOURCE.into()),
         operations: vec!["send".into()],
         constraints: vec![

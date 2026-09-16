@@ -127,7 +127,7 @@ fn attrs_one(key: &str, value: AttributeValue) -> Attributes {
 fn requested_grant(iface: &str) -> RequestedGrant {
     RequestedGrant {
         component: [0; fc_broker::COOKIE_ID_LEN],
-        interface: InterfaceId::new("wasi", iface, "types", "0.2.3"),
+        interface: InterfaceId::new("wasi", iface, "types", "0.2.6"),
         resource: Some("/tmp".into()),
         operations: vec!["read".into()],
         constraints: vec![Constraint::BooleanValue("fc.fs.read-only".into(), true)],
@@ -340,7 +340,7 @@ fn single_authorize_closure_round_trips_into_grants() {
     assert_eq!(per_role.len(), 1);
     assert_eq!(
         per_role[0].interface.canonical(),
-        "wasi:filesystem/types@0.2.3"
+        "wasi:filesystem/types@0.2.6"
     );
 
     // Full pipeline.
@@ -349,7 +349,7 @@ fn single_authorize_closure_round_trips_into_grants() {
     assert_eq!(out.grants.len(), 1);
     assert_eq!(
         out.grants[0].interface.canonical(),
-        "wasi:filesystem/types@0.2.3",
+        "wasi:filesystem/types@0.2.6",
     );
 }
 

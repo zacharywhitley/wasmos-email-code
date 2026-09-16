@@ -14,12 +14,12 @@ trusted = true
 verified = true
 
 [[grants]]
-interface = "wasi:filesystem/types@0.2.3"
+interface = "wasi:filesystem/types@0.2.6"
 resource = "descriptor"
 operations = ["read"]
 
 [[grants]]
-interface = "wasi:http/types@0.2.3"
+interface = "wasi:http/types@0.2.6"
 resource = "outgoing-request"
 operations = ["GET"]
 

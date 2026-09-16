@@ -63,7 +63,7 @@ Narrowing predicates use the notation of FC-0009 §Attenuation rules.
 
 # 1. WASI baseline
 
-## `wasi:clocks/wall-clock@0.2.3`
+## `wasi:clocks/wall-clock@0.2.6`
 
 - **Resource:** none.
 - **Operations:** `now`, `resolution`.
@@ -75,7 +75,7 @@ Narrowing predicates use the notation of FC-0009 §Attenuation rules.
 Runtimes SHALL provide a fixed wall clock for the duration of a
 verification (FC-0005 §Phase 5).
 
-## `wasi:clocks/monotonic-clock@0.2.3`
+## `wasi:clocks/monotonic-clock@0.2.6`
 
 - **Resource:** none.
 - **Operations:** `now`, `resolution`, `subscribe-instant`,
@@ -84,7 +84,7 @@ verification (FC-0005 §Phase 5).
 - **Narrowing:** trivial.
 - **Materialised by:** baseline.
 
-## `wasi:random/random@0.2.3`
+## `wasi:random/random@0.2.6`
 
 - **Resource:** none.
 - **Operations:** `get-random-bytes`, `get-random-u64`.
@@ -96,7 +96,7 @@ verification (FC-0005 §Phase 5).
   false` widens and is forbidden.
 - **Materialised by:** baseline.
 
-## `wasi:filesystem/types@0.2.3`
+## `wasi:filesystem/types@0.2.6`
 
 - **Resource:** `descriptor`.
 - **Operations:** subset of `read`, `write`, `stat`, `list`, `create`,
@@ -110,7 +110,7 @@ verification (FC-0005 §Phase 5).
 - **Materialised by:** `fortunecookie:broker/filesystem-broker`
   (FC-0010).
 
-## `wasi:filesystem/preopens@0.2.3`
+## `wasi:filesystem/preopens@0.2.6`
 
 - **Reserved.** Preopens are a static concept incompatible with
   per-verification grant issuance. A future RFC may define whether
@@ -138,7 +138,7 @@ verification (FC-0005 §Phase 5).
   outside the FortuneCookie verification model. A future RFC may
   address integrations.
 
-## `wasi:sockets/tcp@0.2.3`
+## `wasi:sockets/tcp@0.2.6`
 
 - **Draft.**
 - **Resource:** `restricted-tcp-socket`.
@@ -160,12 +160,12 @@ verification (FC-0005 §Phase 5).
   this broker lands with the first runtime that implements it and is
   tracked as an open work item under FC-0010).
 
-## `wasi:sockets/udp@0.2.3`
+## `wasi:sockets/udp@0.2.6`
 
 - **Draft.**
 - **Resource:** `restricted-udp-socket`.
 - **Operations:** `bind`, `send`, `receive`.
-- **Constraint keys:** identical to `wasi:sockets/tcp@0.2.3`
+- **Constraint keys:** identical to `wasi:sockets/tcp@0.2.6`
   (`authority-cidr`, `ports`, `local-ports`, `max-concurrent`) with
   the same narrowing predicates. UDP-specific constraints (broadcast
   suppression, per-packet body caps) are reserved for a follow-on

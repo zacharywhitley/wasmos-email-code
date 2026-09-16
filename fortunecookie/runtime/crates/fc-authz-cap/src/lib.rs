@@ -308,7 +308,7 @@ mod tests {
 
     fn sample_op() -> Operation {
         Operation {
-            interface: "wasi:filesystem/types@0.2.3".into(),
+            interface: "wasi:filesystem/types@0.2.6".into(),
             method: "read".into(),
             resource: Some("/etc/config".into()),
             arguments: vec![1, 2, 3, 4],
@@ -317,7 +317,7 @@ mod tests {
 
     fn other_op() -> Operation {
         Operation {
-            interface: "wasi:filesystem/types@0.2.3".into(),
+            interface: "wasi:filesystem/types@0.2.6".into(),
             method: "read".into(),
             resource: Some("/etc/config".into()),
             arguments: vec![5, 6, 7, 8],
@@ -342,7 +342,7 @@ mod tests {
     #[test]
     fn distinct_interfaces_yield_distinct_hashes() {
         let mut op = sample_op();
-        op.interface = "wasi:sockets/types@0.2.3".into();
+        op.interface = "wasi:sockets/types@0.2.6".into();
         assert_ne!(derive_operation_hash(&sample_op()), derive_operation_hash(&op));
     }
 
@@ -615,15 +615,15 @@ mod tests {
     /// splits at `@` and inserts `.method` before the version to
     /// produce the model-vocabulary key.
     fn grounded_fixture() -> (Operation, CapabilityReference, CompiledModel) {
-        let model = model_with_ops(&["wasi:filesystem/types.read@0.2.3"]);
+        let model = model_with_ops(&["wasi:filesystem/types.read@0.2.6"]);
         let op = Operation {
-            interface: "wasi:filesystem/types@0.2.3".into(),
+            interface: "wasi:filesystem/types@0.2.6".into(),
             method: "read".into(),
             resource: None,
             arguments: Vec::new(),
         };
         assert!(
-            model.capability_id("wasi:filesystem/types.read@0.2.3").is_some(),
+            model.capability_id("wasi:filesystem/types.read@0.2.6").is_some(),
             "fixture assumes this capability is in the model"
         );
         let cap = issue_hash_bound(&op, "c", 1, Scope::OneShot, None, UseCount::OneShot);
@@ -665,9 +665,9 @@ mod tests {
         // rejection must happen at the model layer, NOT via
         // HashMismatch, so operators get a clean "not in model"
         // signal.
-        let model = model_with_ops(&["wasi:filesystem/types.read@0.2.3"]);
+        let model = model_with_ops(&["wasi:filesystem/types.read@0.2.6"]);
         let op = Operation {
-            interface: "wasi:filesystem/types@0.2.3".into(),
+            interface: "wasi:filesystem/types@0.2.6".into(),
             method: "write".into(),
             resource: None,
             arguments: Vec::new(),

@@ -8,7 +8,7 @@
 //! stack. Where [`examples/broker-cookie`](../broker-cookie/) drives
 //! the filesystem broker, this example shows how the HTTP broker
 //! ([`fc_broker_http::RestrictedOutgoingHandler`]) enforces FC-0011's
-//! rules on `wasi:http/types@0.2.3` grants once the runtime has
+//! rules on `wasi:http/types@0.2.6` grants once the runtime has
 //! produced one.
 //!
 //! ```text
@@ -18,7 +18,7 @@
 //!                             fc_verify::Verifier (trusted_signer_key)
 //!                                                                 │
 //!                                                                 ▼
-//!                    EffectiveGrant { wasi:http/types@0.2.3 }
+//!                    EffectiveGrant { wasi:http/types@0.2.6 }
 //!                                                                 │
 //!                                                                 ▼
 //!               RestrictedOutgoingHandler::materialise(&grant, NOW)
@@ -163,13 +163,13 @@ fn main() {
 
     // ── 5. Construct the EffectiveGrant directly ─────────────────────
     //
-    // FC-0011's HTTP vocabulary: a `wasi:http/types@0.2.3` grant with
+    // FC-0011's HTTP vocabulary: a `wasi:http/types@0.2.6` grant with
     // an outgoing-handler resource, a `send` operation, and four
     // constraint keys — authorities, methods, path-prefix, and
     // max-body-bytes.
     println!("## 5. Construct EffectiveGrant (skipping Phase 6 execution)");
     let grant = EffectiveGrant {
-        interface: InterfaceId::new("wasi", "http", "types", "0.2.3"),
+        interface: InterfaceId::new("wasi", "http", "types", "0.2.6"),
         resource: Some("outgoing-handler".into()),
         operations: vec!["send".into()],
         constraints: vec![
@@ -293,12 +293,12 @@ fn main() {
     // ── 11. Reject a grant with the wrong interface ──────────────────
     //
     // The interface identity check is the very first gate in
-    // `materialise`. A grant tagged `wasi:filesystem/types@0.2.3`
+    // `materialise`. A grant tagged `wasi:filesystem/types@0.2.6`
     // cannot be handed to the HTTP broker, even if every other field
     // looks valid.
     println!("## 11. Materialise with wrong interface (must fail)");
     let bad_iface_grant = EffectiveGrant {
-        interface: InterfaceId::new("wasi", "filesystem", "types", "0.2.3"),
+        interface: InterfaceId::new("wasi", "filesystem", "types", "0.2.6"),
         resource: Some("outgoing-handler".into()),
         operations: vec!["send".into()],
         constraints: vec![Constraint::ListStringValue(

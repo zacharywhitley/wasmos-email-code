@@ -37,10 +37,10 @@ target_specs = [
 ]
 
 [wit_pins]
-"wasi:clocks/wall-clock"      = "0.2.3"
-"wasi:clocks/monotonic-clock" = "0.2.3"
-"wasi:random/random"          = "0.2.3"
-"wasi:filesystem/types"       = "0.2.3"
+"wasi:clocks/wall-clock"      = "0.2.6"
+"wasi:clocks/monotonic-clock" = "0.2.6"
+"wasi:random/random"          = "0.2.6"
+"wasi:filesystem/types"       = "0.2.6"
 "wasi:http/types"             = "0.2.0"
 "wasi:http/outgoing-handler"  = "0.2.0"
 

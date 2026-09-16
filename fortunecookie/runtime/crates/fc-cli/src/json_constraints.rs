@@ -250,7 +250,7 @@ mod tests {
     #[test]
     fn single_string_constraint_projects_through() {
         let input = vec![JsonDelegationConstraint {
-            interface: "wasi:filesystem/types@0.2.3".into(),
+            interface: "wasi:filesystem/types@0.2.6".into(),
             constraints: vec![JsonInterfaceConstraint {
                 key: "root".into(),
                 value: JsonConstraintValue::String {
@@ -259,7 +259,7 @@ mod tests {
             }],
         }];
         let out = build_delegation_constraints(input).unwrap();
-        let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
+        let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.6");
         let list = out.get(&iface).expect("interface preserved");
         assert!(list
             .iter()
@@ -270,11 +270,11 @@ mod tests {
     fn duplicate_interface_is_rejected() {
         let input = vec![
             JsonDelegationConstraint {
-                interface: "wasi:filesystem/types@0.2.3".into(),
+                interface: "wasi:filesystem/types@0.2.6".into(),
                 constraints: vec![],
             },
             JsonDelegationConstraint {
-                interface: "wasi:filesystem/types@0.2.3".into(),
+                interface: "wasi:filesystem/types@0.2.6".into(),
                 constraints: vec![],
             },
         ];
@@ -288,7 +288,7 @@ mod tests {
     #[test]
     fn duplicate_key_within_interface_is_rejected() {
         let input = vec![JsonDelegationConstraint {
-            interface: "wasi:filesystem/types@0.2.3".into(),
+            interface: "wasi:filesystem/types@0.2.6".into(),
             constraints: vec![
                 JsonInterfaceConstraint {
                     key: "root".into(),
@@ -323,7 +323,7 @@ mod tests {
     #[test]
     fn bytes_hex_value_decodes() {
         let input = vec![JsonDelegationConstraint {
-            interface: "wasi:filesystem/types@0.2.3".into(),
+            interface: "wasi:filesystem/types@0.2.6".into(),
             constraints: vec![JsonInterfaceConstraint {
                 key: "token".into(),
                 value: JsonConstraintValue::BytesHex {
@@ -332,7 +332,7 @@ mod tests {
             }],
         }];
         let out = build_delegation_constraints(input).unwrap();
-        let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
+        let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.6");
         let list = out.get(&iface).unwrap();
         assert!(list.iter().any(|c| matches!(
             c,
@@ -351,7 +351,7 @@ mod tests {
     #[test]
     fn static_grants_full_shape_projects_through() {
         let input = vec![JsonStaticGrant {
-            interface: "wasi:filesystem/types@0.2.3".into(),
+            interface: "wasi:filesystem/types@0.2.6".into(),
             operations: vec!["read".into(), "stat".into()],
             constraints: vec![JsonInterfaceConstraint {
                 key: "root".into(),
@@ -363,7 +363,7 @@ mod tests {
             expires_at: Some(1_800_000_000),
         }];
         let out = build_static_grants(input).unwrap().unwrap();
-        let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
+        let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.6");
         let grant = out.get(&iface).expect("interface preserved");
         assert_eq!(grant.operations, vec!["read", "stat"]);
         assert_eq!(grant.resource.as_deref(), Some("descriptor-0"));
@@ -378,14 +378,14 @@ mod tests {
     fn static_grants_duplicate_interface_rejected() {
         let input = vec![
             JsonStaticGrant {
-                interface: "wasi:filesystem/types@0.2.3".into(),
+                interface: "wasi:filesystem/types@0.2.6".into(),
                 operations: vec![],
                 constraints: vec![],
                 resource: None,
                 expires_at: None,
             },
             JsonStaticGrant {
-                interface: "wasi:filesystem/types@0.2.3".into(),
+                interface: "wasi:filesystem/types@0.2.6".into(),
                 operations: vec![],
                 constraints: vec![],
                 resource: None,
@@ -402,7 +402,7 @@ mod tests {
     #[test]
     fn static_grants_duplicate_operation_rejected() {
         let input = vec![JsonStaticGrant {
-            interface: "wasi:filesystem/types@0.2.3".into(),
+            interface: "wasi:filesystem/types@0.2.6".into(),
             operations: vec!["read".into(), "read".into()],
             constraints: vec![],
             resource: None,
@@ -418,7 +418,7 @@ mod tests {
     #[test]
     fn static_grants_duplicate_constraint_key_rejected() {
         let input = vec![JsonStaticGrant {
-            interface: "wasi:filesystem/types@0.2.3".into(),
+            interface: "wasi:filesystem/types@0.2.6".into(),
             operations: vec![],
             constraints: vec![
                 JsonInterfaceConstraint {

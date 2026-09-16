@@ -202,7 +202,7 @@ pub struct InterfaceId {
     pub package: String,
     /// The WIT interface segment, e.g. `"types"`.
     pub interface: String,
-    /// The semver-compatible interface version, e.g. `"0.2.3"`.
+    /// The semver-compatible interface version, e.g. `"0.2.6"`.
     pub version: String,
 }
 
@@ -213,8 +213,8 @@ impl InterfaceId {
     ///
     /// ```
     /// use fc_manifest::InterfaceId;
-    /// let id = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
-    /// assert_eq!(id.canonical(), "wasi:filesystem/types@0.2.3");
+    /// let id = InterfaceId::new("wasi", "filesystem", "types", "0.2.6");
+    /// assert_eq!(id.canonical(), "wasi:filesystem/types@0.2.6");
     /// ```
     pub fn new(
         namespace: impl Into<String>,
@@ -2888,7 +2888,7 @@ mod tests {
     // ── delegation-constraints round-trip ──────────────────────────────
 
     fn wasi_fs_iface() -> InterfaceId {
-        InterfaceId::new("wasi", "filesystem", "types", "0.2.3")
+        InterfaceId::new("wasi", "filesystem", "types", "0.2.6")
     }
 
     fn wasi_http_iface() -> InterfaceId {
@@ -2898,7 +2898,7 @@ mod tests {
     #[test]
     fn interface_id_canonical_round_trip() {
         let id = wasi_fs_iface();
-        assert_eq!(id.canonical(), "wasi:filesystem/types@0.2.3");
+        assert_eq!(id.canonical(), "wasi:filesystem/types@0.2.6");
         let back = InterfaceId::parse(&id.canonical()).unwrap();
         assert_eq!(back, id);
     }

@@ -1471,7 +1471,7 @@ mod tests {
             // exercises grant aggregation, not id routing, so a zero
             // id is sufficient.
             component: [0u8; 32],
-            interface: InterfaceId::new("wasi", iface, "types", "0.2.3"),
+            interface: InterfaceId::new("wasi", iface, "types", "0.2.6"),
             resource: Some("/tmp".into()),
             operations: vec!["read".into()],
             constraints: vec![Constraint::BooleanValue("fc.fs.read-only".into(), true)],
@@ -1780,9 +1780,9 @@ mod tests {
         assert_eq!(out.grants.len(), 2);
         assert_eq!(
             out.grants[0].interface.canonical(),
-            "wasi:filesystem/types@0.2.3"
+            "wasi:filesystem/types@0.2.6"
         );
-        assert_eq!(out.grants[1].interface.canonical(), "wasi:http/types@0.2.3");
+        assert_eq!(out.grants[1].interface.canonical(), "wasi:http/types@0.2.6");
     }
 
     // -----------------------------------------------------------------
@@ -1900,9 +1900,9 @@ mod tests {
         }
         assert_eq!(
             events[0].interface.canonical(),
-            "wasi:filesystem/types@0.2.3"
+            "wasi:filesystem/types@0.2.6"
         );
-        assert_eq!(events[1].interface.canonical(), "wasi:http/types@0.2.3");
+        assert_eq!(events[1].interface.canonical(), "wasi:http/types@0.2.6");
     }
 
     #[test]
@@ -2260,7 +2260,7 @@ mod tests {
     fn requested_grant_targeting(iface: &str, component: [u8; 32]) -> RequestedGrant {
         RequestedGrant {
             component,
-            interface: InterfaceId::new("wasi", iface, "types", "0.2.3"),
+            interface: InterfaceId::new("wasi", iface, "types", "0.2.6"),
             resource: Some("/tmp".into()),
             operations: vec!["read".into()],
             constraints: vec![Constraint::BooleanValue("fc.fs.read-only".into(), true)],

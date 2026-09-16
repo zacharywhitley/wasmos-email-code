@@ -54,12 +54,12 @@
 //! }
 //!
 //! let fs = Arc::new(FsBroker {
-//!     iface: InterfaceId::new("wasi", "filesystem", "types", "0.2.3"),
+//!     iface: InterfaceId::new("wasi", "filesystem", "types", "0.2.6"),
 //! });
 //! let mut registry = BrokerRegistry::new();
 //! registry.register(fs.clone()).expect("first registration");
 //!
-//! let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
+//! let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.6");
 //! let found = registry.get(&iface).expect("registered");
 //! assert_eq!(found.interface_id(), &iface);
 //! ```
@@ -270,15 +270,15 @@ mod tests {
     }
 
     fn iface_fs() -> InterfaceId {
-        InterfaceId::new("wasi", "filesystem", "types", "0.2.3")
+        InterfaceId::new("wasi", "filesystem", "types", "0.2.6")
     }
 
     fn iface_http() -> InterfaceId {
-        InterfaceId::new("wasi", "http", "types", "0.2.3")
+        InterfaceId::new("wasi", "http", "types", "0.2.6")
     }
 
     fn iface_clocks() -> InterfaceId {
-        InterfaceId::new("wasi", "clocks", "wall-clock", "0.2.3")
+        InterfaceId::new("wasi", "clocks", "wall-clock", "0.2.6")
     }
 
     // -----------------------------------------------------------------
@@ -513,7 +513,7 @@ mod tests {
         // from the error message — the whole point of carrying the
         // interface-id on the variant is to render it.
         assert!(
-            rendered.contains("wasi:filesystem/types@0.2.3"),
+            rendered.contains("wasi:filesystem/types@0.2.6"),
             "expected canonical id in error, got: {rendered}",
         );
     }
@@ -525,8 +525,8 @@ mod tests {
             known: vec![iface_fs(), iface_http()],
         };
         let rendered = format!("{err}");
-        assert!(rendered.contains("wasi:clocks/wall-clock@0.2.3"));
-        assert!(rendered.contains("wasi:filesystem/types@0.2.3"));
-        assert!(rendered.contains("wasi:http/types@0.2.3"));
+        assert!(rendered.contains("wasi:clocks/wall-clock@0.2.6"));
+        assert!(rendered.contains("wasi:filesystem/types@0.2.6"));
+        assert!(rendered.contains("wasi:http/types@0.2.6"));
     }
 }

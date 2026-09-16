@@ -85,11 +85,11 @@ fn verifier() -> Verifier {
 }
 
 /// Single-interface manifest used by the wrap and project happy-path
-/// fixtures. Grants `read` + `stat` on `wasi:filesystem/types@0.2.3`.
+/// fixtures. Grants `read` + `stat` on `wasi:filesystem/types@0.2.6`.
 fn single_iface_envelope() -> Vec<u8> {
     let mut grants = BTreeMap::new();
     grants.insert(
-        InterfaceId::new("wasi", "filesystem", "types", "0.2.3"),
+        InterfaceId::new("wasi", "filesystem", "types", "0.2.6"),
         StaticGrant {
             operations: vec!["read".into(), "stat".into()],
             constraints: vec![],
@@ -130,7 +130,7 @@ fn multi_iface_envelope() -> Vec<u8> {
         },
     );
     grants.insert(
-        InterfaceId::new("wasi", "filesystem", "types", "0.2.3"),
+        InterfaceId::new("wasi", "filesystem", "types", "0.2.6"),
         StaticGrant {
             operations: vec!["read".into()],
             constraints: vec![],
@@ -296,7 +296,7 @@ fn emit_project_multi_interface(root: &Path) {
     let payload: serde_json::Value = serde_json::from_slice(&payload_bytes).expect("payload json");
     let scope = payload["scope"].as_str().expect("scope");
     assert_eq!(
-        scope, "wasi:filesystem/types@0.2.3 wasi:http/outgoing-handler@0.2.0",
+        scope, "wasi:filesystem/types@0.2.6 wasi:http/outgoing-handler@0.2.0",
         "scope must be lexicographically sorted per FC-0027 §Variant 2",
     );
 
@@ -372,7 +372,7 @@ const WRAP_HAPPY_INPUT_MD: &str = "\
 
 Exercises `wrap(envelope, JwtClaims::default(), signer)` on a signed FC
 envelope declaring one static-grants entry
-(`wasi:filesystem/types@0.2.3` with operations `[read, stat]`).
+(`wasi:filesystem/types@0.2.6` with operations `[read, stat]`).
 
 **Inputs**
 
@@ -443,7 +443,7 @@ built from a single-interface static-grant envelope.
   - `exp` = 1900000000
   - `jti` = `sha256:<hex>` of the cookie id
   - `scope` = the sole interface's canonical form
-    (`wasi:filesystem/types@0.2.3`)
+    (`wasi:filesystem/types@0.2.6`)
   - `fc.grants` = a single-entry array with `interface`, `operations`
   - `fc.cookie-id` = same as `jti`
   - `fc.chain` = `[]` (root cookie)
@@ -459,7 +459,7 @@ const PROJECT_MULTI_INPUT_MD: &str = "\
 Exercises `project` on a cookie whose `static_grants` cover two
 interfaces:
 
-- `wasi:filesystem/types@0.2.3` (operations `[read]`)
+- `wasi:filesystem/types@0.2.6` (operations `[read]`)
 - `wasi:http/outgoing-handler@0.2.0` (operations `[send]`)
 
 The interfaces are inserted into the generator's `BTreeMap` in
@@ -469,7 +469,7 @@ before joining. Per FC-0027 §Variant 2 § `scope` derivation the
 expected `scope` is:
 
 ```
-wasi:filesystem/types@0.2.3 wasi:http/outgoing-handler@0.2.0
+wasi:filesystem/types@0.2.6 wasi:http/outgoing-handler@0.2.0
 ```
 
 **Inputs**

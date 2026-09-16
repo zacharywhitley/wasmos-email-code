@@ -1427,7 +1427,7 @@ mod tests {
         // NarrowingError::RootEscape, and the issuer must translate it
         // to IssuerError::DelegationConstraintWidens (the public
         // surface the wave-13 IssuerError variants stabilised).
-        let iface = fc_manifest::InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
+        let iface = fc_manifest::InterfaceId::new("wasi", "filesystem", "types", "0.2.6");
 
         // Build a parent envelope that already carries the anchor
         // constraint so `intersect_delegation_constraints` sees the
@@ -1513,7 +1513,7 @@ mod tests {
         // NarrowingError::TagMismatch, and the issuer maps that to
         // DelegationConstraintKindMismatch — the other wave-13 error
         // this refactor must preserve.
-        let iface = fc_manifest::InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
+        let iface = fc_manifest::InterfaceId::new("wasi", "filesystem", "types", "0.2.6");
 
         let signer = StubSigner::new();
         let mut parent_constraints: BTreeMap<InterfaceId, Vec<Constraint>> = BTreeMap::new();

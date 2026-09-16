@@ -202,7 +202,7 @@ Canonical WIT interface identity, per FC-0009 § Interface identity.
 interface-id := "<namespace>:<package>/<interface>@<version>"
 ```
 
-Example: `wasi:filesystem/types@0.2.3`. The manifest parser
+Example: `wasi:filesystem/types@0.2.6`. The manifest parser
 converts to and from the four-field `InterfaceId` record; on the JSON
 wire the field is a single string in canonical form. A malformed
 interface id (missing `:`, missing `/`, missing `@`, empty segment)
@@ -396,7 +396,7 @@ Example (matches the FC-0012 § `fc issue` documentation example):
   "constraints": [],
   "delegation_constraints": [
     {
-      "interface": "wasi:filesystem/types@0.2.3",
+      "interface": "wasi:filesystem/types@0.2.6",
       "constraints": [
         { "key":   "root",
           "value": { "kind": "string", "value": "/allowed" } }
@@ -469,7 +469,7 @@ Example (matches the FC-0012 § `fc delegate` documentation example):
   "depth": 1,
   "delegation_constraints": [
     {
-      "interface": "wasi:filesystem/types@0.2.3",
+      "interface": "wasi:filesystem/types@0.2.6",
       "constraints": [
         { "key":   "operations",
           "value": { "kind": "list-string", "value": ["read"] } }

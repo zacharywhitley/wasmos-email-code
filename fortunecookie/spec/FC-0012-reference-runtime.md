@@ -372,7 +372,7 @@ consumed by third-party tooling.
   "constraints": [],
   "delegation_constraints": [
     {
-      "interface": "wasi:filesystem/types@0.2.3",
+      "interface": "wasi:filesystem/types@0.2.6",
       "constraints": [
         { "key": "root", "value": { "kind": "string", "value": "/allowed" } }
       ]
@@ -869,10 +869,10 @@ target_specs = ["FC-0001", "FC-0002", "FC-0003", "FC-0004", "FC-0005",
                 "FC-0011", "FC-0012"]
 
 [wit_pins]
-"wasi:clocks/wall-clock"      = "0.2.3"
-"wasi:clocks/monotonic-clock" = "0.2.3"
-"wasi:random/random"          = "0.2.3"
-"wasi:filesystem/types"       = "0.2.3"
+"wasi:clocks/wall-clock"      = "0.2.6"
+"wasi:clocks/monotonic-clock" = "0.2.6"
+"wasi:random/random"          = "0.2.6"
+"wasi:filesystem/types"       = "0.2.6"
 "wasi:http/types"             = "0.2.0"
 "wasi:http/outgoing-handler"  = "0.2.0"
 

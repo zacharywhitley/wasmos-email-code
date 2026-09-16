@@ -1,7 +1,7 @@
 [package]
 name        = "fc-broker-fs"
 version     = "0.1.0"
-description = "FortuneCookie native filesystem broker — materialises wasi:filesystem/types@0.2.3 EffectiveGrants into attenuated std::fs descriptors (FC-0010, FC-0011)."
+description = "FortuneCookie native filesystem broker — materialises wasi:filesystem/types@0.2.6 EffectiveGrants into attenuated std::fs descriptors (FC-0010, FC-0011)."
 edition.workspace      = true
 license.workspace      = true
 repository.workspace   = true
@@ -9,7 +9,7 @@ rust-version.workspace = true
 publish = false
 
 # fc-broker-fs is the std-backed materialisation crate for the
-# `wasi:filesystem/types@0.2.3` capability defined in FC-0011. It takes a
+# `wasi:filesystem/types@0.2.6` capability defined in FC-0011. It takes a
 # constraint-carrying `EffectiveGrant` from `fc-broker` and produces a
 # `RestrictedDirectory` that re-checks authorisation on every I/O call.
 #

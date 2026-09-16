@@ -451,11 +451,11 @@ struct Fixture {
 }
 
 fn wasi_filesystem_iface() -> InterfaceIdSpec {
-    InterfaceIdSpec::new("wasi", "filesystem", "types", "0.2.3")
+    InterfaceIdSpec::new("wasi", "filesystem", "types", "0.2.6")
 }
 
 fn wasi_http_iface() -> InterfaceIdSpec {
-    InterfaceIdSpec::new("wasi", "http", "types", "0.2.3")
+    InterfaceIdSpec::new("wasi", "http", "types", "0.2.6")
 }
 
 fn unknown_iface() -> InterfaceIdSpec {
@@ -487,7 +487,7 @@ fn fx_grants_wasi_filesystem() -> Fixture {
             verified_signature_count: 1,
             signature: default_signature(),
             grants: vec![GrantExpectation {
-                interface: "wasi:filesystem/types@0.2.3",
+                interface: "wasi:filesystem/types@0.2.6",
                 resource: Some("descriptor"),
                 operations: vec!["read", "stat", "list"],
                 constraints: vec![ConstraintExpectation {
@@ -525,7 +525,7 @@ fn fx_grants_wasi_http() -> Fixture {
             verified_signature_count: 1,
             signature: default_signature(),
             grants: vec![GrantExpectation {
-                interface: "wasi:http/types@0.2.3",
+                interface: "wasi:http/types@0.2.6",
                 resource: Some("outgoing-request"),
                 operations: vec!["GET"],
                 constraints: vec![ConstraintExpectation {
@@ -631,13 +631,13 @@ fn fx_grants_multiple() -> Fixture {
             signature: default_signature(),
             grants: vec![
                 GrantExpectation {
-                    interface: "wasi:filesystem/types@0.2.3",
+                    interface: "wasi:filesystem/types@0.2.6",
                     resource: Some("descriptor"),
                     operations: vec!["read"],
                     constraints: Vec::new(),
                 },
                 GrantExpectation {
-                    interface: "wasi:http/types@0.2.3",
+                    interface: "wasi:http/types@0.2.6",
                     resource: Some("outgoing-request"),
                     operations: vec!["GET"],
                     constraints: Vec::new(),
@@ -680,7 +680,7 @@ fn fx_constraints_string_value() -> Fixture {
             verified_signature_count: 1,
             signature: default_signature(),
             grants: vec![GrantExpectation {
-                interface: "wasi:filesystem/types@0.2.3",
+                interface: "wasi:filesystem/types@0.2.6",
                 resource: None,
                 operations: Vec::new(),
                 constraints: vec![ConstraintExpectation {
@@ -718,7 +718,7 @@ fn fx_constraints_list_string() -> Fixture {
             verified_signature_count: 1,
             signature: default_signature(),
             grants: vec![GrantExpectation {
-                interface: "wasi:filesystem/types@0.2.3",
+                interface: "wasi:filesystem/types@0.2.6",
                 resource: None,
                 operations: Vec::new(),
                 constraints: vec![ConstraintExpectation {
@@ -753,7 +753,7 @@ fn fx_constraints_integer_max() -> Fixture {
             verified_signature_count: 1,
             signature: default_signature(),
             grants: vec![GrantExpectation {
-                interface: "wasi:http/types@0.2.3",
+                interface: "wasi:http/types@0.2.6",
                 resource: None,
                 operations: Vec::new(),
                 constraints: vec![ConstraintExpectation {
@@ -791,7 +791,7 @@ fn fx_constraints_boolean_tighten() -> Fixture {
             verified_signature_count: 1,
             signature: default_signature(),
             grants: vec![GrantExpectation {
-                interface: "wasi:filesystem/types@0.2.3",
+                interface: "wasi:filesystem/types@0.2.6",
                 resource: None,
                 operations: Vec::new(),
                 constraints: vec![ConstraintExpectation {

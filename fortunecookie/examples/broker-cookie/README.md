@@ -17,7 +17,7 @@ ManifestBuilder ──► Ed25519Signer ──► fc_issuer::issue ──► .fc
                             fc_verify::Verifier (trusted_signer_key)
                                                                 │
                                                                 ▼
-                   EffectiveGrant { wasi:filesystem/types@0.2.3 }
+                   EffectiveGrant { wasi:filesystem/types@0.2.6 }
                                                                 │
                                                                 ▼
                    RestrictedDirectory::materialise(&grant, NOW)
@@ -36,7 +36,7 @@ The normative references for what this example exercises are:
   — the `EffectiveGrant` record and its FC-0014 wire form.
 - [FC-0010 — Runtime Capability Broker](../../spec/FC-0010-runtime-capability-broker.md)
   — the broker's role in materialising grants into host resources.
-- [FC-0011 § `wasi:filesystem/types@0.2.3`](../../spec/FC-0011-standard-capability-vocabulary.md)
+- [FC-0011 § `wasi:filesystem/types@0.2.6`](../../spec/FC-0011-standard-capability-vocabulary.md)
   — the operations subset (`read`, `write`, `stat`, `list`,
   `create`, `remove`), constraint keys (`root`, `follow-symlinks`,
   `max-open-descriptors`), and narrowing rules this broker enforces.
@@ -92,7 +92,7 @@ Every step prints a heading. Numbers below match the console output.
    `EffectiveGrant`. This demo skips FC-0005 Phase 6 execution and
    hand-constructs the grant so the focus stays on the broker's
    materialisation and enforcement rules. The constructed grant
-   covers `wasi:filesystem/types@0.2.3`, resource `"descriptor"`,
+   covers `wasi:filesystem/types@0.2.6`, resource `"descriptor"`,
    operations `["read", "stat", "list"]`, and a single
    `Constraint::StringValue("root", "<tempdir>/allowed")`. Provenance
    reuses the verified `cookie_id` so the audit link back to the
@@ -100,7 +100,7 @@ Every step prints a heading. Numbers below match the console output.
 
 6. **Materialise a `RestrictedDirectory`.**
    `RestrictedDirectory::materialise(&grant, NOW)` runs FC-0011's
-   checks: interface identity (`wasi:filesystem/types@0.2.3`),
+   checks: interface identity (`wasi:filesystem/types@0.2.6`),
    resource class (`"descriptor"`), operations subset, presence of
    the `root` constraint, and expiry. It `std::fs::canonicalize`s the
    root, so per-call path resolution reduces to a prefix check
@@ -126,7 +126,7 @@ Every step prints a heading. Numbers below match the console output.
    `RegistryError::UnknownInterface { requested, known }` naming
    both the missing interface and the currently-registered set.
    The demo drives both the successful lookup (for
-   `wasi:filesystem/types@0.2.3`) and the miss (for
+   `wasi:filesystem/types@0.2.6`) and the miss (for
    `wasi:http/types@0.2.0`), which is the exact diagnostic operators
    observe when a grant asks for a broker the runtime never wired
    up.
@@ -151,10 +151,10 @@ Every step prints a heading. Numbers below match the console output.
     is returned before any I/O runs.
 
 11. **Reject a grant with the wrong interface.** A fresh
-    `EffectiveGrant` tagged `wasi:http/types@0.2.3` (everything else
+    `EffectiveGrant` tagged `wasi:http/types@0.2.6` (everything else
     identical) is handed to `RestrictedDirectory::materialise`. The
     very first gate — interface identity — refuses with
-    `FsBrokerError::WrongInterface("wasi:http/types@0.2.3")`.
+    `FsBrokerError::WrongInterface("wasi:http/types@0.2.6")`.
 
 ## Expected output
 
@@ -185,7 +185,7 @@ broker-cookie — an fc-broker-fs materialisation demo
   verified signatures = 1
 
 ## 5. Construct EffectiveGrant (skipping Phase 6 execution)
-  interface      = wasi:filesystem/types@0.2.3
+  interface      = wasi:filesystem/types@0.2.6
   resource       = Some("descriptor")
   operations     = ["read", "stat", "list"]
   constraint     = root = <TEMPDIR>/allowed
@@ -197,13 +197,13 @@ broker-cookie — an fc-broker-fs materialisation demo
   currently_open       = 0
 
 ## 6b. Register the broker under its interface-id
-  registered           = wasi:filesystem/types@0.2.3
-  known_interfaces     = ["wasi:filesystem/types@0.2.3"]
+  registered           = wasi:filesystem/types@0.2.6
+  known_interfaces     = ["wasi:filesystem/types@0.2.6"]
 
 ## 7. Look up the broker by interface-id
-  lookup(wasi:filesystem/types@0.2.3) = ok
-  broker.interface_id  = wasi:filesystem/types@0.2.3
-  lookup(wasi:http/types@0.2.0) = err UnknownInterface, known = ["wasi:filesystem/types@0.2.3"]
+  lookup(wasi:filesystem/types@0.2.6) = ok
+  broker.interface_id  = wasi:filesystem/types@0.2.6
+  lookup(wasi:http/types@0.2.0) = err UnknownInterface, known = ["wasi:filesystem/types@0.2.6"]
 
 ## 8. Read authorised file `data.txt` via the looked-up broker
   bytes read           = 24
@@ -216,7 +216,7 @@ broker-cookie — an fc-broker-fs materialisation demo
   rejected as expected: NotAuthorised(Write)
 
 ## 11. Materialise with wrong interface (must fail)
-  rejected as expected: WrongInterface(wasi:http/types@0.2.3)
+  rejected as expected: WrongInterface(wasi:http/types@0.2.6)
 
 All steps completed — broker-cookie demo done.
 ```

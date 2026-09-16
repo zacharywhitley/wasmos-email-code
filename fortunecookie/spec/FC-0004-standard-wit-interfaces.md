@@ -311,9 +311,9 @@ world verifier {
 
     // Baseline WASI capabilities. Every conformant runtime provides
     // these without a per-cookie grant (FC-0010 § Baseline imports).
-    import wasi:clocks/wall-clock@0.2.3;
-    import wasi:clocks/monotonic-clock@0.2.3;
-    import wasi:random/random@0.2.3;
+    import wasi:clocks/wall-clock@0.2.6;
+    import wasi:clocks/monotonic-clock@0.2.6;
+    import wasi:random/random@0.2.6;
 
     // Component may export any subset of these role interfaces.
     export verify;

@@ -64,7 +64,7 @@ pub const COOKIE_ID_LEN: usize = 32;
 ///
 /// The four fields together render as
 /// `namespace:package/interface@version` — for example,
-/// `wasi:filesystem/types@0.2.3` — via [`Self::canonical`].
+/// `wasi:filesystem/types@0.2.6` — via [`Self::canonical`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct InterfaceId {
     /// The WIT namespace segment, e.g. `"wasi"`.
@@ -73,7 +73,7 @@ pub struct InterfaceId {
     pub package: String,
     /// The WIT interface segment, e.g. `"types"`.
     pub interface: String,
-    /// The semver-compatible interface version, e.g. `"0.2.3"`.
+    /// The semver-compatible interface version, e.g. `"0.2.6"`.
     pub version: String,
 }
 
@@ -84,8 +84,8 @@ impl InterfaceId {
     ///
     /// ```
     /// use fc_broker::InterfaceId;
-    /// let id = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
-    /// assert_eq!(id.canonical(), "wasi:filesystem/types@0.2.3");
+    /// let id = InterfaceId::new("wasi", "filesystem", "types", "0.2.6");
+    /// assert_eq!(id.canonical(), "wasi:filesystem/types@0.2.6");
     /// ```
     pub fn new(
         namespace: impl Into<String>,
@@ -143,9 +143,9 @@ impl InterfaceId {
     ///
     /// ```
     /// use fc_broker::InterfaceId;
-    /// let audit = fc_audit::InterfaceId::new("wasi", "http", "types", "0.2.3");
+    /// let audit = fc_audit::InterfaceId::new("wasi", "http", "types", "0.2.6");
     /// let broker = InterfaceId::from_audit(&audit);
-    /// assert_eq!(broker.canonical(), "wasi:http/types@0.2.3");
+    /// assert_eq!(broker.canonical(), "wasi:http/types@0.2.6");
     /// ```
     pub fn from_audit(other: &fc_audit::InterfaceId) -> Self {
         Self::new(
@@ -428,7 +428,7 @@ impl Session {
     /// use fc_broker::{
     ///     EffectiveGrant, GrantProvenance, InterfaceId, Session, SignerRef,
     /// };
-    /// let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
+    /// let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.6");
     /// let grant = EffectiveGrant {
     ///     interface: iface.clone(),
     ///     resource: None,
@@ -446,7 +446,7 @@ impl Session {
     /// let session = Session::new([0u8; 32], vec![grant.clone()]);
     /// assert_eq!(session.grant_for(&iface), Some(&grant));
     ///
-    /// let other = InterfaceId::new("wasi", "http", "types", "0.2.3");
+    /// let other = InterfaceId::new("wasi", "http", "types", "0.2.6");
     /// assert!(session.grant_for(&other).is_none());
     /// ```
     pub fn grant_for(&self, iface: &InterfaceId) -> Option<&EffectiveGrant> {
@@ -646,11 +646,11 @@ mod tests {
     // -----------------------------------------------------------------
 
     fn iface_fs() -> InterfaceId {
-        InterfaceId::new("wasi", "filesystem", "types", "0.2.3")
+        InterfaceId::new("wasi", "filesystem", "types", "0.2.6")
     }
 
     fn iface_http() -> InterfaceId {
-        InterfaceId::new("wasi", "http", "types", "0.2.3")
+        InterfaceId::new("wasi", "http", "types", "0.2.6")
     }
 
     fn fixed_provenance() -> GrantProvenance {
@@ -683,7 +683,7 @@ mod tests {
     #[test]
     fn interface_id_canonical_format() {
         // FC-0009 § Provenance access — `namespace:package/interface@version`.
-        assert_eq!(iface_fs().canonical(), "wasi:filesystem/types@0.2.3");
+        assert_eq!(iface_fs().canonical(), "wasi:filesystem/types@0.2.6");
         let fc = InterfaceId::new("fortunecookie", "core", "types", "0.1.0");
         assert_eq!(fc.canonical(), "fortunecookie:core/types@0.1.0");
     }
@@ -1029,7 +1029,7 @@ mod tests {
             expires_at: None,
         };
         let op = Operation {
-            interface: "wasi:filesystem/types@0.2.3".into(),
+            interface: "wasi:filesystem/types@0.2.6".into(),
             method: "read".into(),
             resource: None,
             arguments: b"canonical-args".to_vec(),
@@ -1068,7 +1068,7 @@ mod tests {
                 "namespace": "wasi",
                 "package": "filesystem",
                 "interface": "types",
-                "version": "0.2.3",
+                "version": "0.2.6",
             },
             "resource": null,
             "operations": ["read"],

@@ -134,7 +134,7 @@ on this schema.
   ],
   "grants": [
     {
-      "interface": "wasi:filesystem/types@0.2.3",
+      "interface": "wasi:filesystem/types@0.2.6",
       "operations": ["read"],
       "constraints": [
         {"kind": "string-value", "key": "root", "value": "/allowed"}

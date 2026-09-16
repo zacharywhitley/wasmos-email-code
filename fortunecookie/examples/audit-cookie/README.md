@@ -100,7 +100,7 @@ Every step prints a heading. Numbers below match the console output.
 5. **Execute the graph via `fc-runtime`.** A `ComponentRegistry`
    binds the authorizer's SHA-256 id to a Rust closure returning
    `AuthorizeOutput::Ok` with a single grant covering
-   `wasi:filesystem/types@0.2.3`, resource `"descriptor"`,
+   `wasi:filesystem/types@0.2.6`, resource `"descriptor"`,
    operations `["read", "stat"]`, and one `Constraint::StringValue`
    pinning the accessible root to
    `/srv/customers/acme/reports`. `Executor::execute` walks Kahn

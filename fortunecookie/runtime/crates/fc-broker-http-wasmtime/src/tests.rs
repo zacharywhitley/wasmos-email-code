@@ -65,7 +65,7 @@ fn provenance() -> GrantProvenance {
     }
 }
 
-/// Build a well-formed `wasi:http/types@0.2.3` grant with the given
+/// Build a well-formed `wasi:http/types@0.2.6` grant with the given
 /// constraint values. Every field is optional; the returned grant is a
 /// baseline the individual tests mutate to probe specific failures.
 fn make_grant(
@@ -436,7 +436,7 @@ fn http_error_to_wit_maps_every_variant() {
 
     // Materialise-time errors fold into transport-error.
     let fallback = http_error_to_wit(fc_broker_http::HttpBrokerError::WrongInterface(
-        "wasi:filesystem/types@0.2.3".into(),
+        "wasi:filesystem/types@0.2.6".into(),
     ));
     match fallback {
         WitHttpError::TransportError(m) => assert!(m.contains("wasi:"), "got {m}"),

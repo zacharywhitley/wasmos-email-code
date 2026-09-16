@@ -10,7 +10,7 @@
 //! [`examples/audit-cookie`](../audit-cookie/) exercises the FC-0010
 //! audit surface, this example shows how the broker
 //! ([`fc_broker_fs::RestrictedDirectory`]) enforces FC-0011's rules on
-//! `wasi:filesystem/types@0.2.3` grants once the runtime has produced
+//! `wasi:filesystem/types@0.2.6` grants once the runtime has produced
 //! one.
 //!
 //! ```text
@@ -20,7 +20,7 @@
 //!                             fc_verify::Verifier (trusted_signer_key)
 //!                                                                 │
 //!                                                                 ▼
-//!                    EffectiveGrant { wasi:filesystem/types@0.2.3 }
+//!                    EffectiveGrant { wasi:filesystem/types@0.2.6 }
 //!                                                                 │
 //!                                                                 ▼
 //!                    RestrictedDirectory::materialise(&grant, NOW)
@@ -184,7 +184,7 @@ fn main() {
     // against that root.
     println!("## 5. Construct EffectiveGrant (skipping Phase 6 execution)");
     let grant = EffectiveGrant {
-        interface: InterfaceId::new("wasi", "filesystem", "types", "0.2.3"),
+        interface: InterfaceId::new("wasi", "filesystem", "types", "0.2.6"),
         resource: Some("descriptor".into()),
         operations: vec!["read".into(), "stat".into(), "list".into()],
         constraints: vec![Constraint::StringValue(
@@ -271,12 +271,12 @@ fn main() {
     // that names both the requested interface and the currently-known
     // set — that's the diagnostic FC-0015 promises operators.
     println!("## 7. Look up the broker by interface-id");
-    let fs_iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
+    let fs_iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.6");
     assert_eq!(fs_iface.canonical(), WASI_FILESYSTEM_TYPES);
     let looked_up = registry
         .get_or_error(&fs_iface)
         .expect("lookup must succeed for a registered interface-id");
-    println!("  lookup(wasi:filesystem/types@0.2.3) = ok");
+    println!("  lookup(wasi:filesystem/types@0.2.6) = ok");
     println!("  broker.interface_id  = {}", looked_up.interface_id().canonical());
     assert!(
         Arc::ptr_eq(&(rd.clone() as Arc<dyn Broker>), &looked_up),
@@ -357,12 +357,12 @@ fn main() {
     // ── 11. Reject a grant with the wrong interface ─────────────────
     //
     // The interface identity check is the very first gate in
-    // `materialise`. A grant tagged `wasi:http/types@0.2.3` cannot be
+    // `materialise`. A grant tagged `wasi:http/types@0.2.6` cannot be
     // handed to the filesystem broker, even if every other field looks
     // valid.
     println!("## 11. Materialise with wrong interface (must fail)");
     let bad_iface_grant = EffectiveGrant {
-        interface: InterfaceId::new("wasi", "http", "types", "0.2.3"),
+        interface: InterfaceId::new("wasi", "http", "types", "0.2.6"),
         resource: Some("descriptor".into()),
         operations: vec!["read".into()],
         constraints: vec![Constraint::StringValue(

@@ -84,11 +84,11 @@ const CHILD_SIGNER_SEED: [u8; 32] = [0xBB; 32];
 // ---------------------------------------------------------------------------
 
 fn iface_fs() -> InterfaceId {
-    InterfaceId::new("wasi", "filesystem", "types", "0.2.3")
+    InterfaceId::new("wasi", "filesystem", "types", "0.2.6")
 }
 
 fn iface_http() -> InterfaceId {
-    InterfaceId::new("wasi", "http", "types", "0.2.3")
+    InterfaceId::new("wasi", "http", "types", "0.2.6")
 }
 
 fn iface_attenuation() -> InterfaceId {
@@ -248,10 +248,10 @@ fn wasmtime_executor_threads_broker_registry_into_store_host_state() {
     let mut registry = BrokerRegistry::new();
     registry
         .register(fs.clone())
-        .expect("register RestrictedDirectory under wasi:filesystem/types@0.2.3");
+        .expect("register RestrictedDirectory under wasi:filesystem/types@0.2.6");
     registry
         .register(http.clone())
-        .expect("register RestrictedOutgoingHandler under wasi:http/types@0.2.3");
+        .expect("register RestrictedOutgoingHandler under wasi:http/types@0.2.6");
     registry
         .register(attenuation.clone())
         .expect("register AttenuationBroker under fortunecookie:broker/attenuation-broker@0.1.0");
@@ -313,8 +313,8 @@ fn wasmtime_executor_threads_broker_registry_into_store_host_state() {
     // known_interfaces is sorted by canonical form (FC-0015 § Migration
     // step 4). Canonical strings sort in this order:
     //   "fortunecookie:broker/attenuation-broker@0.1.0"
-    //   "wasi:filesystem/types@0.2.3"
-    //   "wasi:http/types@0.2.3"
+    //   "wasi:filesystem/types@0.2.6"
+    //   "wasi:http/types@0.2.6"
     // ('f' < 'w', and within 'wasi:' 'filesystem' < 'http').
     let known = executor.broker_registry().known_interfaces();
     assert_eq!(
@@ -327,9 +327,9 @@ fn wasmtime_executor_threads_broker_registry_into_store_host_state() {
 
     // Unknown lookups surface as UnknownInterface with the sorted
     // `known` list embedded — the diagnostic FC-0015 promises for
-    // "unknown broker" lookups. `wasi:clocks/wall-clock@0.2.3` was
+    // "unknown broker" lookups. `wasi:clocks/wall-clock@0.2.6` was
     // never registered.
-    let missing = InterfaceId::new("wasi", "clocks", "wall-clock", "0.2.3");
+    let missing = InterfaceId::new("wasi", "clocks", "wall-clock", "0.2.6");
     // `Arc<dyn Broker>` does not implement `Debug`, so we cannot use
     // `expect_err` (it would print the `Ok` value on failure). Match
     // directly on the `Result` instead.

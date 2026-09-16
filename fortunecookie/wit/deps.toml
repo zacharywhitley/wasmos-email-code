@@ -13,10 +13,10 @@
 # specific repository uses a different tagging convention when
 # `wit-deps update` fails to fetch.
 
-clocks     = "https://github.com/WebAssembly/wasi-clocks/archive/refs/tags/v0.2.3.tar.gz"
-random     = "https://github.com/WebAssembly/wasi-random/archive/refs/tags/v0.2.3.tar.gz"
-filesystem = "https://github.com/WebAssembly/wasi-filesystem/archive/refs/tags/v0.2.3.tar.gz"
-http       = "https://github.com/WebAssembly/wasi-http/archive/refs/tags/v0.2.3.tar.gz"
-sockets    = "https://github.com/WebAssembly/wasi-sockets/archive/refs/tags/v0.2.3.tar.gz"
-io         = "https://github.com/WebAssembly/wasi-io/archive/refs/tags/v0.2.3.tar.gz"
-cli        = "https://github.com/WebAssembly/wasi-cli/archive/refs/tags/v0.2.3.tar.gz"
+clocks     = "https://github.com/WebAssembly/wasi-clocks/archive/refs/tags/v0.2.6.tar.gz"
+random     = "https://github.com/WebAssembly/wasi-random/archive/refs/tags/v0.2.6.tar.gz"
+filesystem = "https://github.com/WebAssembly/wasi-filesystem/archive/refs/tags/v0.2.6.tar.gz"
+http       = "https://github.com/WebAssembly/wasi-http/archive/refs/tags/v0.2.6.tar.gz"
+sockets    = "https://github.com/WebAssembly/wasi-sockets/archive/refs/tags/v0.2.6.tar.gz"
+io         = "https://github.com/WebAssembly/wasi-io/archive/refs/tags/v0.2.6.tar.gz"
+cli        = "https://github.com/WebAssembly/wasi-cli/archive/refs/tags/v0.2.6.tar.gz"

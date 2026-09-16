@@ -85,7 +85,7 @@ filesystem, sockets, plus organizational packages) are wired per component
 instance by the broker at instantiation time (FC-0010 § Static import
 construction) — they do not appear in the baseline world.
 
-The typed broker files reference WASI types (`wasi:filesystem/types@0.2.3.
+The typed broker files reference WASI types (`wasi:filesystem/types@0.2.6.
 {descriptor}`, `wasi:http/types@0.2.0.{outgoing-request,
 future-incoming-response}`). WASI packages are pinned in
 [`deps.toml`](./deps.toml) per FC-0009 § WASI version pins.

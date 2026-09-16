@@ -30,7 +30,7 @@ ManifestBuilder ──► Ed25519Signer ──► fc_issuer::issue ──► .fc
        (host-side view)      of 3 ifaces       → true, Allow                → false, Abstain
 
   Host closes the loop:
-       registry.get(wasi:filesystem/types@0.2.3) ──► Arc<RestrictedDirectory>
+       registry.get(wasi:filesystem/types@0.2.6) ──► Arc<RestrictedDirectory>
                                                             │
                                                             ▼
                                           rd.read_file("data.txt") ──► Ok
@@ -89,7 +89,7 @@ Every step prints a heading. Numbers below match the console output.
    expected interface-ids through
    [`fc_broker_registry::BrokerRegistry::get_or_error`], printing the
    returned broker's own `interface_id()` in each case. A fourth
-   lookup for `wasi:clocks/wall-clock@0.2.3` — which is *not*
+   lookup for `wasi:clocks/wall-clock@0.2.6` — which is *not*
    registered — surfaces the structured
    [`fc_broker_registry::RegistryError::UnknownInterface`] error, so
    the operator sees both the missing id and the sorted "known" set
@@ -103,7 +103,7 @@ Every step prints a heading. Numbers below match the console output.
    the envelope bytes and verifier plumbing are byte-identical to
    what a production cookie would carry.
 
-5. **Guest reflection: `has(wasi:filesystem/types@0.2.3)`.** A WAT
+5. **Guest reflection: `has(wasi:filesystem/types@0.2.6)`.** A WAT
    guest that imports `fortunecookie:broker/registry@0.1.0`, calls
    `list-interfaces()` (to force the return-area lifting path) and
    `has()` with the pre-baked interface-id strings, then returns
@@ -114,7 +114,7 @@ Every step prints a heading. Numbers below match the console output.
    through [`fc_runtime_wasmtime::WasmtimeExecutor::with_broker_registry`].
    The demo asserts the returned decision is `Allow`.
 
-6. **Guest reflection: `has(wasi:clocks/wall-clock@0.2.3)`.** Same
+6. **Guest reflection: `has(wasi:clocks/wall-clock@0.2.6)`.** Same
    guest shape, different pre-baked interface-id. The registry never
    had a clocks broker, so `has()` returns `false` and the guest
    returns [`fc_context::Decision::Abstain`]. This step proves the
@@ -124,7 +124,7 @@ Every step prints a heading. Numbers below match the console output.
 
 7. **Dynamic host materialisation via registry lookup.** The guest
    picked an interface by reflection; the host now resolves the same
-   interface through the same registry. `registry.get(wasi:filesystem/types@0.2.3)`
+   interface through the same registry. `registry.get(wasi:filesystem/types@0.2.6)`
    hands back an `Arc<dyn Broker>` that is pointer-equal to the
    `Arc<RestrictedDirectory>` the demo registered in step 1, and
    `rd.read_file("data.txt")` confirms the concrete broker still
@@ -171,20 +171,20 @@ broker-reflection-cookie — FC-0016 registry reflection demo
 ## 1. Build a BrokerRegistry with three concrete brokers
   fs.root              = <CANONICAL_TEMPDIR>
   fs.allowed_ops       = {read, stat, list}
-  http.interface       = wasi:http/types@0.2.3
+  http.interface       = wasi:http/types@0.2.6
   attenuation.iface    = fortunecookie:broker/attenuation-broker@0.1.0
 
 ## 2. host view: registry.known_interfaces()
   count                = 3
     - fortunecookie:broker/attenuation-broker@0.1.0
-    - wasi:filesystem/types@0.2.3
-    - wasi:http/types@0.2.3
+    - wasi:filesystem/types@0.2.6
+    - wasi:http/types@0.2.6
 
 ## 3. host lookup: registry.get_or_error() by interface-id
-  ok wasi:filesystem/types@0.2.3 -> broker.interface_id = wasi:filesystem/types@0.2.3
-  ok wasi:http/types@0.2.3 -> broker.interface_id = wasi:http/types@0.2.3
+  ok wasi:filesystem/types@0.2.6 -> broker.interface_id = wasi:filesystem/types@0.2.6
+  ok wasi:http/types@0.2.6 -> broker.interface_id = wasi:http/types@0.2.6
   ok fortunecookie:broker/attenuation-broker@0.1.0 -> broker.interface_id = fortunecookie:broker/attenuation-broker@0.1.0
-  err wasi:clocks/wall-clock@0.2.3 -> UnknownInterface, known = ["fortunecookie:broker/attenuation-broker@0.1.0", "wasi:filesystem/types@0.2.3", "wasi:http/types@0.2.3"]
+  err wasi:clocks/wall-clock@0.2.6 -> UnknownInterface, known = ["fortunecookie:broker/attenuation-broker@0.1.0", "wasi:filesystem/types@0.2.6", "wasi:http/types@0.2.6"]
 
 ## 4. Build, sign, and verify a cookie granting wasi:filesystem/types
   issuer                = DidWeb("broker.example.com")
@@ -192,18 +192,18 @@ broker-reflection-cookie — FC-0016 registry reflection demo
   envelope bytes        = <N>
   verified signatures   = 1
 
-## 5. guest reflection: has(wasi:filesystem/types@0.2.3)
+## 5. guest reflection: has(wasi:filesystem/types@0.2.6)
   guest component bytes = <N>
   guest component id    = <HEX>
   guest decision        = Allow
 
-## 6. guest reflection: has(wasi:clocks/wall-clock@0.2.3)
+## 6. guest reflection: has(wasi:clocks/wall-clock@0.2.6)
   guest component bytes = <N>
   guest component id    = <HEX>
   guest decision        = Abstain
 
 ## 7. dynamic materialisation via registry lookup
-  looked-up broker      = wasi:filesystem/types@0.2.3
+  looked-up broker      = wasi:filesystem/types@0.2.6
   read bytes            = 35
   read contents         = "hello from broker-reflection-cookie"
 

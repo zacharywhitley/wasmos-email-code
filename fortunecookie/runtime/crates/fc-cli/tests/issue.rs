@@ -823,7 +823,7 @@ fn issue_with_delegation_constraints_round_trips() {
     let output = dir.join("cookie.fc");
 
     // Root manifest with a single string constraint under
-    // `wasi:filesystem/types@0.2.3`. `issued = 0` sits at the Unix
+    // `wasi:filesystem/types@0.2.6`. `issued = 0` sits at the Unix
     // epoch and `expires` is omitted so the fixture never ages out.
     write_file(
         &manifest_json,
@@ -833,7 +833,7 @@ fn issue_with_delegation_constraints_round_trips() {
             "components": [],
             "delegation_constraints": [
                 {
-                    "interface": "wasi:filesystem/types@0.2.3",
+                    "interface": "wasi:filesystem/types@0.2.6",
                     "constraints": [
                         { "key":   "root",
                           "value": { "kind": "string", "value": "/allowed" } }
@@ -862,17 +862,17 @@ fn issue_with_delegation_constraints_round_trips() {
     let envelope = Envelope::parse(&bytes).expect("envelope parses");
     let table = SignatureTable::parse(&envelope.cose_sign_bytes).expect("cose parses");
     let manifest = Manifest::parse_canonical(&table.payload).expect("manifest canonical");
-    let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
+    let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.6");
     let list = manifest
         .delegation_constraints
         .get(&iface)
-        .expect("wasi:filesystem/types@0.2.3 present on root cookie");
+        .expect("wasi:filesystem/types@0.2.6 present on root cookie");
     assert!(
         list.iter().any(|c| matches!(
             c,
             Constraint::StringValue(k, v) if k == "root" && v == "/allowed",
         )),
-        "expected root=/allowed constraint on wasi:filesystem/types@0.2.3, got {list:?}",
+        "expected root=/allowed constraint on wasi:filesystem/types@0.2.6, got {list:?}",
     );
 
     let _ = std::fs::remove_file(&manifest_json);

@@ -46,7 +46,7 @@ use fc_broker::Constraint;
 use thiserror::Error;
 
 /// Constraint key for the filesystem broker's anchor directory (FC-0011
-/// `wasi:filesystem/types@0.2.3`). The one key in the current catalogue
+/// `wasi:filesystem/types@0.2.6`). The one key in the current catalogue
 /// whose values are compared as filesystem-style paths rather than as
 /// opaque strings.
 pub const ROOT_KEY: &str = "root";

@@ -7,7 +7,7 @@
 //!   [`fc_broker_http::RestrictedOutgoingHandler`] (the pure-Rust
 //!   materialisation) in the wasmtime component-model plumbing a guest
 //!   actually calls.
-//! - FC-0011 § `wasi:http/types@0.2.3` — the operations subset and
+//! - FC-0011 § `wasi:http/types@0.2.6` — the operations subset and
 //!   constraint keys the underlying broker enforces.
 //!
 //! # Scope

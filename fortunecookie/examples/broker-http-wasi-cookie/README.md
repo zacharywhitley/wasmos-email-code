@@ -23,7 +23,7 @@ ManifestBuilder --> Ed25519Signer --> fc_issuer::issue --> .fc bytes
                          fc_verify::Verifier (trusted_signer_key)
                                                             |
                                                             v
-                    EffectiveGrant { wasi:http/types@0.2.3 }
+                    EffectiveGrant { wasi:http/types@0.2.6 }
                                                             |
                                                             v
       WasiHttpBrokerHost (with StubHooks::send_request installed)

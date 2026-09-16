@@ -1,5 +1,5 @@
 //! End-to-end demo: mint a parent cookie granting
-//! `wasi:filesystem/types@0.2.3` over `/allowed` with ops
+//! `wasi:filesystem/types@0.2.6` over `/allowed` with ops
 //! `[read, stat, list]`, then use [`fc_broker_attenuation::AttenuationBroker`]
 //! to produce an attenuated child cookie limited to `/allowed/subdir`
 //! and ops `[read]`. Verify the child end-to-end, then show that the
@@ -68,7 +68,7 @@ fn main() {
     // ── 1. Build the PARENT grant surface ───────────────────────────
     println!("## 1. Build parent grant surface");
     let parent_grant = GrantSpec {
-        interface: InterfaceId::new("wasi", "filesystem", "types", "0.2.3"),
+        interface: InterfaceId::new("wasi", "filesystem", "types", "0.2.6"),
         resource: Some("descriptor".into()),
         operations: vec!["read".into(), "stat".into(), "list".into()],
         constraints: vec![

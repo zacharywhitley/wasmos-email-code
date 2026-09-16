@@ -395,7 +395,7 @@ pub struct InterfaceIdSpec {
     pub package: String,
     /// e.g. `"types"`.
     pub interface: String,
-    /// e.g. `"0.2.3"`.
+    /// e.g. `"0.2.6"`.
     pub version: String,
 }
 

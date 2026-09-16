@@ -53,7 +53,7 @@ const YEAR_2100: i64 = 4_102_444_800;
 
 fn parent_grant() -> GrantSpec {
     GrantSpec {
-        interface: InterfaceId::new("wasi", "filesystem", "types", "0.2.3"),
+        interface: InterfaceId::new("wasi", "filesystem", "types", "0.2.6"),
         resource: Some("descriptor".into()),
         operations: vec!["read".into(), "stat".into(), "list".into()],
         constraints: vec![

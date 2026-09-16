@@ -168,7 +168,7 @@ fn authorize_ok_guest_round_trips_grant_through_execute_authorize() {
     // the shared fc-testing helper.
     let spec = RequestedGrantSpec {
         component_id: [0xA5u8; 32],
-        interface: InterfaceIdSpec::new("wasi", "filesystem", "types", "0.2.3"),
+        interface: InterfaceIdSpec::new("wasi", "filesystem", "types", "0.2.6"),
         resource: Some("descriptor".into()),
         operations: vec!["read".into(), "stat".into()],
         constraints: Vec::new(),
@@ -192,7 +192,7 @@ fn authorize_ok_guest_round_trips_grant_through_execute_authorize() {
     );
     assert_eq!(
         grants[0].interface.canonical(),
-        "wasi:filesystem/types@0.2.3",
+        "wasi:filesystem/types@0.2.6",
         "the guest's interface-id must round-trip verbatim",
     );
     assert_eq!(grants[0].resource.as_deref(), Some("descriptor"));
@@ -218,7 +218,7 @@ fn authorize_ok_raw_guest_with_canonical_component_round_trips_through_execute_a
     //     canonical grant.
     let spec = RequestedGrantSpecRaw {
         component: vec![0xa5u8; 32],
-        interface: InterfaceIdSpec::new("wasi", "filesystem", "types", "0.2.3"),
+        interface: InterfaceIdSpec::new("wasi", "filesystem", "types", "0.2.6"),
         resource: Some("descriptor".into()),
         operations: vec!["read".into(), "stat".into()],
         constraints: Vec::new(),
@@ -240,7 +240,7 @@ fn authorize_ok_raw_guest_with_canonical_component_round_trips_through_execute_a
     );
     assert_eq!(
         grants[0].interface.canonical(),
-        "wasi:filesystem/types@0.2.3",
+        "wasi:filesystem/types@0.2.6",
         "the guest's interface-id must round-trip verbatim",
     );
     assert_eq!(grants[0].resource.as_deref(), Some("descriptor"));
@@ -294,7 +294,7 @@ fn authorize_ok_uses_cookie_id_drives_through_execute_and_lands_on_grants() {
     let caller_stub_component_id = [0x42u8; 32];
     let spec = RequestedGrantSpec {
         component_id: caller_stub_component_id,
-        interface: InterfaceIdSpec::new("wasi", "filesystem", "types", "0.2.3"),
+        interface: InterfaceIdSpec::new("wasi", "filesystem", "types", "0.2.6"),
         resource: Some("descriptor".into()),
         operations: vec!["read".into(), "stat".into()],
         constraints: Vec::new(),
@@ -371,7 +371,7 @@ fn authorize_ok_uses_cookie_id_drives_through_execute_and_lands_on_grants() {
     // And the non-component-id fields flow through unchanged.
     assert_eq!(
         result.grants[0].interface.canonical(),
-        "wasi:filesystem/types@0.2.3",
+        "wasi:filesystem/types@0.2.6",
     );
     assert_eq!(result.grants[0].resource.as_deref(), Some("descriptor"));
     assert_eq!(result.grants[0].operations, spec.operations);

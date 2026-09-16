@@ -1,7 +1,7 @@
 # verifier-sigstore is a guest WebAssembly component. Build target is
 # fixed to wasm32-unknown-unknown so that Rust std does NOT pull the
 # WASI-preview1 imports it would import under wasm32-wasip1 — those
-# come out of wit-bindgen-rt 0.44 as v0.2.3 shims and clash with the
+# come out of wit-bindgen-rt 0.44 as v0.2.6 shims and clash with the
 # v0.2.12 WASI that wasmtime 46 provides on the host side. This crate
 # has no need for any WASI import; every capability it consumes flows
 # through the component-model imports declared in wit/world.wit.

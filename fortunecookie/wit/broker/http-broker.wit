@@ -9,7 +9,7 @@ package fortunecookie:broker@0.1.0;
 interface http-broker {
     use broker.{session};
     use fortunecookie:authorization/grants@0.1.0.{effective-grant};
-    use wasi:http/types@0.2.3.{outgoing-request, future-incoming-response};
+    use wasi:http/types@0.2.6.{outgoing-request, future-incoming-response};
 
     variant http-error {
         not-authorized,

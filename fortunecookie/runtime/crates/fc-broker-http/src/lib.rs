@@ -7,7 +7,7 @@
 //!   [`fc_broker::EffectiveGrant`]s into concrete host resources; this
 //!   crate is the runtime-agnostic materialisation for the WASI HTTP
 //!   outgoing-handler interface.
-//! - FC-0011 § `wasi:http/types@0.2.3` — the operations subset,
+//! - FC-0011 § `wasi:http/types@0.2.6` — the operations subset,
 //!   constraint keys (authority allowlist, method allowlist, path
 //!   prefix, max body bytes), and narrowing rules this crate enforces.
 //!
@@ -63,9 +63,9 @@ use thiserror::Error;
 
 /// Canonical WIT interface this broker materialises.
 ///
-/// Corresponds to FC-0011's `wasi:http/types@0.2.3` entry. The pin here
-/// matches the WIT dep tag `v0.2.3` catalogued in `wit/deps.toml`.
-pub const WASI_HTTP_TYPES: &str = "wasi:http/types@0.2.3";
+/// Corresponds to FC-0011's `wasi:http/types@0.2.6` entry. The pin here
+/// matches the WIT dep tag `v0.2.6` catalogued in `wit/deps.toml`.
+pub const WASI_HTTP_TYPES: &str = "wasi:http/types@0.2.6";
 
 /// Structured [`InterfaceId`] view of [`WASI_HTTP_TYPES`].
 ///
@@ -74,7 +74,7 @@ pub const WASI_HTTP_TYPES: &str = "wasi:http/types@0.2.3";
 /// canonical rendering MUST equal [`WASI_HTTP_TYPES`] so a
 /// [`fc_broker_registry::BrokerRegistry`] can key on either string.
 static WASI_HTTP_TYPES_ID: LazyLock<InterfaceId> =
-    LazyLock::new(|| InterfaceId::new("wasi", "http", "types", "0.2.3"));
+    LazyLock::new(|| InterfaceId::new("wasi", "http", "types", "0.2.6"));
 
 /// Canonical resource class within the WIT interface.
 ///
@@ -158,7 +158,7 @@ pub enum HttpBrokerError {
     /// beyond this.
     #[error("transport error: {0}")]
     TransportError(String),
-    /// The grant's interface is not `wasi:http/types@0.2.3`.
+    /// The grant's interface is not `wasi:http/types@0.2.6`.
     #[error("wrong interface: expected {WASI_HTTP_TYPES}, got {0}")]
     WrongInterface(String),
     /// The grant has expired at `now`.
@@ -294,7 +294,7 @@ impl RestrictedOutgoingHandler {
     ///
     /// Enforces, in order:
     ///
-    /// - The grant's interface is `wasi:http/types@0.2.3`.
+    /// - The grant's interface is `wasi:http/types@0.2.6`.
     /// - The grant's resource class, if present, is
     ///   `"outgoing-handler"`. A missing resource is treated as a
     ///   grant-shape mismatch — the FC-0011 vocabulary requires the
@@ -488,7 +488,7 @@ impl RestrictedOutgoingHandler {
 
 /// Implement [`Broker`] so a [`RestrictedOutgoingHandler`] can be
 /// registered in a [`fc_broker_registry::BrokerRegistry`] against the
-/// FC-0011 `wasi:http/types@0.2.3` interface.
+/// FC-0011 `wasi:http/types@0.2.6` interface.
 ///
 /// The trait is a marker for registry lookup — the concrete send-request
 /// surface still lives on the inherent impl above.
@@ -524,11 +524,11 @@ mod tests {
     // -----------------------------------------------------------------
 
     fn iface_http() -> InterfaceId {
-        InterfaceId::new("wasi", "http", "types", "0.2.3")
+        InterfaceId::new("wasi", "http", "types", "0.2.6")
     }
 
     fn iface_fs() -> InterfaceId {
-        InterfaceId::new("wasi", "filesystem", "types", "0.2.3")
+        InterfaceId::new("wasi", "filesystem", "types", "0.2.6")
     }
 
     fn provenance() -> GrantProvenance {
@@ -656,7 +656,7 @@ mod tests {
         let err = RestrictedOutgoingHandler::materialise(&grant, 0).unwrap_err();
         match err {
             HttpBrokerError::WrongInterface(s) => {
-                assert_eq!(s, "wasi:filesystem/types@0.2.3");
+                assert_eq!(s, "wasi:filesystem/types@0.2.6");
             }
             other => panic!("expected WrongInterface, got {other:?}"),
         }
@@ -1007,14 +1007,14 @@ mod tests {
     // -----------------------------------------------------------------
 
     /// Regression guard for the wave-6 bump from `wasi:http/types@0.2.0`
-    /// to `@0.2.3`. If the WIT dep in `wit/deps.toml` moves again, this
+    /// to `@0.2.6`. If the WIT dep in `wit/deps.toml` moves again, this
     /// test needs a matching update — and if the constant drifts away
     /// from what the [`Broker`] impl returns, the second assert catches
     /// that too so the registry-keying string cannot silently disagree
     /// with the LazyLock-cached [`InterfaceId`].
     #[test]
     fn wasi_http_types_pin_is_0_2_3() {
-        assert_eq!(WASI_HTTP_TYPES, "wasi:http/types@0.2.3");
+        assert_eq!(WASI_HTTP_TYPES, "wasi:http/types@0.2.6");
         assert_eq!(
             RestrictedOutgoingHandler::interface_id().canonical(),
             WASI_HTTP_TYPES,

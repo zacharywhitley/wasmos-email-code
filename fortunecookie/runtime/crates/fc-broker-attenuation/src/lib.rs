@@ -172,7 +172,7 @@ pub const ROOT_KEY: &str = fc_constraints::ROOT_KEY;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GrantSpec {
     /// Canonical WIT interface identity, e.g.
-    /// `wasi:filesystem/types@0.2.3`.
+    /// `wasi:filesystem/types@0.2.6`.
     pub interface: InterfaceId,
     /// Optional resource class (`"descriptor"` for the filesystem
     /// broker; `None` when the interface has a single implicit
@@ -889,7 +889,7 @@ mod tests {
     // ── Fixture helpers ────────────────────────────────────────────────
 
     fn iface_fs() -> InterfaceId {
-        InterfaceId::new("wasi", "filesystem", "types", "0.2.3")
+        InterfaceId::new("wasi", "filesystem", "types", "0.2.6")
     }
 
     const PARENT_SIGNER_SEED: [u8; 32] = [0xAA; 32];

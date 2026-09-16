@@ -110,7 +110,7 @@ with fields defined as follows:
   bloating each line.
 - **`iface=<canonical>`** — the interface-id rendered in canonical
   `namespace:package/interface@version` form (per FC-0009 § Interface
-  identity). Example: `wasi:filesystem/types@0.2.3`.
+  identity). Example: `wasi:filesystem/types@0.2.6`.
 - **`instance=<instance>`** — the runtime-visible instance
   identifier the event refers to, verbatim from the payload.
 - **`details=<truncated>`** — the event's `details` string,

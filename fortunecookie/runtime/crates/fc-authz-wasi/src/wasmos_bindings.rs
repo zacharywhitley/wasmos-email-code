@@ -1789,7 +1789,7 @@ mod tests {
         let mut ctx = HostCallContext::new(boxed);
 
         let op = OperationView {
-            interface: "wasi:filesystem/types@0.2.3".into(),
+            interface: "wasi:filesystem/types@0.2.6".into(),
             method: "read-file".into(),
             resource: Some("descriptor:42".into()),
             arguments: vec![1, 2, 3, 4],
@@ -1843,7 +1843,7 @@ mod tests {
         let mut ctx = HostCallContext::new(boxed);
 
         let op = OperationView {
-            interface: "wasi:filesystem/types@0.2.3".into(),
+            interface: "wasi:filesystem/types@0.2.6".into(),
             method: "read-file".into(),
             resource: Some("/tmp/example".into()),
             arguments: vec![0xde, 0xad, 0xbe, 0xef],

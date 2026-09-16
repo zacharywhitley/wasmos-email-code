@@ -310,9 +310,9 @@ this baseline:
 
 | Interface                                | Baseline? |
 | ---------------------------------------- | --------- |
-| `wasi:clocks/wall-clock@0.2.3`           | Yes       |
-| `wasi:clocks/monotonic-clock@0.2.3`      | Yes       |
-| `wasi:random/random@0.2.3`               | Yes       |
+| `wasi:clocks/wall-clock@0.2.6`           | Yes       |
+| `wasi:clocks/monotonic-clock@0.2.6`      | Yes       |
+| `wasi:random/random@0.2.6`               | Yes       |
 | `fortunecookie:core/types@0.1.0`         | Yes       |
 | `fortunecookie:core/context@0.1.0`       | Yes       |
 | `fortunecookie:evidence/signatures@0.1.0`| Optional (per runtime) |

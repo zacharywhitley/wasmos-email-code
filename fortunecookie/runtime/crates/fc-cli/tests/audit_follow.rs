@@ -249,7 +249,7 @@ fn sample_event(kind: EventKind, seq: u32) -> AuditEvent {
     for (i, b) in cookie_id.iter_mut().enumerate().skip(4).take(2) {
         *b = 0xa0u8.wrapping_add(i as u8);
     }
-    let interface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
+    let interface = InterfaceId::new("wasi", "filesystem", "types", "0.2.6");
     AuditEvent {
         kind,
         at: 1_700_000_000 + i64::from(seq),

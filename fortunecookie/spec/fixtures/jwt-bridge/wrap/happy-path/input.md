@@ -2,7 +2,7 @@
 
 Exercises `wrap(envelope, JwtClaims::default(), signer)` on a signed FC
 envelope declaring one static-grants entry
-(`wasi:filesystem/types@0.2.3` with operations `[read, stat]`).
+(`wasi:filesystem/types@0.2.6` with operations `[read, stat]`).
 
 **Inputs**
 

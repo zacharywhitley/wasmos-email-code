@@ -70,7 +70,7 @@ Rich enough for policy expression; not integrated with any host
 API's own type system.
 
 **FortuneCookie** typing is at the WIT interface level
-(FC-0004 / FC-0011). A grant like `wasi:filesystem/types@0.2.3`
+(FC-0004 / FC-0011). A grant like `wasi:filesystem/types@0.2.6`
 carries the WIT interface identity — the same identity the
 runtime uses to bind imports. Constraints are typed variants
 (`string-value`, `integer-value`, ...) that mirror the WIT

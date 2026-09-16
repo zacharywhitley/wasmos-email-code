@@ -21,7 +21,7 @@ fn sample_event(kind: EventKind, seq: u32) -> AuditEvent {
         namespace: "wasi".into(),
         package: "filesystem".into(),
         interface: "types".into(),
-        version: "0.2.3".into(),
+        version: "0.2.6".into(),
     };
     AuditEvent {
         kind,

@@ -2,7 +2,7 @@
 //!
 //! These verify the end-to-end wave-12 wire shape: a parent envelope
 //! that already carries `Manifest.delegation_constraints` narrowing
-//! `wasi:filesystem/types@0.2.3.root = /allowed`, and a child JSON
+//! `wasi:filesystem/types@0.2.6.root = /allowed`, and a child JSON
 //! spec that either
 //!
 //! (a) adds a further constraint (`operations = ["read"]`) — the child
@@ -47,7 +47,7 @@ fn parent_principal() -> Principal {
 }
 
 fn wasi_fs_iface() -> InterfaceId {
-    InterfaceId::new("wasi", "filesystem", "types", "0.2.3")
+    InterfaceId::new("wasi", "filesystem", "types", "0.2.6")
 }
 
 /// Build a root parent envelope whose manifest already narrows
@@ -107,7 +107,7 @@ fn delegate_intersects_parent_and_child_delegation_constraints() {
             "depth": 1,
             "delegation_constraints": [
                 {
-                    "interface": "wasi:filesystem/types@0.2.3",
+                    "interface": "wasi:filesystem/types@0.2.6",
                     "constraints": [
                         { "key": "operations",
                           "value": { "kind": "list-string", "value": ["read"] } }
@@ -195,7 +195,7 @@ fn delegate_child_narrower_root_overrides_parent() {
             "depth": 1,
             "delegation_constraints": [
                 {
-                    "interface": "wasi:filesystem/types@0.2.3",
+                    "interface": "wasi:filesystem/types@0.2.6",
                     "constraints": [
                         { "key": "root",
                           "value": { "kind": "string", "value": "/allowed/sub" } }
@@ -266,7 +266,7 @@ fn delegate_widening_child_root_maps_to_framing() {
             "depth": 1,
             "delegation_constraints": [
                 {
-                    "interface": "wasi:filesystem/types@0.2.3",
+                    "interface": "wasi:filesystem/types@0.2.6",
                     "constraints": [
                         { "key": "root",
                           "value": { "kind": "string", "value": "/other" } }
@@ -360,7 +360,7 @@ fn delegate_widening_operations_list_maps_to_framing() {
             "depth": 1,
             "delegation_constraints": [
                 {
-                    "interface": "wasi:filesystem/types@0.2.3",
+                    "interface": "wasi:filesystem/types@0.2.6",
                     "constraints": [
                         { "key": "operations",
                           "value": { "kind": "list-string", "value": ["write"] } }
@@ -435,7 +435,7 @@ fn delegate_child_only_constraints_when_parent_has_none() {
             "depth": 1,
             "delegation_constraints": [
                 {
-                    "interface": "wasi:filesystem/types@0.2.3",
+                    "interface": "wasi:filesystem/types@0.2.6",
                     "constraints": [
                         { "key": "root", "value": { "kind": "string", "value": "/x" } },
                         { "key": "follow-symlinks",

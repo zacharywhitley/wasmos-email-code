@@ -187,7 +187,7 @@ fn project_multi_interface_matches_fixture() {
     let payload: serde_json::Value = serde_json::from_slice(&payload_bytes).expect("payload json");
     assert_eq!(
         payload["scope"].as_str().expect("scope claim"),
-        "wasi:filesystem/types@0.2.3 wasi:http/outgoing-handler@0.2.0",
+        "wasi:filesystem/types@0.2.6 wasi:http/outgoing-handler@0.2.0",
         "scope not sorted per FC-0027 §Variant 2.{REGEN_HINT}",
     );
 }

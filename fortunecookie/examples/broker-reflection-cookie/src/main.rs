@@ -48,18 +48,18 @@
 //!    types wire through the [`fc_broker_registry::Broker`] trait
 //!    correctly.
 //! 4. Build, sign, and verify a cookie whose sole `Authorize`
-//!    component *would* emit a `wasi:filesystem/types@0.2.3` grant.
+//!    component *would* emit a `wasi:filesystem/types@0.2.6` grant.
 //!    Signature is a real Ed25519, keyed-trust verifier — matching
 //!    every other broker example in the tree.
 //! 5. Execute a WAT guest under
 //!    [`fc_runtime_wasmtime::WasmtimeExecutor`] that imports
 //!    `fortunecookie:broker/registry` and calls
-//!    `list-interfaces()` + `has(wasi:filesystem/types@0.2.3)`. Assert
+//!    `list-interfaces()` + `has(wasi:filesystem/types@0.2.6)`. Assert
 //!    the guest returned [`fc_context::Decision::Allow`], confirming
 //!    both reflection methods rounded-tripped through the canonical
 //!    ABI.
 //! 6. Execute the *same-shape* guest asking about
-//!    `wasi:clocks/wall-clock@0.2.3` — which is *not* in the registry.
+//!    `wasi:clocks/wall-clock@0.2.6` — which is *not* in the registry.
 //!    Assert the guest returned [`fc_context::Decision::Abstain`],
 //!    proving `has()` is a real membership check, not a hard-coded
 //!    "yes".
@@ -147,11 +147,11 @@ const AUTHORIZER_BYTES: &[u8] = b"grant-fs-read-authorizer-broker-reflection";
 // ---------------------------------------------------------------------------
 
 fn iface_fs() -> InterfaceId {
-    InterfaceId::new("wasi", "filesystem", "types", "0.2.3")
+    InterfaceId::new("wasi", "filesystem", "types", "0.2.6")
 }
 
 fn iface_http() -> InterfaceId {
-    InterfaceId::new("wasi", "http", "types", "0.2.3")
+    InterfaceId::new("wasi", "http", "types", "0.2.6")
 }
 
 fn iface_attenuation() -> InterfaceId {
@@ -159,7 +159,7 @@ fn iface_attenuation() -> InterfaceId {
 }
 
 fn iface_clocks() -> InterfaceId {
-    InterfaceId::new("wasi", "clocks", "wall-clock", "0.2.3")
+    InterfaceId::new("wasi", "clocks", "wall-clock", "0.2.6")
 }
 
 // ---------------------------------------------------------------------------
@@ -205,7 +205,7 @@ fn make_fs_broker(cookie_id: [u8; 32]) -> (Arc<RestrictedDirectory>, tempfile::T
 
 /// Materialise a real [`RestrictedOutgoingHandler`] under a minimal
 /// authority + method allowlist. The example never invokes
-/// `send_request`; the handler exists so `wasi:http/types@0.2.3` shows
+/// `send_request`; the handler exists so `wasi:http/types@0.2.6` shows
 /// up in the reflection surface.
 fn make_http_broker(cookie_id: [u8; 32]) -> Arc<RestrictedOutgoingHandler> {
     let grant = EffectiveGrant {
@@ -365,14 +365,14 @@ interface verify {
 world verifier {
     import types;
     import context;
-    import wasi:random/random@0.2.3;
+    import wasi:random/random@0.2.6;
     import fortunecookie:evidence/signatures@0.1.0;
     import fortunecookie:authorization/grants@0.1.0;
     import fortunecookie:broker/registry@0.1.0;
     export verify;
 }
 
-package wasi:random@0.2.3 {
+package wasi:random@0.2.6 {
     interface random {
         get-random-bytes: func(len: u64) -> list<u8>;
         get-random-u64: func() -> u64;
@@ -748,7 +748,7 @@ fn main() {
     let miss = registry
         .get_or_error(&miss_iface)
         .err()
-        .expect("wasi:clocks/wall-clock@0.2.3 was never registered");
+        .expect("wasi:clocks/wall-clock@0.2.6 was never registered");
     match miss {
         RegistryError::UnknownInterface { requested, known } => {
             println!(
@@ -764,7 +764,7 @@ fn main() {
     // ── 4. Build, sign, and verify a filesystem-grant cookie ─────────
     //
     // The cookie carries a single `Authorize` component that *would*
-    // emit a `wasi:filesystem/types@0.2.3` grant. The example never
+    // emit a `wasi:filesystem/types@0.2.6` grant. The example never
     // runs the authorizer — the reflection surface is what we're
     // exercising — but building a real envelope makes the walk-through
     // recognisable to anyone who has driven the FortuneCookie pipeline
@@ -804,7 +804,7 @@ fn main() {
     );
     println!();
 
-    // ── 5. Guest reflection: hit case (wasi:filesystem/types@0.2.3) ─
+    // ── 5. Guest reflection: hit case (wasi:filesystem/types@0.2.6) ─
     //
     // The WAT guest imports `fortunecookie:broker/registry` and calls
     // both `list-interfaces` and `has` before deciding. Passing the
@@ -812,8 +812,8 @@ fn main() {
     // wire needed — the FC-0016 Host impl in `fc-runtime-wasmtime`
     // does the rest (see the guest tests in that crate for coverage
     // of the same shape).
-    println!("## 5. guest reflection: has(wasi:filesystem/types@0.2.3)");
-    let hit_bytes = reflection_guest("wasi", "filesystem", "types", "0.2.3");
+    println!("## 5. guest reflection: has(wasi:filesystem/types@0.2.6)");
+    let hit_bytes = reflection_guest("wasi", "filesystem", "types", "0.2.6");
     let hit_component_id = component_id(&hit_bytes);
     println!("  guest component bytes = {}", hit_bytes.len());
     println!("  guest component id    = {}", hex::encode(hit_component_id));
@@ -826,18 +826,18 @@ fn main() {
     assert_eq!(
         hit_decision,
         Decision::Allow,
-        "guest expected to see wasi:filesystem/types@0.2.3 as registered",
+        "guest expected to see wasi:filesystem/types@0.2.6 as registered",
     );
     println!();
 
-    // ── 6. Guest reflection: miss case (wasi:clocks/wall-clock@0.2.3)
+    // ── 6. Guest reflection: miss case (wasi:clocks/wall-clock@0.2.6)
     //
     // Same guest shape, different interface-id. The registry never had
     // a clocks broker, so `has()` returns `false`, `list-interfaces()`
     // still returns the three registered interfaces, and the guest's
     // combined check falls through to `Decision::Abstain`.
-    println!("## 6. guest reflection: has(wasi:clocks/wall-clock@0.2.3)");
-    let miss_bytes = reflection_guest("wasi", "clocks", "wall-clock", "0.2.3");
+    println!("## 6. guest reflection: has(wasi:clocks/wall-clock@0.2.6)");
+    let miss_bytes = reflection_guest("wasi", "clocks", "wall-clock", "0.2.6");
     let miss_component_id = component_id(&miss_bytes);
     println!("  guest component bytes = {}", miss_bytes.len());
     println!("  guest component id    = {}", hex::encode(miss_component_id));
@@ -850,7 +850,7 @@ fn main() {
     assert_eq!(
         miss_decision,
         Decision::Abstain,
-        "guest expected NOT to see wasi:clocks/wall-clock@0.2.3 as registered",
+        "guest expected NOT to see wasi:clocks/wall-clock@0.2.6 as registered",
     );
     println!();
 
@@ -866,7 +866,7 @@ fn main() {
     println!("## 7. dynamic materialisation via registry lookup");
     let looked_up = registry
         .get(&iface_fs())
-        .expect("wasi:filesystem/types@0.2.3 must resolve after registration");
+        .expect("wasi:filesystem/types@0.2.6 must resolve after registration");
     let fs_dyn: Arc<dyn Broker> = fs_broker.clone();
     assert!(
         Arc::ptr_eq(&looked_up, &fs_dyn),

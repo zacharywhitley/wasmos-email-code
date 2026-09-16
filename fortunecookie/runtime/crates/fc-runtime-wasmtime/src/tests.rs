@@ -180,7 +180,7 @@ interface verify {
 world verifier {
     import types;
     import context;
-    import wasi:random/random@0.2.3;
+    import wasi:random/random@0.2.6;
     import fortunecookie:evidence/signatures@0.1.0;
     import fortunecookie:authorization/grants@0.1.0;
     // FC-0015 § Migration path step 4 — guest-visible reflection over
@@ -193,7 +193,7 @@ world verifier {
     export verify;
 }
 
-package wasi:random@0.2.3 {
+package wasi:random@0.2.6 {
     interface random {
         get-random-bytes: func(len: u64) -> list<u8>;
         get-random-u64: func() -> u64;
@@ -960,7 +960,7 @@ fn wasi_random_component() -> Vec<u8> {
 (module
   (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
     (func $drop-ctx (param i32)))
-  (import "wasi:random/random@0.2.3" "get-random-bytes"
+  (import "wasi:random/random@0.2.6" "get-random-bytes"
     (func $rand (param i64 i32)))
   (memory (export "memory") 1)
   (global $bump (mut i32) (i32.const 256))
@@ -1339,7 +1339,7 @@ fn grants_list_reflects_configured_provider() {
         issued_at: 1_800_000_000,
     };
     let grant_fs = EffectiveGrant {
-        interface: InterfaceId::new("wasi", "filesystem", "types", "0.2.3"),
+        interface: InterfaceId::new("wasi", "filesystem", "types", "0.2.6"),
         resource: Some("/tmp".into()),
         operations: vec!["read".into(), "stat".into()],
         constraints: vec![Constraint::BooleanValue("fc.fs.read-only".into(), true)],
@@ -1348,7 +1348,7 @@ fn grants_list_reflects_configured_provider() {
         capability_ref: None,
     };
     let grant_http = EffectiveGrant {
-        interface: InterfaceId::new("wasi", "http", "types", "0.2.3"),
+        interface: InterfaceId::new("wasi", "http", "types", "0.2.6"),
         resource: None,
         operations: vec!["send".into()],
         constraints: vec![],
@@ -1375,7 +1375,7 @@ fn grants_list_reflects_configured_provider() {
 /// i32s (per canonical ABI flattening for records that fit in
 /// MAX_FLAT_PARAMS = 16).
 fn grants_grant_for_component() -> Vec<u8> {
-    // 4 strings "wasi", "filesystem", "types", "0.2.3" laid out at
+    // 4 strings "wasi", "filesystem", "types", "0.2.6" laid out at
     // successive offsets. Return area: option<effective-grant> — the
     // discriminant is a single byte at ret_ptr+0.
     let module_wat = r#"
@@ -1389,7 +1389,7 @@ fn grants_grant_for_component() -> Vec<u8> {
   (data (i32.const 300) "wasi")
   (data (i32.const 310) "filesystem")
   (data (i32.const 330) "types")
-  (data (i32.const 340) "0.2.3")
+  (data (i32.const 340) "0.2.6")
   (global $bump (mut i32) (i32.const 512))
   ;; cabi_realloc(old_ptr, old_size, align, new_size). Ignores
   ;; old_ptr/old_size (bump allocator only), rounds bump up to `align`,
@@ -1422,7 +1422,7 @@ fn grants_grant_for_component() -> Vec<u8> {
     i32.const 300  i32.const 4      ;; namespace   "wasi"
     i32.const 310  i32.const 10     ;; package     "filesystem"
     i32.const 330  i32.const 5      ;; interface   "types"
-    i32.const 340  i32.const 5      ;; version     "0.2.3"
+    i32.const 340  i32.const 5      ;; version     "0.2.6"
     i32.const 128
     call $grant-for
     ;; option<T> disc at [128] — 0=none, 1=some. Allow iff some.
@@ -1461,7 +1461,7 @@ fn grants_grant_for_finds_configured_interface() {
         issued_at: 1_800_000_000,
     };
     let grant = EffectiveGrant {
-        interface: InterfaceId::new("wasi", "filesystem", "types", "0.2.3"),
+        interface: InterfaceId::new("wasi", "filesystem", "types", "0.2.6"),
         resource: Some("/var/data".into()),
         operations: vec!["read".into()],
         constraints: vec![Constraint::BooleanValue("fc.fs.read-only".into(), true)],
@@ -1478,7 +1478,7 @@ fn grants_grant_for_finds_configured_interface() {
     assert_eq!(
         out.decision,
         Decision::Allow,
-        "grant-for(wasi:filesystem/types@0.2.3) MUST return Some when the provider has it",
+        "grant-for(wasi:filesystem/types@0.2.6) MUST return Some when the provider has it",
     );
 }
 
@@ -2138,11 +2138,11 @@ fn reflection_guest(
 
 /// Build a fixture [`BrokerRegistry`] with two [`ReflectionTestBroker`]
 /// instances registered under distinct canonical interface-ids —
-/// mirroring the `wasi:filesystem/types@0.2.3` +
+/// mirroring the `wasi:filesystem/types@0.2.6` +
 /// `wasi:http/types@0.2.0` pair the FC-0015 integration test uses.
 fn reflection_fixture_registry() -> std::sync::Arc<fc_broker_registry::BrokerRegistry> {
     let fs = std::sync::Arc::new(ReflectionTestBroker {
-        iface: fc_broker::InterfaceId::new("wasi", "filesystem", "types", "0.2.3"),
+        iface: fc_broker::InterfaceId::new("wasi", "filesystem", "types", "0.2.6"),
     });
     let http = std::sync::Arc::new(ReflectionTestBroker {
         iface: fc_broker::InterfaceId::new("wasi", "http", "types", "0.2.0"),
@@ -2155,9 +2155,9 @@ fn reflection_fixture_registry() -> std::sync::Arc<fc_broker_registry::BrokerReg
 
 #[test]
 fn broker_registry_reflection_guest_observes_registered_interface() {
-    // Guest asks whether `wasi:filesystem/types@0.2.3` — one of the
+    // Guest asks whether `wasi:filesystem/types@0.2.6` — one of the
     // two brokers we register below — is known. Expect Allow.
-    let bytes = reflection_guest("wasi", "filesystem", "types", "0.2.3");
+    let bytes = reflection_guest("wasi", "filesystem", "types", "0.2.6");
     let decl = comp_decl(&bytes, "reflection-hit", ComponentRole::Verify);
     let mut bag = BTreeMap::new();
     bag.insert(decl.id, bytes);
@@ -2170,17 +2170,17 @@ fn broker_registry_reflection_guest_observes_registered_interface() {
     assert_eq!(
         out.decision,
         Decision::Allow,
-        "guest expected to see wasi:filesystem/types@0.2.3 in the registered set",
+        "guest expected to see wasi:filesystem/types@0.2.6 in the registered set",
     );
 }
 
 #[test]
 fn broker_registry_reflection_guest_reports_unknown_interface() {
-    // Guest asks whether `wasi:clocks/wall-clock@0.2.3` is known. The
+    // Guest asks whether `wasi:clocks/wall-clock@0.2.6` is known. The
     // fixture registry only holds fs + http, so the guest must report
     // Abstain — proving `has` also returns `false` when appropriate,
     // not just `true` unconditionally.
-    let bytes = reflection_guest("wasi", "clocks", "wall-clock", "0.2.3");
+    let bytes = reflection_guest("wasi", "clocks", "wall-clock", "0.2.6");
     let decl = comp_decl(&bytes, "reflection-miss", ComponentRole::Verify);
     let mut bag = BTreeMap::new();
     bag.insert(decl.id, bytes);
@@ -2193,7 +2193,7 @@ fn broker_registry_reflection_guest_reports_unknown_interface() {
     assert_eq!(
         out.decision,
         Decision::Abstain,
-        "guest expected NOT to see wasi:clocks/wall-clock@0.2.3 in the registered set",
+        "guest expected NOT to see wasi:clocks/wall-clock@0.2.6 in the registered set",
     );
 }
 
@@ -2204,7 +2204,7 @@ fn broker_registry_reflection_guest_sees_empty_registry_as_absent() {
     // absent — and `list-interfaces` must return an empty list. Since
     // the guest requires BOTH `has == true` AND `list_len > 0` to
     // Allow, an empty registry always yields Abstain.
-    let bytes = reflection_guest("wasi", "filesystem", "types", "0.2.3");
+    let bytes = reflection_guest("wasi", "filesystem", "types", "0.2.6");
     let decl = comp_decl(&bytes, "reflection-empty", ComponentRole::Verify);
     let mut bag = BTreeMap::new();
     bag.insert(decl.id, bytes);

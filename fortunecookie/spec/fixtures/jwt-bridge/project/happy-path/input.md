@@ -20,7 +20,7 @@ built from a single-interface static-grant envelope.
   - `exp` = 1900000000
   - `jti` = `sha256:<hex>` of the cookie id
   - `scope` = the sole interface's canonical form
-    (`wasi:filesystem/types@0.2.3`)
+    (`wasi:filesystem/types@0.2.6`)
   - `fc.grants` = a single-entry array with `interface`, `operations`
   - `fc.cookie-id` = same as `jti`
   - `fc.chain` = `[]` (root cookie)

@@ -341,7 +341,7 @@ impl ManifestBuilder {
     /// use fc_manifest::{Constraint, InterfaceId, Principal};
     /// use fc_testing::ManifestBuilder;
     ///
-    /// let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
+    /// let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.6");
     /// let manifest = ManifestBuilder::new(Principal::did_web("auth.example.com"))
     ///     .with_delegation_constraint(
     ///         iface.clone(),
@@ -1479,7 +1479,7 @@ impl Phase6GuestBuilder {
     ///
     /// let short = RequestedGrantSpecRaw {
     ///     component: vec![0xa5u8; 16], // WRONG length — will trip the runtime guard
-    ///     interface: InterfaceIdSpec::new("wasi", "filesystem", "types", "0.2.3"),
+    ///     interface: InterfaceIdSpec::new("wasi", "filesystem", "types", "0.2.6"),
     ///     ..RequestedGrantSpecRaw::default()
     /// };
     /// let bytes = Phase6GuestBuilder::authorize_ok_raw(&[short])?;
@@ -2474,7 +2474,7 @@ world minimal { export run: func() -> u32; }
     fn sample_grant_spec() -> RequestedGrantSpec {
         RequestedGrantSpec {
             component_id: [0xA5u8; 32],
-            interface: InterfaceIdSpec::new("wasi", "filesystem", "types", "0.2.3"),
+            interface: InterfaceIdSpec::new("wasi", "filesystem", "types", "0.2.6"),
             resource: Some("descriptor".into()),
             operations: vec!["read".into(), "stat".into()],
             constraints: Vec::new(),
@@ -2556,7 +2556,7 @@ world minimal { export run: func() -> u32; }
     fn sample_grant_spec_raw() -> RequestedGrantSpecRaw {
         RequestedGrantSpecRaw {
             component: vec![0xA5u8; 32],
-            interface: InterfaceIdSpec::new("wasi", "filesystem", "types", "0.2.3"),
+            interface: InterfaceIdSpec::new("wasi", "filesystem", "types", "0.2.6"),
             resource: Some("descriptor".into()),
             operations: vec!["read".into(), "stat".into()],
             constraints: Vec::new(),
@@ -2662,11 +2662,11 @@ world minimal { export run: func() -> u32; }
     #[test]
     fn manifest_builder_with_delegation_constraint_appends_under_interface() {
         // The wave-13 `with_delegation_constraint` setter appends a
-        // single narrowing constraint under `wasi:filesystem/types@0.2.3`
+        // single narrowing constraint under `wasi:filesystem/types@0.2.6`
         // — the canonical single-constraint fixture the task calls out
         // (root = /allowed). The manifest's `delegation_constraints`
         // must round-trip through canonical CBOR unchanged.
-        let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
+        let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.6");
         let manifest = ManifestBuilder::new(test_issuer())
             .issued(1_800_000_000)
             .with_delegation_constraint(
@@ -2708,7 +2708,7 @@ world minimal { export run: func() -> u32; }
         // interface appends into the same bucket rather than
         // overwriting. Locks in the "append, don't replace" contract
         // documented on the setter.
-        let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
+        let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.6");
         let manifest = ManifestBuilder::new(test_issuer())
             .with_delegation_constraint(
                 iface.clone(),
@@ -2740,8 +2740,8 @@ world minimal { export run: func() -> u32; }
         // many-at-once path for tests that want to pin a map in one
         // shot. Locks in that every entry lands under its interface and
         // survives canonical round-trip.
-        let fs_iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
-        let http_iface = InterfaceId::new("wasi", "http", "types", "0.2.3");
+        let fs_iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.6");
+        let http_iface = InterfaceId::new("wasi", "http", "types", "0.2.6");
         let manifest = ManifestBuilder::new(test_issuer())
             .delegation_constraints(vec![
                 (

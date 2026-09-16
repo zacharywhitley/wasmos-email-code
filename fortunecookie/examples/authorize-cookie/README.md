@@ -33,7 +33,7 @@ self-describing when run:
    (`authorize_ok(&[grant_spec])`). The grant spec names the Verify
    component as the target (`component_id` = SHA-256 of the Verify
    component bytes), tags the WIT interface as FC-0011's canonical
-   `wasi:filesystem/types@0.2.3`, and lists the tempdir subpath as its
+   `wasi:filesystem/types@0.2.6`, and lists the tempdir subpath as its
    `root` constraint.
 3. **Build the manifest** via `ManifestBuilder`, embedding both
    components and declaring a verify order that includes both.
@@ -98,7 +98,7 @@ FC-0010 broker's admit + materialise pipeline was designed around.
   advisory-failure contract this demo checks in step 7.
 - **FC-0010** — Runtime Capability Broker. The `RestrictedDirectory`
   materialised in step 6 is the FC-0010 fs broker's concrete surface.
-- **FC-0011** § `wasi:filesystem/types@0.2.3` — the constraint keys
+- **FC-0011** § `wasi:filesystem/types@0.2.6` — the constraint keys
   (`root`, `follow-symlinks`) the guest bakes into its emitted
   `RequestedGrant`.
 

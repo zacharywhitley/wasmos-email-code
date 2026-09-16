@@ -169,7 +169,7 @@ fn main() {
     // ── 5. Execute the graph via fc-runtime ──────────────────────────
     //
     // The Authorize behaviour requests a single read/stat grant on
-    // `wasi:filesystem/types@0.2.3` narrowed to a specific root path.
+    // `wasi:filesystem/types@0.2.6` narrowed to a specific root path.
     // `Executor` emits one Materialised audit event per granted
     // RequestedGrant when the final decision is Allow.
     println!("## 5. Execute the graph via fc-runtime");
@@ -183,7 +183,7 @@ fn main() {
                     namespace: "wasi".into(),
                     package: "filesystem".into(),
                     interface: "types".into(),
-                    version: "0.2.3".into(),
+                    version: "0.2.6".into(),
                 },
                 resource: Some("descriptor".into()),
                 operations: vec!["read".into(), "stat".into()],
