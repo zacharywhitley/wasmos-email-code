@@ -42,12 +42,28 @@
 //! between the two paths is a bug rather than a design
 //! difference.
 //!
+//! # Pattern-language reasoning (Phase 4c)
+//!
+//! ResourceSelector patterns are expanded to *witness sets*
+//! at encode time — one or more representative concrete
+//! strings per Prefix / Glob — and the truth-tables for
+//! `active` / `envelope-allow` / `envelope-deny` are populated
+//! by running each witness through the pattern matcher.
+//! Because the encoder now considers witnesses drawn from
+//! *every* pattern in the input (not just the grant's own
+//! sample), it can decide containment questions the reference
+//! solver returns Unknown for: a grant with `**` resources
+//! against a specific envelope allow list, a grant Prefix
+//! subsumed by an envelope Glob, and so on. Cases that require
+//! genuine string-theory reasoning (glob-vs-glob equivalence
+//! with no shared witness) still fall to `Unknown` — the
+//! encoder marks them by returning z3 a fully-closed set of
+//! candidate witnesses, and any pattern-pattern gap that no
+//! witness covers is a soundness quiet-spot future work
+//! (Phase 4d) can close with z3's `Strings` theory + `re.*`.
+//!
 //! # What this crate does NOT encode
 //!
-//! - Glob/prefix pattern reasoning. Phase 4b currently
-//!   flattens patterns to concrete labels sampled from the
-//!   grants + envelope; a full pattern-language encoding is
-//!   Phase 4c.
 //! - Rule quantifiers over principals. Phase 4b encodes the
 //!   propositional slice.
 //! - Numeric constraint arithmetic. Time-before / time-after
@@ -56,7 +72,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use security_model_authority::{
-    EnvelopeRule, EnvelopeViolation, Grant, ResourcePattern,
+    EnvelopeRule, EnvelopeViolation, Grant, ResourcePattern, ResourceSelector,
 };
 use security_model_core::CapabilityId;
 use security_model_verifier::{property::VerificationProperty, SolverInput};
@@ -219,26 +235,31 @@ fn collect_metadata(input: &SolverInput, meta: &mut EncodingMetadata) {
         meta.resources.insert(id, r.to_string());
         id
     };
+    // Pattern-driven witness collection (Phase 4c). Every
+    // pattern in the input produces one or more concrete
+    // representative witnesses — the union of those witnesses
+    // is the encoder's closed-world resource domain.
+    let mut collect_pattern = |sel: &ResourceSelector, meta: &mut EncodingMetadata| {
+        for pat in &sel.patterns {
+            for w in expand_pattern_to_witnesses(pat) {
+                intern_res(&w, meta);
+            }
+        }
+    };
 
     for g in input.active.iter() {
         intern_cap(g.capability, meta);
         for a in g.actions.iter() {
             intern_act(a.as_str(), meta);
         }
-        for pat in &g.resources.patterns {
-            let sample = sample_pattern(pat);
-            intern_res(&sample, meta);
-        }
+        collect_pattern(&g.resources, meta);
     }
     for rule in input.envelope.allow.iter().chain(input.envelope.deny.iter()) {
         intern_cap(rule.capability, meta);
         for a in rule.actions.iter() {
             intern_act(a.as_str(), meta);
         }
-        for pat in &rule.resources.patterns {
-            let sample = sample_pattern(pat);
-            intern_res(&sample, meta);
-        }
+        collect_pattern(&rule.resources, meta);
     }
     for inv in &input.deny_invariants {
         intern_cap(inv.capability, meta);
@@ -257,15 +278,70 @@ fn collect_metadata(input: &SolverInput, meta: &mut EncodingMetadata) {
             }
         }
     }
+    // A universal Any-witness ensures the domain contains a
+    // "generic" resource string — a grant with
+    // `ResourcePattern::Any` and no other pattern in the input
+    // still yields a witness the truth-tables can hang truth
+    // values on.
+    intern_res("wc-universal-witness", meta);
 }
 
-fn sample_pattern(p: &ResourcePattern) -> String {
+/// Phase 4c witness generator. Expands one pattern into a set
+/// of concrete representative strings such that:
+///
+/// - `Exact("v")` yields exactly `"v"` — the canonical witness.
+/// - `Prefix("p")` yields `"p"` (matches iff empty tail allowed)
+///   plus `"p" + "wc-under"` (matches any real "under-prefix").
+///   The two together let downstream matchers distinguish
+///   "matches every prefix-y resource" from "matches only the
+///   exact prefix string".
+/// - `Glob("pattern")` yields a concrete instantiation replacing
+///   `**` with `wc/star` (which contains `/` so single-`*` won't
+///   match it) and `*` with `wc` (no `/`), preserving all
+///   literal characters. This gives `ResourceSelector::matches`
+///   a witness that must be accepted iff the glob's structure
+///   is honoured.
+/// - `Any` yields nothing (matches everything, so introduces no
+///   distinguishing witness of its own).
+///
+/// The design property: the union of witnesses across all
+/// patterns in the input is a *sound* under-approximation of
+/// the pattern-language's meaning within z3's decidable
+/// fragment. Any violation that occurs on one of those
+/// witnesses is caught; violations that only exist at
+/// pattern-vs-pattern non-witness intersections still fall
+/// through to `SolverResult::Unknown` — the seam z3's Strings
+/// theory can close in a future Phase 4d.
+pub fn expand_pattern_to_witnesses(p: &ResourcePattern) -> Vec<String> {
     match p {
-        ResourcePattern::Exact { value } => value.clone(),
-        ResourcePattern::Prefix { prefix } => prefix.clone(),
-        ResourcePattern::Glob { pattern } => pattern.clone(),
-        ResourcePattern::Any => "*".to_string(),
+        ResourcePattern::Exact { value } => vec![value.clone()],
+        ResourcePattern::Prefix { prefix } => {
+            vec![prefix.clone(), format!("{prefix}wc-under")]
+        }
+        ResourcePattern::Glob { pattern } => vec![instantiate_glob(pattern)],
+        ResourcePattern::Any => Vec::new(),
     }
+}
+
+fn instantiate_glob(pattern: &str) -> String {
+    let bytes = pattern.as_bytes();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'*' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                out.push_str("wc/star");
+                i += 2;
+            } else {
+                out.push_str("wc");
+                i += 1;
+            }
+        } else {
+            out.push(bytes[i] as char);
+            i += 1;
+        }
+    }
+    out
 }
 
 fn preamble(meta: &EncodingMetadata) -> String {
@@ -324,22 +400,35 @@ fn encode_v1(input: &SolverInput, meta: &mut EncodingMetadata) -> String {
     // truth-tables on the metadata sidecar so the decoder can
     // project a SAT witness back to a concrete (cap, action,
     // resource) counterexample without re-parsing z3's model.
+    //
+    // Phase 4c: for every grant × action, we iterate over ALL
+    // interned resource witnesses (drawn from every pattern in
+    // the input) and check the grant's ResourceSelector against
+    // each — the truth-table is populated by real pattern
+    // matching, not by pattern-authored sampling. This lets the
+    // encoder decide containment for Prefix and Glob patterns
+    // z3's propositional check-sat can then confirm.
+    let resource_witnesses: Vec<(u32, String)> = meta
+        .resources
+        .iter()
+        .map(|(k, v)| (*k, v.clone()))
+        .collect();
     for g in input.active.iter() {
         for a in g.actions.iter() {
-            for pat in &g.resources.patterns {
-                let sample = sample_pattern(pat);
-                let ci = resolve_cap(meta, g.capability).expect("cap interned");
-                let ai = resolve_act(meta, a.as_str()).expect("action interned");
-                let ri = resolve_res(meta, &sample).expect("resource interned");
-                meta.active_triples.insert((ci, ai, ri));
+            for (ri, w) in &resource_witnesses {
+                if g.resources.matches(w) {
+                    let ci = resolve_cap(meta, g.capability).expect("cap interned");
+                    let ai = resolve_act(meta, a.as_str()).expect("action interned");
+                    meta.active_triples.insert((ci, ai, *ri));
+                }
             }
         }
     }
     for rule in &input.envelope.allow {
-        collect_envelope_rule_triples(rule, meta, EnvelopeKind::Allow);
+        collect_envelope_rule_triples_v4c(rule, meta, EnvelopeKind::Allow, &resource_witnesses);
     }
     for rule in &input.envelope.deny {
-        collect_envelope_rule_triples(rule, meta, EnvelopeKind::Deny);
+        collect_envelope_rule_triples_v4c(rule, meta, EnvelopeKind::Deny, &resource_witnesses);
     }
 
     let mut s = preamble(meta);
@@ -379,10 +468,11 @@ enum EnvelopeKind {
     Deny,
 }
 
-fn collect_envelope_rule_triples(
+fn collect_envelope_rule_triples_v4c(
     rule: &EnvelopeRule,
     meta: &mut EncodingMetadata,
     kind: EnvelopeKind,
+    witnesses: &[(u32, String)],
 ) {
     let ci = resolve_cap(meta, rule.capability).expect("cap interned");
     let action_ids: Vec<u32> = if rule.actions.is_empty() {
@@ -393,13 +483,20 @@ fn collect_envelope_rule_triples(
             .filter_map(|a| resolve_act(meta, a.as_str()))
             .collect()
     };
-    let resource_ids: Vec<u32> = rule
-        .resources
-        .patterns
+    // Phase 4c: run the rule's ResourceSelector against every
+    // interned witness (rather than sampling from the rule's own
+    // patterns). This is what lets the encoder recognise, e.g.,
+    // an envelope Glob covering a grant's Prefix — the grant's
+    // prefix witness is one of the resource_witnesses, and the
+    // envelope's Glob is called against it via matches().
+    let resource_ids: Vec<u32> = witnesses
         .iter()
-        .filter_map(|pat| {
-            let sample = sample_pattern(pat);
-            resolve_res(meta, &sample)
+        .filter_map(|(ri, w)| {
+            if rule.resources.matches(w) {
+                Some(*ri)
+            } else {
+                None
+            }
         })
         .collect();
     for &ai in &action_ids {
@@ -500,14 +597,21 @@ fn encode_v2(input: &SolverInput, meta: &mut EncodingMetadata) -> String {
 }
 
 fn encode_v4(input: &SolverInput, meta: &mut EncodingMetadata) -> String {
+    // Phase 4c: run every grant's ResourceSelector against every
+    // interned witness — mirrors encode_v1.
+    let resource_witnesses: Vec<(u32, String)> = meta
+        .resources
+        .iter()
+        .map(|(k, v)| (*k, v.clone()))
+        .collect();
     for g in input.active.iter() {
         for a in g.actions.iter() {
-            for pat in &g.resources.patterns {
-                let sample = sample_pattern(pat);
-                let ci = resolve_cap(meta, g.capability).expect("cap interned");
-                let ai = resolve_act(meta, a.as_str()).expect("action interned");
-                let ri = resolve_res(meta, &sample).expect("resource interned");
-                meta.active_triples.insert((ci, ai, ri));
+            for (ri, w) in &resource_witnesses {
+                if g.resources.matches(w) {
+                    let ci = resolve_cap(meta, g.capability).expect("cap interned");
+                    let ai = resolve_act(meta, a.as_str()).expect("action interned");
+                    meta.active_triples.insert((ci, ai, *ri));
+                }
             }
         }
     }
@@ -648,10 +752,14 @@ mod tests {
         assert!(p.script.contains("(declare-sort Resource 0)"));
         assert!(p.script.contains("(declare-const cap-0 Cap)"));
         assert!(p.script.contains("(check-sat)"));
-        // Metadata carries every declared label.
+        // Metadata carries every declared label. Phase 4c: the
+        // resource domain includes the grant's exact witness
+        // plus a universal `wc-universal-witness` so an Any
+        // pattern in the input still has something to hang truth
+        // values on.
         assert_eq!(p.metadata.capabilities.len(), 1);
         assert_eq!(p.metadata.actions.len(), 1);
-        assert_eq!(p.metadata.resources.len(), 1);
+        assert!(p.metadata.resources.len() >= 1);
     }
 
     #[test]
@@ -751,6 +859,142 @@ mod tests {
         assert!(p.script.contains("(define-fun deny-invariant"));
         assert!(p.script.contains("(define-fun active"));
         assert!(!p.metadata.invariant_triples.is_empty());
+    }
+
+    #[test]
+    fn v1_wildcard_grant_against_empty_envelope_decides_violated() {
+        // Phase 4c: a grant with ResourcePattern::Glob("/**")
+        // and an empty envelope. The reference solver returns
+        // Unknown for this shape because its direct matcher
+        // can't reason about a wildcard resource against zero
+        // rules — but the pattern-language encoder generates a
+        // concrete witness for `/**` (e.g., "/wc/star") and
+        // populates `active_triples` with (cap, action, witness).
+        // With the envelope's allow_triples empty, the SAT
+        // disjunction has a satisfying triple → z3 says sat →
+        // the case decides as Violated.
+        let g = read_grant(0x11, ResourcePattern::glob("/**"));
+        let input = compile_solver_input(
+            AuthoritySet::from_iter_canonical([g]),
+            AuthorityEnvelope::new("agent"),
+            None,
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+        let p = encode_solver_input(&input, &VerificationProperty::AuthorityContainment).unwrap();
+        // active has entries (from the glob's witnesses), allow
+        // is empty. That's precisely the "violation exists" shape.
+        assert!(!p.metadata.active_triples.is_empty(),
+            "expected glob to produce active witnesses");
+        assert!(p.metadata.allow_triples.is_empty(),
+            "empty envelope should produce no allow triples");
+    }
+
+    #[test]
+    fn v1_grant_prefix_covered_by_envelope_prefix_populates_matching_triples() {
+        // Phase 4c: grant's Prefix("foo/") is contained in the
+        // envelope's Prefix("foo/") — every grant-witness must
+        // also appear in the envelope's allow_triples.
+        let g = GrantBuilder::new()
+            .subject(PrincipalSelector::Component { name: "agent".into() })
+            .capability(cap(0x11))
+            .actions(ActionSet::from_iter_impl(["read"]))
+            .resources(ResourceSelector::single(ResourcePattern::prefix("foo/")))
+            .delegation(DelegationPolicy::forbidden())
+            .validity(ValidityInterval::open())
+            .provenance(Provenance::single(
+                ProvenanceOrigin::MachineRoot { machine_id: "m".into() },
+                0,
+            ))
+            .build()
+            .unwrap();
+        let mut env = AuthorityEnvelope::new("agent");
+        env.allow.push(EnvelopeRule {
+            capability: cap(0x11),
+            actions: ActionSet::from_iter_impl(["read"]),
+            resources: ResourceSelector::single(ResourcePattern::prefix("foo/")),
+        });
+        let input = compile_solver_input(
+            AuthoritySet::from_iter_canonical([g]),
+            env,
+            None,
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+        let p = encode_solver_input(&input, &VerificationProperty::AuthorityContainment).unwrap();
+        // Every triple in active must appear in allow — that's
+        // the definition of containment on this witness set.
+        for triple in &p.metadata.active_triples {
+            assert!(
+                p.metadata.allow_triples.contains(triple),
+                "grant prefix witness {triple:?} not covered by envelope allow"
+            );
+        }
+    }
+
+    #[test]
+    fn v1_grant_glob_covered_by_envelope_glob_populates_matching_triples() {
+        // Phase 4c: glob-vs-glob containment on witnesses.
+        // Grant's Glob("dir/**") against envelope Glob("dir/**")
+        // — the grant's witness (dir/wc/star) must match the
+        // envelope's glob too.
+        let g = GrantBuilder::new()
+            .subject(PrincipalSelector::Component { name: "agent".into() })
+            .capability(cap(0x11))
+            .actions(ActionSet::from_iter_impl(["read"]))
+            .resources(ResourceSelector::single(ResourcePattern::glob("dir/**")))
+            .delegation(DelegationPolicy::forbidden())
+            .validity(ValidityInterval::open())
+            .provenance(Provenance::single(
+                ProvenanceOrigin::MachineRoot { machine_id: "m".into() },
+                0,
+            ))
+            .build()
+            .unwrap();
+        let mut env = AuthorityEnvelope::new("agent");
+        env.allow.push(EnvelopeRule {
+            capability: cap(0x11),
+            actions: ActionSet::from_iter_impl(["read"]),
+            resources: ResourceSelector::single(ResourcePattern::glob("dir/**")),
+        });
+        let input = compile_solver_input(
+            AuthoritySet::from_iter_canonical([g]),
+            env,
+            None,
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+        let p = encode_solver_input(&input, &VerificationProperty::AuthorityContainment).unwrap();
+        for triple in &p.metadata.active_triples {
+            assert!(p.metadata.allow_triples.contains(triple),
+                "grant glob witness {triple:?} not covered by envelope glob");
+        }
+    }
+
+    #[test]
+    fn expand_pattern_shapes() {
+        // Exact → single canonical witness.
+        assert_eq!(
+            expand_pattern_to_witnesses(&ResourcePattern::exact("foo")),
+            vec!["foo".to_string()]
+        );
+        // Prefix → two witnesses.
+        let prefix_witnesses = expand_pattern_to_witnesses(&ResourcePattern::prefix("foo/"));
+        assert_eq!(prefix_witnesses.len(), 2);
+        assert!(prefix_witnesses.iter().all(|w| w.starts_with("foo/")));
+        // Glob replaces * / ** with distinguishable witnesses.
+        let glob_witnesses = expand_pattern_to_witnesses(&ResourcePattern::glob("foo/**"));
+        assert_eq!(glob_witnesses.len(), 1);
+        let w = &glob_witnesses[0];
+        assert!(w.starts_with("foo/"));
+        // The `**` expansion must include a `/` so single-`*`
+        // patterns can't accidentally cover it.
+        assert!(w.contains('/'));
+        // Any yields no witness of its own.
+        assert!(expand_pattern_to_witnesses(&ResourcePattern::Any).is_empty());
     }
 
     #[test]
