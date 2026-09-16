@@ -1,0 +1,215 @@
+# wasm-machine — follow-on work after consolidation
+
+**Status:** Plan. No code changes yet. Companion to
+`wasm-machine-consolidation.md`; documents the two follow-ons the
+2026-09-16 consolidation deferred.
+
+## A. Port `webmachine-execd` off raw wasmtime, onto `wasmos-runtime-api`
+
+The consolidation excluded `wasm-machine/crates/webmachine-execd` from
+its own workspace `members` because the crate carries a path dep on
+`../../../../wasmtime-wit` that isn't checked out anywhere on any known
+host. Rather than resolve the missing sibling repo, wasmos-side
+consumers want the execd cell to reach WASM through the wasmos runtime
+seam — `wasmos-runtime-api::Runtime` — the same way
+`security-model-predicate-wasmos` and `security-model-interposer-wasmos`
+do today. That drops `wasmtime-wit-impl` entirely and makes the crate
+ADR-0029-compliant.
+
+### Current wasmtime surface consumed
+
+`webmachine-execd/src/backend/wasm.rs` (585 lines) touches wasmtime
+in three places:
+
+- **Engine + Component + Store + Linker** (lines 42-45):
+
+  ```rust
+  use wasmtime::component::{Component, Linker};
+  use wasmtime::{Engine, Store};
+  use wasmtime_wasi::WasiCtx;
+  use wasmtime_wit_impl::{HostState, add_all_to_linker, add_to_linker, caps};
+  ```
+
+- **`apply_profile` (lines 212-266)** — the ONE trust-boundary function
+  that maps a `CapabilityProfile` (declared per machine spec) to
+  linker installs. Calls `add_all_to_linker` / `add_to_linker` for the
+  full-fat and pure-computation host surfaces, plus `caps::wasi_p2`,
+  `caps::wasi_p2_pure`, `caps::component`, `caps::gc`, `caps::cache`
+  for the incremental capability grants.
+
+- **`build_wasi_ctx` (line 291) + `preopen_disks` (line 321) +
+  `wasi_perms` (line 355)** — WasiCtx construction from
+  `Vec<DiskAttachment>` and per-attachment `DiskMode` (RO/RW).
+
+### Mapping onto `wasmos-runtime-api`
+
+| Current (wasmtime + wasmtime-wit-impl) | Target (wasmos-runtime-api) |
+| --- | --- |
+| `Engine::new(config)` | `WasmtimeV48Runtime::new(RuntimeConfig)` (or any `Arc<dyn Runtime>`) |
+| `Component::from_binary(&engine, &bytes)` | `runtime.compile_component(ComponentSource::Bytes { bytes, name }, CompileOptions)` |
+| `Linker::<HostState>::new(&engine)` + `add_all_to_linker(...)` + `caps::wasi_p2(...)` | `HostImports::new()` — WASI grants come from `ExecutionContext.wasi = Some(WasiEnvironment)` implicitly; custom host interfaces register via `HostImports::register(iface, Arc<dyn HostCall>)` |
+| `WasiCtxBuilder{…}` → `WasiCtx` → `HostState::with_wasi(ctx)` | `WasiEnvironment` builder (`.with_args`, `.with_preopen`, `.with_stdout_capture`, `.with_stdio_sink`, etc.) |
+| `Store::new(&engine, HostState::…)` | `runtime.instantiate(&component, ExecutionContext::new().with_wasi(env).with_host_imports(imports))` |
+| `command::CommandPre::instantiate(&mut store, &component)` + `.wasi_cli_run().call_run(&mut store)` | `instance.call_wasi_command()` |
+
+Every knob wasm.rs sets on WasiCtx has a matching WasiEnvironment
+builder method (verified against
+`runtime/api/src/wasi.rs` — args, env, inherit-stdio, preopens with
+per-directory `read_only` bit, allow-network, capture-stdout, per-write
+sink). The custom `HostState` sidecar the `wasmtime-wit-impl::caps::*`
+callbacks currently write into becomes an
+`ExecutionContext.consumer_state: Option<Box<dyn Any + Send>>` slot;
+host-import handlers pull it back via
+`HostCallContext::consumer_state::<T>()`.
+
+### Task breakdown
+
+1. **Substitute the dep** — replace
+   `wasmtime-wit-impl = { path = "../../../../wasmtime-wit" }` with
+   `wasmos-runtime-api = { path = "../../../../../runtime/api" }` plus
+   `wasmos-runtime-wasmtime-v48 = { path = "../../../../../runtime/wasmtime/v48" }`
+   as the concrete Runtime backend. Drop the `wasmtime` /
+   `wasmtime-wasi` workspace deps once nothing consumes them
+   directly. Note the +5 `../` from the nested `wasm-machine/crates/
+   webmachine-execd/` position.
+
+2. **Rewrite `apply_profile`** to build a `WasiEnvironment` +
+   `HostImports` pair instead of installing on a wasmtime `Linker`.
+   The `CapabilityProfile` → runtime-api mapping is the only trust
+   boundary that changes shape; every existing feature flag has a
+   direct equivalent (`wasi:sockets` grant → `env.with_network()`,
+   `wasi:filesystem` preopens → `env.with_preopen(Preopen::…)`, etc.).
+
+3. **Rewrite `WasmBackend::prepare` / `start`** to build the runtime
+   from `WasmtimeV48Runtime::new(RuntimeConfig::default())`, compile
+   through `runtime.compile_component`, and drive via
+   `instance.call_wasi_command()`. The `InterleavedSink` +
+   `Arc<Mutex<Vec<u8>>>` stdio capture stays — attach through
+   `env.with_stdio_sink(Arc<dyn WasiStdioSink>)` instead of the
+   existing `WasiCtx::stdout(...)` calls.
+
+4. **Delete `apply_limits`** — the fuel / memory / deadline knobs land
+   on `ExecutionContext.limits: ExecutionLimits` (fields already exist:
+   `fuel`, `memory_bytes`, `execution_deadline`).
+
+5. **Un-exclude** `crates/webmachine-execd` from wasm-machine's
+   workspace `exclude = [...]`. Add a comment explaining the crate now
+   consumes wasmos-runtime-api directly, matching the
+   `security-model-predicate-wasmos` and
+   `security-model-interposer-wasmos` pattern.
+
+6. **Verify** — `cd wasm-machine && cargo check --workspace` (should
+   include webmachine-execd cleanly); parity tests in
+   `webmachine-execd/tests/` (whatever the existing integration
+   suite is called) run against the runtime-api-backed backend.
+
+### Scope guardrails
+
+- **No behavioural change** — same CapabilityProfile → same effective
+  WASI + host-import surface. The trust boundary
+  (`apply_profile`) stays the ONE audit target; only its calling
+  convention changes.
+- **The `HostState` custom sidecar** — currently a wasmtime `Store<T>`
+  data slot — moves to `ExecutionContext.consumer_state`. If it
+  carries WASI ctx handles, those get retrieved from the adapter
+  through `HostCallContext::consumer_state::<HostState>()` in each
+  registered `HostCall::call` body.
+- **Nothing changes for the SubprocessBackend** — that path uses
+  external processes, not wasmtime; the runtime-api port applies to
+  `wasm.rs` only.
+- **wasmtime pins stay put** — this port doesn't require bumping v86's
+  wasmtime pin. `wasmos-runtime-wasmtime-v48` brings its own
+  wasmtime 48.0.1 pin; that becomes the version execd's runtime uses,
+  but it's ISOLATED to execd's dep graph (no ripple through the rest
+  of wasm-machine).
+
+### Estimated size
+
+~300 lines of diff. `apply_profile` shrinks (fewer explicit `caps::*`
+calls; most wasi grants come for free with `WasiEnvironment`).
+`build_wasi_ctx` shrinks (WasiEnvironment builder methods are more
+compact than `WasiCtxBuilder` chains). Net: fewer lines, no new tests
+required beyond adjusting existing parity tests to observe the same
+`ExecutionRequest` → `ExitCode` contract.
+
+## B. Bump wasmtime 46 / 47 → 48
+
+Follow-on-A eliminates webmachine-execd's direct wasmtime dep, so the
+remaining wasmtime consumers in wasm-machine are:
+
+- **`wasm-machine/Cargo.toml`** — workspace-level `wasmtime = "46.0.1"`
+  pin (declared, but no member consumes it once execd is ported).
+- **`crates/v86-fs-host`** — off-workspace, pins wasmtime 47.0.2 to
+  match `zerofs-host` (`~/git/zerofs-wasm/zerofs-host/Cargo.toml`).
+
+### Prerequisites
+
+1. **Follow-on-A must land first.** Once execd is off raw wasmtime,
+   the workspace-level 46.0.1 pin has zero consumers and can be either
+   dropped or bumped freely. The pin exists today "so any future host
+   crate shares the same major" (per the current comment); with A
+   landed, that comment is stale — the host-side wasmtime major is
+   wasmos-runtime-wasmtime-v48's, not wasm-machine's.
+
+2. **`zerofs-host`'s wasmtime pin** must move before v86-fs-host can.
+   Currently pinned at `=47.0.2`. Options for wasm-machine here:
+
+   - **Wait** — leave v86-fs-host on 47.0.2 until zerofs-host publishes
+     a 48-compatible release. Track under a follow-on ADR.
+   - **Fork zerofs-host locally** — patch it to 48; take responsibility
+     for keeping the fork current until upstream catches up.
+   - **Drop v86-fs-host** — if v86-fs-host stops mattering (all
+     filesystem access routes through a wasmos broker, say), remove it
+     from wasm-machine outright.
+
+3. **`wasip3` pin (currently 0.5)** — wasmtime 48 tracks wasip3
+   `0.3.0-rc-2026-03-15` internally; verify wit-bindgen 0.54 + wasip3
+   0.5 compose cleanly against wasmtime 48's WIT shape. wasmos already
+   runs against wasmtime 48 with wasip3 workloads (see
+   `runtime/wasmtime/v48/`), so the composition is proven — but
+   wasm-machine's v86-component uses wasip3 with its own linker glue;
+   audit before bumping.
+
+### Migration path
+
+1. Drop `wasmtime = "46.0.1"` from `wasm-machine/Cargo.toml`'s
+   `[workspace.dependencies]` (assumes A landed, so nobody consumes it).
+2. Choose one of the three v86-fs-host options above. If "wait", leave
+   this ADR at status "deferred" and revisit when zerofs-host publishes
+   48.
+3. If "fork" or "drop", make the change under its own commit, then
+   verify `cargo check` on the (potentially-un-excluded) v86-fs-host.
+
+### Not-in-scope
+
+- Bumping to a future wasmtime 49/50 LTS is outside this ADR's scope;
+  wasmos's own upgrade path (edge/LTS adapter split per ADR-0029)
+  covers it separately.
+- Removing wasip3-native code paths in v86-component. Those work today
+  and don't need to move to wasi 0.2.
+
+## C. Documenting the divergence
+
+Once B lands (or is deferred with a decision recorded), the
+consolidation doc's "wasmtime pins kept divergent by nesting"
+justification either stops applying (if B lands) or hardens into a
+long-lived nested-workspace invariant (if B defers). Either way,
+the wasm-machine top-level Cargo.toml comment block that today
+justifies the 46/47 pins deserves a status note pointing at whichever
+outcome landed.
+
+## Order of execution
+
+The natural sequence:
+
+1. **A** first (execd port). Small-to-medium, no external repo
+   dependencies, unlocks B's "workspace-level wasmtime dep has zero
+   consumers" claim.
+2. **B** second, after zerofs-host publishes a 48-compatible release
+   OR after a decision to fork/drop.
+3. **C** last — spec/documentation cleanup once both are settled.
+
+Both A and B are workload-gated in the sense that neither blocks
+day-to-day work on wasmos itself; they're worth doing when someone
+picks up wasm-machine as a first-class execution target rather than
+a checked-in artifact.
