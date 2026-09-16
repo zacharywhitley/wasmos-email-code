@@ -22,18 +22,23 @@
 //! GCS / disk / Continuity backend behind the same trait
 //! shape.
 //!
-//! # Scope of this cut (2026-09-16)
+//! # Coverage
 //!
-//! The five load-bearing methods land end-to-end:
-//! `get` / `put` / `delete` / `head` / `list-objects`.
-//! The nine batch and copy variants
-//! (`get-range` / `copy` / `copy-if-not-exists` /
-//! `get-many` / `get-range-many` / `head-many` /
-//! `put-many` / `delete-many` / `list-many`) stub out with
-//! `StoreError::NotImplemented` — enough for the composition
-//! pattern to run against slatedb workloads that don't reach
-//! the batch surface; the fill-in per method is mechanical
-//! when a workload asks.
+//! All 14 methods of `zerofs:component/object-store@0.1.0`
+//! land end-to-end against the in-memory `BTreeMap` backing:
+//!
+//! - Singleton ops (2026-09-16 initial cut):
+//!   `get` / `put` / `delete` / `head` / `list-objects`.
+//! - Range + copy + batch (2026-09-16 fill-in):
+//!   `get-range` / `copy` / `copy-if-not-exists` /
+//!   `get-many` / `get-range-many` / `head-many` /
+//!   `put-many` / `delete-many` / `list-many`.
+//!
+//! Semantics honour the WIT-doc comments verbatim — in
+//! particular `delete-many` returns `Ok(())` for absent paths
+//! (WIT: "absent items succeed") even though `delete` on the
+//! same absent path returns `not-found`; the batch surface's
+//! looser shape is what ZeroFS + slatedb actually consume.
 
 #![deny(missing_docs)]
 
@@ -288,6 +293,173 @@ fn ok_unit() -> Value {
     Value::Result(Ok(None))
 }
 
+fn expect_u64(v: &Value, method: &str, index: usize) -> RuntimeResult<u64> {
+    match v {
+        Value::U64(n) => Ok(*n),
+        // Some producers hand u64 as i64 in the wire; accept both.
+        Value::S64(n) if *n >= 0 => Ok(*n as u64),
+        other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
+            "{INTERFACE_NAME}#{method}: arg {index} expected u64, got {:?}",
+            other.kind()
+        ))),
+    }
+}
+
+fn expect_list_of_strings(
+    v: &Value,
+    method: &str,
+    index: usize,
+) -> RuntimeResult<Vec<String>> {
+    match v {
+        Value::List(items) => items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| expect_string(item, method, index + i))
+            .collect(),
+        other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
+            "{INTERFACE_NAME}#{method}: arg {index} expected list<string>, got {:?}",
+            other.kind()
+        ))),
+    }
+}
+
+fn expect_list_of_records(
+    v: &Value,
+    method: &str,
+    index: usize,
+) -> RuntimeResult<Vec<Vec<(String, Value)>>> {
+    match v {
+        Value::List(items) => items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| match item {
+                Value::Record(fields) => Ok(fields.clone()),
+                other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
+                    "{INTERFACE_NAME}#{method}: arg {}[{i}] expected Record, got {:?}",
+                    index,
+                    other.kind()
+                ))),
+            })
+            .collect(),
+        other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
+            "{INTERFACE_NAME}#{method}: arg {index} expected list<record>, got {:?}",
+            other.kind()
+        ))),
+    }
+}
+
+fn expect_list_of_options_of_string(
+    v: &Value,
+    method: &str,
+    index: usize,
+) -> RuntimeResult<Vec<Option<String>>> {
+    match v {
+        Value::List(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::Option(None) => Ok(None),
+                Value::Option(Some(inner)) => match inner.as_ref() {
+                    Value::String(s) => Ok(Some(s.clone())),
+                    other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
+                        "{INTERFACE_NAME}#{method}: option payload expected String, got {:?}",
+                        other.kind()
+                    ))),
+                },
+                other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
+                    "{INTERFACE_NAME}#{method}: list item expected Option<String>, got {:?}",
+                    other.kind()
+                ))),
+            })
+            .collect(),
+        other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
+            "{INTERFACE_NAME}#{method}: arg {index} expected list<option<string>>, got {:?}",
+            other.kind()
+        ))),
+    }
+}
+
+fn record_string(fields: &[(String, Value)], key: &str) -> Option<String> {
+    fields
+        .iter()
+        .find(|(k, _)| k == key)
+        .and_then(|(_, v)| match v {
+            Value::String(s) => Some(s.clone()),
+            _ => None,
+        })
+}
+
+fn record_u64(fields: &[(String, Value)], key: &str) -> Option<u64> {
+    fields
+        .iter()
+        .find(|(k, _)| k == key)
+        .and_then(|(_, v)| match v {
+            Value::U64(n) => Some(*n),
+            Value::S64(n) if *n >= 0 => Some(*n as u64),
+            _ => None,
+        })
+}
+
+fn record_bytes(fields: &[(String, Value)], key: &str) -> Option<Bytes> {
+    fields.iter().find(|(k, _)| k == key).and_then(|(_, v)| match v {
+        Value::Bytes(b) => Some(b.clone()),
+        Value::List(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                match item {
+                    Value::U8(b) => out.push(*b),
+                    _ => return None,
+                }
+            }
+            Some(Bytes::from(out))
+        }
+        _ => None,
+    })
+}
+
+fn record_variant_discriminant(
+    fields: &[(String, Value)],
+    key: &str,
+) -> Option<String> {
+    fields
+        .iter()
+        .find(|(k, _)| k == key)
+        .and_then(|(_, v)| match v {
+            Value::Variant { discriminant, .. } => Some(discriminant.clone()),
+            _ => None,
+        })
+}
+
+fn slice_range(bytes: &Bytes, offset: u64, length: u64) -> Bytes {
+    let total = bytes.len() as u64;
+    let start = offset.min(total) as usize;
+    let end = (offset.saturating_add(length)).min(total) as usize;
+    bytes.slice(start..end)
+}
+
+/// Perform a copy inside the store. When `if_not_exists`, refuse
+/// with `AlreadyExists` if `dest` already has a row.
+fn copy_row(
+    inner: &mut StoreState,
+    source: &str,
+    dest: &str,
+    if_not_exists: bool,
+) -> Result<(), StoreError> {
+    let src_bytes = inner
+        .rows
+        .get(source)
+        .map(|r| r.bytes.clone())
+        .ok_or_else(|| StoreError::NotFound(source.into()))?;
+    if if_not_exists && inner.rows.contains_key(dest) {
+        return Err(StoreError::AlreadyExists(dest.into()));
+    }
+    let seq = inner.next_seq;
+    inner.next_seq += 1;
+    inner
+        .rows
+        .insert(dest.into(), Row::new(src_bytes, seq, 0));
+    Ok(())
+}
+
 // ─── HostCall dispatcher ─────────────────────────────────────────
 
 #[async_trait]
@@ -370,14 +542,169 @@ impl HostCall for MemoryObjectStore {
                     .collect();
                 Value::Result(Ok(Some(Box::new(Value::List(metas)))))
             }
-            // Batch + copy variants stub out for this cut. Every
-            // caller reaches `not-implemented` once — enough to
-            // prove the wiring; per-method fill-in when a workload
-            // asks.
-            "get-range" | "copy" | "copy-if-not-exists" | "get-many" | "get-range-many"
-            | "head-many" | "put-many" | "delete-many" | "list-many" => err_store(
-                StoreError::NotImplemented(format!("{method} — see wasmos-object-store-memory")),
-            ),
+            "get-range" => {
+                let path = expect_string(require_arg(&args, 0, method)?, method, 0)?;
+                let offset = expect_u64(require_arg(&args, 1, method)?, method, 1)?;
+                let length = expect_u64(require_arg(&args, 2, method)?, method, 2)?;
+                let inner = self.inner.lock().unwrap();
+                match inner.rows.get(&path) {
+                    Some(row) => ok_bytes(slice_range(&row.bytes, offset, length)),
+                    None => err_store(StoreError::NotFound(path)),
+                }
+            }
+            "copy" => {
+                let source = expect_string(require_arg(&args, 0, method)?, method, 0)?;
+                let dest = expect_string(require_arg(&args, 1, method)?, method, 1)?;
+                let mut inner = self.inner.lock().unwrap();
+                match copy_row(&mut inner, &source, &dest, false) {
+                    Ok(()) => ok_unit(),
+                    Err(e) => err_store(e),
+                }
+            }
+            "copy-if-not-exists" => {
+                let source = expect_string(require_arg(&args, 0, method)?, method, 0)?;
+                let dest = expect_string(require_arg(&args, 1, method)?, method, 1)?;
+                let mut inner = self.inner.lock().unwrap();
+                match copy_row(&mut inner, &source, &dest, true) {
+                    Ok(()) => ok_unit(),
+                    Err(e) => err_store(e),
+                }
+            }
+            "get-many" => {
+                let paths = expect_list_of_strings(
+                    require_arg(&args, 0, method)?,
+                    method,
+                    0,
+                )?;
+                let inner = self.inner.lock().unwrap();
+                let results: Vec<Value> = paths
+                    .into_iter()
+                    .map(|p| match inner.rows.get(&p) {
+                        Some(row) => ok_bytes(row.bytes.clone()),
+                        None => err_store(StoreError::NotFound(p)),
+                    })
+                    .collect();
+                Value::List(results)
+            }
+            "get-range-many" => {
+                let reqs = expect_list_of_records(
+                    require_arg(&args, 0, method)?,
+                    method,
+                    0,
+                )?;
+                let inner = self.inner.lock().unwrap();
+                let results: Vec<Value> = reqs
+                    .into_iter()
+                    .map(|fields| {
+                        let path = record_string(&fields, "path");
+                        let offset = record_u64(&fields, "offset");
+                        let length = record_u64(&fields, "length");
+                        match (path, offset, length) {
+                            (Some(p), Some(o), Some(l)) => match inner.rows.get(&p) {
+                                Some(row) => ok_bytes(slice_range(&row.bytes, o, l)),
+                                None => err_store(StoreError::NotFound(p)),
+                            },
+                            _ => err_store(StoreError::Other(
+                                "get-range-req missing path/offset/length".into(),
+                            )),
+                        }
+                    })
+                    .collect();
+                Value::List(results)
+            }
+            "head-many" => {
+                let paths = expect_list_of_strings(
+                    require_arg(&args, 0, method)?,
+                    method,
+                    0,
+                )?;
+                let inner = self.inner.lock().unwrap();
+                let results: Vec<Value> = paths
+                    .into_iter()
+                    .map(|p| match inner.rows.get(&p) {
+                        Some(row) => ok_record(row.meta(&p)),
+                        None => err_store(StoreError::NotFound(p)),
+                    })
+                    .collect();
+                Value::List(results)
+            }
+            "put-many" => {
+                let reqs = expect_list_of_records(
+                    require_arg(&args, 0, method)?,
+                    method,
+                    0,
+                )?;
+                let mut inner = self.inner.lock().unwrap();
+                let results: Vec<Value> = reqs
+                    .into_iter()
+                    .map(|fields| {
+                        let Some(path) = record_string(&fields, "path") else {
+                            return err_store(StoreError::Other("put-req missing path".into()));
+                        };
+                        let Some(data) = record_bytes(&fields, "data") else {
+                            return err_store(StoreError::Other("put-req missing data".into()));
+                        };
+                        let create_mode = record_variant_discriminant(&fields, "mode")
+                            .as_deref()
+                            == Some("create");
+                        if create_mode && inner.rows.contains_key(&path) {
+                            return err_store(StoreError::AlreadyExists(path));
+                        }
+                        let seq = inner.next_seq;
+                        inner.next_seq += 1;
+                        let row = Row::new(data, seq, 0);
+                        let out = row.put_result();
+                        inner.rows.insert(path, row);
+                        ok_record(out)
+                    })
+                    .collect();
+                Value::List(results)
+            }
+            "delete-many" => {
+                let paths = expect_list_of_strings(
+                    require_arg(&args, 0, method)?,
+                    method,
+                    0,
+                )?;
+                let mut inner = self.inner.lock().unwrap();
+                // WIT-doc: "Absent items succeed (matches
+                // `delete`)." That comment overrides the
+                // per-op `delete`'s not-found semantics.
+                let results: Vec<Value> = paths
+                    .into_iter()
+                    .map(|p| {
+                        inner.rows.remove(&p);
+                        ok_unit()
+                    })
+                    .collect();
+                Value::List(results)
+            }
+            "list-many" => {
+                let prefixes = expect_list_of_options_of_string(
+                    require_arg(&args, 0, method)?,
+                    method,
+                    0,
+                )?;
+                let inner = self.inner.lock().unwrap();
+                let results: Vec<Value> = prefixes
+                    .into_iter()
+                    .map(|prefix_opt| {
+                        let metas: Vec<Value> = inner
+                            .rows
+                            .iter()
+                            .filter(|(p, _)| {
+                                prefix_opt
+                                    .as_ref()
+                                    .map(|pref| p.starts_with(pref))
+                                    .unwrap_or(true)
+                            })
+                            .map(|(p, r)| r.meta(p))
+                            .collect();
+                        Value::Result(Ok(Some(Box::new(Value::List(metas)))))
+                    })
+                    .collect();
+                Value::List(results)
+            }
             other => {
                 return Err(wasmos_runtime_api::RuntimeError::msg(format!(
                     "{INTERFACE_NAME}: unknown method `{other}`"
@@ -577,30 +904,350 @@ mod tests {
         }
     }
 
+    // ── get-range ────────────────────────────────────────────────
+
     #[tokio::test]
-    async fn stubs_return_not_implemented() {
+    async fn get_range_slices_bytes() {
         let s = MemoryObjectStore::default();
-        for method in [
+        s.seed("k", &b"0123456789"[..]);
+        let out = call(
+            &s,
             "get-range",
+            vec![Value::String("k".into()), Value::U64(2), Value::U64(5)],
+        )
+        .await;
+        match out {
+            Value::Result(Ok(Some(payload))) => match *payload {
+                Value::Bytes(b) => assert_eq!(&*b, b"23456"),
+                other => panic!("expected Bytes, got {other:?}"),
+            },
+            other => panic!("got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn get_range_clamps_past_end() {
+        let s = MemoryObjectStore::default();
+        s.seed("k", &b"abc"[..]);
+        let out = call(
+            &s,
+            "get-range",
+            vec![Value::String("k".into()), Value::U64(1), Value::U64(100)],
+        )
+        .await;
+        match out {
+            Value::Result(Ok(Some(payload))) => match *payload {
+                Value::Bytes(b) => assert_eq!(&*b, b"bc"),
+                other => panic!("got {other:?}"),
+            },
+            other => panic!("got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn get_range_missing_returns_not_found() {
+        let s = MemoryObjectStore::default();
+        let out = call(
+            &s,
+            "get-range",
+            vec![Value::String("nope".into()), Value::U64(0), Value::U64(1)],
+        )
+        .await;
+        match out {
+            Value::Result(Err(Some(payload))) => {
+                if let Value::Variant { discriminant, .. } = *payload {
+                    assert_eq!(discriminant, "not-found");
+                }
+            }
+            other => panic!("got {other:?}"),
+        }
+    }
+
+    // ── copy / copy-if-not-exists ────────────────────────────────
+
+    #[tokio::test]
+    async fn copy_duplicates_row() {
+        let s = MemoryObjectStore::default();
+        s.seed("src", &b"payload"[..]);
+        let out = call(
+            &s,
             "copy",
+            vec![Value::String("src".into()), Value::String("dst".into())],
+        )
+        .await;
+        assert!(matches!(out, Value::Result(Ok(_))));
+        assert_eq!(s.peek("dst").unwrap(), b"payload");
+    }
+
+    #[tokio::test]
+    async fn copy_from_missing_returns_not_found() {
+        let s = MemoryObjectStore::default();
+        let out = call(
+            &s,
+            "copy",
+            vec![Value::String("nope".into()), Value::String("dst".into())],
+        )
+        .await;
+        match out {
+            Value::Result(Err(Some(payload))) => {
+                if let Value::Variant { discriminant, .. } = *payload {
+                    assert_eq!(discriminant, "not-found");
+                }
+            }
+            other => panic!("got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn copy_if_not_exists_refuses_existing_dest() {
+        let s = MemoryObjectStore::default();
+        s.seed("src", &b"a"[..]);
+        s.seed("dst", &b"b"[..]);
+        let out = call(
+            &s,
             "copy-if-not-exists",
+            vec![Value::String("src".into()), Value::String("dst".into())],
+        )
+        .await;
+        match out {
+            Value::Result(Err(Some(payload))) => {
+                if let Value::Variant { discriminant, .. } = *payload {
+                    assert_eq!(discriminant, "already-exists");
+                }
+            }
+            other => panic!("got {other:?}"),
+        }
+        assert_eq!(s.peek("dst").unwrap(), b"b"); // untouched
+    }
+
+    #[tokio::test]
+    async fn copy_if_not_exists_writes_when_dest_absent() {
+        let s = MemoryObjectStore::default();
+        s.seed("src", &b"a"[..]);
+        let out = call(
+            &s,
+            "copy-if-not-exists",
+            vec![Value::String("src".into()), Value::String("dst".into())],
+        )
+        .await;
+        assert!(matches!(out, Value::Result(Ok(_))));
+        assert_eq!(s.peek("dst").unwrap(), b"a");
+    }
+
+    // ── get-many / head-many / delete-many ──────────────────────
+
+    #[tokio::test]
+    async fn get_many_returns_per_path_results() {
+        let s = MemoryObjectStore::default();
+        s.seed("a", &b"1"[..]);
+        s.seed("b", &b"2"[..]);
+        let out = call(
+            &s,
             "get-many",
-            "get-range-many",
+            vec![Value::List(vec![
+                Value::String("a".into()),
+                Value::String("nope".into()),
+                Value::String("b".into()),
+            ])],
+        )
+        .await;
+        match out {
+            Value::List(items) => {
+                assert_eq!(items.len(), 3);
+                assert!(matches!(items[0], Value::Result(Ok(_))));
+                assert!(matches!(items[1], Value::Result(Err(_))));
+                assert!(matches!(items[2], Value::Result(Ok(_))));
+            }
+            other => panic!("got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn head_many_returns_meta_per_path() {
+        let s = MemoryObjectStore::default();
+        s.seed("a", &b"xxx"[..]);
+        s.seed("b", &b"yy"[..]);
+        let out = call(
+            &s,
             "head-many",
-            "put-many",
+            vec![Value::List(vec![
+                Value::String("a".into()),
+                Value::String("b".into()),
+            ])],
+        )
+        .await;
+        match out {
+            Value::List(items) => assert_eq!(items.len(), 2),
+            other => panic!("got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn delete_many_absent_paths_succeed() {
+        // Batch semantics diverge from single-op `delete`:
+        // absent items succeed per the WIT-doc.
+        let s = MemoryObjectStore::default();
+        s.seed("a", &b"x"[..]);
+        let out = call(
+            &s,
             "delete-many",
-            "list-many",
-        ] {
-            // Args don't matter for the stub path.
-            let out = call(&s, method, vec![]).await;
-            match out {
+            vec![Value::List(vec![
+                Value::String("a".into()),
+                Value::String("nope".into()),
+            ])],
+        )
+        .await;
+        match out {
+            Value::List(items) => {
+                assert!(matches!(items[0], Value::Result(Ok(_))));
+                assert!(matches!(items[1], Value::Result(Ok(_))));
+            }
+            other => panic!("got {other:?}"),
+        }
+        assert!(s.is_empty());
+    }
+
+    // ── put-many / get-range-many / list-many ───────────────────
+
+    #[tokio::test]
+    async fn put_many_writes_all_and_returns_results() {
+        let s = MemoryObjectStore::default();
+        let req = |path: &str, data: &[u8]| {
+            Value::Record(vec![
+                ("path".into(), Value::String(path.into())),
+                ("data".into(), Value::Bytes(data.to_vec().into())),
+                (
+                    "mode".into(),
+                    Value::Variant {
+                        discriminant: "overwrite".into(),
+                        payload: None,
+                    },
+                ),
+            ])
+        };
+        let out = call(
+            &s,
+            "put-many",
+            vec![Value::List(vec![req("a", b"A"), req("b", b"B")])],
+        )
+        .await;
+        match out {
+            Value::List(items) => {
+                assert_eq!(items.len(), 2);
+                for item in &items {
+                    assert!(matches!(item, Value::Result(Ok(_))));
+                }
+            }
+            other => panic!("got {other:?}"),
+        }
+        assert_eq!(s.peek("a").unwrap(), b"A");
+        assert_eq!(s.peek("b").unwrap(), b"B");
+    }
+
+    #[tokio::test]
+    async fn put_many_create_mode_rejects_existing() {
+        let s = MemoryObjectStore::default();
+        s.seed("dup", &b"orig"[..]);
+        let req = Value::Record(vec![
+            ("path".into(), Value::String("dup".into())),
+            ("data".into(), Value::Bytes(b"new".to_vec().into())),
+            (
+                "mode".into(),
+                Value::Variant {
+                    discriminant: "create".into(),
+                    payload: None,
+                },
+            ),
+        ]);
+        let out = call(&s, "put-many", vec![Value::List(vec![req])]).await;
+        match out {
+            Value::List(items) => match &items[0] {
                 Value::Result(Err(Some(payload))) => {
-                    if let Value::Variant { discriminant, .. } = *payload {
-                        assert_eq!(discriminant, "not-implemented");
+                    if let Value::Variant { discriminant, .. } = payload.as_ref() {
+                        assert_eq!(discriminant, "already-exists");
                     }
                 }
-                other => panic!("{method}: expected not-implemented, got {other:?}"),
+                other => panic!("got {other:?}"),
+            },
+            other => panic!("got {other:?}"),
+        }
+        assert_eq!(s.peek("dup").unwrap(), b"orig");
+    }
+
+    #[tokio::test]
+    async fn get_range_many_returns_per_req_slice() {
+        let s = MemoryObjectStore::default();
+        s.seed("k", &b"0123456789"[..]);
+        let req = |offset: u64, length: u64| {
+            Value::Record(vec![
+                ("path".into(), Value::String("k".into())),
+                ("offset".into(), Value::U64(offset)),
+                ("length".into(), Value::U64(length)),
+            ])
+        };
+        let out = call(
+            &s,
+            "get-range-many",
+            vec![Value::List(vec![req(0, 3), req(5, 5)])],
+        )
+        .await;
+        match out {
+            Value::List(items) => {
+                assert_eq!(items.len(), 2);
+                if let Value::Result(Ok(Some(payload))) = &items[0] {
+                    if let Value::Bytes(b) = payload.as_ref() {
+                        assert_eq!(&**b, b"012");
+                    }
+                }
+                if let Value::Result(Ok(Some(payload))) = &items[1] {
+                    if let Value::Bytes(b) = payload.as_ref() {
+                        assert_eq!(&**b, b"56789");
+                    }
+                }
             }
+            other => panic!("got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn list_many_returns_per_prefix_metas() {
+        let s = MemoryObjectStore::default();
+        s.seed("a/1", &b"x"[..]);
+        s.seed("a/2", &b"x"[..]);
+        s.seed("b/1", &b"x"[..]);
+        let out = call(
+            &s,
+            "list-many",
+            vec![Value::List(vec![
+                Value::Option(Some(Box::new(Value::String("a/".into())))),
+                Value::Option(Some(Box::new(Value::String("b/".into())))),
+                Value::Option(None),
+            ])],
+        )
+        .await;
+        match out {
+            Value::List(items) => {
+                assert_eq!(items.len(), 3);
+                // First prefix "a/" → 2 metas
+                if let Value::Result(Ok(Some(payload))) = &items[0] {
+                    if let Value::List(metas) = payload.as_ref() {
+                        assert_eq!(metas.len(), 2);
+                    }
+                }
+                // Second prefix "b/" → 1 meta
+                if let Value::Result(Ok(Some(payload))) = &items[1] {
+                    if let Value::List(metas) = payload.as_ref() {
+                        assert_eq!(metas.len(), 1);
+                    }
+                }
+                // None → all 3
+                if let Value::Result(Ok(Some(payload))) = &items[2] {
+                    if let Value::List(metas) = payload.as_ref() {
+                        assert_eq!(metas.len(), 3);
+                    }
+                }
+            }
+            other => panic!("got {other:?}"),
         }
     }
 

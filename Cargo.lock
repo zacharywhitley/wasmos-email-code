@@ -5881,6 +5881,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "v86-with-zerofs"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "sha2",
+ "tokio",
+ "wasmos-compose",
+ "wasmos-object-store-memory",
+ "wasmos-runtime-api",
+ "wasmos-runtime-wasmtime-v48",
+]
+
+[[package]]
 name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

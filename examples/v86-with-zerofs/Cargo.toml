@@ -1,0 +1,35 @@
+[package]
+name        = "v86-with-zerofs"
+version     = "0.1.0"
+edition     = "2024"
+rust-version = "1.85"
+description = "Example: compose zerofs-wasm/guest with a wasi:filesystem consumer via wasmos-compose, register wasmos-object-store-memory as the store backing, run the composition through wasmos-runtime-wasmtime-v48. The pattern the wasm-machine follow-on doc § D writes up — this is the executable reference."
+license     = "MIT OR Apache-2.0"
+repository  = "https://github.com/tegmentum/wasmos"
+homepage    = "https://github.com/tegmentum/wasmos"
+publish     = false
+
+[[bin]]
+name = "v86-with-zerofs"
+path = "src/main.rs"
+
+[features]
+# Enable the `live_compose` integration test that requires the two
+# fixture wasm components on disk. See tests/live_compose.rs for
+# the fixture-build recipe.
+live = []
+
+[dependencies]
+wasmos-compose               = { path = "../../crates/wasmos-compose" }
+wasmos-object-store-memory   = { path = "../../crates/wasmos-object-store-memory" }
+wasmos-runtime-api           = { path = "../../runtime/api" }
+wasmos-runtime-wasmtime-v48  = { path = "../../runtime/wasmtime/v48" }
+tokio    = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+anyhow   = "1"
+bytes    = { workspace = true }
+sha2     = { workspace = true }
+
+[[test]]
+name = "live_compose"
+path = "tests/live_compose.rs"
+required-features = ["live"]
