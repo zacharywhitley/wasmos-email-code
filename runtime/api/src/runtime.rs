@@ -113,6 +113,31 @@ pub trait Runtime: Send + Sync + 'static {
         )))
     }
 
+    /// Phase 6.18 — begin a two-phase instantiation via a
+    /// [`PreparedInstance`] builder.
+    ///
+    /// Motivating workload: activate Phase 6.16 Global +
+    /// Phase 6.17 Table stubs — the linker-install shape
+    /// that lets host-side values be wired as instance imports
+    /// before instantiation.
+    ///
+    /// **Status**: API surface stub. Design doc
+    /// `docs/design/runtime-abstraction/phase-6-18-prepared-instance.md`
+    /// documents shape A (extend `ExecutionContext` maps) as
+    /// the recommended landing when a workload consumes it,
+    /// and shape B (this builder) as the future dynamic
+    /// composition path. Adapters return
+    /// `CapabilityUnavailable(wasmos:prepared-instance)`.
+    async fn prepare(
+        &self,
+        _module: &CompiledModule,
+    ) -> RuntimeResult<PreparedInstance> {
+        Err(RuntimeError::CapabilityUnavailable(CapabilityError::new(
+            crate::capability::well_known::WASMOS_PREPARED_INSTANCE,
+            self.metadata().capabilities.iter().cloned().collect(),
+        )))
+    }
+
     /// Phase 6.17 — allocate a Wasm function table.
     ///
     /// Motivating workload: fiji-jit-broker's
@@ -1215,6 +1240,95 @@ pub trait TableImpl: Send + Sync + 'static {
     /// ADR §8 downcast seam — recover the adapter's concrete
     /// type (e.g. a `wasmtime::Table` wrapper).
     fn as_any(&self) -> &dyn ::std::any::Any;
+}
+
+/// Phase 6.18 — opaque handle to a partially-configured
+/// instance under construction, returned by
+/// [`Runtime::prepare`]. Consumers add host-provided imports
+/// (globals, tables, memories, closure funcs), then call
+/// `instantiate(context)` to finish.
+///
+/// **Status**: API stub. See
+/// `docs/design/runtime-abstraction/phase-6-18-prepared-instance.md`
+/// for the sequencing plan; the `Shape A` (extend
+/// `ExecutionContext` maps) landing is expected before this
+/// builder ships its wire-up.
+pub struct PreparedInstance {
+    inner: Box<dyn PreparedInstanceImpl>,
+}
+
+impl PreparedInstance {
+    /// Adapter-facing constructor.
+    pub fn from_impl(inner: Box<dyn PreparedInstanceImpl>) -> Self {
+        Self { inner }
+    }
+
+    /// Install a Wasm global as a named import on the
+    /// module-under-construction. See
+    /// [`PreparedInstanceImpl::add_global_import`] for the
+    /// contract.
+    pub fn add_global_import(
+        &mut self,
+        module: &str,
+        name: &str,
+        descriptor: GlobalDescriptor,
+    ) -> RuntimeResult<()> {
+        self.inner.add_global_import(module, name, descriptor)
+    }
+
+    /// Install a Wasm function table as a named import.
+    pub fn add_table_import(
+        &mut self,
+        module: &str,
+        name: &str,
+        descriptor: TableDescriptor,
+    ) -> RuntimeResult<()> {
+        self.inner.add_table_import(module, name, descriptor)
+    }
+
+    /// Finish the two-phase construction and instantiate.
+    /// Consumes the PreparedInstance; the resulting
+    /// `ModuleInstance` inherits everything the builder wired.
+    pub async fn instantiate(
+        self,
+        context: ExecutionContext,
+    ) -> RuntimeResult<ModuleInstance> {
+        self.inner.instantiate(context).await
+    }
+}
+
+impl std::fmt::Debug for PreparedInstance {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedInstance").finish_non_exhaustive()
+    }
+}
+
+/// Adapter-facing trait for [`PreparedInstance`]. Not
+/// consumer-visible; adapters implement when they land the
+/// linker-install wire-up.
+#[async_trait]
+pub trait PreparedInstanceImpl: Send + 'static {
+    /// See [`PreparedInstance::add_global_import`].
+    fn add_global_import(
+        &mut self,
+        module: &str,
+        name: &str,
+        descriptor: GlobalDescriptor,
+    ) -> RuntimeResult<()>;
+
+    /// See [`PreparedInstance::add_table_import`].
+    fn add_table_import(
+        &mut self,
+        module: &str,
+        name: &str,
+        descriptor: TableDescriptor,
+    ) -> RuntimeResult<()>;
+
+    /// See [`PreparedInstance::instantiate`].
+    async fn instantiate(
+        self: Box<Self>,
+        context: ExecutionContext,
+    ) -> RuntimeResult<ModuleInstance>;
 }
 
 /// Adapter-facing trait — implemented by each adapter for its
