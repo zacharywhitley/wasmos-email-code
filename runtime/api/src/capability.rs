@@ -351,4 +351,14 @@ pub mod well_known {
     /// the builder declare this capability.
     pub const WASMOS_PREPARED_INSTANCE: CapabilityId =
         CapabilityId(Cow::Borrowed("wasmos:prepared-instance"));
+
+    /// Cross-instance funcref forwarding via
+    /// [`crate::Runtime::install_funcref_into_table`] (Phase 6.19).
+    /// Motivating workload: fiji-jit-broker's dylink resolve_gots
+    /// pass populates a shared table's slots with exported
+    /// funcrefs from the peer/guest instances after
+    /// instantiation. Adapters that implement the primitive
+    /// declare this capability.
+    pub const WASMOS_TABLE_FUNCREF_FORWARD: CapabilityId =
+        CapabilityId(Cow::Borrowed("wasmos:table-funcref-forward"));
 }
