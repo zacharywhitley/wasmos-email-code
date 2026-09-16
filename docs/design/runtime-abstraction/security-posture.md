@@ -149,3 +149,90 @@ JVM-specific verbs.
   * ADR-0029 §12 (capability model)
   * Phase 6.13 MemoryView — the "keep" example.
   * Phase 6.18 Shape A imports — the reference wire-up pattern.
+
+## Follow-up review pass — 2026-09-16 (later)
+
+A second security-focused review of the surviving primitives
+found four issues; all four addressed:
+
+### Finding #1 (HIGH) — `Runtime::deserialize_module` trust boundary
+
+`Runtime::deserialize_module(&self, Vec<u8>)` accepted raw
+bytes with a prose-only trust boundary. Wasmtime's own
+`Module::deserialize` is documented as unsafe; the wasmos
+wrapper hid that behind an ordinary API. **Fix**
+(`87849d71` + `46522ff78`): introduced `SerializedModule`
+opaque newtype. Only safe constructor is
+`CompiledModule::serialize`; restoring persisted bytes
+requires `unsafe SerializedModule::from_bytes_unchecked`.
+The runtime-api crate opts into `#![allow(unsafe_code)]`
+with a header comment naming this one unsafe fn — the
+workspace-level `deny(unsafe_code)` posture is preserved
+elsewhere.
+
+### Finding #2 (MEDIUM) — JIT-install-into-table docs + capability location
+
+`compile_module_and_install_into_table` (host-side +
+callback-scope) is dynamic wasm-code loading. Capability
+was constructed inline via `CapabilityId::from(...)` and
+docs didn't flag it as code-injection. **Fix**
+(`eac16b3c`): moved capability to
+`well_known::WASMOS_JIT_INSTALL_INTO_TABLE`; both method
+docs now have "Security posture" sections explaining the
+trust model, why the primitive is safe under the caller-
+owns-`&mut ModuleInstance` model, and what adapter
+implementers must enforce for callback-scope invocations.
+
+### Finding #3 (MEDIUM) — ExportHandle cross-instance defense-in-depth
+
+`ExportHandle` is `Arc`-backed and can outlive any
+specific instance borrow. The type system does NOT
+enforce same-instance origin. Lifetime-binding would break
+downstream consumers (girder stores handles in long-lived
+actor structs). **Fix** (`369f7652`): added runtime
+same-instance check to v48 adapter — `WasmtimeInstance`
+carries an `instance_id: u64` (monotonic counter); handles
+stamp it at `get_export`; `call_export_handle` rejects
+mismatched ids with a clean `RuntimeError::msg`. Wasmtime
+itself already rejects cross-Store `Func` use, so sandbox
+escape was impossible; the wasmos check surfaces cleaner
+diagnostics. New smoke `export_handle_same_instance_smoke.rs`
+verifies both same-instance success and cross-instance
+rejection. ExportHandle doc + `call_export_handle` doc
+include adapter-contract requirements for future
+implementers.
+
+### Finding #4 (LOW) — SharedMemory doc + capability audit
+
+`SharedMemory::write` takes `&self` not `&mut self`. That
+violates the rubric on its face, but it matches
+wasmtime's own SharedMemory (which IS the wasm-threads
+shared-memory primitive by design). Also found two
+inline-constructed capabilities. **Fix** (`52483a88`):
+added "Security posture" section to `SharedMemory::write`
+explaining the exception (shared bytes ARE the sync
+primitive); moved `wasmos:module-instance-memory` and
+`wasmos:module-instance-call-indirect` to `well_known`
+with full docstrings.
+
+### Review complete
+
+Every wasmos-owned capability now lives in `well_known`
+with a doc-comment naming its motivating workload. The one
+`unsafe fn` on the api-crate surface
+(`SerializedModule::from_bytes_unchecked`) explicitly
+mirrors wasmtime's own trust boundary. Every primitive
+that mutates via a shared reference has a justification
+doc-note pointing at this doctrine. All four smoke test
+suites still pass:
+
+  * module_serialize_roundtrip (2 tests, updated for
+    SerializedModule)
+  * memory_view (2 tests, unchanged)
+  * consumer_state_module_instance (2 tests, unchanged)
+  * global_table_imports (2 tests, unchanged)
+  * export_handle_same_instance (2 tests, NEW)
+
+**No wasmos-side changes needed for the fiji-jit-broker
+migration path.** The Fiji-side dylink migration will land
+against this stable, security-audited API.
