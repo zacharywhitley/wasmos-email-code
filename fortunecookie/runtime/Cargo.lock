@@ -4731,7 +4731,9 @@ dependencies = [
 name = "security-model-interposer"
 version = "0.1.0"
 dependencies = [
+ "security-model-authority",
  "security-model-core",
+ "security-model-generation",
  "security-model-iam",
  "serde",
  "thiserror 2.0.19",

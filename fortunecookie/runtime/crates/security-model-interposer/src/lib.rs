@@ -210,6 +210,129 @@ impl AuthorityLookup for MemoryAuthorityLookup {
     }
 }
 
+// ─── FC-0032 generation-backed AuthorityLookup (feature-gated) ──────
+
+#[cfg(feature = "fc0032-generation")]
+mod fc0032_bridge {
+    //! [`GenerationAuthorityLookup`] — FC-0031's [`AuthorityLookup`]
+    //! backed by FC-0032's [`security_model_generation::GenerationStore`].
+    //!
+    //! On every `lookup(caller)`, reads the current live
+    //! generation from the store, filters its grants by whether
+    //! the grant's `PrincipalSelector` applies to `caller`, then
+    //! projects the filtered rich `AuthoritySet` to the iam
+    //! boundary shape via
+    //! `security_model_authority::projection::project_to_iam`.
+    //!
+    //! Semantics of subject matching:
+    //!
+    //! - `PrincipalSelector::Component { name }` matches
+    //!   `caller.principal_type == "component" && caller.id == name`.
+    //! - `PrincipalSelector::AllOfType { principal_type }` matches
+    //!   `caller.principal_type == principal_type`.
+    //! - `PrincipalSelector::Principal { id: PrincipalId }` matches
+    //!   when the interposer's compiled model resolves `caller` to
+    //!   the same [`PrincipalId`]. Without a model, this variant
+    //!   never matches (a conservative default — grants targeting
+    //!   a specific principal by content-addressed id can't be
+    //!   evaluated without the model that minted the id).
+    use std::sync::Arc;
+
+    use security_model_authority::{
+        grant::PrincipalSelector, projection::project_to_iam, AuthoritySet as RichAuthoritySet,
+    };
+    use security_model_core::CompiledModel;
+    use security_model_generation::GenerationStore;
+    use security_model_iam::{AuthoritySet as IamAuthoritySet, PrincipalRef};
+
+    use super::{AuthorityLookup, AuthorityLookupError};
+
+    /// [`AuthorityLookup`] over the current live generation.
+    pub struct GenerationAuthorityLookup {
+        store: Arc<dyn GenerationStore>,
+        model: Option<Arc<CompiledModel>>,
+    }
+
+    impl std::fmt::Debug for GenerationAuthorityLookup {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("GenerationAuthorityLookup")
+                .field("has_model", &self.model.is_some())
+                .finish()
+        }
+    }
+
+    impl GenerationAuthorityLookup {
+        /// Construct a bridge without a compiled model. Grants
+        /// with `PrincipalSelector::Principal` never match; other
+        /// selectors work as usual.
+        pub fn new(store: Arc<dyn GenerationStore>) -> Self {
+            Self { store, model: None }
+        }
+
+        /// Construct a bridge with a compiled model so
+        /// `PrincipalSelector::Principal` grants can be evaluated
+        /// against callers whose PrincipalRef resolves to a
+        /// declared PrincipalId in the model.
+        pub fn with_model(store: Arc<dyn GenerationStore>, model: Arc<CompiledModel>) -> Self {
+            Self {
+                store,
+                model: Some(model),
+            }
+        }
+
+        fn selector_matches(&self, selector: &PrincipalSelector, caller: &PrincipalRef) -> bool {
+            match selector {
+                PrincipalSelector::Component { name } => {
+                    caller.principal_type == "component" && caller.id == *name
+                }
+                PrincipalSelector::AllOfType { principal_type } => {
+                    caller.principal_type == *principal_type
+                }
+                PrincipalSelector::Principal { id } => {
+                    // In the compiled model, `PrincipalId` is a
+                    // content-hash of the principal *type name* —
+                    // so a grant targeting `Principal { id }`
+                    // applies to every caller whose declared
+                    // principal_type maps to that same id.
+                    match &self.model {
+                        Some(model) => model
+                            .principal_id(&caller.principal_type)
+                            .map(|resolved| *resolved == *id)
+                            .unwrap_or(false),
+                        None => false,
+                    }
+                }
+            }
+        }
+    }
+
+    impl AuthorityLookup for GenerationAuthorityLookup {
+        fn lookup(
+            &self,
+            caller: &PrincipalRef,
+        ) -> Result<Option<IamAuthoritySet>, AuthorityLookupError> {
+            let generation = self.store.current();
+            let filtered: RichAuthoritySet = RichAuthoritySet::from_iter_canonical(
+                generation
+                    .authority
+                    .iter()
+                    .filter(|g| self.selector_matches(&g.subject, caller))
+                    .cloned(),
+            );
+            if filtered.is_empty() {
+                return Ok(None);
+            }
+            let projected = project_to_iam(&filtered).map_err(|e| {
+                AuthorityLookupError::Backend(format!("projection: {e}"))
+            })?;
+            Ok(Some(projected))
+        }
+    }
+}
+
+#[cfg(feature = "fc0032-generation")]
+pub use fc0032_bridge::GenerationAuthorityLookup;
+
 // ─── Interposer trait + ModelInterposer impl ─────────────────────────
 
 /// The abstract interposer seam. Real WIT-boundary adapters
@@ -305,6 +428,146 @@ impl<'m, L: AuthorityLookup> Interposer for ModelInterposer<'m, L> {
                 },
             }),
         }
+    }
+}
+
+#[cfg(all(test, feature = "fc0032-generation"))]
+mod fc0032_bridge_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    use security_model_authority::{
+        action::ActionSet, grant::{GrantBuilder, PrincipalSelector},
+        provenance::{Provenance, ProvenanceOrigin},
+        resource::{ResourcePattern, ResourceSelector},
+        validity::ValidityInterval, AuthoritySet as RichAuthoritySet, DelegationPolicy,
+    };
+    use security_model_core::{CapabilityId, ENTITY_ID_LEN};
+    use security_model_generation::{GenerationStore, MemoryGenerationStore};
+    use security_model_iam::PrincipalRef;
+
+    fn cap(seed: u8) -> CapabilityId {
+        CapabilityId([seed; ENTITY_ID_LEN])
+    }
+
+    fn read_grant_for_component(name: &str, seed: u8) -> security_model_authority::Grant {
+        GrantBuilder::new()
+            .subject(PrincipalSelector::Component { name: name.into() })
+            .capability(cap(seed))
+            .actions(ActionSet::from_iter_impl(["read"]))
+            .resources(ResourceSelector::single(ResourcePattern::exact("x")))
+            .delegation(DelegationPolicy::forbidden())
+            .validity(ValidityInterval::open())
+            .provenance(Provenance::single(
+                ProvenanceOrigin::MachineRoot { machine_id: "m".into() },
+                0,
+            ))
+            .build()
+            .unwrap()
+    }
+
+    fn read_grant_all_of_type(ty: &str, seed: u8) -> security_model_authority::Grant {
+        GrantBuilder::new()
+            .subject(PrincipalSelector::AllOfType { principal_type: ty.into() })
+            .capability(cap(seed))
+            .actions(ActionSet::from_iter_impl(["read"]))
+            .resources(ResourceSelector::single(ResourcePattern::exact("y")))
+            .delegation(DelegationPolicy::forbidden())
+            .validity(ValidityInterval::open())
+            .provenance(Provenance::single(
+                ProvenanceOrigin::MachineRoot { machine_id: "m".into() },
+                0,
+            ))
+            .build()
+            .unwrap()
+    }
+
+    fn commit_generation(store: &MemoryGenerationStore, grants: Vec<security_model_authority::Grant>) {
+        let authority = RichAuthoritySet::from_iter_canonical(grants);
+        let id = store.propose(authority, None, 0).unwrap();
+        store
+            .record_verification(
+                id,
+                security_model_generation::VerificationStatus::Verified {
+                    verification_hash: "test".into(),
+                },
+            )
+            .unwrap();
+        store.commit(id).unwrap();
+    }
+
+    #[test]
+    fn lookup_returns_none_when_no_grant_matches_caller() {
+        let store = Arc::new(MemoryGenerationStore::new()) as Arc<dyn GenerationStore>;
+        // Empty generation → lookup returns None.
+        let lookup = GenerationAuthorityLookup::new(store);
+        let caller = PrincipalRef::new("component", "agent");
+        assert!(lookup.lookup(&caller).unwrap().is_none());
+    }
+
+    #[test]
+    fn lookup_matches_component_selector_by_name() {
+        let store = MemoryGenerationStore::new();
+        commit_generation(&store, vec![read_grant_for_component("agent", 0x11)]);
+        let arc: Arc<dyn GenerationStore> = Arc::new(store);
+        let lookup = GenerationAuthorityLookup::new(arc);
+        let caller = PrincipalRef::new("component", "agent");
+        let set = lookup.lookup(&caller).unwrap().expect("some");
+        // Projection lands exactly one iam grant for the resource "x".
+        assert_eq!(set.grants.len(), 1);
+    }
+
+    #[test]
+    fn lookup_skips_component_grant_for_wrong_component() {
+        let store = MemoryGenerationStore::new();
+        commit_generation(&store, vec![read_grant_for_component("agent", 0x11)]);
+        let arc: Arc<dyn GenerationStore> = Arc::new(store);
+        let lookup = GenerationAuthorityLookup::new(arc);
+        let caller = PrincipalRef::new("component", "other-agent");
+        assert!(lookup.lookup(&caller).unwrap().is_none());
+    }
+
+    #[test]
+    fn lookup_matches_all_of_type_selector() {
+        let store = MemoryGenerationStore::new();
+        commit_generation(&store, vec![read_grant_all_of_type("user", 0x22)]);
+        let arc: Arc<dyn GenerationStore> = Arc::new(store);
+        let lookup = GenerationAuthorityLookup::new(arc);
+        let caller = PrincipalRef::new("user", "alice");
+        let set = lookup.lookup(&caller).unwrap().expect("some");
+        assert_eq!(set.grants.len(), 1);
+    }
+
+    #[test]
+    fn lookup_skips_all_of_type_grant_for_wrong_type() {
+        let store = MemoryGenerationStore::new();
+        commit_generation(&store, vec![read_grant_all_of_type("user", 0x22)]);
+        let arc: Arc<dyn GenerationStore> = Arc::new(store);
+        let lookup = GenerationAuthorityLookup::new(arc);
+        let caller = PrincipalRef::new("service", "s1");
+        assert!(lookup.lookup(&caller).unwrap().is_none());
+    }
+
+    #[test]
+    fn lookup_returns_only_grants_matching_the_caller() {
+        // Two grants: one for the caller, one for a different component.
+        // Only the caller's grant should appear in the projected iam
+        // AuthoritySet — the interposer must never see other callers'
+        // authority.
+        let store = MemoryGenerationStore::new();
+        commit_generation(
+            &store,
+            vec![
+                read_grant_for_component("agent", 0x11),
+                read_grant_for_component("other", 0x22),
+            ],
+        );
+        let arc: Arc<dyn GenerationStore> = Arc::new(store);
+        let lookup = GenerationAuthorityLookup::new(arc);
+        let caller = PrincipalRef::new("component", "agent");
+        let set = lookup.lookup(&caller).unwrap().expect("some");
+        assert_eq!(set.grants.len(), 1);
+        assert_eq!(set.grants[0].capability, cap(0x11));
     }
 }
 

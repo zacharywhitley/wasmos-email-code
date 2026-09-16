@@ -11,7 +11,19 @@ publish = false
 # Per FC-0031 §43.6 / §44, the decision layer is a pure Rust core;
 # runtime binding is a separate concern. NO wasmtime dep here.
 [dependencies]
-security-model-core = { path = "../security-model-core" }
-security-model-iam  = { path = "../security-model-iam" }
+security-model-core       = { path = "../security-model-core" }
+security-model-iam        = { path = "../security-model-iam" }
+# Optional: pulls the FC-0032 GenerationStore-backed AuthorityLookup
+# under an opt-in feature. Off by default so downstream consumers
+# who only wire MemoryAuthorityLookup don't drag the extra crates in.
+security-model-authority  = { path = "../security-model-authority", optional = true }
+security-model-generation = { path = "../security-model-generation", optional = true }
 serde.workspace     = true
 thiserror.workspace = true
+
+[features]
+default = []
+# Enable the `GenerationAuthorityLookup` bridge — reads the current
+# live generation from an `Arc<dyn GenerationStore>` and projects
+# it to the iam `AuthoritySet` the interposer consumes.
+fc0032-generation = ["dep:security-model-authority", "dep:security-model-generation"]
