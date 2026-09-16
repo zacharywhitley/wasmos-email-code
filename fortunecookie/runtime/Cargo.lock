@@ -4740,6 +4740,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "security-model-interposer-wasmos"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "security-model-core",
+ "security-model-iam",
+ "security-model-interposer",
+ "tokio",
+ "wasmos-runtime-api",
+]
+
+[[package]]
 name = "security-model-policy"
 version = "0.1.0"
 dependencies = [

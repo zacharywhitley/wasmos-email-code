@@ -1,0 +1,22 @@
+[package]
+name        = "security-model-interposer-wasmos"
+version     = "0.1.0"
+description = "FC-0031 §43.6 boundary adapter — wraps a wasmos-runtime-api HostCall with an FC-0031 ModelInterposer so every guest-to-host WIT invocation is gated on the caller's AuthoritySet before dispatching to the underlying handler. Mirrors the security-model-predicate-wasmos adapter pattern (ADR-0029 compliant: no direct wasmtime dep)."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# ADR-0029 boundary: the crate depends only on `wasmos-runtime-api`
+# and the FC-0031 substrate crates. A consumer wires it up against
+# any Runtime impl (wasmtime-v48, WAMR, endive) at construction time.
+[dependencies]
+security-model-iam        = { path = "../security-model-iam" }
+security-model-interposer = { path = "../security-model-interposer" }
+wasmos-runtime-api        = { path = "../../../../runtime/api" }
+async-trait = "0.1"
+
+[dev-dependencies]
+security-model-core = { path = "../security-model-core" }
+tokio = { version = "1", default-features = false, features = ["macros", "rt"] }
