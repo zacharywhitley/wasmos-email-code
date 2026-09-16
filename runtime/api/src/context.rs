@@ -65,6 +65,29 @@ pub struct ExecutionContext {
     /// for host-side reads/writes after the guest starts.
     pub shared_memory_imports: SharedMemoryImports,
 
+    /// Phase 6.18 Shape A — Wasm global imports for core-module
+    /// instantiation. Applies only to
+    /// [`crate::Runtime::instantiate_module`]. Each entry maps a
+    /// `(module_name, global_name)` pair to a
+    /// [`crate::GlobalDescriptor`]; the adapter creates the Global
+    /// in its internal store at instantiate time and defines it as
+    /// a named import on the linker.
+    ///
+    /// Motivating workload: fiji-jit-broker's PIC dylink imports
+    /// (`env.__memory_base`, `env.__stack_pointer`, per-symbol
+    /// `GOT.func.*` placeholders). Design doc
+    /// `docs/design/runtime-abstraction/phase-6-18-prepared-instance.md`.
+    pub core_global_imports:
+        ::std::collections::BTreeMap<(String, String), crate::GlobalDescriptor>,
+
+    /// Phase 6.18 Shape A — Wasm table imports for core-module
+    /// instantiation. Sibling to [`Self::core_global_imports`]. Each
+    /// entry maps a `(module_name, table_name)` pair to a
+    /// [`crate::TableDescriptor`]; adapter creates + defines the
+    /// table as an import at instantiate time.
+    pub core_table_imports:
+        ::std::collections::BTreeMap<(String, String), crate::TableDescriptor>,
+
     /// Optional cooperative-preemption slot (ADR-0029 Phase 6.10
     /// D1). When `Some(slot)`, the adapter binds the
     /// `(module, name)` yield-import named by
@@ -317,6 +340,35 @@ impl ExecutionContext {
         self.shared_memory_imports
             .memories
             .insert((module.into(), name.into()), memory);
+        self
+    }
+
+    /// Phase 6.18 Shape A — register a Wasm global import.
+    /// Consumed by [`crate::Runtime::instantiate_module`]; the
+    /// adapter creates the Global in its internal store at
+    /// instantiate time and installs it as a named import on
+    /// the linker.
+    pub fn with_global_import(
+        mut self,
+        module: impl Into<String>,
+        name: impl Into<String>,
+        descriptor: crate::GlobalDescriptor,
+    ) -> Self {
+        self.core_global_imports
+            .insert((module.into(), name.into()), descriptor);
+        self
+    }
+
+    /// Phase 6.18 Shape A — register a Wasm function-table
+    /// import. Sibling to [`Self::with_global_import`].
+    pub fn with_table_import(
+        mut self,
+        module: impl Into<String>,
+        name: impl Into<String>,
+        descriptor: crate::TableDescriptor,
+    ) -> Self {
+        self.core_table_imports
+            .insert((module.into(), name.into()), descriptor);
         self
     }
 }

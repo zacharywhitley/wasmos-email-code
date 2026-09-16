@@ -1195,6 +1195,59 @@ impl Runtime for WasmtimeV48Runtime {
             }
         }
 
+        // Phase 6.18 Shape A — install every registered global
+        // import. Creates the wasmtime::Global in `store` from
+        // the descriptor, then defines it as a named import.
+        for ((mod_name, global_name), desc) in context.core_global_imports.iter() {
+            let val = crate::instance::core_value_to_wasmtime(&desc.initial);
+            let val_ty = match desc.initial {
+                wasmos_runtime_api::CoreValue::I32(_) => wasmtime::ValType::I32,
+                wasmos_runtime_api::CoreValue::I64(_) => wasmtime::ValType::I64,
+                wasmos_runtime_api::CoreValue::F32(_) => wasmtime::ValType::F32,
+                wasmos_runtime_api::CoreValue::F64(_) => wasmtime::ValType::F64,
+            };
+            let mutability = if desc.mutable {
+                wasmtime::Mutability::Var
+            } else {
+                wasmtime::Mutability::Const
+            };
+            let g = wasmtime::Global::new(
+                &mut store,
+                wasmtime::GlobalType::new(val_ty, mutability),
+                val,
+            )
+            .map_err(|e| {
+                internal(e, Some("core_global_imports: wasmtime::Global::new"))
+            })?;
+            linker
+                .define(&store, mod_name, global_name, g)
+                .map_err(instantiation)?;
+        }
+
+        // Phase 6.18 Shape A — install every registered table
+        // import. Creates the wasmtime::Table (currently only
+        // FuncRef supported) in `store` from the descriptor,
+        // then defines it as a named import.
+        for ((mod_name, table_name), desc) in context.core_table_imports.iter() {
+            let (element, init) = match desc.element {
+                wasmos_runtime_api::TableElementType::FuncRef => (
+                    wasmtime::RefType::FUNCREF,
+                    wasmtime::Ref::Func(None),
+                ),
+            };
+            let table_ty = wasmtime::TableType::new(
+                element,
+                desc.min_slots,
+                desc.max_slots,
+            );
+            let t = wasmtime::Table::new(&mut store, table_ty, init).map_err(|e| {
+                internal(e, Some("core_table_imports: wasmtime::Table::new"))
+            })?;
+            linker
+                .define(&store, mod_name, table_name, t)
+                .map_err(instantiation)?;
+        }
+
         // Trap-stub any remaining unbound imports (matches the
         // component-model instantiate path's post-Phase-6.2.d.1
         // permissive-import policy).
