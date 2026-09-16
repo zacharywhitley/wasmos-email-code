@@ -327,4 +327,12 @@ pub mod well_known {
     /// capability.
     pub const WASMOS_CONSUMER_STATE: CapabilityId =
         CapabilityId(Cow::Borrowed("wasmos:consumer-state"));
+
+    /// Wasm global allocation via [`crate::Runtime::create_global`]
+    /// (Phase 6.16). Motivating workload: fiji-jit-broker's PIC
+    /// dylink import globals (`__memory_base`, `__table_base`,
+    /// `__stack_pointer`, `GOT.*` placeholders). Adapters that
+    /// implement the primitive declare this capability.
+    pub const WASMOS_GLOBAL: CapabilityId =
+        CapabilityId(Cow::Borrowed("wasmos:global"));
 }

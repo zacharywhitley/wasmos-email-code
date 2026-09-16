@@ -113,6 +113,32 @@ pub trait Runtime: Send + Sync + 'static {
         )))
     }
 
+    /// Phase 6.16 — allocate a Wasm global.
+    ///
+    /// Motivating workload: fiji-jit-broker's
+    /// `jit_guest_loader.rs` PIC dylink imports (5 globals:
+    /// `__memory_base`, `__table_base`, `__stack_pointer`,
+    /// `__memory_base_libc`, per-symbol `GOT.*` placeholders).
+    ///
+    /// **Design status**: API surface only. The linker
+    /// wire-up primitive that installs a `Global` as an
+    /// imported binding on a `ModuleInstance` isn't landed
+    /// yet — see the design doc
+    /// `docs/design/runtime-abstraction/phase-6-16-global-primitive.md`
+    /// for the sequencing plan. Adapters currently return
+    /// `CapabilityUnavailable(wasmos:global)`; the primitive
+    /// activates when the `PreparedInstance` linker-shape
+    /// lands (session-blocked pending design iteration).
+    async fn create_global(
+        &self,
+        _descriptor: GlobalDescriptor,
+    ) -> RuntimeResult<Global> {
+        Err(RuntimeError::CapabilityUnavailable(CapabilityError::new(
+            crate::capability::well_known::WASMOS_GLOBAL,
+            self.metadata().capabilities.iter().cloned().collect(),
+        )))
+    }
+
     /// Deserialise a previously-serialised core-module artifact.
     ///
     /// Round-trip counterpart of [`CompiledModule::serialize`]: consumes
@@ -1049,6 +1075,57 @@ impl<'a> std::fmt::Debug for MemoryView<'a> {
             .field("size_bytes", &self.bytes().len())
             .finish_non_exhaustive()
     }
+}
+
+/// Phase 6.16 — descriptor for a Wasm global to be created
+/// via [`Runtime::create_global`]. Motivating workload:
+/// fiji-jit-broker's PIC dylink imports.
+#[derive(Debug, Clone, Copy)]
+pub struct GlobalDescriptor {
+    /// Initial value. Its variant (`I32`/`I64`/`F32`/`F64`)
+    /// is the global's Wasm type — no separate type field is
+    /// carried because the value uniquely determines it.
+    pub initial: CoreValue,
+    /// If true the global is `mut`, otherwise immutable (`const`
+    /// in the Wasm binary spec).
+    pub mutable: bool,
+}
+
+/// Phase 6.16 — opaque handle to a Wasm global allocated by
+/// the runtime. Currently defined at the API surface for the
+/// consumer-facing shape; adapters implement `GlobalImpl` when
+/// the `PreparedInstance` linker-install primitive lands.
+///
+/// See `docs/design/runtime-abstraction/phase-6-16-global-primitive.md`
+/// for the sequencing plan and the deferred linker-install
+/// design.
+#[derive(Clone)]
+pub struct Global {
+    inner: ::std::sync::Arc<dyn GlobalImpl>,
+}
+
+impl Global {
+    /// Adapter-facing constructor.
+    pub fn from_impl(inner: ::std::sync::Arc<dyn GlobalImpl>) -> Self {
+        Self { inner }
+    }
+    /// ADR §8 downcast seam.
+    pub fn as_any(&self) -> &dyn ::std::any::Any {
+        self.inner.as_any()
+    }
+}
+
+impl std::fmt::Debug for Global {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Global").finish_non_exhaustive()
+    }
+}
+
+/// Adapter-facing trait for [`Global`]. Not consumer-visible.
+pub trait GlobalImpl: Send + Sync + 'static {
+    /// ADR §8 downcast seam — recover the adapter's concrete
+    /// type (e.g. a `wasmtime::Global` wrapper).
+    fn as_any(&self) -> &dyn ::std::any::Any;
 }
 
 /// Adapter-facing trait — implemented by each adapter for its
