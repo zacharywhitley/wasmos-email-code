@@ -10,7 +10,14 @@ publish = false
 
 [dependencies]
 security-model-core = { path = "../security-model-core" }
+# `security-model-wit` provides the WIT → CapabilityDef extraction
+# `load_package` calls when a package layout carries a `wit/` dir.
+# The dep is unconditional — a package with no `wit/` subdirectory
+# simply skips the extractor entirely, so consumers never pay for
+# functionality they don't use.
+security-model-wit  = { path = "../security-model-wit" }
 serde.workspace     = true
 serde_json.workspace = true
 thiserror.workspace = true
 toml = "0.8"
+

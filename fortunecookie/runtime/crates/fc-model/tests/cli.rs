@@ -94,6 +94,66 @@ fn inspect_reports_model_vocabulary_in_json() {
 }
 
 #[test]
+fn inspect_accepts_package_directory_with_wit() {
+    // Build a security-model/ package with model.toml + wit/root.wit,
+    // point `fc-model inspect --model <dir>` at it, and confirm the
+    // WIT-extracted capabilities land in the report.
+    let dir = tempdir("fc-model-inspect-package");
+    let pkg = dir.join("security-model");
+    std::fs::create_dir_all(pkg.join("wit")).unwrap();
+
+    let model_toml = r#"
+namespace = "ai.tegmentum.git"
+version = "1.0.0"
+attributes = []
+relationships = []
+resources = []
+capabilities = []
+
+[[principals]]
+name = "user"
+"#;
+    write_file(&pkg, "model.toml", model_toml);
+    let wit = r#"
+package tegmentum:git@1.0.0;
+
+interface repository {
+    read: func(repository: string) -> u32;
+    write: func(repository: string, data: list<u8>);
+}
+
+world root {
+    import repository;
+}
+"#;
+    write_file(&pkg.join("wit"), "root.wit", wit);
+
+    let out = Command::new(bin())
+        .arg("inspect")
+        .arg("--model")
+        .arg(&pkg)
+        .arg("--json")
+        .output()
+        .expect("spawn fc-model");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let ops: Vec<&str> = report["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["operation"].as_str().unwrap())
+        .collect();
+    assert!(ops.contains(&"tegmentum:git/repository.read@1.0.0"));
+    assert!(ops.contains(&"tegmentum:git/repository.write@1.0.0"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn inspect_accepts_raw_toml_source() {
     // A TOML source file — no pre-compilation — should flow
     // through the fallback path in load_or_compile_model, be

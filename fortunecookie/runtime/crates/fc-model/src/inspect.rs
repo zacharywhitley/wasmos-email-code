@@ -9,26 +9,37 @@ use serde::Serialize;
 use crate::ExitCode;
 
 /// Best-effort model loader used by every `fc-model` subcommand.
-/// Tries the pre-compiled JSON shape first (single filesystem
-/// read); on parse failure, falls back to the source compiler
-/// (also from the same bytes we already have) if the extension
-/// looks like a source file. This keeps a compiled model file's
-/// output — which is the interchange format `serde_json` derives
-/// produce — as the fast path.
+///
+/// Detection order:
+///
+/// 1. If `path` is a **directory**, treat it as an FC-0031 §5
+///    package (`model.{toml,json}` at the root, optional `wit/`
+///    subdir), and dispatch to
+///    [`security_model_compiler::compile_package`]. This is the
+///    shape a real security-model author authors against.
+/// 2. If `path` is a **file**, try to parse it as a pre-compiled
+///    JSON [`CompiledModel`] (the interchange shape `serde_json`
+///    derives produce). Fast path when a caller has already
+///    materialised the compiled artefact.
+/// 3. Otherwise fall back to the raw source compiler — extension
+///    inference on `.toml` / `.tml` / `.json`.
 pub(crate) fn load_or_compile_model(
     path: &Path,
     stderr: &mut dyn Write,
 ) -> Result<CompiledModel, ExitCode> {
+    if path.is_dir() {
+        return security_model_compiler::compile_package(path).map_err(|e| {
+            let _ = writeln!(stderr, "fc-model: package: {e}");
+            ExitCode::Framing
+        });
+    }
     let bytes = std::fs::read(path).map_err(|e| {
         let _ = writeln!(stderr, "fc-model: reading {}: {e}", path.display());
         ExitCode::Config
     })?;
-    // Try the pre-compiled JSON form.
     if let Ok(m) = serde_json::from_slice::<CompiledModel>(&bytes) {
         return Ok(m);
     }
-    // Fall back to compiling from source. Use the extension to
-    // pick TOML vs JSON.
     let format = security_model_compiler::SourceFormat::infer_from_path(path).map_err(|e| {
         let _ = writeln!(
             stderr,
