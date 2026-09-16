@@ -17,7 +17,8 @@ use security_model_core::{CompareOp, IssuanceRule, RuleLiteral};
 use crate::{AttributeValue, IssuanceContext};
 
 /// The evaluator's answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Decision {
     /// The rule evaluated to `true` — the caller MAY issue.
     Allow,

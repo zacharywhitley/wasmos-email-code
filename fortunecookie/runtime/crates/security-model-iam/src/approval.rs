@@ -129,7 +129,7 @@ mod tests {
     use crate::{
         eval::{evaluate, Decision, EvalError},
         predicate::{NoPredicates, RegistryHooks},
-        AttributeValue, IdentityContext, PrincipalRef,
+        IdentityContext, PrincipalRef,
     };
     use security_model_core::{
         compile, CapabilityDef, CompiledModel, IssuanceRule, ModelSource, PrincipalType,

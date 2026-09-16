@@ -46,6 +46,7 @@ pub mod approval;
 pub mod delegation;
 pub mod eval;
 pub mod predicate;
+pub mod trace;
 pub use approval::{
     ApprovalDecision, ApprovalError, ApprovalRegistry, MemoryApprovalRegistry, NoApprovals,
 };
@@ -58,6 +59,7 @@ pub use predicate::{
     NoPredicates, PredicateError, PredicateFn, PredicateInput, PredicateRegistry,
     ReferenceRegistry, RegistryHooks,
 };
+pub use trace::{evaluate_traced, Step, StepKind, Trace};
 
 // ─── Principal references ────────────────────────────────────────────
 
