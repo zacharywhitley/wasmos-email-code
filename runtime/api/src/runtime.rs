@@ -113,6 +113,33 @@ pub trait Runtime: Send + Sync + 'static {
         )))
     }
 
+    /// Phase 6.17 — allocate a Wasm function table.
+    ///
+    /// Motivating workload: fiji-jit-broker's
+    /// `jit_guest_loader.rs` shared function-table between
+    /// libc peer and fiji-jit-guest (single `Table` sized to
+    /// cover both dylink `table_size` regions, funcref element
+    /// type; guest exported functions install into slots the
+    /// broker computes per-symbol).
+    ///
+    /// **Design status**: API surface only, like Phase 6.16.
+    /// The linker-install wire-up primitive that installs a
+    /// `Table` as an imported binding on a `ModuleInstance`
+    /// isn't landed yet — the PreparedInstance / core-table-
+    /// imports shape is the same design gate as Global.
+    /// Adapters currently return
+    /// `CapabilityUnavailable(wasmos:table)`; see design doc
+    /// `docs/design/runtime-abstraction/phase-6-17-table-primitive.md`.
+    async fn create_table(
+        &self,
+        _descriptor: TableDescriptor,
+    ) -> RuntimeResult<Table> {
+        Err(RuntimeError::CapabilityUnavailable(CapabilityError::new(
+            crate::capability::well_known::WASMOS_TABLE,
+            self.metadata().capabilities.iter().cloned().collect(),
+        )))
+    }
+
     /// Phase 6.16 — allocate a Wasm global.
     ///
     /// Motivating workload: fiji-jit-broker's
@@ -1125,6 +1152,68 @@ impl std::fmt::Debug for Global {
 pub trait GlobalImpl: Send + Sync + 'static {
     /// ADR §8 downcast seam — recover the adapter's concrete
     /// type (e.g. a `wasmtime::Global` wrapper).
+    fn as_any(&self) -> &dyn ::std::any::Any;
+}
+
+/// Phase 6.17 — element type of a Wasm table. Present at the
+/// API surface for the `TableDescriptor` shape; only `FuncRef`
+/// is modelled at Phase 6.17 (the fiji-jit-broker workload).
+/// `ExternRef` and typed-function-reference proposal variants
+/// land when a workload asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableElementType {
+    /// Wasm `funcref`. Table entries are (possibly null)
+    /// funcrefs.
+    FuncRef,
+}
+
+/// Phase 6.17 — descriptor for a Wasm table to be created
+/// via [`Runtime::create_table`]. Motivating workload:
+/// fiji-jit-broker's shared function table between the libc
+/// peer and the fiji-jit-guest.
+#[derive(Debug, Clone, Copy)]
+pub struct TableDescriptor {
+    /// Element type. Phase 6.17 supports `FuncRef` only.
+    pub element: TableElementType,
+    /// Initial slot count.
+    pub min_slots: u32,
+    /// Maximum slot count. `None` = unbounded (adapter clamps
+    /// to its own limit).
+    pub max_slots: Option<u32>,
+}
+
+/// Phase 6.17 — opaque handle to a Wasm table allocated by
+/// the runtime. Currently defined at the API surface for the
+/// consumer-facing shape; adapters implement `TableImpl` when
+/// the linker-install primitive lands.
+///
+/// See `docs/design/runtime-abstraction/phase-6-17-table-primitive.md`.
+#[derive(Clone)]
+pub struct Table {
+    inner: ::std::sync::Arc<dyn TableImpl>,
+}
+
+impl Table {
+    /// Adapter-facing constructor.
+    pub fn from_impl(inner: ::std::sync::Arc<dyn TableImpl>) -> Self {
+        Self { inner }
+    }
+    /// ADR §8 downcast seam.
+    pub fn as_any(&self) -> &dyn ::std::any::Any {
+        self.inner.as_any()
+    }
+}
+
+impl std::fmt::Debug for Table {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Table").finish_non_exhaustive()
+    }
+}
+
+/// Adapter-facing trait for [`Table`]. Not consumer-visible.
+pub trait TableImpl: Send + Sync + 'static {
+    /// ADR §8 downcast seam — recover the adapter's concrete
+    /// type (e.g. a `wasmtime::Table` wrapper).
     fn as_any(&self) -> &dyn ::std::any::Any;
 }
 

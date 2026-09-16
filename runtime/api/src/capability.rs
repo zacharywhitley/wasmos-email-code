@@ -335,4 +335,12 @@ pub mod well_known {
     /// implement the primitive declare this capability.
     pub const WASMOS_GLOBAL: CapabilityId =
         CapabilityId(Cow::Borrowed("wasmos:global"));
+
+    /// Wasm function table allocation via
+    /// [`crate::Runtime::create_table`] (Phase 6.17). Motivating
+    /// workload: fiji-jit-broker's shared function table between
+    /// libc peer + fiji-jit-guest. Adapters that implement the
+    /// primitive declare this capability.
+    pub const WASMOS_TABLE: CapabilityId =
+        CapabilityId(Cow::Borrowed("wasmos:table"));
 }

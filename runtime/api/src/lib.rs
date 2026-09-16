@@ -91,7 +91,7 @@ pub use resource::{HostResourceType, Resource, ResourceAny, ResourceTable};
 pub use runtime::{
     CallerExportImport, ExportHandle, ExportHandleImpl, Global, GlobalDescriptor, GlobalImpl,
     Instance, InstanceImpl, MemoryView, MemoryViewImpl, ModuleInstance, ModuleInstanceImpl,
-    Runtime,
+    Runtime, Table, TableDescriptor, TableElementType, TableImpl,
 };
 pub use shared_memory::{SharedMemory, SharedMemoryDescriptor, SharedMemoryImpl, WASM_PAGE_SIZE};
 pub use shared_memory_imports::SharedMemoryImports;
