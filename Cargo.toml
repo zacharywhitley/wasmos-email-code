@@ -138,6 +138,30 @@ exclude = [
     # consumers that might pull girder as a git dep with a wasmos git
     # dep transitively.
     "girder",
+    # Nested workspace — wasm-machine/ has its own [workspace] block
+    # (~11 members: v86-{component,core,devices,host-shim,posix-host,
+    # posix-stub,posix-wire} + webmachine-{types,daemon,controld,execd},
+    # plus the off-workspace v86-fs-host crate whose own Cargo.toml
+    # pins wasmtime 47.0.2 and needs a bespoke [patch] block). The
+    # workspace itself pins wasmtime 46.0.1 — kept divergent from
+    # wasmos's 48.0.1 by nesting rather than by bumping.
+    #
+    # Outward path deps into still-sibling repos were retargeted from
+    # "../../../<repo>/…" to "../../../../<repo>/…" on import (+1 ../,
+    # matching vela-wasm/crates/identity-passkeys and
+    # fortunecookie/runtime/crates/fc-issuer-server): wireguard-wasm,
+    # passkey-server, zerofs-wasm, ZeroFS, slatedb, wasmtime-wit
+    # (the last is a pre-existing broken dep in webmachine-execd —
+    # not resolved on any known checkout; the consolidation preserves
+    # the failure rather than introducing it, per the design doc).
+    #
+    # The `vendor/v86` submodule (from tegmentum/v86) is registered
+    # in wasmos's own .gitmodules so `git submodule update --init
+    # --recursive` picks it up; the subtree add carried the gitlink
+    # but the module registration lands here.
+    #
+    # See docs/design/wasm-machine-consolidation.md.
+    "wasm-machine",
     # Isolated workspace root — the wasmos-audit-provider crate is a
     # wasm32-wasip2 cdylib built with `cargo build --target wasm32-wasip2`
     # (not `cargo build --workspace`). Its own [workspace] block plus

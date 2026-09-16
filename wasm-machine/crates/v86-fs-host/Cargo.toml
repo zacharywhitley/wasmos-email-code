@@ -29,7 +29,7 @@ publish = false
 # `~/git/v86/crates/v86-fs-host/`, so `../../..` climbs to the parent dir
 # holding both repos). Same side-by-side layout as the slatedb / ZeroFS
 # path deps below.
-zerofs-host = { path = "../../../zerofs-wasm/zerofs-host", features = ["native-zerofs"] }
+zerofs-host = { path = "../../../../zerofs-wasm/zerofs-host", features = ["native-zerofs"] }
 wasmtime = "=47.0.2"
 wasmtime-wasi = "=47.0.2"
 wasmtime-wasi-io = "=47.0.2"
@@ -44,7 +44,7 @@ bytes = "1.10"
 # Unix errno mapping (std::io::Error -> wasi error-code) for host-backed ops.
 libc = "0.2"
 # Native ZeroFS fs-core.
-zerofs = { path = "../../../ZeroFS/zerofs" }
+zerofs = { path = "../../../../ZeroFS/zerofs" }
 
 [[bin]]
 name = "v86-fs-host"
@@ -57,6 +57,6 @@ path = "src/main.rs"
 # wasm-patched local fork -- otherwise cargo tries to fetch the git rev fresh.
 # Keep these entries in lockstep with the zerofs-wasm workspace root.
 [patch."https://github.com/Barre/slatedb.git"]
-slatedb = { path = "../../../slatedb/slatedb" }
-slatedb-common = { path = "../../../slatedb/slatedb-common" }
-slatedb-txn-obj = { path = "../../../slatedb/slatedb-txn-obj" }
+slatedb = { path = "../../../../slatedb/slatedb" }
+slatedb-common = { path = "../../../../slatedb/slatedb-common" }
+slatedb-txn-obj = { path = "../../../../slatedb/slatedb-txn-obj" }

@@ -11,14 +11,23 @@ members = [
     "crates/webmachine-types",
     "crates/webmachine-daemon",
     "crates/webmachine-controld",
-    "crates/webmachine-execd",
 ]
 # `crates/v86-fs-host` is deliberately NOT a member of this workspace: it
 # pins wasmtime to 47.0.2 (matching zerofs-host) while the rest of the
 # workspace targets 46.0.1, and its slatedb transitive dep needs its own
 # `[patch]` (which lives in that crate's own Cargo.toml). Exclude prevents
 # cargo from auto-attaching it via directory descent.
-exclude = ["crates/v86-fs-host"]
+#
+# `crates/webmachine-execd` is also excluded — its Cargo.toml carries a
+# path dep on `../../../../wasmtime-wit` that has never been checked out
+# alongside v86 on any known host. Since wasmos consolidates
+# wasm-machine to target the wasmos runtime seam (not raw wasmtime),
+# the execd cell will be rewritten to import through
+# `wasmos-runtime-api` rather than reaching for `wasmtime-wit` directly;
+# the crate stays in-tree so its source is available for that rewrite
+# but cargo skips it until then. See
+# docs/design/wasm-machine-consolidation.md § "wasmtime-wit dep".
+exclude = ["crates/v86-fs-host", "crates/webmachine-execd"]
 
 [workspace.package]
 version = "0.1.0"

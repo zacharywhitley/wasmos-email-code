@@ -24,7 +24,7 @@ wstd = "0.6"
 wasip3.workspace = true
 v86-core = { path = "../v86-core" }
 v86-devices = { path = "../v86-devices" }
-wireguard-core = { path = "../../../wireguard-wasm/wireguard-core" }
+wireguard-core = { path = "../../../../wireguard-wasm/wireguard-core" }
 v86-host-shim = { path = "../v86-host-shim" }
 # SHA-256 for the control plane's content-hash verification path.
 # Pure Rust, no extra deps; compiles cleanly on wasm32-wasip2.

@@ -14,8 +14,8 @@ webmachine-types = { path = "../webmachine-types" }
 # stack. Provides `PasskeyState`, `PasskeyConfig`, `InMemorySessionBackend`,
 # `AuthedPrincipal`, and the `/register/begin`, `/register/finish`,
 # `/assert/begin`, `/assert/finish` axum sub-router mounted at `/v1/auth`.
-passkey-server = { path = "../../../passkey-server" }
-wireguard-core = { path = "../../../wireguard-wasm/wireguard-core" }
+passkey-server = { path = "../../../../passkey-server" }
+wireguard-core = { path = "../../../../wireguard-wasm/wireguard-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"

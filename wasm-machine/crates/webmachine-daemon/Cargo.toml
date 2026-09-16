@@ -10,7 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 webmachine-types = { path = "../webmachine-types", features = ["introspect"] }
-wireguard-core = { path = "../../../wireguard-wasm/wireguard-core" }
+wireguard-core = { path = "../../../../wireguard-wasm/wireguard-core" }
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }
