@@ -342,6 +342,26 @@ pub mod well_known {
     // a named import without ever exposing the handle to the
     // consumer.
 
+    /// Guest-exported-memory access via [`crate::ModuleInstance`]'s
+    /// `read_memory` / `write_memory` / `memory_size` /
+    /// `grow_memory` methods. Motivating workloads: fiji-shell's
+    /// JNI dispatch (walks the guest's env function-table by
+    /// reading u32 pointers) + per-actor state peek/poke.
+    ///
+    /// Distinct from [`WASMOS_MEMORY_VIEW`], which is the
+    /// borrow-scoped zero-copy view — this capability gates the
+    /// copy-based per-call variants.
+    pub const WASMOS_MODULE_INSTANCE_MEMORY: CapabilityId =
+        CapabilityId(Cow::Borrowed("wasmos:module-instance-memory"));
+
+    /// Guest-exported-table `call_indirect` invocation via
+    /// [`crate::ModuleInstance::call_indirect`]. Motivating
+    /// workload: fiji-shell's JNI dispatch reads a u32
+    /// func-pointer out of guest memory and calls it via
+    /// `__indirect_function_table` + slot index.
+    pub const WASMOS_MODULE_INSTANCE_CALL_INDIRECT: CapabilityId =
+        CapabilityId(Cow::Borrowed("wasmos:module-instance-call-indirect"));
+
     /// Dynamic wasm-code loading into a running instance
     /// (`Runtime::compile_module_and_install_into_table` +
     /// `CoreImportContext::compile_module_and_install_into_table`).

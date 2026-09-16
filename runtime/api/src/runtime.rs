@@ -921,7 +921,7 @@ pub trait ModuleInstanceImpl: Send + 'static {
     ) -> RuntimeResult<()> {
         Err(crate::error::RuntimeError::CapabilityUnavailable(
             crate::error::CapabilityError::new(
-                crate::capability::CapabilityId::from("wasmos:module-instance-memory"),
+                crate::capability::well_known::WASMOS_MODULE_INSTANCE_MEMORY,
                 Vec::new(),
             ),
         ))
@@ -936,7 +936,7 @@ pub trait ModuleInstanceImpl: Send + 'static {
     ) -> RuntimeResult<()> {
         Err(crate::error::RuntimeError::CapabilityUnavailable(
             crate::error::CapabilityError::new(
-                crate::capability::CapabilityId::from("wasmos:module-instance-memory"),
+                crate::capability::well_known::WASMOS_MODULE_INSTANCE_MEMORY,
                 Vec::new(),
             ),
         ))
@@ -946,7 +946,7 @@ pub trait ModuleInstanceImpl: Send + 'static {
     async fn memory_size(&mut self, _name: &str) -> RuntimeResult<u64> {
         Err(crate::error::RuntimeError::CapabilityUnavailable(
             crate::error::CapabilityError::new(
-                crate::capability::CapabilityId::from("wasmos:module-instance-memory"),
+                crate::capability::well_known::WASMOS_MODULE_INSTANCE_MEMORY,
                 Vec::new(),
             ),
         ))
@@ -956,7 +956,7 @@ pub trait ModuleInstanceImpl: Send + 'static {
     async fn grow_memory(&mut self, _name: &str, _delta_pages: u64) -> RuntimeResult<u64> {
         Err(crate::error::RuntimeError::CapabilityUnavailable(
             crate::error::CapabilityError::new(
-                crate::capability::CapabilityId::from("wasmos:module-instance-memory"),
+                crate::capability::well_known::WASMOS_MODULE_INSTANCE_MEMORY,
                 Vec::new(),
             ),
         ))
@@ -996,7 +996,7 @@ pub trait ModuleInstanceImpl: Send + 'static {
     ) -> RuntimeResult<Vec<CoreValue>> {
         Err(crate::error::RuntimeError::CapabilityUnavailable(
             crate::error::CapabilityError::new(
-                crate::capability::CapabilityId::from("wasmos:module-instance-call-indirect"),
+                crate::capability::well_known::WASMOS_MODULE_INSTANCE_CALL_INDIRECT,
                 Vec::new(),
             ),
         ))

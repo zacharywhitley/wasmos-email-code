@@ -167,6 +167,32 @@ impl SharedMemory {
     /// 6.5.b. Copies `bytes.len()` bytes from `bytes` into the region
     /// starting at `offset`. Same bounds-check + concurrency
     /// semantics as [`Self::read`].
+    ///
+    /// # Security posture — `&self`, not `&mut self`
+    ///
+    /// This method takes `&self` (not `&mut self`) intentionally.
+    /// [`SharedMemory`] wraps the wasm-threads shared-memory
+    /// primitive whose defining property is that MULTIPLE holders
+    /// (host + one or more guest threads) can read AND write the
+    /// same region concurrently. Rust's borrow checker cannot
+    /// model this — the shared bytes ARE the sync primitive, and
+    /// atomicity/consistency is the caller's protocol layered on
+    /// top (guest-side atomic ops, mutex/lock word in the region,
+    /// serialisation with guest execution).
+    ///
+    /// This matches wasmtime's own `SharedMemory` API exactly —
+    /// wasmtime's `SharedMemory::write(&self, ...)` is also
+    /// `&self`. Anyone holding an [`Arc`]-cloned SharedMemory
+    /// handle can write into it forever, including after being
+    /// wired into a guest via
+    /// [`crate::ExecutionContext::shared_memory_imports`].
+    ///
+    /// The security-posture rubric flags mutation-through-shared-
+    /// reference as suspicious in general; the exception here is
+    /// justified because SharedMemory IS shared by design (that's
+    /// the primitive), and callers accept the concurrency model
+    /// when they opt into `wasmos:shared-memory` capability. See
+    /// `docs/design/runtime-abstraction/security-posture.md`.
     pub fn write(&self, offset: usize, bytes: &[u8]) -> RuntimeResult<()> {
         self.inner.write(offset, bytes)
     }
