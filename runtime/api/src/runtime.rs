@@ -113,41 +113,6 @@ pub trait Runtime: Send + Sync + 'static {
         )))
     }
 
-    /// Phase 6.19 — install a caller-side exported function
-    /// into a slot in a Wasm table exported by a
-    /// [`ModuleInstance`].
-    ///
-    /// Motivating workload: fiji-jit-broker's dylink loader
-    /// post-instantiation phase, which resolves guest+peer
-    /// funcref cross-references by mutating shared table
-    /// slots. In wasmtime terms:
-    ///
-    /// ```ignore
-    /// let f = source.get_func(&mut store, "some_export")?;
-    /// dest_table.set(&mut store, slot, Ref::Func(Some(f)))?;
-    /// ```
-    ///
-    /// **Status**: API stub. The Fiji-jit-broker migration
-    /// (Rank #2) needs this AFTER the PreparedInstance / import-
-    /// wire-up phase (6.16-6.18) has landed; the two primitives
-    /// compose. Adapters return
-    /// `CapabilityUnavailable(wasmos:table-funcref-forward)`.
-    /// See design doc
-    /// `docs/design/runtime-abstraction/phase-6-19-table-funcref-forward.md`.
-    async fn install_funcref_into_table(
-        &self,
-        _dest_instance: &mut ModuleInstance,
-        _dest_table_name: &str,
-        _slot: u32,
-        _source_instance: &ModuleInstance,
-        _source_export_name: &str,
-    ) -> RuntimeResult<()> {
-        Err(RuntimeError::CapabilityUnavailable(CapabilityError::new(
-            crate::capability::well_known::WASMOS_TABLE_FUNCREF_FORWARD,
-            self.metadata().capabilities.iter().cloned().collect(),
-        )))
-    }
-
     /// Phase 6.18 — begin a two-phase instantiation via a
     /// [`PreparedInstance`] builder.
     ///
