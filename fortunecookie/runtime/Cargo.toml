@@ -15,6 +15,12 @@ exclude = [
     # `cargo build` at the workspace root doesn't try to build a
     # wasm-only crate for the native target.
     "crates/fc-opa-bridge",
+    # security-model-predicate-fixture-verified-user is the FC-0031
+    # Phase 6 end-to-end predicate fixture — a cargo-component guest
+    # that exports `security-model:predicate@0.1.0`. Same reason as
+    # the two above: it builds only for wasm32-unknown-unknown via
+    # `cargo component build` inside the crate.
+    "crates/security-model-predicate-fixture-verified-user",
 ]
 
 [workspace.package]

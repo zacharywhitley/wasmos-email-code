@@ -4766,6 +4766,7 @@ dependencies = [
  "thiserror 2.0.19",
  "tokio",
  "wasmos-runtime-api",
+ "wasmos-runtime-wasmtime-v48",
 ]
 
 [[package]]

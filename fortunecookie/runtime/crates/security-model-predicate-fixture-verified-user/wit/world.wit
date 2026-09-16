@@ -1,0 +1,79 @@
+// FC-0031 Phase 6 fixture — implements the standard
+// security-model:predicate@0.1.0 world. The WIT source is
+// duplicated here (rather than referenced via a wit-deps
+// pointer) so `cargo component build` inside this excluded
+// crate has a self-contained WIT tree. The two copies MUST
+// stay in sync with
+// ../security-model-predicate-wasmos/wit/predicate.wit; the
+// checked-in `verified-user.wasm` bytes are the enforcement
+// artefact — if the WIT drifts here, the host's
+// content-hash check surfaces the drift as
+// PredicateError::ContentHashMismatch.
+
+package security-model:predicate@0.1.0;
+
+interface predicate {
+    variant decision {
+        allow,
+        deny,
+    }
+
+    record principal-ref {
+        principal-type: string,
+        id: string,
+    }
+
+    // cargo-component's WIT parser refuses reserved-keyword
+    // identifiers, so the type-named cases (`bool`, `string`,
+    // `u64`, `s64`, `bytes`) are `%`-escaped here. The %-prefix
+    // is a syntactic escape only — the actual case name in the
+    // Wasm component's variant is unescaped (`bool`, `string`,
+    // …), matching the discriminant strings the host's
+    // `security-model-predicate-wasmos::marshal` module uses on
+    // the wire.
+    variant attribute-value {
+        %bool(bool),
+        %string(string),
+        %u64(u64),
+        %s64(s64),
+        // RFC-3339 wall-clock instant, string-encoded.
+        datetime(string),
+        // Opaque byte payload.
+        %bytes(list<u8>),
+        // Cross-reference to another principal.
+        principal(principal-ref),
+        // Opaque resource identifier.
+        %resource(string),
+        // "Known but unset" — distinct from "not in the context."
+        absent,
+    }
+
+    record attribute-pair {
+        name: string,
+        value: attribute-value,
+    }
+
+    record relationship-edge {
+        name: string,
+        // `from` is a WIT keyword; the field name on the wire is
+        // still `from` (the %-prefix is a syntactic escape).
+        %from: string,
+        to: string,
+    }
+
+    record context {
+        principal: principal-ref,
+        attributes: list<attribute-pair>,
+        relationships: list<relationship-edge>,
+        now: s64,
+        %resource: option<string>,
+    }
+
+    // Predicate entry point. `ctx` is the full IssuanceContext view;
+    // the return value drives the FC-0031 §Phase 5 rule evaluator.
+    evaluate: func(ctx: context) -> decision;
+}
+
+world predicate-world {
+    export predicate;
+}

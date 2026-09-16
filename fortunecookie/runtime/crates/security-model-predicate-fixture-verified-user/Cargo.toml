@@ -1,0 +1,29 @@
+[package]
+name        = "security-model-predicate-fixture-verified-user"
+version     = "0.1.0"
+edition     = "2021"
+license     = "Apache-2.0"
+description = "FC-0031 Phase 6 fixture — a cargo-component guest exporting `security-model:predicate@0.1.0`. Evaluates the context's `verified` attribute: `Allow` when the attribute is present and true, `Deny` otherwise. Used by `security-model-predicate-wasmos::tests::live_predicate` to close the end-to-end predicate loop against the wasmos-runtime-wasmtime-v48 adapter."
+publish     = false
+
+# This crate is deliberately excluded from the runtime workspace (see
+# ../../Cargo.toml [workspace] exclude). It builds only for
+# wasm32-unknown-unknown via `cargo component build` from inside this
+# directory. `cargo build` at the workspace root would try to compile
+# it as a native crate — that would fail because wit-bindgen-rt only
+# supports the guest targets.
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Guest-side runtime for wit-bindgen'd bindings. Pinned to the same
+# 0.44 line the sibling fc-admission-component uses so the generated
+# bindings stay ABI-compatible with what wasmos hosts today.
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[package.metadata.component]
+package = "security-model:predicate-fixture"
+
+[package.metadata.component.target]
+path = "wit"
+world = "predicate-world"

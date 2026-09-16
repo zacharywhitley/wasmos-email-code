@@ -334,13 +334,32 @@ impl WasmosRegistry {
                 id: id.to_string(),
                 reason: format!("instantiate: {e}"),
             })?;
-        let results = instance
-            .call_export("evaluate", &[ctx_value])
-            .await
-            .map_err(|e| PredicateError::RuntimeFailure {
-                id: id.to_string(),
-                reason: format!("call evaluate: {e}"),
-            })?;
+        // The predicate WIT world exports the `evaluate` function
+        // through the `security-model:predicate/predicate@0.1.0`
+        // interface. wasmtime's dotted-export naming convention
+        // spells that as `"iface#method"` — the plain
+        // `"evaluate"` form only works for root-level exports,
+        // which our world isn't. Fall back to the plain form
+        // when the qualified name misses so a caller who authors
+        // a bespoke world exporting `evaluate` at the root
+        // continues to work.
+        const QUALIFIED: &str = "security-model:predicate/predicate@0.1.0#evaluate";
+        let results = match instance.call_export(QUALIFIED, &[ctx_value.clone()]).await {
+            Ok(r) => r,
+            Err(e) if is_missing_export(&e) => instance
+                .call_export("evaluate", &[ctx_value])
+                .await
+                .map_err(|e| PredicateError::RuntimeFailure {
+                    id: id.to_string(),
+                    reason: format!("call evaluate: {e}"),
+                })?,
+            Err(e) => {
+                return Err(PredicateError::RuntimeFailure {
+                    id: id.to_string(),
+                    reason: format!("call evaluate: {e}"),
+                });
+            }
+        };
         marshal::lift_decision(id, &results)
     }
 
@@ -425,6 +444,12 @@ pub fn adapt_reference_closure(
     closure: PredicateFn,
 ) {
     reference.register(spec, closure);
+}
+
+fn is_missing_export(err: &wasmos_runtime_api::RuntimeError) -> bool {
+    matches!(err, wasmos_runtime_api::RuntimeError::MissingImport(_))
+        || err.to_string().contains("missing import")
+        || err.to_string().contains("no export named")
 }
 
 fn block_on<F: std::future::Future<Output = T>, T>(f: F) -> T {

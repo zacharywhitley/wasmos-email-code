@@ -1,0 +1,7 @@
+# Same rationale as fc-admission-component/.cargo/config.toml:
+# fix the build target to wasm32-unknown-unknown so Rust std does
+# NOT pull the WASI-preview1 imports that would clash with wasi:cli
+# on the host side. This predicate needs no WASI — every input it
+# consumes flows through the component-model `evaluate` export.
+[build]
+target = "wasm32-unknown-unknown"
