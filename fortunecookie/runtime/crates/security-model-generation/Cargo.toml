@@ -1,0 +1,19 @@
+[package]
+name        = "security-model-generation"
+version     = "0.1.0"
+description = "FC-0032 Phase 3 — authority generations. Every change to authority creates a new immutable generation; verification runs on the candidate; commit is atomic. Components MUST NOT observe unverified generations (§17). This crate owns the AuthorityGeneration record + GenerationStore trait + a reference in-memory store."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+security-model-core      = { path = "../security-model-core" }
+security-model-authority = { path = "../security-model-authority" }
+security-model-policy    = { path = "../security-model-policy" }
+sha2.workspace     = true
+serde.workspace    = true
+serde_json.workspace = true
+thiserror.workspace = true
+hex.workspace      = true
