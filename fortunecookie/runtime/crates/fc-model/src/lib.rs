@@ -46,4 +46,7 @@ impl From<ExitCode> for i32 {
 
 pub mod attenuate;
 pub mod eval;
+pub mod explain;
+pub mod generate_sdk;
 pub mod inspect;
+pub mod visualize;

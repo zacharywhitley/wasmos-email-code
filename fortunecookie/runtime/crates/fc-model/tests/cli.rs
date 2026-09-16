@@ -280,6 +280,183 @@ fn eval_uses_predicate_mock_flag() {
     let _ = std::fs::remove_dir(&dir);
 }
 
+// ── explain ─────────────────────────────────────────────────────
+
+#[test]
+fn explain_renders_trace_tree_with_short_circuit_evidence() {
+    let dir = tempdir("fc-model-explain");
+    let model = write_file(&dir, "model.json", &compiled_model_json());
+    // A two-child All whose first child is `any {}` (vacuous deny)
+    // -> the whole All denies at the first child, and the explain
+    // trace should list exactly one child under the root.
+    let rule = write_file(
+        &dir,
+        "rule.json",
+        r#"{
+            "kind": "all",
+            "children": [
+                { "kind": "any", "children": [] },
+                { "kind": "predicate", "id": "trap" }
+            ]
+        }"#,
+    );
+    let identity = write_file(
+        &dir,
+        "identity.json",
+        r#"{
+            "principal": { "principal_type": "user", "id": "alice" },
+            "attributes": {},
+            "relationships": []
+        }"#,
+    );
+
+    let out = Command::new(bin())
+        .arg("explain")
+        .arg("--model")
+        .arg(&model)
+        .arg("--rule")
+        .arg(&rule)
+        .arg("--identity")
+        .arg(&identity)
+        .arg("--json")
+        .output()
+        .expect("spawn fc-model");
+    assert!(!out.status.success(), "expected Deny exit (1)");
+    assert_eq!(out.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["decision"], "deny");
+    // Root is `all` and MUST list exactly one child (the vacuous
+    // `any` at position 0) — evidence of short-circuit before the
+    // trap predicate was reached.
+    assert_eq!(report["trace"]["root"]["kind"], "all");
+    assert_eq!(report["trace"]["root"]["children"].as_array().unwrap().len(), 1);
+
+    let _ = std::fs::remove_file(&model);
+    let _ = std::fs::remove_file(&rule);
+    let _ = std::fs::remove_file(&identity);
+    let _ = std::fs::remove_dir(&dir);
+}
+
+// ── visualize ───────────────────────────────────────────────────
+
+#[test]
+fn visualize_dot_output_is_valid_digraph() {
+    let dir = tempdir("fc-model-visualize-dot");
+    let model = write_file(&dir, "model.json", &compiled_model_json());
+    let out = Command::new(bin())
+        .arg("visualize")
+        .arg("--model")
+        .arg(&model)
+        .arg("--format")
+        .arg("dot")
+        .output()
+        .expect("spawn fc-model");
+    assert!(out.status.success());
+    let s = String::from_utf8(out.stdout).unwrap();
+    assert!(s.starts_with("digraph security_model"));
+    assert!(s.contains("principal:user"));
+    assert!(s.contains("resource:path"));
+    assert!(s.contains("cap:wasi:fs/read@1.0.0"));
+    let _ = std::fs::remove_file(&model);
+    let _ = std::fs::remove_dir(&dir);
+}
+
+#[test]
+fn visualize_mermaid_output_starts_with_flowchart() {
+    let dir = tempdir("fc-model-visualize-mmd");
+    let model = write_file(&dir, "model.json", &compiled_model_json());
+    let out = Command::new(bin())
+        .arg("visualize")
+        .arg("--model")
+        .arg(&model)
+        .arg("--format")
+        .arg("mermaid")
+        .output()
+        .expect("spawn fc-model");
+    assert!(out.status.success());
+    let s = String::from_utf8(out.stdout).unwrap();
+    assert!(s.contains("flowchart TB"));
+    assert!(s.contains("p_user"));
+    assert!(s.contains("r_path"));
+    let _ = std::fs::remove_file(&model);
+    let _ = std::fs::remove_dir(&dir);
+}
+
+#[test]
+fn visualize_unknown_format_exits_config() {
+    let dir = tempdir("fc-model-visualize-bad");
+    let model = write_file(&dir, "model.json", &compiled_model_json());
+    let status = Command::new(bin())
+        .arg("visualize")
+        .arg("--model")
+        .arg(&model)
+        .arg("--format")
+        .arg("svg")
+        .status()
+        .expect("spawn fc-model");
+    assert_eq!(status.code(), Some(65));
+    let _ = std::fs::remove_file(&model);
+    let _ = std::fs::remove_dir(&dir);
+}
+
+// ── generate-sdk ────────────────────────────────────────────────
+
+#[test]
+fn generate_sdk_rust_produces_a_module_with_capabilities() {
+    let dir = tempdir("fc-model-gensdk");
+    let model = write_file(&dir, "model.json", &compiled_model_json());
+    let out = Command::new(bin())
+        .arg("generate-sdk")
+        .arg("--model")
+        .arg(&model)
+        .output()
+        .expect("spawn fc-model");
+    assert!(out.status.success());
+    let s = String::from_utf8(out.stdout).unwrap();
+    assert!(s.contains("pub mod ai_tegmentum_test"));
+    assert!(s.contains("pub const MODEL_ID"));
+    assert!(s.contains("pub const WASI_FS_READ: &str = \"wasi:fs/read@1.0.0\";"));
+    let _ = std::fs::remove_file(&model);
+    let _ = std::fs::remove_dir(&dir);
+}
+
+#[test]
+fn generate_sdk_module_override_wins() {
+    let dir = tempdir("fc-model-gensdk-override");
+    let model = write_file(&dir, "model.json", &compiled_model_json());
+    let out = Command::new(bin())
+        .arg("generate-sdk")
+        .arg("--model")
+        .arg(&model)
+        .arg("--module")
+        .arg("my_custom_name")
+        .output()
+        .expect("spawn fc-model");
+    assert!(out.status.success());
+    let s = String::from_utf8(out.stdout).unwrap();
+    assert!(s.contains("pub mod my_custom_name {"));
+    assert!(!s.contains("pub mod ai_tegmentum_test"));
+    let _ = std::fs::remove_file(&model);
+    let _ = std::fs::remove_dir(&dir);
+}
+
+#[test]
+fn generate_sdk_unknown_language_exits_config() {
+    let dir = tempdir("fc-model-gensdk-bad");
+    let model = write_file(&dir, "model.json", &compiled_model_json());
+    let status = Command::new(bin())
+        .arg("generate-sdk")
+        .arg("--model")
+        .arg(&model)
+        .arg("--language")
+        .arg("typescript")
+        .status()
+        .expect("spawn fc-model");
+    assert_eq!(status.code(), Some(65));
+    let _ = std::fs::remove_file(&model);
+    let _ = std::fs::remove_dir(&dir);
+}
+
 // ── attenuate ────────────────────────────────────────────────────
 
 #[test]

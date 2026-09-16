@@ -177,7 +177,7 @@ fn read_json<T: serde::de::DeserializeOwned>(
     })
 }
 
-fn parse_kv_decision(s: &str) -> Result<(String, Decision), String> {
+pub(crate) fn parse_kv_decision(s: &str) -> Result<(String, Decision), String> {
     let (k, v) = s
         .split_once('=')
         .ok_or_else(|| format!("expected `id=allow|deny`, got `{s}`"))?;
@@ -189,7 +189,7 @@ fn parse_kv_decision(s: &str) -> Result<(String, Decision), String> {
     Ok((k.trim().to_string(), d))
 }
 
-fn parse_kv_approval(s: &str) -> Result<(String, ApprovalDecision), String> {
+pub(crate) fn parse_kv_approval(s: &str) -> Result<(String, ApprovalDecision), String> {
     let (k, v) = s
         .split_once('=')
         .ok_or_else(|| format!("expected `id=<state>`, got `{s}`"))?;
