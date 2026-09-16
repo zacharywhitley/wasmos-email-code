@@ -4640,6 +4640,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "security-model-verifier-z3-wasmos"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "security-model-authority",
+ "security-model-core",
+ "security-model-policy",
+ "security-model-verifier",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.19",
+ "tokio",
+ "wasmos-runtime-api",
+]
+
+[[package]]
 name = "security-model-wit"
 version = "0.1.0"
 dependencies = [

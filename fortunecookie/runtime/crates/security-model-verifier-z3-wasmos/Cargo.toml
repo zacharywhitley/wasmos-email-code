@@ -1,0 +1,37 @@
+[package]
+name        = "security-model-verifier-z3-wasmos"
+version     = "0.1.0"
+description = "FC-0032 Phase 4b — Z3-wasm Solver adapter. Implements `security_model_verifier::Solver` by encoding SolverInput to SMT-LIB2, invoking the z3-cli.component.wasm from ~/git/z3-wasm/ via `wasmos-runtime-api::Runtime` (per ADR-0029), and decoding the z3 output back into Counterexamples. Mirrors the security-model-predicate-wasmos adapter pattern."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# Two-part surface: the SMT encoder + decoder + runner trait are
+# unconditional; the wasmos-runtime-api-backed Z3Runner sits behind
+# the default `wasmos-runtime` feature so consumers who only want
+# the pure-Rust plumbing (unit tests, external solver bridges) can
+# skip pulling the runtime crate in.
+[features]
+default = ["wasmos-runtime"]
+wasmos-runtime = ["dep:wasmos-runtime-api", "dep:bytes", "dep:tokio", "dep:tempfile"]
+
+[dependencies]
+security-model-authority = { path = "../security-model-authority" }
+security-model-core      = { path = "../security-model-core" }
+security-model-verifier  = { path = "../security-model-verifier" }
+security-model-policy    = { path = "../security-model-policy" }
+serde.workspace     = true
+thiserror.workspace = true
+async-trait = "0.1"
+
+# Feature-gated: only pulled when the wasmos-runtime backend is
+# selected. The pure Rust encoder + decoder + Solver trait shape
+# compile without any of these deps.
+wasmos-runtime-api = { path = "../../../../runtime/api", optional = true }
+bytes = { version = "1", optional = true }
+tokio = { version = "1", default-features = false, features = ["sync", "rt", "time", "macros"], optional = true }
+tempfile = { version = "3", optional = true }
+
+[dev-dependencies]
