@@ -530,6 +530,13 @@ pub(crate) struct WasmtimeModuleInstance {
     pub(crate) name: String,
     pub(crate) store: Store<()>,
     pub(crate) instance: wasmtime::Instance,
+    /// Phase 6.14 — consumer-state carrier for core-module
+    /// instances. Populated from `ExecutionContext::consumer_state`
+    /// at instantiate time; accessed via `consumer_state_mut`.
+    /// Distinct from the component-model path, which threads
+    /// consumer_state through `AdapterHostState` inside the Store's
+    /// data.
+    pub(crate) consumer_state: Option<Box<dyn std::any::Any + Send + 'static>>,
 }
 
 #[async_trait]
@@ -638,6 +645,12 @@ impl ModuleInstanceImpl for WasmtimeModuleInstance {
             memory,
             store: &mut self.store,
         })))
+    }
+
+    fn consumer_state_mut(
+        &mut self,
+    ) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
+        self.consumer_state.as_deref_mut()
     }
 
     async fn call_indirect(

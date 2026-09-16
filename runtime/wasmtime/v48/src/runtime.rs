@@ -14,9 +14,9 @@ use async_trait::async_trait;
 use wasmos_runtime_api::capability::well_known::{
     WASI_FILESYSTEM, WASI_HTTP, WASI_P2, WASM_BULK_MEMORY, WASM_COMPONENT_MODEL, WASM_EXCEPTIONS,
     WASM_GC, WASM_REFERENCE_TYPES, WASM_THREADS, WASMOS_ASYNC, WASMOS_COMPILE_CACHE,
-    WASMOS_COOPERATIVE_PREEMPTION, WASMOS_EPOCH_INTERRUPTION, WASMOS_FUEL, WASMOS_MEMORY_VIEW,
-    WASMOS_POOLING_ALLOCATOR, WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS, WASMOS_SHARED_MEMORY,
-    WASMOS_SHARED_MEMORY_IMPORTS,
+    WASMOS_CONSUMER_STATE, WASMOS_COOPERATIVE_PREEMPTION, WASMOS_EPOCH_INTERRUPTION, WASMOS_FUEL,
+    WASMOS_MEMORY_VIEW, WASMOS_POOLING_ALLOCATOR, WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS,
+    WASMOS_SHARED_MEMORY, WASMOS_SHARED_MEMORY_IMPORTS,
 };
 use wasmos_runtime_api::component::{CompiledComponent, CompiledModule, ComponentSource};
 use wasmos_runtime_api::config::{CompileOptions, OptimizationLevel, RuntimeConfig};
@@ -298,6 +298,7 @@ fn default_capabilities() -> RuntimeCapabilities {
         WASMOS_SHARED_MEMORY, // Phase 8e — SharedMemory::new via create_shared_memory
         WASMOS_SHARED_MEMORY_IMPORTS, // Phase 6.11 Session 4 — wire host-allocated SharedMemory to guest via Linker::define
         WASMOS_MEMORY_VIEW, // Phase 6.13 — zero-copy MemoryView via wasmtime::Memory::data
+        WASMOS_CONSUMER_STATE, // Phase 6.14 — consumer_state carrier on ModuleInstance
         WASMOS_COOPERATIVE_PREEMPTION, // Phase 6.10 D1 Session 2 — yield-import trampoline + typed-trap catch (see preemption.rs)
                                        //
                                        // Deliberately NOT declared (Phase 7 capability-honesty
@@ -686,15 +687,27 @@ impl Runtime for WasmtimeV48Runtime {
         // asks for more memory.
         store.limiter(|state| state as &mut dyn wasmtime::ResourceLimiter);
 
-        // Apply fuel when the caller sets it. The engine is built
-        // with `Config::consume_fuel(true)` (see `build_engine`), so
+        // Apply fuel. The engine is built with
+        // `Config::consume_fuel(true)` (see `build_engine`) so
         // `Store::set_fuel` is a valid path; the `wasmos:fuel`
-        // capability is declared in `default_capabilities()`.
-        if let Some(fuel) = effective_limits.fuel {
-            store
-                .set_fuel(fuel)
-                .map_err(|e| internal(e, Some("set_fuel")))?;
-        }
+        // capability is declared in `default_capabilities()`. Two
+        // shapes:
+        //
+        //   * Caller opted into a specific fuel budget →
+        //     `Store::set_fuel(N)`.
+        //   * Caller didn't set fuel → `Store::set_fuel(u64::MAX)`
+        //     so consume_fuel(true) doesn't starve a guest that
+        //     never asked for fuel accounting. Wasmtime's
+        //     consume_fuel default is 0 fuel remaining, which
+        //     would trap on the first instruction (see the
+        //     `all fuel consumed` error). This preserves the
+        //     pre-2026-09-16 "no fuel = no cap" behaviour for
+        //     callers that don't consume the wasmos:fuel
+        //     capability.
+        let fuel_to_set = effective_limits.fuel.unwrap_or(u64::MAX);
+        store
+            .set_fuel(fuel_to_set)
+            .map_err(|e| internal(e, Some("set_fuel")))?;
 
         // Bump component-model hostcall fuel — the byte budget for
         // data copied across the guest/host boundary in one call.
@@ -892,7 +905,7 @@ impl Runtime for WasmtimeV48Runtime {
     async fn instantiate_module(
         &self,
         module: &wasmos_runtime_api::CompiledModule,
-        context: wasmos_runtime_api::ExecutionContext,
+        mut context: wasmos_runtime_api::ExecutionContext,
     ) -> RuntimeResult<wasmos_runtime_api::ModuleInstance> {
         // Phase 6.5 + 6.5.a — core-module direct-call primitive with
         // host import wiring. Instantiation uses a fresh
@@ -919,6 +932,18 @@ impl Runtime for WasmtimeV48Runtime {
         // immediately. u64::MAX/2 avoids arithmetic overflow in the
         // +delta computation (Phase 6.2 latent bug).
         store.set_epoch_deadline(u64::MAX / 2);
+        // Same rationale for fuel: the engine has
+        // `consume_fuel(true)` (Phase 8f, 2026-09-16) so a store
+        // that never sets fuel starts at 0 and traps on the first
+        // instruction. Seed with u64::MAX so this core-module
+        // instantiate path doesn't require every caller to opt
+        // into the wasmos:fuel capability. Callers who DO care
+        // about fuel accounting land on the Component
+        // `instantiate` path where ExecutionLimits.fuel flows
+        // through.
+        store
+            .set_fuel(u64::MAX)
+            .map_err(|e| internal(e, Some("set_fuel(module-instance)")))?;
 
         let mut linker = wasmtime::Linker::<()>::new(&self.engine);
 
@@ -1186,6 +1211,7 @@ impl Runtime for WasmtimeV48Runtime {
                 name: module.name().to_string(),
                 store,
                 instance,
+                consumer_state: context.consumer_state.take(),
             });
         Ok(wasmos_runtime_api::ModuleInstance::from_impl(handle))
     }

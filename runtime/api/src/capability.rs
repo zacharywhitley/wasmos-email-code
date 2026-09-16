@@ -317,4 +317,14 @@ pub mod well_known {
     /// lifetime declare this capability.
     pub const WASMOS_MEMORY_VIEW: CapabilityId =
         CapabilityId(Cow::Borrowed("wasmos:memory-view"));
+
+    /// Consumer-state carrier on `ModuleInstance`
+    /// (Phase 6.14). Motivating workload: openjdk-core's
+    /// `Store<VmState>` custom state slot in the fiji-substrate
+    /// → wasmos-runtime-api migration. Adapters that expose
+    /// `ExecutionContext::consumer_state` through
+    /// `ModuleInstance::consumer_state_mut` declare this
+    /// capability.
+    pub const WASMOS_CONSUMER_STATE: CapabilityId =
+        CapabilityId(Cow::Borrowed("wasmos:consumer-state"));
 }

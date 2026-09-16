@@ -717,6 +717,32 @@ impl ModuleInstance {
         self.inner.memory_view(name)
     }
 
+    /// Phase 6.14 — mutable access to the consumer state supplied
+    /// via [`crate::ExecutionContext::consumer_state`] at
+    /// instantiation. Returns `None` if the consumer did not
+    /// register any state, or the concrete type escape hatch
+    /// (`Any`-downcast) fails — callers apply `.downcast_mut::<T>()`
+    /// to reach their concrete type.
+    ///
+    /// Symmetric to the host-callback side's
+    /// [`crate::HostCallContext::consumer_state`]: this method
+    /// gives the outer Rust code (the caller of
+    /// [`Runtime::instantiate_module`]) the same handle,
+    /// letting VM-side state persist across export calls without
+    /// each call routing through a host-callback closure.
+    ///
+    /// Motivating workload: fiji-substrate's openjdk-core, whose
+    /// `WasmVm` holds `Store<VmState>` today with dozens of
+    /// custom fields (`call_gate`, `indirection_map`, telemetry,
+    /// GC bookkeeping). Migration to wasmos requires reaching that
+    /// state from the outer Rust code. See
+    /// `docs/design/runtime-abstraction/phase-6-14-consumer-state-carrier.md`.
+    pub fn consumer_state_mut(
+        &mut self,
+    ) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
+        self.inner.consumer_state_mut()
+    }
+
     /// Call an exported function via a guest-exported function-
     /// table slot, in a `call_indirect`-shaped pattern. Consumer-
     /// side analogue to the wasm `call_indirect` opcode.
@@ -898,6 +924,17 @@ pub trait ModuleInstanceImpl: Send + 'static {
                 Vec::new(),
             ),
         ))
+    }
+
+    /// Phase 6.14 — mutable access to the consumer state supplied
+    /// via [`crate::ExecutionContext::consumer_state`] at
+    /// instantiation. Default returns `None`; adapters that
+    /// carry consumer state on their module-instance shape
+    /// override this to expose the state to outer-Rust callers.
+    fn consumer_state_mut(
+        &mut self,
+    ) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
+        None
     }
 
     /// Call a guest-exported function-table slot with the given
