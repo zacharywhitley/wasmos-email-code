@@ -22,6 +22,22 @@ package fortunecookie:broker-http-wasi@0.1.0;
 /// implementation, which builds a hyper request and delegates the
 /// transport to the [`WasiHttpHooks::send_request`] hook the embedder
 /// installs on the store's [`WasiHttpCtxView`].
+///
+/// # WASI version pin: `@0.2.12` (deliberately divergent)
+///
+/// The rest of fortunecookie pins `wasi:*@0.2.6` (see FC-0009 §
+/// WASI version pins), but this WIT imports `wasi:http/types@0.2.12`.
+/// The divergence is deliberate: `wasmtime-wasi-http` 48 embeds the
+/// `wasi:http/types@0.2.12` type surface at the ABI level, and this
+/// crate's guest-facing wasi-http facade MUST bind against that
+/// version to reuse wasmtime-wasi-http's `outgoing-request` /
+/// `future-incoming-response` resource types verbatim (they cross
+/// the FC-0011 gates + the hyper transport as the exact resources
+/// wasmtime-wasi-http mints).
+///
+/// When the wasmtime-wasi-http major bumps and pulls a new wasi:http
+/// pin, this line moves with it — this crate's pin tracks wasmtime's
+/// ABI schedule, not FC-0009's normative pin table.
 interface wasi-http {
     use wasi:http/types@0.2.12.{outgoing-request, future-incoming-response};
 

@@ -2139,13 +2139,13 @@ fn reflection_guest(
 /// Build a fixture [`BrokerRegistry`] with two [`ReflectionTestBroker`]
 /// instances registered under distinct canonical interface-ids —
 /// mirroring the `wasi:filesystem/types@0.2.6` +
-/// `wasi:http/types@0.2.0` pair the FC-0015 integration test uses.
+/// `wasi:http/types@0.2.6` pair the FC-0015 integration test uses.
 fn reflection_fixture_registry() -> std::sync::Arc<fc_broker_registry::BrokerRegistry> {
     let fs = std::sync::Arc::new(ReflectionTestBroker {
         iface: fc_broker::InterfaceId::new("wasi", "filesystem", "types", "0.2.6"),
     });
     let http = std::sync::Arc::new(ReflectionTestBroker {
-        iface: fc_broker::InterfaceId::new("wasi", "http", "types", "0.2.0"),
+        iface: fc_broker::InterfaceId::new("wasi", "http", "types", "0.2.6"),
     });
     let mut registry = fc_broker_registry::BrokerRegistry::new();
     registry.register(fs).expect("register fs stub");

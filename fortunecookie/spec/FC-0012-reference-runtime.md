@@ -873,8 +873,8 @@ target_specs = ["FC-0001", "FC-0002", "FC-0003", "FC-0004", "FC-0005",
 "wasi:clocks/monotonic-clock" = "0.2.6"
 "wasi:random/random"          = "0.2.6"
 "wasi:filesystem/types"       = "0.2.6"
-"wasi:http/types"             = "0.2.0"
-"wasi:http/outgoing-handler"  = "0.2.0"
+"wasi:http/types"             = "0.2.6"
+"wasi:http/outgoing-handler"  = "0.2.6"
 
 [capabilities.supported]
 wasi_clocks     = true

@@ -192,7 +192,7 @@ same string `Manifest::static_grants` uses as its map key.
 Example: an FC envelope declaring two static grants renders as:
 
 ```
-scope: "wasi:filesystem/types@0.2.6 wasi:http/outgoing-handler@0.2.0"
+scope: "wasi:filesystem/types@0.2.6 wasi:http/outgoing-handler@0.2.6"
 ```
 
 Interfaces are sorted lexicographically before joining so the

@@ -127,7 +127,7 @@ Every step prints a heading. Numbers below match the console output.
    both the missing interface and the currently-registered set.
    The demo drives both the successful lookup (for
    `wasi:filesystem/types@0.2.6`) and the miss (for
-   `wasi:http/types@0.2.0`), which is the exact diagnostic operators
+   `wasi:http/types@0.2.6`), which is the exact diagnostic operators
    observe when a grant asks for a broker the runtime never wired
    up.
 
@@ -203,7 +203,7 @@ broker-cookie — an fc-broker-fs materialisation demo
 ## 7. Look up the broker by interface-id
   lookup(wasi:filesystem/types@0.2.6) = ok
   broker.interface_id  = wasi:filesystem/types@0.2.6
-  lookup(wasi:http/types@0.2.0) = err UnknownInterface, known = ["wasi:filesystem/types@0.2.6"]
+  lookup(wasi:http/types@0.2.6) = err UnknownInterface, known = ["wasi:filesystem/types@0.2.6"]
 
 ## 8. Read authorised file `data.txt` via the looked-up broker
   bytes read           = 24

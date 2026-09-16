@@ -41,8 +41,8 @@ target_specs = [
 "wasi:clocks/monotonic-clock" = "0.2.6"
 "wasi:random/random"          = "0.2.6"
 "wasi:filesystem/types"       = "0.2.6"
-"wasi:http/types"             = "0.2.0"
-"wasi:http/outgoing-handler"  = "0.2.0"
+"wasi:http/types"             = "0.2.6"
+"wasi:http/outgoing-handler"  = "0.2.6"
 
 [capabilities.supported]
 wasi_clocks     = true

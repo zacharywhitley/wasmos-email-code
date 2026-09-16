@@ -54,7 +54,7 @@ for the wasmtime layer:
    `registry.get_or_error(&wasi_filesystem_types)` — the shape the
    runtime's hot path uses to discover the concrete broker for an
    `EffectiveGrant`'s interface. The demo also shows the negative
-   case (`wasi:http/types@0.2.0`), which surfaces as a structured
+   case (`wasi:http/types@0.2.6`), which surfaces as a structured
    `RegistryError::UnknownInterface { requested, known }` naming
    the missing interface and the currently-registered set.
 5. **Run 1 — good grant.** An `EffectiveGrant` for

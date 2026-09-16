@@ -241,7 +241,7 @@ Interfaces SHALL define, in their FC-0011 vocabulary entry, what
 
 - `wasi:filesystem/types@0.2.6` — `path-prefix` narrows when the child
   prefix is a prefix-string of the parent prefix.
-- `wasi:http/outgoing-handler@0.2.0` — `authority` list narrows when
+- `wasi:http/outgoing-handler@0.2.6` — `authority` list narrows when
   the child list is a subset; `methods` narrows the same way.
 - `wasi:sockets/tcp@0.2.6` — `authority-cidr` narrows when the child
   CIDR is contained in the parent.
@@ -392,7 +392,7 @@ lives in FC-0011; this section is the mandatory core.
 - Constraints: `deterministic` (bool). When `true`, the broker returns a
   seeded generator; the seed source is a broker configuration.
 
-### `wasi:http/outgoing-handler@0.2.0`
+### `wasi:http/outgoing-handler@0.2.6`
 
 - Constraints:
   - `authority` (`list-string`) — allowed hosts. Narrowing: subset.
@@ -436,9 +436,9 @@ predictable. The complete pinned set for `fortunecookie:*@0.1.0`:
 | `wasi:random/random`                 | `0.2.6`        |
 | `wasi:filesystem/types`              | `0.2.6`        |
 | `wasi:filesystem/preopens`           | `0.2.6`        |
-| `wasi:http/types`                    | `0.2.0`        |
-| `wasi:http/outgoing-handler`         | `0.2.0`        |
-| `wasi:http/incoming-handler`         | `0.2.0`        |
+| `wasi:http/types`                    | `0.2.6`        |
+| `wasi:http/outgoing-handler`         | `0.2.6`        |
+| `wasi:http/incoming-handler`         | `0.2.6`        |
 | `wasi:sockets/tcp`                   | `0.2.6`        |
 | `wasi:sockets/udp`                   | `0.2.6`        |
 

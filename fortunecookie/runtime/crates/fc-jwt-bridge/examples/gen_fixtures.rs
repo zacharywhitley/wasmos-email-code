@@ -121,7 +121,7 @@ fn single_iface_envelope() -> Vec<u8> {
 fn multi_iface_envelope() -> Vec<u8> {
     let mut grants = BTreeMap::new();
     grants.insert(
-        InterfaceId::new("wasi", "http", "outgoing-handler", "0.2.0"),
+        InterfaceId::new("wasi", "http", "outgoing-handler", "0.2.6"),
         StaticGrant {
             operations: vec!["send".into()],
             constraints: vec![],
@@ -296,7 +296,7 @@ fn emit_project_multi_interface(root: &Path) {
     let payload: serde_json::Value = serde_json::from_slice(&payload_bytes).expect("payload json");
     let scope = payload["scope"].as_str().expect("scope");
     assert_eq!(
-        scope, "wasi:filesystem/types@0.2.6 wasi:http/outgoing-handler@0.2.0",
+        scope, "wasi:filesystem/types@0.2.6 wasi:http/outgoing-handler@0.2.6",
         "scope must be lexicographically sorted per FC-0027 §Variant 2",
     );
 
@@ -460,7 +460,7 @@ Exercises `project` on a cookie whose `static_grants` cover two
 interfaces:
 
 - `wasi:filesystem/types@0.2.6` (operations `[read]`)
-- `wasi:http/outgoing-handler@0.2.0` (operations `[send]`)
+- `wasi:http/outgoing-handler@0.2.6` (operations `[send]`)
 
 The interfaces are inserted into the generator's `BTreeMap` in
 non-sorted order (`wasi:http...` first, then `wasi:filesystem...`), so
@@ -469,7 +469,7 @@ before joining. Per FC-0027 §Variant 2 § `scope` derivation the
 expected `scope` is:
 
 ```
-wasi:filesystem/types@0.2.6 wasi:http/outgoing-handler@0.2.0
+wasi:filesystem/types@0.2.6 wasi:http/outgoing-handler@0.2.6
 ```
 
 **Inputs**

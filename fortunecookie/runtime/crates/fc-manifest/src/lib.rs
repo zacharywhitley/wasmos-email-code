@@ -2892,7 +2892,7 @@ mod tests {
     }
 
     fn wasi_http_iface() -> InterfaceId {
-        InterfaceId::new("wasi", "http", "outgoing-handler", "0.2.0")
+        InterfaceId::new("wasi", "http", "outgoing-handler", "0.2.6")
     }
 
     #[test]

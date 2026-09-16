@@ -117,7 +117,7 @@ verification (FC-0005 §Phase 5).
   preopens are a granted or configured capability. Runtimes SHALL NOT
   grant this interface via FortuneCookie today.
 
-## `wasi:http/types@0.2.0` and `wasi:http/outgoing-handler@0.2.0`
+## `wasi:http/types@0.2.6` and `wasi:http/outgoing-handler@0.2.6`
 
 - **Resource:** `restricted-outgoing-handler` (broker-typed wrapper
   around WASI's outgoing handler).
@@ -132,7 +132,7 @@ verification (FC-0005 §Phase 5).
     narrowing: `TLS1.2 → TLS1.3` (stricter).
 - **Materialised by:** `fortunecookie:broker/http-broker` (FC-0010).
 
-## `wasi:http/incoming-handler@0.2.0`
+## `wasi:http/incoming-handler@0.2.6`
 
 - **Reserved.** Incoming HTTP handling is a server responsibility
   outside the FortuneCookie verification model. A future RFC may

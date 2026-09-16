@@ -296,7 +296,7 @@ fn scope_is_sorted_across_multiple_interfaces() {
     // the deterministic scope FC-0027 §Variant 2 §`scope` derivation
     // specifies.
     grants.insert(
-        InterfaceId::new("wasi", "http", "outgoing-handler", "0.2.0"),
+        InterfaceId::new("wasi", "http", "outgoing-handler", "0.2.6"),
         StaticGrant {
             operations: vec!["send".into()],
             constraints: vec![],
@@ -340,6 +340,6 @@ fn scope_is_sorted_across_multiple_interfaces() {
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload_b64).unwrap()).unwrap();
 
     // wasi:filesystem sorts before wasi:http lexicographically.
-    let expected = "wasi:filesystem/types@0.2.6 wasi:http/outgoing-handler@0.2.0";
+    let expected = "wasi:filesystem/types@0.2.6 wasi:http/outgoing-handler@0.2.6";
     assert_eq!(payload["scope"], expected);
 }

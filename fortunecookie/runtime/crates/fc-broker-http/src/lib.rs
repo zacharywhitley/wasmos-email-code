@@ -1006,7 +1006,7 @@ mod tests {
     // Version pin regression guard
     // -----------------------------------------------------------------
 
-    /// Regression guard for the wave-6 bump from `wasi:http/types@0.2.0`
+    /// Regression guard for the wave-6 bump from `wasi:http/types@0.2.6`
     /// to `@0.2.6`. If the WIT dep in `wit/deps.toml` moves again, this
     /// test needs a matching update — and if the constant drifts away
     /// from what the [`Broker`] impl returns, the second assert catches
