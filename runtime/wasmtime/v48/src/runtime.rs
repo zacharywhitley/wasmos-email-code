@@ -33,7 +33,7 @@ use crate::compiled::{WasmtimeCompiledComponent, WasmtimeCompiledModule};
 use crate::error::{compilation, instantiation, internal, map_internal};
 use crate::host_imports::wire_host_imports;
 use crate::host_state::AdapterHostState;
-use crate::instance::WasmtimeInstance;
+use crate::instance::{WasmtimeInstance, next_instance_id};
 use crate::shared_memory::WasmtimeSharedMemory;
 use crate::{ADAPTER_IDENTITY, WASMTIME_VERSION};
 
@@ -869,6 +869,7 @@ impl Runtime for WasmtimeV48Runtime {
             proxy,
             deadline_timer,
             preemption_yield_import,
+            instance_id: next_instance_id(),
         })))
     }
 

@@ -282,11 +282,23 @@ impl Instance {
     /// a name-carrying handle and calls back through
     /// [`Self::call_export`].
     ///
+    /// ## Adapter contract
+    ///
+    /// Implementations MUST enforce two runtime checks (see
+    /// [`ExportHandle`] security posture):
+    ///
+    ///   1. The handle came from THIS adapter (ADR §8 `as_any`
+    ///      downcast).
+    ///   2. The handle came from THIS specific `Instance` (e.g.
+    ///      via an instance-id stamp on the handle).
+    ///
+    /// A handle that fails either check MUST surface as
+    /// `RuntimeError::Internal`, not silent misuse.
+    ///
     /// ## Errors
     ///
-    /// - `RuntimeError::Internal` if the handle was produced by a
-    ///   different adapter (adapter-boundary check via the ADR §8
-    ///   `as_any` seam).
+    /// - `RuntimeError::Internal` — handle came from a different
+    ///   adapter, or a different `Instance` on the same adapter.
     /// - `RuntimeError::Trap` when the guest traps during
     ///   execution.
     /// - Value-marshalling errors as `RuntimeError::Internal`.
@@ -557,6 +569,37 @@ pub trait InstanceImpl: Send + 'static {
 /// [`Instance::call_export_handle`]. The interior is adapter-
 /// specific — consumers treat as opaque + downcast only inside
 /// a same-adapter path.
+///
+/// # Security posture
+///
+/// The handle is `Arc`-backed and cheaply cloneable, so it can
+/// outlive any specific `&mut Instance` borrow. This means the
+/// type system does NOT enforce that the handle is only used on
+/// the instance it originated from. Instead, correctness is
+/// enforced at RUNTIME:
+///
+///   1. Adapter cross-check: `call_export_handle` MUST verify
+///      the ExportHandle came from THIS adapter (via ADR §8
+///      `as_any` downcast). A handle from a different adapter
+///      surfaces as `RuntimeError::Internal`, not silent misuse.
+///   2. Same-instance check: adapters MUST additionally verify
+///      the ExportHandle came from THIS specific instance (e.g.
+///      by stamping an instance-id on the handle at
+///      `get_export` time and checking it in
+///      `call_export_handle`). Cross-instance use is caught
+///      cleanly by wasmos-adapter rather than by the underlying
+///      runtime's less-legible cross-Store error.
+///   3. Wasmtime's own Store-lifetime rules independently reject
+///      a `Func` used with a foreign Store, so sandbox
+///      escape via cross-instance ExportHandle is impossible
+///      even if the wasmos-level checks miss.
+///
+/// The wasmos-api chose runtime enforcement over type-level
+/// lifetime binding because ExportHandle is stored in
+/// long-lived consumer structures (girder actors, wasm-cm
+/// component-runtime provider caches) that would otherwise need
+/// cascading lifetime parameters. See
+/// `docs/design/runtime-abstraction/security-posture.md`.
 ///
 /// Motivating consumer: wasm-cm's `ComponentRuntime` provider
 /// pattern (ADR-014) uses `FuncHandle` as an opaque associated

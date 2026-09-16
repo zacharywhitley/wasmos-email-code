@@ -43,6 +43,16 @@ pub(crate) struct WasmtimeInstance {
     /// The raw component instance. Used by [`Self::call_export`] for
     /// dynamic export lookup.
     pub(crate) raw: Instance,
+    /// Per-instance opaque id used to stamp
+    /// [`WasmtimeExportHandle`]s produced from `get_export`, so
+    /// `call_export_handle` can detect (and reject) an
+    /// ExportHandle produced by a different `WasmtimeInstance` on
+    /// the same adapter. Defense-in-depth against caller confusion;
+    /// wasmtime itself rejects cross-Store `Func` use with an
+    /// error message, but the wasmos-level check surfaces a
+    /// clean `RuntimeError::msg` naming the misuse instead of a
+    /// wasmtime backtrace.
+    pub(crate) instance_id: u64,
     /// Handle to the background task that will fire
     /// `engine.increment_epoch()` when the caller's
     /// `ExecutionLimits::execution_deadline` elapses. `None` when no
@@ -301,6 +311,7 @@ impl InstanceImpl for WasmtimeInstance {
         let func = resolve_export(&self.raw, &mut self.store, name)?;
         Ok(ExportHandle::from_impl(Arc::new(WasmtimeExportHandle {
             func,
+            instance_id: self.instance_id,
         })))
     }
 
@@ -318,6 +329,20 @@ impl InstanceImpl for WasmtimeInstance {
                      (wasmos-runtime-wasmtime-v48)",
                 )
             })?;
+        // Defense-in-depth same-instance check. Wasmtime itself
+        // rejects cross-Store Func use, but its error is a
+        // backtrace-heavy generic message; catching here surfaces
+        // the misuse with a clear diagnostic.
+        if wt.instance_id != self.instance_id {
+            return Err(RuntimeError::msg(format!(
+                "call_export_handle: ExportHandle originates from a \
+                 different Instance (handle instance_id={}, target \
+                 instance_id={}). The ExportHandle from Instance A \
+                 cannot be invoked on Instance B — wasmtime's \
+                 Store-lifetime rules forbid cross-Store Func use.",
+                wt.instance_id, self.instance_id,
+            )));
+        }
         // `func` is Copy — safe to snapshot for the async call.
         invoke_func(wt.func, &mut self.store, args).await
     }
@@ -440,6 +465,10 @@ impl InstanceImpl for WasmtimeInstance {
 /// per-call clone of the Func.
 pub(crate) struct WasmtimeExportHandle {
     pub(crate) func: Func,
+    /// The originating [`WasmtimeInstance::instance_id`]. Checked
+    /// in `call_export_handle` to reject an ExportHandle produced
+    /// on a different Instance — same-Store rule enforcement.
+    pub(crate) instance_id: u64,
 }
 
 impl ExportHandleImpl for WasmtimeExportHandle {
@@ -842,4 +871,15 @@ impl<'a> MemoryViewImpl for WasmtimeMemoryView<'a> {
     fn size_pages(&self) -> u64 {
         self.memory.size(&*self.store)
     }
+}
+
+/// Monotonic per-process counter for
+/// [`WasmtimeInstance::instance_id`]. Starts at 1 so
+/// zero-initialised (uninitialised) ids can be distinguished as
+/// bugs. Overflow at u64::MAX is a theoretical concern only —
+/// creating 2^64 instances at 1 ns each would take 584 years.
+pub(crate) fn next_instance_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    COUNTER.fetch_add(1, Ordering::Relaxed)
 }
