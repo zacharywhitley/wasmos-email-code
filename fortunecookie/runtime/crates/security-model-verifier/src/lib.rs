@@ -41,14 +41,19 @@
 
 pub mod cache;
 pub mod compiler;
+pub mod delegation;
 pub mod evidence;
+pub mod explain;
 pub mod property;
 pub mod reference;
 pub mod solver;
 
+pub use delegation::{verify_delegation, DelegationError, DelegationVerification};
+
 pub use cache::{CacheKey, VerificationCache};
 pub use compiler::{compile_solver_input, CompileError, SolverInput};
 pub use evidence::{SolverIdentity, VerificationEvidence};
+pub use explain::{explain, CounterexampleExplanation};
 pub use property::{Counterexample, DenyInvariant, VerificationProperty};
 pub use reference::ReferenceSolver;
 pub use solver::{ResourceLimits, Solver, SolverError, SolverResult};

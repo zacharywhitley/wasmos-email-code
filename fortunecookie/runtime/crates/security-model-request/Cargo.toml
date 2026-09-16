@@ -1,0 +1,21 @@
+[package]
+name        = "security-model-request"
+version     = "0.1.0"
+description = "FC-0032 Phase 6+7 — capability request + human approval vocabulary. CapabilityRequest / RequestState / RequestOutcome / ApprovalDelta shapes per FC-0032 §18-§24, plus a small bridge that binds them to the existing fc-authz-manager (FC-0029) pending-request infrastructure. Also carries the approver-authorization helper §24 mandates."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+security-model-authority = { path = "../security-model-authority" }
+security-model-core      = { path = "../security-model-core" }
+security-model-iam       = { path = "../security-model-iam" }
+fc-authz-request         = { path = "../fc-authz-request" }
+fc-authz-manager         = { path = "../fc-authz-manager" }
+serde.workspace     = true
+serde_json.workspace = true
+sha2.workspace      = true
+hex.workspace       = true
+thiserror.workspace = true
