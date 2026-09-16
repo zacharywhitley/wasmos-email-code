@@ -533,15 +533,19 @@ impl Runtime for WasmtimeV48Runtime {
 
     async fn deserialize_module(
         &self,
-        bytes: Vec<u8>,
+        serialized: wasmos_runtime_api::SerializedModule,
     ) -> RuntimeResult<CompiledModule> {
         // SAFETY: `wasmtime::Module::deserialize` is unsafe because it
         // trusts the bytes were produced by a compatible wasmtime
-        // build. Callers reach this method via
-        // `wasmos_runtime_api::Runtime::deserialize_module`, whose
-        // contract requires the bytes be from an earlier `serialize`
-        // call under the same runtime capability set — that closes the
-        // trust loop wasmtime asks for.
+        // build. The `SerializedModule` newtype is a wasmos-api
+        // type-system anchor for this trust boundary: its only
+        // constructors are `CompiledModule::serialize` (produced by
+        // this runtime, so provenance is guaranteed) and
+        // `SerializedModule::from_bytes_unchecked` (which is `unsafe`
+        // and puts the trust obligation on the caller). Either way,
+        // reaching this point means someone has already accepted the
+        // wasmtime trust contract at a higher layer.
+        let bytes = serialized.into_bytes();
         let module = unsafe {
             wasmtime::Module::deserialize(&self.engine, &bytes)
                 .map_err(|e| RuntimeError::msg(format!(

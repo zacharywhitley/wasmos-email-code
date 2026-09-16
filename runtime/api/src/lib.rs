@@ -42,6 +42,16 @@
 
 #![deny(missing_docs)]
 #![warn(rust_2018_idioms)]
+// Security-posture doctrine (2026-09-16): the runtime-api crate hosts
+// ONE `unsafe fn` — `SerializedModule::from_bytes_unchecked` in
+// component.rs — as the wasmos-side type-system anchor for
+// wasmtime's `Module::deserialize` trust boundary. Wasmtime itself
+// documents Module::deserialize as unsafe (bytes must come from a
+// compatible build). The wasmos wrapper preserves that trust
+// obligation at the API level so consumers restoring persisted
+// bytes have to explicitly opt into the `unsafe` block. See
+// `docs/design/runtime-abstraction/security-posture.md`.
+#![allow(unsafe_code)]
 
 pub mod capability;
 pub mod component;
@@ -64,7 +74,7 @@ pub mod wit_enum;
 
 // Flat re-exports for the ergonomic surface consumers use most.
 pub use capability::{CapabilityId, RuntimeCapabilities};
-pub use component::{CompiledComponent, CompiledModule, ComponentSource};
+pub use component::{CompiledComponent, CompiledModule, ComponentSource, SerializedModule};
 pub use config::{CompileOptions, ExecutionLimits, RuntimeConfig};
 pub use context::ExecutionContext;
 pub use core_imports::{

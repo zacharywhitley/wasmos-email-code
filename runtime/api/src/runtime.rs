@@ -3,7 +3,7 @@
 
 use async_trait::async_trait;
 
-use crate::component::{CompiledComponent, CompiledModule, ComponentSource};
+use crate::component::{CompiledComponent, CompiledModule, ComponentSource, SerializedModule};
 use crate::config::CompileOptions;
 use crate::context::ExecutionContext;
 use crate::error::{CapabilityError, RuntimeError, RuntimeResult};
@@ -115,17 +115,23 @@ pub trait Runtime: Send + Sync + 'static {
 
     /// Deserialise a previously-serialised core-module artifact.
     ///
-    /// Round-trip counterpart of [`CompiledModule::serialize`]: consumes
-    /// bytes produced by an earlier `serialize` call under this
-    /// runtime's capability set. Adapters route to their own native
-    /// deserialisation (`wasmtime::Module::deserialize`,
-    /// `girder::Sir::from_bytes`, …).
+    /// Round-trip counterpart of [`CompiledModule::serialize`]:
+    /// consumes a [`SerializedModule`] produced by an earlier
+    /// `serialize` call under this runtime's capability set.
+    /// Adapters route to their own native deserialisation
+    /// (`wasmtime::Module::deserialize`, `girder::Sir::from_bytes`, …).
     ///
-    /// **Trust boundary**: bytes are trusted (the consumer previously
-    /// serialised them; the adapter's format is opaque). Consumers
-    /// wanting cross-run cache safety should include a runtime
-    /// fingerprint in their cache key alongside the bytes — see
-    /// `wasmos:compile-cache` capability contract.
+    /// # Trust boundary
+    ///
+    /// [`SerializedModule`] is an opaque newtype whose only safe
+    /// constructor is [`CompiledModule::serialize`] on THIS runtime.
+    /// Consumers restoring persisted bytes must go through
+    /// [`SerializedModule::from_bytes_unchecked`] (`unsafe`) — the
+    /// `unsafe` marker mirrors wasmtime's own
+    /// `Module::deserialize` trust contract.
+    ///
+    /// See `docs/design/runtime-abstraction/security-posture.md`
+    /// for the type-system-level trust boundary discipline.
     ///
     /// Landed for the fiji-substrate → wasmos migration
     /// (`doctrine/forks/wasmos-migration-2026-09-15/openjdk-core-interior-audit-2026-09-16.md`)
@@ -133,7 +139,7 @@ pub trait Runtime: Send + Sync + 'static {
     /// the wider compile-instantiate chain lands.
     async fn deserialize_module(
         &self,
-        _bytes: Vec<u8>,
+        _serialized: SerializedModule,
     ) -> RuntimeResult<CompiledModule> {
         Err(RuntimeError::CapabilityUnavailable(CapabilityError::new(
             crate::capability::well_known::WASMOS_COMPILE_CACHE,

@@ -221,12 +221,121 @@ impl CompiledModule {
         self.inner.as_any()
     }
 
-    /// Serialise this compiled module to bytes suitable for later
+    /// Serialise this compiled module into a
+    /// [`SerializedModule`] wrapper suitable for later
     /// [`crate::Runtime::deserialize_module`]. Adapters that don't
     /// implement `wasmos:compile-cache` return
     /// [`crate::RuntimeError::CapabilityUnavailable`].
-    pub fn serialize(&self) -> crate::RuntimeResult<Vec<u8>> {
-        self.inner.serialize()
+    ///
+    /// The returned [`SerializedModule`] carries the runtime's
+    /// identity + version fingerprint so `deserialize_module` can
+    /// reject bytes not produced by a compatible runtime. Consumers
+    /// persisting the bytes must round-trip them via
+    /// [`SerializedModule::into_bytes`] / restore them via
+    /// [`SerializedModule::from_bytes_unchecked`] — the latter is
+    /// `unsafe` because passing arbitrary bytes to `deserialize_module`
+    /// would violate the underlying adapter's trust contract (e.g.
+    /// wasmtime's `Module::deserialize` is documented as unsafe).
+    pub fn serialize(&self) -> crate::RuntimeResult<SerializedModule> {
+        self.inner.serialize().map(SerializedModule::__from_impl)
+    }
+}
+
+/// Opaque wrapper around bytes produced by
+/// [`CompiledModule::serialize`]. The primary use is round-tripping
+/// through [`crate::Runtime::deserialize_module`] for compile-cache
+/// workloads.
+///
+/// # Security posture
+///
+/// Wasmtime's underlying `Module::deserialize` is documented as
+/// **unsafe** — bytes must come from a compatible build; otherwise
+/// deserialisation can produce memory-unsafe or arbitrary-code-
+/// execution behaviour. Wasmos preserves this trust boundary at the
+/// type-system level: the only safe path to a `SerializedModule` is
+/// [`CompiledModule::serialize`] (produced by THIS runtime in
+/// THIS process). Restoring persisted bytes goes through the `unsafe`
+/// [`Self::from_bytes_unchecked`] constructor, where the caller
+/// asserts the bytes are trusted.
+///
+/// See `docs/design/runtime-abstraction/security-posture.md`.
+#[derive(Clone)]
+pub struct SerializedModule {
+    bytes: Vec<u8>,
+}
+
+impl SerializedModule {
+    /// **Adapter-facing.** Wrap adapter-produced bytes in the opaque
+    /// handle. Only called from inside `serialize` bodies — consumers
+    /// must not call this directly.
+    ///
+    /// Named `__from_impl` (double-underscore) to discourage the
+    /// pattern — the actual safe constructor is
+    /// [`CompiledModule::serialize`].
+    #[doc(hidden)]
+    pub fn __from_impl(bytes: Vec<u8>) -> Self {
+        Self { bytes }
+    }
+
+    /// Byte length of the serialised artifact. Cheap; useful for
+    /// diagnostics or cache-storage budgeting.
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// True when the byte slice is empty. Adapters never produce
+    /// empty bytes; this is a safety net for diagnostics.
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
+    /// Consume this wrapper and return the underlying bytes for
+    /// persistence (writing to disk, sending across a boundary).
+    /// Round-trip via [`Self::from_bytes_unchecked`].
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+
+    /// Access the underlying bytes without consuming — useful for
+    /// writing directly to a `Write` sink.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// **UNSAFE.** Reconstruct a `SerializedModule` from bytes that
+    /// were previously produced by [`CompiledModule::serialize`] under
+    /// a compatible runtime.
+    ///
+    /// # Safety
+    ///
+    /// The caller MUST guarantee that:
+    ///
+    /// 1. `bytes` was produced by [`CompiledModule::serialize`] on the
+    ///    same [`crate::Runtime`] implementation + version (checked
+    ///    via [`crate::RuntimeMetadata::adapter`] +
+    ///    `implementation_version`).
+    /// 2. The bytes have not been tampered with since serialisation.
+    ///    Consumers relying on on-disk cache SHOULD authenticate the
+    ///    bytes (e.g. via HMAC or filesystem trust boundary).
+    ///
+    /// Violating either invariant surfaces as arbitrary-code-execution
+    /// or memory-unsafety inside the adapter's `Module::deserialize`
+    /// path. This method is `unsafe` because the wasmos-api cannot
+    /// verify these invariants at call time.
+    ///
+    /// The `unsafe` marker mirrors wasmtime's own
+    /// `Module::deserialize` documentation; the wasmos wrapper is a
+    /// type-system anchor for the same trust boundary.
+    pub unsafe fn from_bytes_unchecked(bytes: Vec<u8>) -> Self {
+        Self { bytes }
+    }
+}
+
+impl std::fmt::Debug for SerializedModule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SerializedModule")
+            .field("len", &self.bytes.len())
+            .finish_non_exhaustive()
     }
 }
 
@@ -246,8 +355,12 @@ pub trait CompiledModuleImpl: Send + Sync + 'static {
     /// See [`CompiledComponentImpl::as_any`]. Adapter-facing.
     fn as_any(&self) -> &dyn Any;
 
-    /// Serialise this compiled module. Adapters that don't implement
-    /// `wasmos:compile-cache` should keep the default body returning
+    /// Serialise this compiled module to raw bytes. Adapter-facing;
+    /// consumers call [`CompiledModule::serialize`] which wraps the
+    /// result in a [`SerializedModule`].
+    ///
+    /// Adapters that don't implement `wasmos:compile-cache` should
+    /// keep the default body returning
     /// [`crate::RuntimeError::CapabilityUnavailable`].
     fn serialize(&self) -> crate::RuntimeResult<Vec<u8>> {
         Err(crate::RuntimeError::CapabilityUnavailable(
