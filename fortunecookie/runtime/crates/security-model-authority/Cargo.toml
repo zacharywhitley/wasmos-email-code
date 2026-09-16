@@ -1,0 +1,21 @@
+[package]
+name        = "security-model-authority"
+version     = "0.1.0"
+description = "FC-0032 Phase 1 — canonical authority model. Owns the rich Grant / AuthoritySet / AuthorityEnvelope / AuthorityDelta / Constraint / Resource / Action shapes FC-0032 §5–§8 describes, along with deterministic content-addressed GrantId derivation. Reuses PrincipalId / CapabilityId from security-model-core; projects to the lighter security-model-iam AuthorityGrant/AuthoritySet the WIT-boundary interposer consumes."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# Leaf crate — no wasmtime, no runtime. Pure IR + serde + hashing.
+# Same discipline security-model-core follows (FC-0031 §43.1 rule).
+[dependencies]
+security-model-core = { path = "../security-model-core" }
+security-model-iam  = { path = "../security-model-iam" }
+ciborium.workspace = true
+sha2.workspace     = true
+serde.workspace    = true
+serde_json.workspace = true
+thiserror.workspace = true
+hex.workspace      = true

@@ -4479,6 +4479,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "security-model-authority"
+version = "0.1.0"
+dependencies = [
+ "ciborium",
+ "hex",
+ "security-model-core",
+ "security-model-iam",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.19",
+]
+
+[[package]]
 name = "security-model-compiler"
 version = "0.1.0"
 dependencies = [
