@@ -56,10 +56,15 @@ mod shared_memory;
 pub mod sync_bridge;
 pub mod sync_bridge_resource;
 pub mod sync_export_bridge;
+#[cfg(feature = "sync-facade")]
+pub mod sync_runtime;
 pub mod sync_store_state;
 mod value;
 
 pub use sync_store_state::SyncStoreState;
+
+#[cfg(feature = "sync-facade")]
+pub use sync_runtime::{SyncInstance, SyncRuntime};
 
 pub use compiled::{WasmtimeCompiledComponent, WasmtimeCompiledModule};
 pub use runtime::{WasmtimeV48Runtime, precompile_component};

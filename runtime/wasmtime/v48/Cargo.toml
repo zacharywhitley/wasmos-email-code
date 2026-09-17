@@ -106,6 +106,17 @@ tokio = { workspace = true, features = ["fs", "sync", "macros"] }
 # `async-trait` because the Runtime trait uses it.
 async-trait = "0.1"
 
+[features]
+default = []
+
+# `sync-facade` — opt-in `SyncRuntime` + `SyncInstance` wrappers
+# that let mid-migration consumers drive the wasmos-native
+# `Runtime::instantiate` + `Instance::call_export` paths from
+# sync code without absorbing the async cascade (recipe blocker 3).
+# Widens the tokio feature set to `rt-multi-thread` + `time` because
+# the wrapper owns a private multi-thread runtime.
+sync-facade = ["tokio/rt-multi-thread", "tokio/time"]
+
 [dev-dependencies]
 # Multi-thread flavor for the async smoke test.
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
