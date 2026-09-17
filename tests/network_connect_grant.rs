@@ -31,8 +31,8 @@ use wasmos_capability_authority::{
 };
 use wasmos_runtime::host_invocation::InvocationScope;
 use wasmos_runtime::host_network::{
-    network_wit, BoxConnection, Connection, HostNetworkCtx, NetworkError, TransportProvider,
-    TransportRegistry,
+    network_wit, BoxConnection, Connection, HostNetworkCtx, NetworkError, TraitNetworkError,
+    TransportProvider, TransportRegistry,
 };
 use wasmos_runtime::internal::HostState;
 
@@ -71,7 +71,7 @@ impl TransportProvider for TestTransport {
         _protocol: &'a str,
     ) -> std::pin::Pin<
         Box<
-            dyn std::future::Future<Output = Option<Result<BoxConnection, NetworkError>>>
+            dyn std::future::Future<Output = Option<Result<BoxConnection, TraitNetworkError>>>
                 + Send
                 + 'a,
         >,
@@ -80,9 +80,9 @@ impl TransportProvider for TestTransport {
         Box::pin(async move {
             match behaviour {
                 Behaviour::Succeed => Some(Ok(Box::new(FakeConnection) as BoxConnection)),
-                Behaviour::FailTransport => {
-                    Some(Err(NetworkError::Transport("canned-transport-fail".into())))
-                }
+                Behaviour::FailTransport => Some(Err(TraitNetworkError::Transport(
+                    "canned-transport-fail".into(),
+                ))),
                 Behaviour::Decline => None,
             }
         })
@@ -98,15 +98,16 @@ impl Connection for FakeConnection {
     fn send<'a>(
         &'a self,
         _data: &'a [u8],
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), NetworkError>> + Send + 'a>>
-    {
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<(), TraitNetworkError>> + Send + 'a>,
+    > {
         Box::pin(async { Ok(()) })
     }
 
     fn recv<'a>(
         &'a self,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<Vec<u8>, NetworkError>> + Send + 'a>,
+        Box<dyn std::future::Future<Output = Result<Vec<u8>, TraitNetworkError>> + Send + 'a>,
     > {
         Box::pin(async { Ok(Vec::new()) })
     }
