@@ -97,10 +97,10 @@ pub use metadata::{RuntimeApiVersion, RuntimeChannel, RuntimeMetadata};
 pub use preemption::{
     BoxedPreemptionHandler, PreemptionHandler, PreemptionOutcome, PreemptionSlot, YieldDecision,
 };
-pub use resource::{HostResourceType, Resource, ResourceAny, ResourceTable};
+pub use resource::{HostResourceType, Resource, ResourceAny, ResourceError, ResourceTable};
 pub use runtime::{
-    CallerExportImport, ExportHandle, ExportHandleImpl, GlobalDescriptor, Instance, InstanceImpl,
-    MemoryView, MemoryViewImpl, ModuleInstance, ModuleInstanceImpl, Runtime, TableDescriptor,
+    ExportHandle, ExportHandleImpl, GlobalDescriptor, Instance, InstanceImpl, MemoryView,
+    MemoryViewImpl, ModuleInstance, ModuleInstanceImpl, Runtime, TableDescriptor,
     TableElementType,
 };
 pub use shared_memory::{SharedMemory, SharedMemoryDescriptor, SharedMemoryImpl, WASM_PAGE_SIZE};
