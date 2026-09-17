@@ -386,4 +386,23 @@ pub mod well_known {
     /// instantiation declare this capability.
     pub const WASMOS_JIT_INSTALL_INTO_TABLE: CapabilityId =
         CapabilityId(Cow::Borrowed("wasmos:jit-install-into-table"));
+
+    /// Compound wasi-sdk dylink pair instantiation via
+    /// [`crate::Runtime::instantiate_dylink_pair`] (Phase
+    /// 6.21). Motivating workload: fiji-jit-broker's dylink
+    /// loader — instantiates `libc.so` peer +
+    /// `fiji_jit_guest.wasm` against ONE shared store with
+    /// shared memory + shared function table + full
+    /// resolve_gots funcref-forwarding, all inside the
+    /// adapter's `&mut Store` borrow.
+    ///
+    /// Replaces the retracted per-operation primitives
+    /// (6.18 PreparedInstance, 6.19 funcref-forward,
+    /// 6.20 multi_instantiate) per the security-posture
+    /// doctrine: capability enforcement stays inside the
+    /// adapter; consumers never hold cross-instance handles.
+    ///
+    /// See `docs/design/runtime-abstraction/phase-6-21-dylink-pair.md`.
+    pub const WASMOS_DYLINK_PAIR: CapabilityId =
+        CapabilityId(Cow::Borrowed("wasmos:dylink-pair"));
 }

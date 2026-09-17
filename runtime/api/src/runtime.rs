@@ -113,6 +113,55 @@ pub trait Runtime: Send + Sync + 'static {
         )))
     }
 
+    /// Phase 6.21 — instantiate a wasi-sdk dylink module pair
+    /// (peer + guest) against a single shared adapter-internal
+    /// store.
+    ///
+    /// # Compound primitive
+    ///
+    /// This is a **compound** primitive that the adapter runs
+    /// end-to-end under its own `&mut Store` borrow: parse
+    /// `dylink.0` metadata, allocate the shared linear memory +
+    /// function table, wire cross-imports (guest imports the
+    /// peer's exports), instantiate both modules, run the
+    /// `resolve_gots` pass populating the shared table with
+    /// exported funcrefs. Consumers get back two opaque
+    /// [`ModuleInstance`]s that ARE dylink-linked but CANNOT
+    /// punch holes between them post-instantiate.
+    ///
+    /// # Security posture
+    ///
+    /// Per `docs/design/runtime-abstraction/security-posture.md`:
+    /// this primitive replaces the retracted raw primitives
+    /// (funcref-forward, multi_instantiate, post-instantiate
+    /// global mutation, returned-globals) with one compound
+    /// operation that keeps capability enforcement inside the
+    /// adapter's `&mut Store` borrow. No opaque handle to
+    /// guest-owned state ever crosses the API boundary.
+    ///
+    /// Motivating workload: fiji-jit-broker's dylink loader
+    /// (`crates/fiji-jit-broker/src/jit_guest_loader.rs` in the
+    /// fijivm repo). See design doc
+    /// `docs/design/runtime-abstraction/phase-6-21-dylink-pair.md`
+    /// for the full contract, adapter implementation sketch, and
+    /// shared-store ownership shape.
+    ///
+    /// **Status**: API surface stub. Adapters that do not
+    /// implement the primitive return
+    /// `CapabilityUnavailable(wasmos:dylink-pair)`.
+    async fn instantiate_dylink_pair(
+        &self,
+        _peer_module: &CompiledModule,
+        _peer_context: ExecutionContext,
+        _guest_module: &CompiledModule,
+        _guest_context: ExecutionContext,
+    ) -> RuntimeResult<(ModuleInstance, ModuleInstance)> {
+        Err(RuntimeError::CapabilityUnavailable(CapabilityError::new(
+            crate::capability::well_known::WASMOS_DYLINK_PAIR,
+            self.metadata().capabilities.iter().cloned().collect(),
+        )))
+    }
+
     /// Deserialise a previously-serialised core-module artifact.
     ///
     /// Round-trip counterpart of [`CompiledModule::serialize`]:
