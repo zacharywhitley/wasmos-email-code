@@ -399,6 +399,21 @@ fn build_wasi_ctx(
     Ok(builder.build())
 }
 
+/// Escape-hatch wrapper hook — build a `WasiCtx` from an optional
+/// portable [`WasiEnvironment`] with no socket allowlist. Used by
+/// [`crate::sync_store_state::SyncStoreState::new`] to satisfy its
+/// wasi context without exposing `WasiCtxBuilder` outside this
+/// crate. `None` produces the fully-sandboxed default (matches
+/// [`AdapterHostState::build`]'s `None` branch).
+pub(crate) fn build_wasi_ctx_for_wrapper(
+    env: Option<&WasiEnvironment>,
+) -> RuntimeResult<WasiCtx> {
+    match env {
+        None => Ok(WasiCtxBuilder::new().build()),
+        Some(env) => build_wasi_ctx(env, None),
+    }
+}
+
 /// Apply a portable [`WasiEnvironment`] onto a
 /// [`WasiCtxBuilder`]. Terminal `.build()` (p2) or `.build_p1()`
 /// (p1) is the caller's responsibility. Extracted so the two
