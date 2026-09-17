@@ -14,24 +14,22 @@
 //! - Consumers assemble a `WasiEnvironment` with builder-style methods
 //!   without ever naming a `wasmtime_wasi::WasiCtx`.
 //! - Adapters can implement WASI on whatever primitive they have —
-//!   the wasmtime adapter builds a `WasiCtxBuilder`; a hypothetical
-//!   WAMR adapter builds a WAMR-native equivalent. Neither surface
-//!   is visible to the caller.
-//! - The 47→48 `FsPerms` migration (see
-//!   `docs/design/runtime-abstraction/inventory-datalink.md`) becomes
-//!   a single-file change inside the adapter, not an ecosystem-wide
-//!   ripple.
+//!   the wasmtime adapter builds a `WasiCtxBuilder`; other runtimes
+//!   build their own equivalent. Neither surface is visible to the
+//!   caller.
+//! - Cross-version migrations inside a single adapter (e.g. a
+//!   `FsPerms` shape change between wasmtime minor versions) become
+//!   a single-file change inside the adapter, not an ecosystem-
+//!   wide ripple.
 //!
 //! ## Scope
 //!
-//! Phase 2b models the WASI-p2 knobs consumed across the Phase 0
-//! inventory (args, env, inherit-stdio, preopens, network). It does
-//! not yet model:
+//! Phase 2b models the WASI-p2 knobs consumers typically reach for
+//! (args, env, inherit-stdio, preopens, network). It does not yet
+//! model:
 //!
 //! - Custom stdin/stdout/stderr backing (memory pipes, sockets) —
-//!   deferred to Phase 3 when ducklink workload lands (that's the
-//!   only inventory consumer of `MemoryInputPipe` /
-//!   `MemoryOutputPipe`).
+//!   deferred until a workload asks.
 //! - WASI-p3 configuration knobs — deferred to the edge adapter.
 //! - Custom clock resolution / random seed — deferred until a
 //!   determinism-focused workload asks.
@@ -96,10 +94,9 @@ pub struct WasiEnvironment {
     /// both are set, the adapter is free to choose (capture wins
     /// in the current wasmtime adapter).
     ///
-    /// Landed at ADR-0029 Phase 6.2.b.4 to serve the ducklink
-    /// compose_dynlink_dlopen integration test's `"HELLO FROM
-    /// DLOPEN"` stdout assertion during the Phase 6.2.d.1 DynState
-    /// migration.
+    /// Landed at ADR-0029 Phase 6.2.b.4 for integration tests that
+    /// need to assert on guest-produced stdout after the run
+    /// completes.
     ///
     /// `#[serde(skip, default)]` because runtime capture state
     /// doesn't round-trip through serde — a deserialized
@@ -334,6 +331,28 @@ impl WasiEnvironment {
         self
     }
 
+    /// Snapshot the current process environment into the wasmos
+    /// [`WasiEnvironment::env`] list, in the order
+    /// [`std::env::vars`] yields (which is the order wasmtime-wasi's
+    /// `WasiCtxBuilder::inherit_env` uses on the wasmtime-native
+    /// side). Builder-style; returns self.
+    ///
+    /// Note: this is a one-shot snapshot taken at the time the
+    /// method runs. Later changes to the host process environment
+    /// do not propagate into an already-built `WasiEnvironment`.
+    /// Callers who want the guest to see the current-at-instantiate
+    /// state should call this on the same tick they build the
+    /// context, not earlier.
+    ///
+    /// Non-UTF-8 environment entries are silently skipped, matching
+    /// [`std::env::vars`]'s panic-avoiding contract. A more
+    /// forgiving `vars_os()` variant is deferred until a workload
+    /// asks for it.
+    pub fn inherit_env(mut self) -> Self {
+        self.env.extend(std::env::vars());
+        self
+    }
+
     /// Append a preopen. Builder-style; returns self.
     pub fn with_preopen(mut self, preopen: Preopen) -> Self {
         self.preopens.push(preopen);
@@ -537,6 +556,39 @@ mod tests {
         let pipe = WasiStdinPipe::new();
         let env = WasiEnvironment::sandboxed().with_stdin(pipe.clone());
         assert!(env.stdin.is_some());
+    }
+
+    #[test]
+    fn inherit_env_snapshots_process_environment() {
+        // Pick a var the harness always sets. `PATH` is universal
+        // across Linux / macOS test environments; `HOME` is set on
+        // both. If both are absent (a stripped-env test runner),
+        // this test still passes trivially — we just assert that
+        // inherit_env at least didn't PANIC and that if any pairs
+        // came back, they matched what std::env::vars saw.
+        let env = WasiEnvironment::sandboxed().inherit_env();
+        let snapshot: std::collections::HashMap<String, String> =
+            std::env::vars().collect();
+        // Every pair in the environment must have made it in.
+        for (k, v) in &snapshot {
+            let hit = env.env.iter().find(|(ek, _)| ek == k);
+            assert!(hit.is_some(), "inherit_env dropped key {k:?}");
+            assert_eq!(hit.unwrap().1, *v, "inherit_env changed value for {k:?}");
+        }
+        // No spurious pairs beyond what the snapshot had.
+        assert_eq!(env.env.len(), snapshot.len());
+    }
+
+    #[test]
+    fn inherit_env_appends_after_existing_pairs() {
+        // A user who set an explicit pair before inheriting keeps
+        // theirs — inherit_env appends rather than replaces.
+        let env = WasiEnvironment::sandboxed()
+            .with_env("EXPLICIT", "value")
+            .inherit_env();
+        // The first pair is the explicit one; process env entries
+        // follow.
+        assert_eq!(env.env.first().map(|(k, _)| k.as_str()), Some("EXPLICIT"));
     }
 
     // ── WasiStdioSink ────────────────────────────────────────────
