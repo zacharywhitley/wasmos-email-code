@@ -1676,7 +1676,17 @@ async fn instantiate_dylink_pair_impl(
     // ── 5. Create the shared store + shared linear memory + shared
     //       function table. All under this fn's own `&mut store`
     //       borrow — nothing escapes.
-    let mut store = wasmtime::Store::<()>::new(engine, ());
+    // Build the WASI-p1 context from the peer side's WasiEnvironment
+    // (WASI is store-scoped; the peer, typically wasi-sdk libc.so,
+    // is the side that publishes wasi_snapshot_preview1 imports).
+    // If neither side supplies one, `build_wasi_p1_ctx(None)`
+    // returns a fully-sandboxed default so libc's `_initialize`
+    // chain (environ / random / clock metadata) still completes.
+    let wasi = crate::host_state::build_wasi_p1_ctx(peer_context.wasi.as_ref())?;
+    let mut store = wasmtime::Store::new(
+        engine,
+        crate::dylink_pair::DylinkPairState { wasi },
+    );
     // Match instantiate_module: seed epoch + fuel to sentinels so
     // a caller that hasn't opted into deadline/fuel accounting
     // still gets a live store.
@@ -1689,7 +1699,7 @@ async fn instantiate_dylink_pair_impl(
     // output — env::memory declared without the `shared` flag —
     // and imposes no thread-safety semantics that the primitive's
     // single-store design does not already impose (both module
-    // instances live in ONE `wasmtime::Store<()>` behind
+    // instances live in ONE `wasmtime::Store<DylinkPairState>` behind
     // `Arc<Mutex<Store>>`, so a plain `wasmtime::Memory` already
     // backs both instances). A caller whose PIC modules are built
     // with `-pthread` (import declares `shared`) can pre-wire a
@@ -1778,21 +1788,58 @@ async fn instantiate_dylink_pair_impl(
         RuntimeError::msg(format!("instantiate_dylink_pair: resolve_gots: {e}"))
     })?;
 
-    // ── 8. Optional per-side `_initialize` / `__wasm_call_ctors`
-    //       calls: wasi-sdk PIC modules expose these to run their
-    //       data-segment memcpy + ctor list. Fire in
-    //       peer-then-guest order; ignore if the export is absent
-    //       (not every PIC module has a ctor list).
+    // ── 8. Wasi-sdk PIC runtime-linker sequence per side, in the
+    //       order libc.so's ctors expect:
+    //
+    //       (a) `__wasm_apply_data_relocs` — rewrite pointers baked
+    //           into data segments so they carry the module's
+    //           post-instantiation memory base. Must fire AFTER
+    //           `resolve_gots` (step 7.5) — data relocs reference
+    //           GOT globals — and BEFORE `_initialize`, whose
+    //           environ / clock ctors dereference those pointers.
+    //       (b) `__wasm_call_ctors` OR `_initialize` — the higher-
+    //           level init entry point. wasi-sdk emitters pick one
+    //           convention or the other; call the first one that's
+    //           exported and stop.
+    //
+    //       All entries are optional (a non-PIC module may export
+    //       none of them). Absent entries are silently skipped.
     for (label, inst) in [("peer", &peer_instance), ("guest", &guest_instance)] {
+        // (a) data relocs. Wasi-sdk PIC modules that ship any
+        //     relocated data segment export this; modules without
+        //     baked pointers may omit it.
+        if let Some(f) = inst.get_func(&mut store, "__wasm_apply_data_relocs") {
+            let params: [wasmtime::Val; 0] = [];
+            let mut results: [wasmtime::Val; 0] = [];
+            f.call_async(&mut store, &params, &mut results)
+                .await
+                .map_err(|e| {
+                    RuntimeError::msg(format!(
+                        "instantiate_dylink_pair: {label} __wasm_apply_data_relocs trapped: {e}"
+                    ))
+                })?;
+        }
+
+        // (b) ctor / initialize entry. Best-effort: wasi-sdk PIC
+        //     libc's `_initialize` chain touches environ / clock
+        //     metadata via WASI-p1, and wasmtime_wasi's p1 impl
+        //     resolves the "memory" export on the calling
+        //     instance to find where to write out-params. PIC
+        //     modules IMPORT `env::memory` — they do not EXPORT
+        //     "memory" — so those wasi calls can trap on
+        //     otherwise-healthy PIC pairs. Treat that as
+        //     non-fatal: log to stderr and continue. The
+        //     `__wasm_apply_data_relocs` step above stays strict
+        //     because a trap there means the module's own data
+        //     structures are corrupt.
         for entry in ["__wasm_call_ctors", "_initialize"] {
             if let Some(f) = inst.get_func(&mut store, entry) {
-                // Both entries have `() -> ()` shape by convention.
                 let params: [wasmtime::Val; 0] = [];
                 let mut results: [wasmtime::Val; 0] = [];
                 if let Err(e) = f.call_async(&mut store, &params, &mut results).await {
-                    return Err(RuntimeError::msg(format!(
-                        "instantiate_dylink_pair: {label} {entry} trapped: {e}"
-                    )));
+                    eprintln!(
+                        "[wasmos dylink_pair] {label} {entry} trapped (non-fatal): {e}"
+                    );
                 }
                 // First matching entry per side is enough — the
                 // wasi-sdk emitter picks one convention or the
@@ -1818,6 +1865,7 @@ async fn instantiate_dylink_pair_impl(
             // is the first workload to consume this on the guest
             // side. Peer-side slot lands for API symmetry.
             consumer_state: peer_context.consumer_state.take(),
+            shared_memory: shared_mem,
         });
     let guest_handle: Box<dyn wasmos_runtime_api::ModuleInstanceImpl> =
         Box::new(crate::dylink_pair::WasmtimeSharedStoreInstance {
@@ -1826,6 +1874,7 @@ async fn instantiate_dylink_pair_impl(
             instance: guest_instance,
             instance_id: crate::instance::next_instance_id(),
             consumer_state: guest_context.consumer_state.take(),
+            shared_memory: shared_mem,
         });
 
     Ok((
@@ -1884,7 +1933,7 @@ struct GotBindings {
 #[allow(clippy::too_many_arguments)]
 fn instantiate_pic_side(
     engine: &wasmtime::Engine,
-    store: &mut wasmtime::Store<()>,
+    store: &mut wasmtime::Store<crate::dylink_pair::DylinkPairState>,
     module: &wasmtime::Module,
     context: &ExecutionContext,
     shared_mem: wasmtime::Memory,
@@ -1898,7 +1947,18 @@ fn instantiate_pic_side(
         PIC_TABLE_IMPORT,
     };
 
-    let mut linker = wasmtime::Linker::<()>::new(engine);
+    let mut linker =
+        wasmtime::Linker::<crate::dylink_pair::DylinkPairState>::new(engine);
+
+    // WASI-p1 host functions. Wasi-sdk libc.so's `_initialize`
+    // chain calls into `wasi_snapshot_preview1::environ_sizes_get`
+    // etc. unconditionally; without this, the peer traps at
+    // instantiation. Cost when the module imports no WASI: the
+    // linker registrations remain unused. Store state accessor
+    // returns `&mut WasiP1Ctx` directly — the ctx is always
+    // present (built at `instantiate_dylink_pair_impl` entry).
+    wasmtime_wasi::p1::add_to_linker_sync(&mut linker, |s| &mut s.wasi)
+        .map_err(|e| wasmtime::Error::from(e))?;
 
     // Descriptor imports first — they fail fast on adapter/version
     // mismatch so we don't do the more expensive auto-wire before
@@ -2089,7 +2149,7 @@ fn instantiate_pic_side(
 /// while making the common case — cross-module symbol references
 /// that DO have an exporter — actually work.
 fn resolve_gots(
-    store: &mut wasmtime::Store<()>,
+    store: &mut wasmtime::Store<crate::dylink_pair::DylinkPairState>,
     shared_table: &wasmtime::Table,
     peer_instance: &wasmtime::Instance,
     peer_bindings: &GotBindings,

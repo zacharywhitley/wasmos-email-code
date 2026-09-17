@@ -1,7 +1,7 @@
 //! Phase 6.21 — `instantiate_dylink_pair` compound primitive.
 //!
 //! Two paired wasi-sdk PIC modules (`peer` = libc.so + `guest`)
-//! share ONE `wasmtime::Store<()>` and ONE shared linear memory
+//! share ONE `wasmtime::Store<DylinkPairState>` and ONE shared linear memory
 //! + ONE shared function table. The primitive parses each
 //! module's `dylink.0` metadata, plans the shared layout, wires
 //! the standard PIC imports (`env.memory`,
@@ -18,7 +18,7 @@
 //!
 //! 1. **`&mut Store` capability** — held inside this module only.
 //!    The store is created here, wired here, handed out ONLY as
-//!    `Arc<tokio::sync::Mutex<Store<()>>>` (opaque to the
+//!    `Arc<tokio::sync::Mutex<Store<DylinkPairState>>>` (opaque to the
 //!    consumer through the [`ModuleInstance`] wrapper).
 //! 2. **Opaque handles outliving borrows** — every method that
 //!    reaches the store acquires the mutex first; the guard's
@@ -32,29 +32,24 @@
 //!
 //! # Known deferrals
 //!
-//! * `MemoryView` returns `CapabilityUnavailable` on shared-
-//!   store instances (the borrow-scoped view can't outlive an
-//!   async mutex acquisition). Consumers use the async
-//!   `read_memory` / `write_memory` methods, which do
+//! * `MemoryView` returns `CapabilityUnavailable(wasmos:memory-
+//!   view)` on shared-store instances (the borrow-scoped view
+//!   can't outlive an async mutex acquisition). Consumers use
+//!   the async `read_memory` / `write_memory` methods, which do
 //!   `.lock().await` internally.
 //! * `context.core_imports` (host async callbacks) are rejected
 //!   with a clean error. Host callbacks would deadlock the
 //!   shared-store mutex on re-entry. Descriptor-based imports
 //!   (`core_global_imports`, `core_table_imports`,
 //!   `shared_memory_imports`) work as expected.
-//! * `compile_module_and_install_into_table` on the shared-store
-//!   instance surfaces `CapabilityUnavailable` — nesting a JIT
-//!   install inside a shared-store dylink pair needs additional
-//!   audit and isn't a claimed workload.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use tokio::sync::Mutex as TokioMutex;
-use wasmos_runtime_api::error::MissingImportError;
-use wasmos_runtime_api::runtime::{
-    CallerExportImport, MemoryView, ModuleInstanceImpl,
-};
+use wasmos_runtime_api::capability::well_known::WASMOS_MEMORY_VIEW;
+use wasmos_runtime_api::error::{CapabilityError, MissingImportError};
+use wasmos_runtime_api::runtime::{MemoryView, ModuleInstanceImpl};
 use wasmos_runtime_api::{CoreValue, RuntimeError, RuntimeResult};
 use wasmtime::{Store, Val};
 
@@ -62,8 +57,31 @@ use crate::dylink::{DylinkImport, DylinkMetadata};
 use crate::error::internal;
 use crate::instance::{core_value_to_wasmtime, wasmtime_val_to_core};
 
+/// Per-store state for the dylink pair. Carries a WASI-p1
+/// context so wasi-sdk PIC modules (whose libc peer exports
+/// `_initialize` chains into `wasi_snapshot_preview1` imports)
+/// have those imports resolved.
+///
+/// Constructed at
+/// [`crate::runtime::WasmtimeV48Runtime::instantiate_dylink_pair`]
+/// entry from the peer side's
+/// [`wasmos_runtime_api::ExecutionContext::wasi`]. When both
+/// sides supply a `WasiEnvironment`, the peer wins — WASI is
+/// store-scoped and the peer (typically libc.so) is the side
+/// that publishes wasi imports.
+///
+/// When neither side supplies one, a fully-sandboxed default
+/// ctx is installed (no args, no env, no preopens, no stdio
+/// inheritance). This keeps libc's environ / random / clock
+/// metadata calls satisfied so `_initialize` can complete —
+/// modules that never call any WASI import pay only the
+/// construction cost.
+pub(crate) struct DylinkPairState {
+    pub(crate) wasi: wasmtime_wasi::p1::WasiP1Ctx,
+}
+
 /// One side of a dylink-paired instantiation. Owns:
-/// * A handle to the shared `wasmtime::Store<()>` (via
+/// * A handle to the shared `wasmtime::Store<DylinkPairState>` (via
 ///   `Arc<TokioMutex<...>>`; the peer instance's twin holds
 ///   the same Arc).
 /// * The concrete `wasmtime::Instance` for THIS side of the pair.
@@ -76,7 +94,7 @@ pub(crate) struct WasmtimeSharedStoreInstance {
     pub(crate) name: String,
     /// Shared store. The peer's other-side instance holds the
     /// same `Arc`; the store lives as long as either side does.
-    pub(crate) store: Arc<TokioMutex<Store<()>>>,
+    pub(crate) store: Arc<TokioMutex<Store<DylinkPairState>>>,
     /// The wasmtime component-model instance for this side.
     pub(crate) instance: wasmtime::Instance,
     /// Stamped monotonically; used by future cross-instance
@@ -104,6 +122,46 @@ pub(crate) struct WasmtimeSharedStoreInstance {
     /// dylink guest instance. Wasi is wasmos-managed so this
     /// slot carries user state only, not WASI.
     pub(crate) consumer_state: Option<Box<dyn std::any::Any + Send + 'static>>,
+    /// Handle to the pair's shared linear memory. Populated at
+    /// [`crate::runtime::WasmtimeV48Runtime::instantiate_dylink_pair`]
+    /// time from the memory the primitive allocated as
+    /// `env::memory` for both sides. Both peer and guest hold
+    /// the same handle (they share the store and the memory).
+    ///
+    /// The well-known memory name **"memory"** on this
+    /// instance's [`ModuleInstanceImpl::read_memory`] /
+    /// [`ModuleInstanceImpl::write_memory`] / etc. resolves to
+    /// this handle. This is necessary because wasi-sdk PIC
+    /// modules IMPORT `env::memory` — they do not necessarily
+    /// re-export it under any name — so an export-lookup would
+    /// fail even though the memory is the module's actual
+    /// linear memory. Names other than "memory" still fall
+    /// through to export lookup (there's no defined shape for
+    /// a dylink pair to carry additional named memories, but
+    /// the fallback stays honest).
+    pub(crate) shared_memory: wasmtime::Memory,
+}
+
+impl WasmtimeSharedStoreInstance {
+    /// Look up a memory by name. The well-known name **"memory"**
+    /// resolves to the pair's shared linear memory regardless of
+    /// whether either module re-exports it (wasi-sdk PIC modules
+    /// IMPORT `env::memory` and do not necessarily re-export it).
+    /// Other names fall through to per-instance export lookup —
+    /// keeps the semantic honest if a future module in the pair
+    /// exports an additional named memory, while making "memory"
+    /// always work.
+    fn resolve_memory(
+        &self,
+        store: &mut Store<DylinkPairState>,
+        name: &str,
+    ) -> RuntimeResult<wasmtime::Memory> {
+        if name == "memory" {
+            Ok(self.shared_memory)
+        } else {
+            export_memory(&self.instance, store, name)
+        }
+    }
 }
 
 #[async_trait]
@@ -153,7 +211,7 @@ impl ModuleInstanceImpl for WasmtimeSharedStoreInstance {
         dest: &mut [u8],
     ) -> RuntimeResult<()> {
         let mut store = self.store.lock().await;
-        let mem = export_memory(&self.instance, &mut *store, name)?;
+        let mem = self.resolve_memory(&mut *store, name)?;
         let src = mem.data(&*store);
         let start = offset as usize;
         let end = start
@@ -176,7 +234,7 @@ impl ModuleInstanceImpl for WasmtimeSharedStoreInstance {
         src: &[u8],
     ) -> RuntimeResult<()> {
         let mut store = self.store.lock().await;
-        let mem = export_memory(&self.instance, &mut *store, name)?;
+        let mem = self.resolve_memory(&mut *store, name)?;
         let dest = mem.data_mut(&mut *store);
         let start = offset as usize;
         let end = start
@@ -194,13 +252,13 @@ impl ModuleInstanceImpl for WasmtimeSharedStoreInstance {
 
     async fn memory_size(&mut self, name: &str) -> RuntimeResult<u64> {
         let mut store = self.store.lock().await;
-        let mem = export_memory(&self.instance, &mut *store, name)?;
+        let mem = self.resolve_memory(&mut *store, name)?;
         Ok(mem.data_size(&*store) as u64)
     }
 
     async fn grow_memory(&mut self, name: &str, delta_pages: u64) -> RuntimeResult<u64> {
         let mut store = self.store.lock().await;
-        let mem = export_memory(&self.instance, &mut *store, name)?;
+        let mem = self.resolve_memory(&mut *store, name)?;
         mem.grow(&mut *store, delta_pages)
             .map_err(|e| internal(e, Some("shared-store grow_memory")))
     }
@@ -209,13 +267,21 @@ impl ModuleInstanceImpl for WasmtimeSharedStoreInstance {
     /// store instances — the returned view would need to hold
     /// the mutex guard, and the guard's async acquisition
     /// doesn't fit the sync trait signature. Consumers use
-    /// `read_memory` / `write_memory` instead.
+    /// `read_memory` / `write_memory` instead (both do
+    /// `.lock().await` internally).
+    ///
+    /// Reported as [`RuntimeError::CapabilityUnavailable`] naming
+    /// [`WASMOS_MEMORY_VIEW`] so callers can distinguish "this
+    /// instance shape doesn't offer a zero-copy view" from the
+    /// runtime-wide "this adapter has no MemoryView at all". Per
+    /// ADR §7, no in-tree workload asks for a shared-store
+    /// zero-copy view; the async-copy path covers the actual use
+    /// (fiji-jit-broker's dylink loader).
     fn memory_view(&mut self, _name: &str) -> RuntimeResult<MemoryView<'_>> {
-        Err(RuntimeError::msg(
-            "memory_view is not supported on shared-store dylink-pair instances; \
-             use read_memory / write_memory instead — the async mutex acquisition \
-             required for the shared store cannot outlive the sync MemoryView borrow",
-        ))
+        Err(RuntimeError::CapabilityUnavailable(CapabilityError::new(
+            WASMOS_MEMORY_VIEW,
+            Vec::new(),
+        )))
     }
 
     async fn call_indirect(
@@ -257,25 +323,11 @@ impl ModuleInstanceImpl for WasmtimeSharedStoreInstance {
         results.iter().map(wasmtime_val_to_core).collect()
     }
 
-    async fn compile_module_and_install_into_table(
-        &mut self,
-        _module_bytes: &[u8],
-        _export_func_name: &str,
-        _table_name: &str,
-        _imports: &[CallerExportImport],
-    ) -> RuntimeResult<u32> {
-        Err(RuntimeError::msg(
-            "compile_module_and_install_into_table is not supported on shared-store \
-             dylink-pair instances yet — nesting a JIT install inside a shared store \
-             needs additional audit against docs/design/runtime-abstraction/security-posture.md \
-             and isn't a claimed workload for Phase 6.21",
-        ))
-    }
 }
 
 fn export_memory(
     instance: &wasmtime::Instance,
-    store: &mut Store<()>,
+    store: &mut Store<DylinkPairState>,
     name: &str,
 ) -> RuntimeResult<wasmtime::Memory> {
     match instance.get_export(&mut *store, name) {
@@ -291,7 +343,7 @@ fn export_memory(
 
 fn export_table(
     instance: &wasmtime::Instance,
-    store: &mut Store<()>,
+    store: &mut Store<DylinkPairState>,
     name: &str,
 ) -> RuntimeResult<wasmtime::Table> {
     match instance.get_export(&mut *store, name) {

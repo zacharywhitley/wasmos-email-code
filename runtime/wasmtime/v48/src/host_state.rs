@@ -14,6 +14,7 @@ use wasmos_runtime_api::RuntimeResult;
 use wasmos_runtime_api::config::ExecutionLimits;
 use wasmos_runtime_api::wasi::WasiEnvironment;
 use wasmtime::component::{ResourceAny, Val};
+use wasmtime_wasi::p1::WasiP1Ctx;
 use wasmtime_wasi::{FsPerms, ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
@@ -362,6 +363,30 @@ impl WasiView for AdapterHostState {
     }
 }
 
+/// Build a WASI-p1 (`wasi_snapshot_preview1`) context from a
+/// portable [`WasiEnvironment`], for consumers that instantiate
+/// wasi-sdk PIC modules directly (see
+/// [`crate::runtime::WasmtimeV48Runtime::instantiate_dylink_pair`]).
+///
+/// Shares the [`configure_wasi_builder`] setup with the WASI-p2
+/// path so a `WasiEnvironment` maps to the same knobs regardless
+/// of which WASI generation the guest imports. `socket_allowlist`
+/// is not accepted here — WASI-p1's networking surface is
+/// vestigial and the allowlist type is a p2 concept.
+///
+/// Defaults (`env = None`) produce a fully-sandboxed p1 context,
+/// suitable for a wasi-sdk `libc.so` whose `_initialize` only
+/// touches environ / random / clock metadata.
+pub(crate) fn build_wasi_p1_ctx(
+    env: Option<&WasiEnvironment>,
+) -> RuntimeResult<WasiP1Ctx> {
+    let mut builder = WasiCtxBuilder::new();
+    if let Some(env) = env {
+        configure_wasi_builder(env, None, &mut builder)?;
+    }
+    Ok(builder.build_p1())
+}
+
 /// The one place [`WasiCtxBuilder`] is exercised. Every knob mapping
 /// here is deliberate — a wasmtime-wasi API change (see the 47→48
 /// `FsPerms` collapse) lands as an edit to this fn body only.
@@ -370,6 +395,19 @@ fn build_wasi_ctx(
     socket_allowlist: Option<&wasmos_runtime_api::SocketAllowlist>,
 ) -> RuntimeResult<WasiCtx> {
     let mut builder = WasiCtxBuilder::new();
+    configure_wasi_builder(env, socket_allowlist, &mut builder)?;
+    Ok(builder.build())
+}
+
+/// Apply a portable [`WasiEnvironment`] onto a
+/// [`WasiCtxBuilder`]. Terminal `.build()` (p2) or `.build_p1()`
+/// (p1) is the caller's responsibility. Extracted so the two
+/// WASI generations share one knob-mapping site.
+fn configure_wasi_builder(
+    env: &WasiEnvironment,
+    socket_allowlist: Option<&wasmos_runtime_api::SocketAllowlist>,
+    builder: &mut WasiCtxBuilder,
+) -> RuntimeResult<()> {
 
     // Per-instance socket allowlist (THWSP N3). When `Some(list)`,
     // wire the check into the builder so wasi:sockets connect/bind
@@ -476,7 +514,7 @@ fn build_wasi_ctx(
         builder.allow_ip_name_lookup(true);
     }
 
-    Ok(builder.build())
+    Ok(())
 }
 
 /// Wasmtime `component::HasData` impl for the adapter host state.
