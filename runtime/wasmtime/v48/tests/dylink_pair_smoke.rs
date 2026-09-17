@@ -222,6 +222,82 @@ async fn dylink_pair_instantiates_and_shares_state() {
     assert_eq!(ans, vec![CoreValue::I32(0x42)]);
 }
 
+// ─── Consumer state carry-through ─────────────────────────────
+
+/// Phase 6.14 consumer_state slot on shared-store instance.
+/// Motivating workload: fiji-jit-broker Slice D
+/// `LoadedGuestWasmos<T>` migration needs to carry
+/// `JitGuestState`-shaped state alongside the guest instance.
+#[derive(Debug)]
+struct MyGuestState {
+    counter: u32,
+    label: String,
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dylink_pair_carries_consumer_state_per_side() {
+    let (runtime, peer, guest) = build_pair().await;
+
+    let peer_ctx = ExecutionContext::new().with_consumer_state(MyGuestState {
+        counter: 100,
+        label: "peer".into(),
+    });
+    let guest_ctx = ExecutionContext::new().with_consumer_state(MyGuestState {
+        counter: 200,
+        label: "guest".into(),
+    });
+
+    let (mut peer_inst, mut guest_inst) = runtime
+        .instantiate_dylink_pair(&peer, peer_ctx, &guest, guest_ctx)
+        .await
+        .expect("instantiate_dylink_pair");
+
+    // Guest side.
+    let s = guest_inst
+        .consumer_state_mut()
+        .expect("guest consumer_state present");
+    let g = s
+        .downcast_mut::<MyGuestState>()
+        .expect("downcast to MyGuestState");
+    assert_eq!(g.counter, 200);
+    assert_eq!(g.label, "guest");
+    g.counter += 1;
+
+    // Peer side — distinct slot.
+    let s = peer_inst
+        .consumer_state_mut()
+        .expect("peer consumer_state present");
+    let p = s
+        .downcast_mut::<MyGuestState>()
+        .expect("downcast peer state");
+    assert_eq!(p.counter, 100);
+    assert_eq!(p.label, "peer");
+
+    // Re-fetch guest to confirm mutation persists (state is
+    // owned by the instance, not a temporary).
+    let s = guest_inst.consumer_state_mut().expect("guest state still present");
+    let g = s.downcast_mut::<MyGuestState>().unwrap();
+    assert_eq!(g.counter, 201);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dylink_pair_consumer_state_absent_returns_none() {
+    let (runtime, peer, guest) = build_pair().await;
+
+    let (mut peer_inst, mut guest_inst) = runtime
+        .instantiate_dylink_pair(
+            &peer,
+            ExecutionContext::new(),
+            &guest,
+            ExecutionContext::new(),
+        )
+        .await
+        .expect("instantiate_dylink_pair");
+
+    assert!(peer_inst.consumer_state_mut().is_none());
+    assert!(guest_inst.consumer_state_mut().is_none());
+}
+
 // ─── Rejection paths ─────────────────────────────────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

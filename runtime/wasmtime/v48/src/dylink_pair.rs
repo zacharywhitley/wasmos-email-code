@@ -92,12 +92,30 @@ pub(crate) struct WasmtimeSharedStoreInstance {
     /// `WasmtimeInstance`.
     #[allow(dead_code)]
     pub(crate) instance_id: u64,
+    /// Phase 6.14 — per-side consumer state slot. Populated at
+    /// `instantiate_dylink_pair` time from each side's
+    /// `ExecutionContext::consumer_state`; consumed via
+    /// [`Self::consumer_state_mut`]. `None` when the caller
+    /// didn't set a consumer state on that side.
+    ///
+    /// Motivating workload: fiji-jit-broker's
+    /// `LoadedGuestWasmos<T>` migration (Slice D) needs to
+    /// carry `JitGuestState`-shaped host state alongside the
+    /// dylink guest instance. Wasi is wasmos-managed so this
+    /// slot carries user state only, not WASI.
+    pub(crate) consumer_state: Option<Box<dyn std::any::Any + Send + 'static>>,
 }
 
 #[async_trait]
 impl ModuleInstanceImpl for WasmtimeSharedStoreInstance {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn consumer_state_mut(
+        &mut self,
+    ) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
+        self.consumer_state.as_deref_mut()
     }
 
     async fn call_function(

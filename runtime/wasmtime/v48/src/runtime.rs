@@ -1561,9 +1561,9 @@ pub fn precompile_component(config: &RuntimeConfig, bytes: &[u8]) -> RuntimeResu
 async fn instantiate_dylink_pair_impl(
     engine: &wasmtime::Engine,
     peer_module: &CompiledModule,
-    peer_context: ExecutionContext,
+    mut peer_context: ExecutionContext,
     guest_module: &CompiledModule,
-    guest_context: ExecutionContext,
+    mut guest_context: ExecutionContext,
 ) -> RuntimeResult<(
     wasmos_runtime_api::ModuleInstance,
     wasmos_runtime_api::ModuleInstance,
@@ -1765,6 +1765,11 @@ async fn instantiate_dylink_pair_impl(
             store: std::sync::Arc::clone(&store_arc),
             instance: peer_instance,
             instance_id: crate::instance::next_instance_id(),
+            // Phase 6.14 — each side carries its own consumer
+            // state slot; wasmos-migration Slice D (fiji-jit-broker)
+            // is the first workload to consume this on the guest
+            // side. Peer-side slot lands for API symmetry.
+            consumer_state: peer_context.consumer_state.take(),
         });
     let guest_handle: Box<dyn wasmos_runtime_api::ModuleInstanceImpl> =
         Box::new(crate::dylink_pair::WasmtimeSharedStoreInstance {
@@ -1772,6 +1777,7 @@ async fn instantiate_dylink_pair_impl(
             store: store_arc,
             instance: guest_instance,
             instance_id: crate::instance::next_instance_id(),
+            consumer_state: guest_context.consumer_state.take(),
         });
 
     Ok((
