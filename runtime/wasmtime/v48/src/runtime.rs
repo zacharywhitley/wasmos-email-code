@@ -1960,6 +1960,61 @@ fn instantiate_pic_side(
     wasmtime_wasi::p1::add_to_linker_sync(&mut linker, |s| &mut s.wasi)
         .map_err(|e| wasmtime::Error::from(e))?;
 
+    // PIC compatibility shim for wasi_snapshot_preview1::random_get.
+    //
+    // The stock `wasmtime_wasi::p1` implementation of `random_get`
+    // (and several other WASI-p1 memory-writing calls) resolves
+    // the destination memory via
+    // `Caller::get_export("memory")`. PIC modules IMPORT
+    // `env::memory` and do not necessarily re-export it — so on a
+    // dylink pair, the stock call fails with "missing required
+    // memory export" the first time any guest touches Rust
+    // `std::collections::HashMap::new()` or any other RandomState
+    // consumer. Symptom fires deep inside a caller-invoked wasm
+    // function (e.g. a JIT compile call), long after
+    // instantiation succeeded.
+    //
+    // Fix: shadow the linker entry with an implementation that
+    // writes into the pair's shared memory (the actual linear
+    // memory both modules use), bypassing the export-lookup
+    // path. Deterministic PRNG suffices — RandomState only
+    // needs entropy for hashmap salt, not cryptographic
+    // guarantees. Callers who need CSPRNG can install their
+    // own shadow after this primitive returns (linker is not
+    // exposed, so they'd re-instantiate via a different code
+    // path — a future capability if the workload appears).
+    //
+    // Only `random_get` is shadowed here — the other
+    // memory-writing WASI-p1 calls (`environ_get`, `args_get`,
+    // `fd_read`, …) are not exercised by common wasi-sdk PIC
+    // ctor chains. `_initialize`'s environ setup traps in
+    // `environ_sizes_get` for the same underlying reason but
+    // that trap is caught non-fatally at the ctor loop. If a
+    // downstream workload asks, add matching shadows here.
+    linker.allow_shadowing(true);
+    let shim_mem = shared_mem;
+    linker
+        .func_wrap(
+            "wasi_snapshot_preview1",
+            "random_get",
+            move |mut caller: wasmtime::Caller<'_, crate::dylink_pair::DylinkPairState>,
+                  buf: i32,
+                  buf_len: i32|
+                  -> i32 {
+                let mut bytes = vec![0u8; buf_len as usize];
+                let mut seed: u32 = 0x9E37_79B9;
+                for b in bytes.iter_mut() {
+                    seed = seed.wrapping_mul(2_654_435_761).wrapping_add(1);
+                    *b = (seed >> 24) as u8;
+                }
+                if shim_mem.write(&mut caller, buf as usize, &bytes).is_err() {
+                    return 21; // WASI ERRNO_INVAL
+                }
+                0 // WASI ERRNO_SUCCESS
+            },
+        )
+        .map_err(|e| wasmtime::Error::from(e))?;
+
     // Descriptor imports first — they fail fast on adapter/version
     // mismatch so we don't do the more expensive auto-wire before
     // learning that the caller passed a foreign handle.

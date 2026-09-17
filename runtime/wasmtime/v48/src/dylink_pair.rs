@@ -413,6 +413,21 @@ pub(crate) const MAX_SHARED_TABLE_ENTRIES: u32 = 65_536;
 /// Wasm linear-memory page size in bytes.
 pub(crate) const WASM_PAGE_SIZE: u32 = 64 * 1024;
 
+/// Default headroom the primitive reserves ABOVE the peer +
+/// guest data regions to host the wasm operand/local stack and
+/// a small caller scratch band. Wasi-sdk PIC modules assume
+/// `__stack_pointer` starts at (or near) the top of linear
+/// memory and grows down; without headroom, the first function
+/// frame allocation underflows into guest data or off the end
+/// of memory. 64 KiB scratch + 512 KiB stack matches the
+/// wasi-sdk default `-Wl,-z,stack-size` and covers common
+/// runtime-linker workloads (libc's `_initialize`, JIT-style
+/// bytecode-into-scratch consumers). Fixed at construction —
+/// callers who need more can grow the memory post-instantiate
+/// if they wired a mem-growth capability.
+pub(crate) const DEFAULT_STACK_BYTES: u32 = 512 * 1024;
+pub(crate) const DEFAULT_SCRATCH_BYTES: u32 = 64 * 1024;
+
 impl SharedLayout {
     /// Compute a layout from parsed dylink metadata. Returns
     /// `Err` if either side claims more resources than the hard
@@ -446,12 +461,33 @@ impl SharedLayout {
                 ))
             },
         )?;
-        // Wasi-sdk PIC needs some headroom for the stack + heap;
-        // reserve one full page beyond the declared data if the
-        // declared total is smaller. Real wasi-sdk `-shared`
-        // output usually asks for enough anyway; this is belt-
-        // and-braces.
-        let mem_pages_initial = bytes_to_pages(total_bytes.max(WASM_PAGE_SIZE))?;
+        // Wasi-sdk PIC needs headroom above the data region for
+        // the wasm operand/local stack (`__stack_pointer` starts
+        // near the top of linear memory and grows down) plus a
+        // small scratch band for caller-provided runtime work
+        // (e.g. planted bytecodes for a JIT compile call).
+        // Without this, the first function-frame allocation
+        // underflows into guest data or off the end of memory
+        // and traps at a bogus address like `0xffff_xxxx`.
+        //
+        // Uses fixed defaults [`DEFAULT_STACK_BYTES`] +
+        // [`DEFAULT_SCRATCH_BYTES`] rather than a caller knob so
+        // the compound primitive stays simple; callers who need
+        // more can grow the memory post-instantiate.
+        let headroom = DEFAULT_SCRATCH_BYTES
+            .checked_add(DEFAULT_STACK_BYTES)
+            .ok_or_else(|| {
+                RuntimeError::msg("dylink layout: headroom addition overflow (should be impossible)")
+            })?;
+        let sized_bytes = total_bytes
+            .checked_add(headroom)
+            .ok_or_else(|| {
+                RuntimeError::msg(format!(
+                    "dylink layout: total_bytes={total_bytes} + headroom={headroom} \
+                     overflowed u32"
+                ))
+            })?;
+        let mem_pages_initial = bytes_to_pages(sized_bytes.max(WASM_PAGE_SIZE))?;
 
         if mem_pages_initial > MAX_SHARED_MEMORY_PAGES {
             return Err(RuntimeError::msg(format!(
