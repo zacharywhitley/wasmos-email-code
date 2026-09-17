@@ -43,6 +43,8 @@ pub mod async_bridge;
 pub mod compiled;
 pub mod core_import_bridge;
 mod core_import_ctx;
+mod dylink;
+mod dylink_pair;
 mod error;
 mod host_imports;
 mod host_state;

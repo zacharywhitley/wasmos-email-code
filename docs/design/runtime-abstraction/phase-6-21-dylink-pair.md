@@ -6,9 +6,11 @@
 against this primitive instead of a stack of raw
 Global/Table/multi-instantiate primitives that the
 security-posture retraction removed.
-**Status**: API surface stub. Design doc + capability
-declared; adapter impl deferred to fiji-jit-broker's actual
-migration session.
+**Status**: v48 adapter impl LANDED (2026-09-16). API surface
+stub + design doc + capability declared as of that date; the
+compound primitive now runs end-to-end against the v48 adapter
+with 3 smoke tests exercising the golden path + two rejection
+paths.
 
 ## Motivating workload
 
@@ -232,15 +234,51 @@ compound primitives.
 ## Sequencing
 
   1. **LANDED** — API stub + capability + this design doc.
-  2. **Deferred**: v48 impl. Lands alongside fiji-jit-broker
-    Slice D-E of the audit's plan. Multi-session because
-    the shared-store wrapper shape needs to compose with
-    existing `WasmtimeModuleInstance` internals + smoke
-    tests + Fiji-side migration.
-  3. **Fiji-side**: `load_fiji_jit_guest_with_wasmos`
+  2. **LANDED (2026-09-16)** — v48 impl. Ships as
+     `runtime/wasmtime/v48/src/dylink.rs` (dylink.0 parser,
+     12 unit tests) + `runtime/wasmtime/v48/src/dylink_pair.rs`
+     (SharedLayout planner + `WasmtimeSharedStoreInstance`, 9
+     unit tests) + the `instantiate_dylink_pair_impl` free fn
+     in `runtime/wasmtime/v48/src/runtime.rs`, all guarded by
+     `runtime/wasmtime/v48/tests/dylink_pair_smoke.rs` (3
+     integration tests: golden-path shared-memory round-trip,
+     `core_imports` rejection, non-PIC-module rejection). The
+     impl passes all 5 security-posture rubric points; see
+     `security-posture.md` and the audit doctrine.
+  3. **Fiji-side** (next): `load_fiji_jit_guest_with_wasmos`
     (audit Slice A, already landed) becomes a thin caller
     of `runtime.instantiate_dylink_pair(...)`. Retires
     ~1000 LOC of jit_guest_loader.rs internals.
+
+## Landed impl notes (2026-09-16)
+
+The v48 impl diverges from the design's Option-A sketch on two
+small points; both are conservative security choices, not
+design changes:
+
+  * **`context.core_imports` (async host callbacks) rejected
+    up-front.** Async callbacks re-entering the shared store
+    would deadlock the `tokio::sync::Mutex` guarding the
+    `Arc<Mutex<Store<()>>>` handle. Descriptor-based imports
+    (`core_global_imports`, `core_table_imports`,
+    `shared_memory_imports`) work as expected because they
+    resolve at instantiate time. A future slice can grow a
+    re-entrancy-safe callback path if a workload asks.
+  * **`memory_view` on shared-store instances returns
+    `CapabilityUnavailable`.** The borrow-scoped `MemoryView`
+    can't carry the async mutex guard through the sync trait
+    signature. Consumers use the async `read_memory` /
+    `write_memory` methods, which lock the mutex internally.
+
+The impl also enforces two hard resource ceilings on the
+planned shared layout so a corrupted `dylink.0` payload can't
+allocate unbounded memory or table entries:
+
+  * `MAX_SHARED_MEMORY_PAGES` = 4096 (256 MiB).
+  * `MAX_SHARED_TABLE_ENTRIES` = 65 536.
+
+Both ceilings are documented in `dylink_pair.rs`; a
+legitimate wasi-sdk PIC pair lands well below both.
 
 ## Related
 

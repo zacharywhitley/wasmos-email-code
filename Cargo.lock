@@ -7352,6 +7352,7 @@ dependencies = [
  "tokio",
  "wasmos-runtime-api",
  "wasmos-runtime-conformance",
+ "wasmparser 0.253.0",
  "wasmtime 48.0.1",
  "wasmtime-wasi 48.0.1",
  "wasmtime-wasi-http 48.0.1",

@@ -91,6 +91,13 @@ anyhow    = { workspace = true }
 # crate.
 bytes = { workspace = true }
 
+# Phase 6.21 — dylink.0 custom-section parsing for
+# `instantiate_dylink_pair`. Walking custom sections + reading a
+# few varuint32s doesn't need the full wasmparser feature set;
+# the workspace pin (0.253) has the shapes we need
+# (`Parser::parse_all`, `Payload::CustomSection`).
+wasmparser = { workspace = true }
+
 # `tokio` for the async fs::read in the ComponentSource::Path arm.
 # Also `sync` for the oneshot channel wasi:http/incoming-handler.handle
 # needs to hand the guest's outgoing-response back out of the call.

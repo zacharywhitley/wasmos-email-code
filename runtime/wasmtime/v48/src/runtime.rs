@@ -14,9 +14,9 @@ use async_trait::async_trait;
 use wasmos_runtime_api::capability::well_known::{
     WASI_FILESYSTEM, WASI_HTTP, WASI_P2, WASM_BULK_MEMORY, WASM_COMPONENT_MODEL, WASM_EXCEPTIONS,
     WASM_GC, WASM_REFERENCE_TYPES, WASM_THREADS, WASMOS_ASYNC, WASMOS_COMPILE_CACHE,
-    WASMOS_CONSUMER_STATE, WASMOS_COOPERATIVE_PREEMPTION, WASMOS_EPOCH_INTERRUPTION, WASMOS_FUEL,
-    WASMOS_MEMORY_VIEW, WASMOS_POOLING_ALLOCATOR, WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS,
-    WASMOS_SHARED_MEMORY, WASMOS_SHARED_MEMORY_IMPORTS,
+    WASMOS_CONSUMER_STATE, WASMOS_COOPERATIVE_PREEMPTION, WASMOS_DYLINK_PAIR,
+    WASMOS_EPOCH_INTERRUPTION, WASMOS_FUEL, WASMOS_MEMORY_VIEW, WASMOS_POOLING_ALLOCATOR,
+    WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS, WASMOS_SHARED_MEMORY, WASMOS_SHARED_MEMORY_IMPORTS,
 };
 use wasmos_runtime_api::component::{CompiledComponent, CompiledModule, ComponentSource};
 use wasmos_runtime_api::config::{CompileOptions, OptimizationLevel, RuntimeConfig};
@@ -300,6 +300,7 @@ fn default_capabilities() -> RuntimeCapabilities {
         WASMOS_MEMORY_VIEW, // Phase 6.13 — zero-copy MemoryView via wasmtime::Memory::data
         WASMOS_CONSUMER_STATE, // Phase 6.14 — consumer_state carrier on ModuleInstance
         WASMOS_COOPERATIVE_PREEMPTION, // Phase 6.10 D1 Session 2 — yield-import trampoline + typed-trap catch (see preemption.rs)
+        WASMOS_DYLINK_PAIR, // Phase 6.21 — instantiate_dylink_pair compound primitive (see dylink_pair.rs)
                                        //
                                        // Deliberately NOT declared (Phase 7 capability-honesty
                                        // cleanup, ADR §12):
@@ -492,11 +493,14 @@ impl Runtime for WasmtimeV48Runtime {
     ) -> RuntimeResult<CompiledModule> {
         let name = source.name().to_string();
 
-        let module = match source {
-            ComponentSource::Bytes { bytes, .. } => {
+        // Two paths: bytes-in-hand vs read-from-disk. Both leave
+        // `raw_bytes` set for the dylink.0 detection below.
+        let (module, raw): (wasmtime::Module, Option<Vec<u8>>) = match source {
+            ComponentSource::Bytes { bytes, .. } => (
                 wasmtime::Module::from_binary(&self.engine, &bytes)
-                    .map_err(|e| compilation(e, None))?
-            }
+                    .map_err(|e| compilation(e, None))?,
+                Some(bytes.to_vec()),
+            ),
             ComponentSource::Path { path, .. } => {
                 let bytes = tokio::fs::read(&path).await.map_err(|e| {
                     RuntimeError::Compilation(
@@ -507,8 +511,9 @@ impl Runtime for WasmtimeV48Runtime {
                         .with_anchor(path.display().to_string()),
                     )
                 })?;
-                wasmtime::Module::from_binary(&self.engine, &bytes)
-                    .map_err(|e| compilation(e, Some(path.display().to_string())))?
+                let module = wasmtime::Module::from_binary(&self.engine, &bytes)
+                    .map_err(|e| compilation(e, Some(path.display().to_string())))?;
+                (module, Some(bytes))
             }
             ComponentSource::Precompiled { .. } => {
                 // Core-module precompiled path — deliberately not
@@ -523,10 +528,26 @@ impl Runtime for WasmtimeV48Runtime {
             }
         };
 
+        // Phase 6.21 — stash raw bytes only when the module carries
+        // a `dylink.0` custom section. Plain non-PIC modules pay zero
+        // memory overhead; PIC modules get their bytes cached for a
+        // later `instantiate_dylink_pair` call. Errors from the parse
+        // walk are non-fatal here — worst case we don't stash bytes
+        // and the dylink primitive re-fails with a clean error at
+        // its own callsite.
+        let raw_bytes = match raw {
+            Some(bytes) => match crate::dylink::parse_module_dylink(&bytes) {
+                Ok(Some(_)) => Some(<Arc<[u8]> as From<Vec<u8>>>::from(bytes)),
+                _ => None,
+            },
+            None => None,
+        };
+
         let handle: Arc<dyn wasmos_runtime_api::component::CompiledModuleImpl> =
             Arc::new(WasmtimeCompiledModule {
                 inner: module,
                 name,
+                raw_bytes,
             });
         Ok(CompiledModule::from_impl(handle))
     }
@@ -556,6 +577,13 @@ impl Runtime for WasmtimeV48Runtime {
             Arc::new(WasmtimeCompiledModule {
                 inner: module,
                 name: "<deserialized>".to_string(),
+                // Deserialised modules come from a precompiled `.cwasm`,
+                // NOT the original wasm — a dylink-pair call against a
+                // deserialised module would have no raw bytes to parse
+                // the `dylink.0` section from. If a workload asks for
+                // dylink-through-cache, the cache write side would need
+                // to bundle the raw bytes alongside the `.cwasm`.
+                raw_bytes: None,
             });
         Ok(CompiledModule::from_impl(handle))
     }
@@ -1273,6 +1301,48 @@ impl Runtime for WasmtimeV48Runtime {
             });
         Ok(wasmos_runtime_api::ModuleInstance::from_impl(handle))
     }
+
+    /// Phase 6.21 — instantiate a wasi-sdk dylink module pair
+    /// (peer + guest) against a single shared adapter-internal
+    /// store, with shared linear memory + shared function table +
+    /// standard PIC-import wiring + peer→guest export re-exposure.
+    ///
+    /// # Security posture (audited against
+    /// `docs/design/runtime-abstraction/security-posture.md`)
+    ///
+    /// * `&mut Store` lives inside this fn and inside the returned
+    ///   [`crate::dylink_pair::WasmtimeSharedStoreInstance`]'s
+    ///   `Arc<tokio::sync::Mutex<...>>`. No wasmtime handle
+    ///   escapes.
+    /// * The two returned [`wasmos_runtime_api::ModuleInstance`]
+    ///   handles share the store via `Arc` — either can outlive
+    ///   the other; the store dies with the last one. Neither can
+    ///   punch cross-instance holes after this call returns.
+    /// * `context.core_imports` (async host callbacks) is rejected
+    ///   with a clean error — callbacks re-entering the shared
+    ///   store would deadlock the async mutex.
+    /// * `dylink.0` mem-info + table-info are hard-clamped by
+    ///   [`crate::dylink_pair::SharedLayout::plan`] so a corrupted
+    ///   dylink payload can't allocate unbounded shared resources.
+    async fn instantiate_dylink_pair(
+        &self,
+        peer_module: &CompiledModule,
+        peer_context: ExecutionContext,
+        guest_module: &CompiledModule,
+        guest_context: ExecutionContext,
+    ) -> RuntimeResult<(
+        wasmos_runtime_api::ModuleInstance,
+        wasmos_runtime_api::ModuleInstance,
+    )> {
+        instantiate_dylink_pair_impl(
+            &self.engine,
+            peer_module,
+            peer_context,
+            guest_module,
+            guest_context,
+        )
+        .await
+    }
 }
 
 /// Recover the wasmtime `Component` behind the opaque
@@ -1480,4 +1550,396 @@ pub fn precompile_component(config: &RuntimeConfig, bytes: &[u8]) -> RuntimeResu
     engine
         .precompile_component(bytes)
         .map_err(|e| compilation(e, None))
+}
+
+// ─── Phase 6.21 — dylink pair impl (co-located with runtime) ────
+
+/// Body of [`WasmtimeV48Runtime::instantiate_dylink_pair`]. Kept
+/// as a free fn so the (relatively long) implementation can live
+/// separately from the trait's method body. Callable only from
+/// inside the trait — never exposed as a public API.
+async fn instantiate_dylink_pair_impl(
+    engine: &wasmtime::Engine,
+    peer_module: &CompiledModule,
+    peer_context: ExecutionContext,
+    guest_module: &CompiledModule,
+    guest_context: ExecutionContext,
+) -> RuntimeResult<(
+    wasmos_runtime_api::ModuleInstance,
+    wasmos_runtime_api::ModuleInstance,
+)> {
+    // ── 1. Recover both CompiledModule backings and confirm each
+    //       came from THIS adapter. Wasmos-side check surfaces a
+    //       clean error rather than a wasmtime downcast failure.
+    let peer_wt = peer_module
+        .as_any()
+        .downcast_ref::<WasmtimeCompiledModule>()
+        .ok_or_else(|| {
+            RuntimeError::msg(
+                "instantiate_dylink_pair: peer CompiledModule did not come from \
+                 this adapter (wasmos-runtime-wasmtime-v48)",
+            )
+        })?;
+    let guest_wt = guest_module
+        .as_any()
+        .downcast_ref::<WasmtimeCompiledModule>()
+        .ok_or_else(|| {
+            RuntimeError::msg(
+                "instantiate_dylink_pair: guest CompiledModule did not come from \
+                 this adapter (wasmos-runtime-wasmtime-v48)",
+            )
+        })?;
+
+    // ── 2. Refuse core_imports (async host callbacks). Callback
+    //       re-entry into the shared store would deadlock the
+    //       tokio::sync::Mutex on the shared-store instance.
+    //       Descriptor-based imports (globals, tables, shared mem)
+    //       are safe because they resolve at instantiate time.
+    for (label, ctx) in [("peer", &peer_context), ("guest", &guest_context)] {
+        if !ctx.core_imports.is_empty() {
+            return Err(RuntimeError::msg(format!(
+                "instantiate_dylink_pair: {label}_context.core_imports is non-empty. \
+                 Async host callbacks are not supported on the shared-store dylink \
+                 primitive (re-entry into the shared store would deadlock the mutex). \
+                 Use core_global_imports / core_table_imports / shared_memory_imports \
+                 for wiring instead, or wait for a follow-on that lands a re-entrancy-\
+                 safe callback path."
+            )));
+        }
+    }
+
+    // ── 3. Parse dylink.0 metadata for both. Missing raw_bytes
+    //       means the module wasn't a PIC module OR the caller
+    //       deserialised it (which throws away the raw bytes).
+    let peer_bytes = peer_wt.raw_bytes.as_ref().ok_or_else(|| {
+        RuntimeError::msg(format!(
+            "instantiate_dylink_pair: peer module {:?} has no raw bytes cached \
+             (dylink.0 parsing requires the original wasm; a deserialised .cwasm \
+             module has only the precompiled artefact)",
+            peer_wt.name
+        ))
+    })?;
+    let guest_bytes = guest_wt.raw_bytes.as_ref().ok_or_else(|| {
+        RuntimeError::msg(format!(
+            "instantiate_dylink_pair: guest module {:?} has no raw bytes cached",
+            guest_wt.name
+        ))
+    })?;
+
+    let peer_dylink = crate::dylink::parse_module_dylink(peer_bytes)
+        .map_err(|e| {
+            RuntimeError::msg(format!(
+                "instantiate_dylink_pair: peer {:?} dylink.0 parse: {e}",
+                peer_wt.name
+            ))
+        })?
+        .ok_or_else(|| {
+            RuntimeError::msg(format!(
+                "instantiate_dylink_pair: peer {:?} carries a dylink.0 hint but the \
+                 parser found no section — module cache inconsistency",
+                peer_wt.name
+            ))
+        })?;
+    let guest_dylink = crate::dylink::parse_module_dylink(guest_bytes)
+        .map_err(|e| {
+            RuntimeError::msg(format!(
+                "instantiate_dylink_pair: guest {:?} dylink.0 parse: {e}",
+                guest_wt.name
+            ))
+        })?
+        .ok_or_else(|| {
+            RuntimeError::msg(format!(
+                "instantiate_dylink_pair: guest {:?} carries a dylink.0 hint but the \
+                 parser found no section — module cache inconsistency",
+                guest_wt.name
+            ))
+        })?;
+
+    // ── 4. Plan the shared layout. Fails with a Compilation-shaped
+    //       error if either side's dylink mem/table info would
+    //       exceed the hard ceilings.
+    let layout = crate::dylink_pair::SharedLayout::plan(&peer_dylink, &guest_dylink)?;
+
+    // ── 5. Create the shared store + shared linear memory + shared
+    //       function table. All under this fn's own `&mut store`
+    //       borrow — nothing escapes.
+    let mut store = wasmtime::Store::<()>::new(engine, ());
+    // Match instantiate_module: seed epoch + fuel to sentinels so
+    // a caller that hasn't opted into deadline/fuel accounting
+    // still gets a live store.
+    store.set_epoch_deadline(u64::MAX / 2);
+    store
+        .set_fuel(u64::MAX)
+        .map_err(|e| internal(e, Some("dylink_pair: set_fuel")))?;
+
+    let shared_mem_ty = wasmtime::MemoryType::shared(
+        layout.mem_pages_initial,
+        layout.mem_pages_max,
+    );
+    let shared_mem = wasmtime::SharedMemory::new(engine, shared_mem_ty).map_err(|e| {
+        internal(e, Some("dylink_pair: wasmtime::SharedMemory::new"))
+    })?;
+
+    let shared_table_ty = wasmtime::TableType::new(
+        wasmtime::RefType::FUNCREF,
+        layout.table_initial,
+        Some(layout.table_max),
+    );
+    let shared_table =
+        wasmtime::Table::new(&mut store, shared_table_ty, wasmtime::Ref::Func(None))
+            .map_err(|e| internal(e, Some("dylink_pair: wasmtime::Table::new")))?;
+
+    // ── 6. Instantiate the peer. Standard PIC imports auto-wired
+    //       here; caller-supplied descriptor imports (globals,
+    //       tables, shared_mem) still honoured.
+    let peer_instance = instantiate_pic_side(
+        engine,
+        &mut store,
+        &peer_wt.inner,
+        &peer_context,
+        &shared_mem,
+        &shared_table,
+        layout.peer_mem_base,
+        layout.peer_table_base,
+        None, // peer has no peer-exports to import
+    )
+    .map_err(|e| {
+        RuntimeError::msg(format!(
+            "instantiate_dylink_pair: peer {:?} instantiate: {e}",
+            peer_wt.name
+        ))
+    })?;
+
+    // ── 7. Instantiate the guest. Same as peer, but also expose the
+    //       peer's function exports so the guest's imports resolve.
+    let guest_instance = instantiate_pic_side(
+        engine,
+        &mut store,
+        &guest_wt.inner,
+        &guest_context,
+        &shared_mem,
+        &shared_table,
+        layout.guest_mem_base,
+        layout.guest_table_base,
+        Some(&peer_instance),
+    )
+    .map_err(|e| {
+        RuntimeError::msg(format!(
+            "instantiate_dylink_pair: guest {:?} instantiate: {e}",
+            guest_wt.name
+        ))
+    })?;
+
+    // ── 8. Optional per-side `_initialize` / `__wasm_call_ctors`
+    //       calls: wasi-sdk PIC modules expose these to run their
+    //       data-segment memcpy + ctor list. Fire in
+    //       peer-then-guest order; ignore if the export is absent
+    //       (not every PIC module has a ctor list).
+    for (label, inst) in [("peer", &peer_instance), ("guest", &guest_instance)] {
+        for entry in ["__wasm_call_ctors", "_initialize"] {
+            if let Some(f) = inst.get_func(&mut store, entry) {
+                // Both entries have `() -> ()` shape by convention.
+                let params: [wasmtime::Val; 0] = [];
+                let mut results: [wasmtime::Val; 0] = [];
+                if let Err(e) = f.call_async(&mut store, &params, &mut results).await {
+                    return Err(RuntimeError::msg(format!(
+                        "instantiate_dylink_pair: {label} {entry} trapped: {e}"
+                    )));
+                }
+                // First matching entry per side is enough — the
+                // wasi-sdk emitter picks one convention or the
+                // other, not both.
+                break;
+            }
+        }
+    }
+
+    // ── 9. Wrap both instances behind Arc<Mutex<Store>>. Same
+    //       Arc handed to both sides so the store lives while
+    //       either side does; both sides get distinct instance_ids
+    //       so future cross-instance defense checks fire correctly.
+    let store_arc = std::sync::Arc::new(tokio::sync::Mutex::new(store));
+    let peer_handle: Box<dyn wasmos_runtime_api::ModuleInstanceImpl> =
+        Box::new(crate::dylink_pair::WasmtimeSharedStoreInstance {
+            name: peer_wt.name.clone(),
+            store: std::sync::Arc::clone(&store_arc),
+            instance: peer_instance,
+            instance_id: crate::instance::next_instance_id(),
+        });
+    let guest_handle: Box<dyn wasmos_runtime_api::ModuleInstanceImpl> =
+        Box::new(crate::dylink_pair::WasmtimeSharedStoreInstance {
+            name: guest_wt.name.clone(),
+            store: store_arc,
+            instance: guest_instance,
+            instance_id: crate::instance::next_instance_id(),
+        });
+
+    Ok((
+        wasmos_runtime_api::ModuleInstance::from_impl(peer_handle),
+        wasmos_runtime_api::ModuleInstance::from_impl(guest_handle),
+    ))
+}
+
+/// Shared instantiation body for one PIC side. Handles:
+///
+/// * Descriptor-import wiring (globals, tables, shared memory) from
+///   the caller's [`ExecutionContext`] — same shape as
+///   `instantiate_module`, minus the async-callback loop that
+///   `dylink_pair` deliberately rejects up-front.
+/// * Standard PIC-import auto-wiring:
+///   - `env.memory` = shared memory
+///   - `env.__indirect_function_table` = shared table
+///   - `env.__memory_base` = const i32 (this side's data offset)
+///   - `env.__table_base` = const i32 (this side's table offset)
+///   - `env.__stack_pointer` = mutable i32, initialised to the top
+///     of shared memory (guest bumps down from here)
+/// * Peer-export re-exposure: when `peer_exports` is `Some`, every
+///   export the peer publishes is defined as an `env.<name>` import
+///   on the linker so the guest's `env.malloc` etc. resolves.
+/// * Remaining unbound imports are trap-stubbed by
+///   `define_unknown_imports_as_traps`, matching the existing
+///   `instantiate_module` policy.
+///
+/// Returns the raw `wasmtime::Instance` — the caller wraps it in
+/// the shared-store handle.
+#[allow(clippy::too_many_arguments)]
+fn instantiate_pic_side(
+    engine: &wasmtime::Engine,
+    store: &mut wasmtime::Store<()>,
+    module: &wasmtime::Module,
+    context: &ExecutionContext,
+    shared_mem: &wasmtime::SharedMemory,
+    shared_table: &wasmtime::Table,
+    mem_base: u32,
+    table_base: u32,
+    peer_exports: Option<&wasmtime::Instance>,
+) -> Result<wasmtime::Instance, wasmtime::Error> {
+    use crate::dylink_pair::{
+        PIC_MEMORY_BASE, PIC_MEMORY_IMPORT, PIC_STACK_POINTER, PIC_TABLE_BASE,
+        PIC_TABLE_IMPORT,
+    };
+
+    let mut linker = wasmtime::Linker::<()>::new(engine);
+
+    // Descriptor imports first — they fail fast on adapter/version
+    // mismatch so we don't do the more expensive auto-wire before
+    // learning that the caller passed a foreign handle.
+    for ((mod_name, mem_name), mem) in context.shared_memory_imports.iter() {
+        let wt_mem = mem
+            .as_any()
+            .downcast_ref::<crate::shared_memory::WasmtimeSharedMemory>()
+            .ok_or_else(|| {
+                wasmtime::Error::msg(format!(
+                    "dylink_pair: shared_memory_imports entry ({mod_name}, {mem_name}) \
+                     did not come from this adapter"
+                ))
+            })?;
+        linker.define(&*store, mod_name, mem_name, wt_mem.inner.clone())?;
+    }
+    for ((mod_name, global_name), desc) in context.core_global_imports.iter() {
+        let val = crate::instance::core_value_to_wasmtime(&desc.initial);
+        let val_ty = match desc.initial {
+            wasmos_runtime_api::CoreValue::I32(_) => wasmtime::ValType::I32,
+            wasmos_runtime_api::CoreValue::I64(_) => wasmtime::ValType::I64,
+            wasmos_runtime_api::CoreValue::F32(_) => wasmtime::ValType::F32,
+            wasmos_runtime_api::CoreValue::F64(_) => wasmtime::ValType::F64,
+        };
+        let mutability = if desc.mutable {
+            wasmtime::Mutability::Var
+        } else {
+            wasmtime::Mutability::Const
+        };
+        let g = wasmtime::Global::new(
+            &mut *store,
+            wasmtime::GlobalType::new(val_ty, mutability),
+            val,
+        )?;
+        linker.define(&*store, mod_name, global_name, g)?;
+    }
+    for ((mod_name, table_name), desc) in context.core_table_imports.iter() {
+        let (element, init) = match desc.element {
+            wasmos_runtime_api::TableElementType::FuncRef => {
+                (wasmtime::RefType::FUNCREF, wasmtime::Ref::Func(None))
+            }
+        };
+        let t = wasmtime::Table::new(
+            &mut *store,
+            wasmtime::TableType::new(element, desc.min_slots, desc.max_slots),
+            init,
+        )?;
+        linker.define(&*store, mod_name, table_name, t)?;
+    }
+
+    // ── Standard PIC imports ─────────────────────────────────
+    linker.define(&*store, PIC_MEMORY_IMPORT.0, PIC_MEMORY_IMPORT.1, shared_mem.clone())?;
+    linker.define(&*store, PIC_TABLE_IMPORT.0, PIC_TABLE_IMPORT.1, *shared_table)?;
+
+    let mem_base_global = wasmtime::Global::new(
+        &mut *store,
+        wasmtime::GlobalType::new(wasmtime::ValType::I32, wasmtime::Mutability::Const),
+        wasmtime::Val::I32(mem_base as i32),
+    )?;
+    linker.define(&*store, PIC_MEMORY_BASE.0, PIC_MEMORY_BASE.1, mem_base_global)?;
+
+    let table_base_global = wasmtime::Global::new(
+        &mut *store,
+        wasmtime::GlobalType::new(wasmtime::ValType::I32, wasmtime::Mutability::Const),
+        wasmtime::Val::I32(table_base as i32),
+    )?;
+    linker.define(&*store, PIC_TABLE_BASE.0, PIC_TABLE_BASE.1, table_base_global)?;
+
+    // Stack pointer starts at the TOP of shared memory (guests
+    // decrement to allocate). Mutable — the guest owns it after
+    // instantiate.
+    let sp_top = shared_mem.data_size().min(u32::MAX as usize) as i32;
+    let sp_global = wasmtime::Global::new(
+        &mut *store,
+        wasmtime::GlobalType::new(wasmtime::ValType::I32, wasmtime::Mutability::Var),
+        wasmtime::Val::I32(sp_top),
+    )?;
+    linker.define(&*store, PIC_STACK_POINTER.0, PIC_STACK_POINTER.1, sp_global)?;
+
+    // ── Peer export re-exposure ─────────────────────────────
+    // When instantiating the guest, walk the peer instance's
+    // exports and define each as an `env.<name>` import. This is
+    // the shape wasi-sdk PIC output expects: `env.malloc`,
+    // `env.free`, etc. resolve to functions the peer (libc.so)
+    // published.
+    if let Some(peer) = peer_exports {
+        // Collect first, then define — can't hold the exports
+        // iterator across the linker.define calls (both take
+        // `&Store`).
+        let peer_exports_snapshot: Vec<(String, wasmtime::Extern)> = peer
+            .exports(&mut *store)
+            .map(|e| (e.name().to_string(), e.into_extern()))
+            .collect();
+        for (name, ext) in peer_exports_snapshot {
+            // Don't clobber the PIC standard imports we just wired
+            // — the peer typically re-exports `memory` and
+            // `__indirect_function_table` too, but the guest
+            // MUST see the shared versions, not the peer's copies.
+            match (name.as_str(), &ext) {
+                ("memory", wasmtime::Extern::Memory(_))
+                | ("__indirect_function_table", wasmtime::Extern::Table(_))
+                | ("__memory_base", wasmtime::Extern::Global(_))
+                | ("__table_base", wasmtime::Extern::Global(_))
+                | ("__stack_pointer", wasmtime::Extern::Global(_)) => continue,
+                _ => {}
+            }
+            // `Linker::get` returns `Result<Extern, _>` where `Err`
+            // means "not yet defined". A duplicate define errors,
+            // so skip when already wired (peer typically re-
+            // exports the standard PIC symbols we handled above,
+            // but the `match` guard already skips those — this
+            // second guard covers any other name collision).
+            if linker.get(&mut *store, "env", &name).is_err() {
+                linker.define(&*store, "env", &name, ext)?;
+            }
+        }
+    }
+
+    // Trap-stub everything else — mirrors instantiate_module.
+    linker.define_unknown_imports_as_traps(module)?;
+
+    linker.instantiate(&mut *store, module)
 }

@@ -74,6 +74,18 @@ pub struct WasmtimeCompiledModule {
     pub inner: wasmtime::Module,
     /// Human-readable name from the source.
     pub name: String,
+    /// Raw wasm bytes preserved from the compile-time source.
+    /// Populated only when the module contains a `dylink.0`
+    /// custom section (wasi-sdk PIC output) — [`crate::dylink`]
+    /// needs the raw bytes to plan a
+    /// [`crate::runtime::WasmtimeV48Runtime::instantiate_dylink_pair`]
+    /// call. `None` for plain non-PIC modules keeps the memory
+    /// overhead of the common case at zero.
+    ///
+    /// `Arc<[u8]>` so a cloned `WasmtimeCompiledModule` handle
+    /// (via `Arc<dyn CompiledModuleImpl>`) doesn't duplicate the
+    /// underlying byte buffer.
+    pub raw_bytes: Option<std::sync::Arc<[u8]>>,
 }
 
 impl CompiledModuleImpl for WasmtimeCompiledModule {
