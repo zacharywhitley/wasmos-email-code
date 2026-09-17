@@ -82,7 +82,7 @@ fn peer_wat() -> String {
         r#"
         (module
             (@custom "dylink.0" {dylink})
-            (import "env" "memory" (memory 1 4096 shared))
+            (import "env" "memory" (memory 1 4096))
             (import "env" "__indirect_function_table" (table 1 65536 funcref))
             (import "env" "__memory_base" (global $mem_base i32))
             (import "env" "__table_base" (global $table_base i32))
@@ -115,7 +115,7 @@ fn guest_wat() -> String {
         r#"
         (module
             (@custom "dylink.0" {dylink})
-            (import "env" "memory" (memory 1 4096 shared))
+            (import "env" "memory" (memory 1 4096))
             (import "env" "__indirect_function_table" (table 1 65536 funcref))
             (import "env" "__memory_base" (global $mem_base i32))
             (import "env" "__table_base" (global $table_base i32))
@@ -335,7 +335,7 @@ async fn dylink_pair_rejects_over_ceiling_memory() {
         r#"
         (module
             (@custom "dylink.0" {dylink})
-            (import "env" "memory" (memory 1 4096 shared))
+            (import "env" "memory" (memory 1 4096))
             (import "env" "__indirect_function_table" (table 1 65536 funcref))
             (import "env" "__memory_base" (global i32))
             (import "env" "__table_base" (global i32))
@@ -362,7 +362,7 @@ async fn dylink_pair_rejects_over_ceiling_memory() {
         r#"
         (module
             (@custom "dylink.0" {dylink})
-            (import "env" "memory" (memory 1 4096 shared))
+            (import "env" "memory" (memory 1 4096))
             (import "env" "__indirect_function_table" (table 1 65536 funcref))
             (import "env" "__memory_base" (global i32))
             (import "env" "__table_base" (global i32))
@@ -440,5 +440,207 @@ impl wasmos_runtime_api::CoreImportFn for StubCoreImport {
         _args: Vec<CoreValue>,
     ) -> wasmos_runtime_api::RuntimeResult<Vec<CoreValue>> {
         Ok(vec![])
+    }
+}
+
+// ─── GOT.func / GOT.mem resolution pass ───────────────────────
+
+/// Peer module that:
+///   * exports `peer_add(a, b) -> a+b` as a function (target of a
+///     `GOT.func.peer_add` reference from the guest);
+///   * exports a data-address global `peer_data_addr` = 128 (target
+///     of a `GOT.mem.peer_data_addr` reference from the guest).
+fn peer_with_got_targets_wat() -> String {
+    let dylink = encode_mem_info(64, 0, 1, 0);
+    format!(
+        r#"
+        (module
+            (@custom "dylink.0" {dylink})
+            (import "env" "memory" (memory 1 4096))
+            (import "env" "__indirect_function_table" (table 1 65536 funcref))
+            (import "env" "__memory_base" (global $mem_base i32))
+            (import "env" "__table_base" (global $table_base i32))
+            (import "env" "__stack_pointer" (global $sp (mut i32)))
+
+            (func (export "peer_add") (param $a i32) (param $b i32) (result i32)
+                (i32.add (local.get $a) (local.get $b)))
+
+            ;; Simulate wasi-sdk's convention: a data symbol's
+            ;; address is exposed as a WASM global. Fixed at 128 —
+            ;; resolve_gots copies this into the guest's GOT.mem.*
+            ;; slot at link time.
+            (global (export "peer_data_addr") i32 (i32.const 128))
+        )
+        "#,
+        dylink = dylink_custom_literal(&dylink)
+    )
+}
+
+/// Guest module that imports `GOT.func.peer_add` (a table slot) +
+/// `GOT.mem.peer_data_addr` (a memory offset). Exports:
+///   * `call_peer(a, b)` — reads the GOT.func slot, does
+///     `call_indirect`. If GOT resolution didn't run, the slot is
+///     0 and the call traps on a null funcref.
+///   * `read_peer_addr()` — reads the GOT.mem global. If resolution
+///     didn't run, returns 0. After resolution: 128.
+fn guest_with_got_uses_wat() -> String {
+    let dylink = encode_mem_info(64, 0, 1, 0);
+    format!(
+        r#"
+        (module
+            (@custom "dylink.0" {dylink})
+            (import "env" "memory" (memory 1 4096))
+            (import "env" "__indirect_function_table" (table 1 65536 funcref))
+            (import "env" "__memory_base" (global $mem_base i32))
+            (import "env" "__table_base" (global $table_base i32))
+            (import "env" "__stack_pointer" (global $sp (mut i32)))
+
+            ;; Cross-module function pointer: resolve_gots installs
+            ;; a funcref for `peer_add` in the shared table and
+            ;; writes the slot index here.
+            (import "GOT.func" "peer_add" (global $got_peer_add (mut i32)))
+
+            ;; Cross-module data-symbol address: resolve_gots reads
+            ;; the peer's exported `peer_data_addr` global and
+            ;; writes that value here.
+            (import "GOT.mem" "peer_data_addr" (global $got_peer_data (mut i32)))
+
+            (type $binop (func (param i32) (param i32) (result i32)))
+
+            (func (export "call_peer") (param $a i32) (param $b i32) (result i32)
+                (call_indirect (type $binop)
+                    (local.get $a) (local.get $b)
+                    (global.get $got_peer_add)))
+
+            (func (export "read_peer_addr") (result i32)
+                (global.get $got_peer_data))
+        )
+        "#,
+        dylink = dylink_custom_literal(&dylink)
+    )
+}
+
+async fn build_got_pair() -> (
+    WasmtimeV48Runtime,
+    wasmos_runtime_api::component::CompiledModule,
+    wasmos_runtime_api::component::CompiledModule,
+) {
+    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("v48 runtime");
+    let peer_bytes = Bytes::from(wat::parse_str(&peer_with_got_targets_wat()).unwrap());
+    let guest_bytes = Bytes::from(wat::parse_str(&guest_with_got_uses_wat()).unwrap());
+    let peer = runtime
+        .compile_module(
+            ComponentSource::Bytes {
+                bytes: peer_bytes,
+                name: Some("peer_with_got_targets.wasm".into()),
+            },
+            Default::default(),
+        )
+        .await
+        .expect("compile peer");
+    let guest = runtime
+        .compile_module(
+            ComponentSource::Bytes {
+                bytes: guest_bytes,
+                name: Some("guest_with_got_uses.wasm".into()),
+            },
+            Default::default(),
+        )
+        .await
+        .expect("compile guest");
+    (runtime, peer, guest)
+}
+
+/// After `resolve_gots` runs, the guest's `GOT.func.peer_add` global
+/// points at a real shared-table slot holding the peer's
+/// `peer_add` funcref — a `call_indirect` through that slot
+/// dispatches to the peer. Pre-GOT-pass, the slot was 0 and the
+/// call trapped on a null funcref.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resolve_gots_wires_got_func_to_peer_export() {
+    let (runtime, peer, guest) = build_got_pair().await;
+
+    let (_peer_inst, mut guest_inst) = runtime
+        .instantiate_dylink_pair(
+            &peer,
+            ExecutionContext::new(),
+            &guest,
+            ExecutionContext::new(),
+        )
+        .await
+        .expect("instantiate_dylink_pair");
+
+    let out = guest_inst
+        .call_function(
+            "call_peer",
+            &[CoreValue::I32(3), CoreValue::I32(4)],
+        )
+        .await
+        .expect("call_peer must succeed after GOT resolution");
+    assert_eq!(out, vec![CoreValue::I32(7)], "3 + 4 via peer_add");
+}
+
+/// After `resolve_gots` runs, the guest's `GOT.mem.peer_data_addr`
+/// global carries the peer's exported data-address value (128 in
+/// the fixture).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resolve_gots_wires_got_mem_to_peer_exported_global() {
+    let (runtime, peer, guest) = build_got_pair().await;
+
+    let (_peer_inst, mut guest_inst) = runtime
+        .instantiate_dylink_pair(
+            &peer,
+            ExecutionContext::new(),
+            &guest,
+            ExecutionContext::new(),
+        )
+        .await
+        .expect("instantiate_dylink_pair");
+
+    let out = guest_inst
+        .call_function("read_peer_addr", &[])
+        .await
+        .expect("read_peer_addr must succeed after GOT resolution");
+    assert_eq!(
+        out,
+        vec![CoreValue::I32(128)],
+        "GOT.mem.peer_data_addr should carry the peer's exported \
+         data-symbol address after resolve_gots ran"
+    );
+}
+
+// ─── memory_view proper CapabilityUnavailable (Item 1) ────────
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shared_store_memory_view_reports_capability_unavailable() {
+    use wasmos_runtime_api::error::RuntimeError;
+
+    let (runtime, peer, guest) = build_pair().await;
+    let (mut peer_inst, _guest_inst) = runtime
+        .instantiate_dylink_pair(
+            &peer,
+            ExecutionContext::new(),
+            &guest,
+            ExecutionContext::new(),
+        )
+        .await
+        .expect("instantiate_dylink_pair");
+
+    let err = peer_inst
+        .memory_view("memory")
+        .expect_err("memory_view on shared-store instance must be CapabilityUnavailable");
+    match err {
+        RuntimeError::CapabilityUnavailable(ce) => {
+            // Programmatically-detectable — caller sees the exact
+            // capability slug that the runtime declined for this
+            // instance shape.
+            assert_eq!(
+                ce.required.as_str(),
+                "wasmos:memory-view",
+                "expected wasmos:memory-view slug, got {:?}",
+                ce.required
+            );
+        }
+        other => panic!("expected CapabilityUnavailable, got {other:?}"),
     }
 }

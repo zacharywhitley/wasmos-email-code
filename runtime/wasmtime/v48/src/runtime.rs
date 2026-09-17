@@ -647,6 +647,19 @@ impl Runtime for WasmtimeV48Runtime {
             &context.host_imports,
             &mut host_state.host_resource_types,
         )?;
+        // Opt-in strict-registration check: fail early when the caller
+        // registered a handler for an interface the guest doesn't
+        // import. Off by default so a shared HostImports set can be
+        // reused across components that each need only some of the
+        // interfaces; consumers who want conformance-tight behavior
+        // (audits, first-run gates) set the flag on ExecutionContext.
+        if context.strict_host_registration {
+            crate::host_imports::require_registrations_used(
+                &self.engine,
+                wt_component,
+                &context.host_imports,
+            )?;
+        }
 
         // Phase 6.10 D1 Session 2 — cooperative preemption. If the
         // caller declared a `preemption_slot` on the context,
@@ -1672,12 +1685,23 @@ async fn instantiate_dylink_pair_impl(
         .set_fuel(u64::MAX)
         .map_err(|e| internal(e, Some("dylink_pair: set_fuel")))?;
 
-    let shared_mem_ty = wasmtime::MemoryType::shared(
+    // Non-shared linear memory. Matches wasi-sdk's default PIC
+    // output — env::memory declared without the `shared` flag —
+    // and imposes no thread-safety semantics that the primitive's
+    // single-store design does not already impose (both module
+    // instances live in ONE `wasmtime::Store<()>` behind
+    // `Arc<Mutex<Store>>`, so a plain `wasmtime::Memory` already
+    // backs both instances). A caller whose PIC modules are built
+    // with `-pthread` (import declares `shared`) can pre-wire a
+    // shared memory via `ExecutionContext::shared_memory_imports`
+    // on the peer before invoking this primitive; the linker's
+    // duplicate-define check will surface any incompatibility.
+    let pair_mem_ty = wasmtime::MemoryType::new(
         layout.mem_pages_initial,
-        layout.mem_pages_max,
+        Some(layout.mem_pages_max),
     );
-    let shared_mem = wasmtime::SharedMemory::new(engine, shared_mem_ty).map_err(|e| {
-        internal(e, Some("dylink_pair: wasmtime::SharedMemory::new"))
+    let shared_mem = wasmtime::Memory::new(&mut store, pair_mem_ty).map_err(|e| {
+        internal(e, Some("dylink_pair: wasmtime::Memory::new"))
     })?;
 
     let shared_table_ty = wasmtime::TableType::new(
@@ -1691,13 +1715,14 @@ async fn instantiate_dylink_pair_impl(
 
     // ── 6. Instantiate the peer. Standard PIC imports auto-wired
     //       here; caller-supplied descriptor imports (globals,
-    //       tables, shared_mem) still honoured.
-    let peer_instance = instantiate_pic_side(
+    //       tables, shared_mem) still honoured. Also returns the
+    //       side's GOT.func / GOT.mem bindings for step 7.5.
+    let (peer_instance, peer_gots) = instantiate_pic_side(
         engine,
         &mut store,
         &peer_wt.inner,
         &peer_context,
-        &shared_mem,
+        shared_mem,
         &shared_table,
         layout.peer_mem_base,
         layout.peer_table_base,
@@ -1712,12 +1737,12 @@ async fn instantiate_dylink_pair_impl(
 
     // ── 7. Instantiate the guest. Same as peer, but also expose the
     //       peer's function exports so the guest's imports resolve.
-    let guest_instance = instantiate_pic_side(
+    let (guest_instance, guest_gots) = instantiate_pic_side(
         engine,
         &mut store,
         &guest_wt.inner,
         &guest_context,
-        &shared_mem,
+        shared_mem,
         &shared_table,
         layout.guest_mem_base,
         layout.guest_table_base,
@@ -1728,6 +1753,29 @@ async fn instantiate_dylink_pair_impl(
             "instantiate_dylink_pair: guest {:?} instantiate: {e}",
             guest_wt.name
         ))
+    })?;
+
+    // ── 7.5. resolve_gots pass. Populate each side's GOT.func.*
+    //         mutable i32 globals with real table slot indices and
+    //         GOT.mem.* globals with real memory offsets, using the
+    //         peer's + guest's exports. Runs BEFORE ctors so the
+    //         ctor body's data-segment relocation reads see
+    //         resolved pointers instead of the placeholder zeros
+    //         (which would either trap on indirect_call or fault
+    //         on null-pointer deref of a data address). Symbols
+    //         with no exporter are LEFT at zero — the guest still
+    //         traps if it dereferences them, but the trap is
+    //         cleaner than a link-time failure.
+    resolve_gots(
+        &mut store,
+        &shared_table,
+        &peer_instance,
+        &peer_gots,
+        &guest_instance,
+        &guest_gots,
+    )
+    .map_err(|e| {
+        RuntimeError::msg(format!("instantiate_dylink_pair: resolve_gots: {e}"))
     })?;
 
     // ── 8. Optional per-side `_initialize` / `__wasm_call_ctors`
@@ -1786,6 +1834,23 @@ async fn instantiate_dylink_pair_impl(
     ))
 }
 
+/// Per-side GOT.func / GOT.mem placeholder globals kept by
+/// [`instantiate_pic_side`] so [`resolve_gots`] can fill them in
+/// once both sides are up.
+#[derive(Default)]
+struct GotBindings {
+    /// `GOT.func.<name>` → the mutable i32 global this side
+    /// imported for it. On resolve, we install a funcref for
+    /// `<name>` into the shared table and write the slot index
+    /// here.
+    funcs: std::collections::HashMap<String, wasmtime::Global>,
+    /// `GOT.mem.<name>` → the mutable i32 global this side
+    /// imported for it. On resolve, we look up `<name>` as an
+    /// exported i32 global (wasi-sdk emits data-symbol addresses
+    /// that way) and copy its value here.
+    mems: std::collections::HashMap<String, wasmtime::Global>,
+}
+
 /// Shared instantiation body for one PIC side. Handles:
 ///
 /// * Descriptor-import wiring (globals, tables, shared memory) from
@@ -1802,24 +1867,32 @@ async fn instantiate_dylink_pair_impl(
 /// * Peer-export re-exposure: when `peer_exports` is `Some`, every
 ///   export the peer publishes is defined as an `env.<name>` import
 ///   on the linker so the guest's `env.malloc` etc. resolves.
+/// * GOT.func.* / GOT.mem.* pre-wire: every `GOT.func.<name>` or
+///   `GOT.mem.<name>` import that wasi-sdk PIC emits gets a fresh
+///   mutable i32 global with initial value 0 defined for it. The
+///   returned [`GotBindings`] tracks each `<name>` → global so
+///   [`resolve_gots`] (called from
+///   [`instantiate_dylink_pair_impl`] after both sides are up)
+///   can populate the real value before ctors run.
 /// * Remaining unbound imports are trap-stubbed by
 ///   `define_unknown_imports_as_traps`, matching the existing
 ///   `instantiate_module` policy.
 ///
-/// Returns the raw `wasmtime::Instance` — the caller wraps it in
-/// the shared-store handle.
+/// Returns the raw `wasmtime::Instance` plus its
+/// [`GotBindings`] — the caller wraps the instance in the shared-
+/// store handle and hands the bindings to `resolve_gots`.
 #[allow(clippy::too_many_arguments)]
 fn instantiate_pic_side(
     engine: &wasmtime::Engine,
     store: &mut wasmtime::Store<()>,
     module: &wasmtime::Module,
     context: &ExecutionContext,
-    shared_mem: &wasmtime::SharedMemory,
+    shared_mem: wasmtime::Memory,
     shared_table: &wasmtime::Table,
     mem_base: u32,
     table_base: u32,
     peer_exports: Option<&wasmtime::Instance>,
-) -> Result<wasmtime::Instance, wasmtime::Error> {
+) -> Result<(wasmtime::Instance, GotBindings), wasmtime::Error> {
     use crate::dylink_pair::{
         PIC_MEMORY_BASE, PIC_MEMORY_IMPORT, PIC_STACK_POINTER, PIC_TABLE_BASE,
         PIC_TABLE_IMPORT,
@@ -1877,7 +1950,7 @@ fn instantiate_pic_side(
     }
 
     // ── Standard PIC imports ─────────────────────────────────
-    linker.define(&*store, PIC_MEMORY_IMPORT.0, PIC_MEMORY_IMPORT.1, shared_mem.clone())?;
+    linker.define(&*store, PIC_MEMORY_IMPORT.0, PIC_MEMORY_IMPORT.1, shared_mem)?;
     linker.define(&*store, PIC_TABLE_IMPORT.0, PIC_TABLE_IMPORT.1, *shared_table)?;
 
     let mem_base_global = wasmtime::Global::new(
@@ -1897,7 +1970,7 @@ fn instantiate_pic_side(
     // Stack pointer starts at the TOP of shared memory (guests
     // decrement to allocate). Mutable — the guest owns it after
     // instantiate.
-    let sp_top = shared_mem.data_size().min(u32::MAX as usize) as i32;
+    let sp_top = shared_mem.data_size(&*store).min(u32::MAX as usize) as i32;
     let sp_global = wasmtime::Global::new(
         &mut *store,
         wasmtime::GlobalType::new(wasmtime::ValType::I32, wasmtime::Mutability::Var),
@@ -1944,8 +2017,123 @@ fn instantiate_pic_side(
         }
     }
 
+    // ── GOT.func.* / GOT.mem.* pre-wire ─────────────────────
+    // Every wasi-sdk PIC module emits an import for each cross-
+    // module function pointer (`GOT.func.<name>` — mutable i32
+    // holding the shared-table slot) and each cross-module data
+    // symbol (`GOT.mem.<name>` — mutable i32 holding the shared-
+    // memory offset). We satisfy those imports here with fresh
+    // mutable i32 globals initialised to zero; `resolve_gots`
+    // (called from `instantiate_dylink_pair_impl` after both
+    // sides come up) walks these and writes real slot indices /
+    // offsets before any ctor runs.
+    let mut got_bindings = GotBindings::default();
+    for imp in module.imports() {
+        let is_i32_global = match imp.ty() {
+            wasmtime::ExternType::Global(gt) => {
+                matches!(gt.content(), wasmtime::ValType::I32)
+            }
+            _ => false,
+        };
+        if !is_i32_global {
+            continue;
+        }
+        let (bucket, kind_module) = match imp.module() {
+            "GOT.func" => (&mut got_bindings.funcs, "GOT.func"),
+            "GOT.mem" => (&mut got_bindings.mems, "GOT.mem"),
+            _ => continue,
+        };
+        // Skip if a caller-supplied descriptor import already
+        // defined this pair — descriptor imports win (caller intent
+        // wins over the auto-wire).
+        if linker.get(&mut *store, kind_module, imp.name()).is_ok() {
+            continue;
+        }
+        let g = wasmtime::Global::new(
+            &mut *store,
+            wasmtime::GlobalType::new(wasmtime::ValType::I32, wasmtime::Mutability::Var),
+            wasmtime::Val::I32(0),
+        )?;
+        linker.define(&*store, kind_module, imp.name(), g)?;
+        bucket.insert(imp.name().to_string(), g);
+    }
+
     // Trap-stub everything else — mirrors instantiate_module.
     linker.define_unknown_imports_as_traps(module)?;
 
-    linker.instantiate(&mut *store, module)
+    let instance = linker.instantiate(&mut *store, module)?;
+    Ok((instance, got_bindings))
+}
+
+/// Populate each side's GOT.func.* / GOT.mem.* placeholder globals
+/// with real values by scanning the peer's and guest's exports for
+/// symbol matches. Runs from
+/// [`instantiate_dylink_pair_impl`] AFTER both sides instantiate
+/// (so exports are visible) but BEFORE ctors fire (so data-
+/// relocation reads see resolved pointers, not zeros).
+///
+/// Resolution shape:
+///
+/// * For each `GOT.func.<name>` on either side: search peer's
+///   exports first, then guest's, for a function export named
+///   `<name>`. On hit, grow the shared table by 1 with that
+///   function as the initial funcref, then write the newly-
+///   allocated slot index into the placeholder global.
+/// * For each `GOT.mem.<name>` on either side: search the same
+///   way for an exported i32 global (wasi-sdk emits data-symbol
+///   addresses as globals). Copy the exporter's current value
+///   into the placeholder global.
+///
+/// A symbol with no exporter is left at zero. That preserves the
+/// pre-resolve behavior (guest traps on first use of the pointer)
+/// while making the common case — cross-module symbol references
+/// that DO have an exporter — actually work.
+fn resolve_gots(
+    store: &mut wasmtime::Store<()>,
+    shared_table: &wasmtime::Table,
+    peer_instance: &wasmtime::Instance,
+    peer_bindings: &GotBindings,
+    guest_instance: &wasmtime::Instance,
+    guest_bindings: &GotBindings,
+) -> Result<(), wasmtime::Error> {
+    // Snapshot exports up-front so we can iterate them repeatedly
+    // without re-holding the &Store for each lookup.
+    let peer_exports: Vec<(String, wasmtime::Extern)> = peer_instance
+        .exports(&mut *store)
+        .map(|e| (e.name().to_string(), e.into_extern()))
+        .collect();
+    let guest_exports: Vec<(String, wasmtime::Extern)> = guest_instance
+        .exports(&mut *store)
+        .map(|e| (e.name().to_string(), e.into_extern()))
+        .collect();
+
+    let find_export = |name: &str| -> Option<wasmtime::Extern> {
+        peer_exports
+            .iter()
+            .chain(guest_exports.iter())
+            .find(|(n, _)| n == name)
+            .map(|(_, ext)| ext.clone())
+    };
+
+    for bindings in [peer_bindings, guest_bindings] {
+        for (name, global) in bindings.funcs.iter() {
+            if let Some(wasmtime::Extern::Func(func)) = find_export(name) {
+                let slot = shared_table
+                    .grow(&mut *store, 1, wasmtime::Ref::Func(Some(func)))?;
+                global.set(&mut *store, wasmtime::Val::I32(slot as i32))?;
+            }
+            // else: no exporter — leave at zero (null funcref
+            // in the table + null slot index). Guest traps on
+            // first deref, same as under the pre-GOT-pass
+            // trap-stub behavior.
+        }
+        for (name, global) in bindings.mems.iter() {
+            if let Some(wasmtime::Extern::Global(g)) = find_export(name)
+                && let wasmtime::Val::I32(v) = g.get(&mut *store)
+            {
+                global.set(&mut *store, wasmtime::Val::I32(v))?;
+            }
+        }
+    }
+    Ok(())
 }
