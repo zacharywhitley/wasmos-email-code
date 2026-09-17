@@ -5933,6 +5933,7 @@ dependencies = [
  "bytes",
  "serde",
  "thiserror 2.0.19",
+ "tokio",
  "wasmos-runtime-api-macros",
 ]
 
@@ -5957,6 +5958,7 @@ dependencies = [
  "http-body-util",
  "tokio",
  "wasmos-runtime-api",
+ "wasmparser 0.253.0",
  "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-http",
@@ -5967,6 +5969,19 @@ name = "wasmparser"
 version = "0.251.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "437970b35b1a85cfde9c74b2398352d8d653f3bd8e3a3db0c063ea8f5b4b36ff"
+dependencies = [
+ "bitflags 2.13.1",
+ "hashbrown 0.17.1",
+ "indexmap",
+ "semver",
+ "serde",
+]
+
+[[package]]
+name = "wasmparser"
+version = "0.253.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "19db11f87d2486580e1e8b6f494c54df7e0566b87d0b599db843c24019667339"
 dependencies = [
  "bitflags 2.13.1",
  "hashbrown 0.17.1",

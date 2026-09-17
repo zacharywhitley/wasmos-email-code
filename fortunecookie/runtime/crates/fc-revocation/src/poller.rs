@@ -1,10 +1,11 @@
 //! Sync HTTP polling client for `.fcrev` revocation sets.
 //!
 //! [`RevocationPoller`] fetches a revocation-set envelope from a
-//! caller-configured URL, verifies its COSE_Sign signature against a
-//! trust list of `(Principal, PublicKey)` pairs, checks the FC-0013
-//! monotonic-epoch and expiry rules, and merges accepted sets into a
-//! shared [`RevocationCache`].
+//! caller-configured URL (URL schemes per FC-0024 § Distribution),
+//! verifies its COSE_Sign signature against a trust list of
+//! `(Principal, PublicKey)` pairs, checks the FC-0013 monotonic-
+//! epoch and expiry rules (§ Verifier lifecycle), and merges
+//! accepted sets into a shared [`RevocationCache`].
 //!
 //! ## Scope
 //!
@@ -21,10 +22,10 @@
 //!
 //! 1. HTTP GET the configured URL; non-2xx responses surface as
 //!    [`PollError::Http`].
-//! 2. Read the response body up to a 32 MiB cap per FC-0013 §Security
-//!    considerations; overflow surfaces as [`PollError::BodyTooLarge`].
-//!    (TODO(fc-0024): wire-transport security bounds move to FC-0024
-//!    in the FC-0013 split; re-anchor this pointer when that lands.)
+//! 2. Read the response body up to a 32 MiB cap per FC-0024
+//!    § Security considerations ("runtimes SHALL enforce a maximum
+//!    revocation-set size (recommended 32 MiB)"); overflow surfaces
+//!    as [`PollError::BodyTooLarge`].
 //! 3. Parse the [`RevocationEnvelope`] framing; framing failures surface
 //!    as [`PollError::Envelope`].
 //! 4. Parse the `COSE_Sign_Tagged` structure and identify the signer
@@ -62,15 +63,13 @@ use crate::{
 
 /// Maximum accepted `.fcrev` response body in bytes.
 ///
-/// FC-0013 §Security considerations recommends a bounded read to keep
+/// FC-0024 § Security considerations requires a bounded read to keep
 /// a hostile or misconfigured revocation server from exhausting the
-/// verifier's memory. The 32 MiB cap comfortably covers the largest
-/// realistic revocation set (~10^6 32-byte cookie ids plus per-entry
-/// metadata) while still fitting on a small runtime.
-///
-/// TODO(fc-0024): re-anchor the FC-0013 §Security-considerations
-/// pointer when the FC-0013 split moves wire-transport bounds to
-/// FC-0024.
+/// verifier's memory ("runtimes SHALL enforce a maximum revocation-
+/// set size (recommended 32 MiB) and a maximum number of entries
+/// (recommended 100 000)"). The 32 MiB cap comfortably covers the
+/// largest realistic revocation set (~10^6 32-byte cookie ids plus
+/// per-entry metadata) while still fitting on a small runtime.
 pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 
 /// Outcome of a successful [`RevocationPoller::poll_once`] call.
