@@ -331,6 +331,33 @@ impl WasiEnvironment {
         self
     }
 
+    /// Inherit the host's stdin. Sugar for setting
+    /// [`Self::inherit_stdin`] to `true`. Wins is decided by the
+    /// adapter: an explicit [`Self::with_stdin`] pipe beats this
+    /// flag when both are set.
+    pub fn inherit_stdin(mut self) -> Self {
+        self.inherit_stdin = true;
+        self
+    }
+
+    /// Inherit the host's stdout. Sugar for setting
+    /// [`Self::inherit_stdout`] to `true`. An explicit
+    /// [`Self::with_stdout_capture`] or [`Self::with_stdio_sink`]
+    /// wins when both are set.
+    pub fn inherit_stdout(mut self) -> Self {
+        self.inherit_stdout = true;
+        self
+    }
+
+    /// Inherit the host's stderr. Sugar for setting
+    /// [`Self::inherit_stderr`] to `true`. An explicit
+    /// [`Self::with_stderr_capture`] or [`Self::with_stdio_sink`]
+    /// wins when both are set.
+    pub fn inherit_stderr(mut self) -> Self {
+        self.inherit_stderr = true;
+        self
+    }
+
     /// Snapshot the current process environment into the wasmos
     /// [`WasiEnvironment::env`] list, in the order
     /// [`std::env::vars`] yields (which is the order wasmtime-wasi's
@@ -577,6 +604,34 @@ mod tests {
         }
         // No spurious pairs beyond what the snapshot had.
         assert_eq!(env.env.len(), snapshot.len());
+    }
+
+    #[test]
+    fn inherit_stdio_builder_methods_set_only_their_own_flag() {
+        let env = WasiEnvironment::sandboxed().inherit_stdout();
+        assert!(!env.inherit_stdin);
+        assert!(env.inherit_stdout);
+        assert!(!env.inherit_stderr);
+
+        let env = WasiEnvironment::sandboxed().inherit_stderr();
+        assert!(!env.inherit_stdin);
+        assert!(!env.inherit_stdout);
+        assert!(env.inherit_stderr);
+
+        let env = WasiEnvironment::sandboxed().inherit_stdin();
+        assert!(env.inherit_stdin);
+        assert!(!env.inherit_stdout);
+        assert!(!env.inherit_stderr);
+    }
+
+    #[test]
+    fn inherit_stdio_chains_stack_flags_additively() {
+        let env = WasiEnvironment::sandboxed()
+            .inherit_stdout()
+            .inherit_stderr();
+        assert!(!env.inherit_stdin);
+        assert!(env.inherit_stdout);
+        assert!(env.inherit_stderr);
     }
 
     #[test]
