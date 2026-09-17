@@ -266,6 +266,125 @@ impl DiskObjectStore {
     fn tag(seq: u64) -> Option<String> {
         Some(seq.to_string())
     }
+
+    /// Shared single-op write body. Extracted so both `put` and
+    /// `put-many` can share the create-mode + write path without
+    /// re-encoding the file-path logic.
+    fn write_one(
+        &self,
+        path: String,
+        data: Bytes,
+        mode: &PutMode,
+    ) -> Result<PutResult, StoreError> {
+        let target = file_path(&self.root, &path);
+        if matches!(mode, PutMode::Create) && target.exists() {
+            return Err(StoreError::AlreadyExists(path));
+        }
+        match std::fs::write(&target, &data) {
+            Ok(()) => {
+                let seq = self.next_seq();
+                Ok(PutResult {
+                    e_tag: Self::tag(seq),
+                    version: Self::tag(seq),
+                })
+            }
+            Err(e) => Err(io_err(e, &path)),
+        }
+    }
+
+    /// Shared single-op copy body. `if_not_exists=true` refuses
+    /// when the destination file already exists; otherwise
+    /// `fs::copy` overwrites. Errors are mapped through
+    /// [`io_err`] so `NotFound` on the source becomes
+    /// `StoreError::NotFound(source)`.
+    fn copy_one(
+        &self,
+        source: String,
+        dest: String,
+        if_not_exists: bool,
+    ) -> Result<(), StoreError> {
+        let src_path = file_path(&self.root, &source);
+        let dst_path = file_path(&self.root, &dest);
+        if if_not_exists && dst_path.exists() {
+            return Err(StoreError::AlreadyExists(dest));
+        }
+        match std::fs::copy(&src_path, &dst_path) {
+            Ok(_) => Ok(()),
+            Err(e) => Err(io_err(e, &source)),
+        }
+    }
+
+    /// Shared read+slice body for `get-range` and `get-range-many`.
+    /// Reads the full file then slices — the disk backing has no
+    /// pread primitive on top of `std::fs`, and typical objects
+    /// are small enough that a full-file read is cheaper than
+    /// pooling `File` handles. A future optimisation could grow a
+    /// `seek + read_exact` path for genuinely large files, but
+    /// nothing measurable asks yet.
+    fn read_range(
+        &self,
+        path: &str,
+        offset: u64,
+        length: u64,
+    ) -> Result<Bytes, StoreError> {
+        match std::fs::read(file_path(&self.root, path)) {
+            Ok(bytes) => Ok(slice_range(&Bytes::from(bytes), offset, length)),
+            Err(e) => Err(io_err(e, path)),
+        }
+    }
+
+    /// Shared list body — used by `list-objects` + `list-many`.
+    /// Reads the root directory, decodes each filename back to
+    /// its WIT-facing path, filters by `prefix` when supplied,
+    /// and returns the metas sorted by path for deterministic
+    /// output. Directory-read errors surface as
+    /// `StoreError::Other` (not `NotFound` — the root should
+    /// always exist after `open()`).
+    fn list_with_prefix(&self, prefix: Option<&str>) -> Result<Vec<ObjectMeta>, StoreError> {
+        let entries = match std::fs::read_dir(&self.root) {
+            Ok(iter) => iter,
+            Err(e) => {
+                return Err(StoreError::Other(format!(
+                    "read_dir {}: {e}",
+                    self.root.display()
+                )));
+            }
+        };
+        let mut metas: Vec<ObjectMeta> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let file_name = entry.file_name();
+                let encoded = file_name.to_str()?;
+                let path = decode_path(encoded)?;
+                if let Some(pref) = prefix
+                    && !path.starts_with(pref)
+                {
+                    return None;
+                }
+                let md = entry.metadata().ok()?;
+                Some(ObjectMeta {
+                    location: path,
+                    size: md.len(),
+                    last_modified_ns: 0,
+                    e_tag: Self::tag(0),
+                    version: Self::tag(0),
+                })
+            })
+            .collect();
+        metas.sort_by(|a, b| a.location.cmp(&b.location));
+        Ok(metas)
+    }
+}
+
+/// Shared range-slice helper — same shape as the memory crate's
+/// twin. Clamps both offset and length against the buffer end so
+/// out-of-range requests return the tail (or empty) rather than
+/// erroring, matching the memory backing's semantics.
+fn slice_range(bytes: &Bytes, offset: u64, length: u64) -> Bytes {
+    let total = bytes.len() as u64;
+    let start = offset.min(total) as usize;
+    let end = (offset.saturating_add(length)).min(total) as usize;
+    bytes.slice(start..end)
 }
 
 // ─── HostCall via #[host_iface] ─────────────────────────────────
@@ -292,20 +411,7 @@ impl DiskObjectStore {
         data: Vec<u8>,
         mode: PutMode,
     ) -> RuntimeResult<Result<PutResult, StoreError>> {
-        let target = file_path(&self.root, &path);
-        if matches!(mode, PutMode::Create) && target.exists() {
-            return Ok(Err(StoreError::AlreadyExists(path)));
-        }
-        Ok(match std::fs::write(&target, &data) {
-            Ok(()) => {
-                let seq = self.next_seq();
-                Ok(PutResult {
-                    e_tag: Self::tag(seq),
-                    version: Self::tag(seq),
-                })
-            }
-            Err(e) => Err(io_err(e, &path)),
-        })
+        Ok(self.write_one(path, Bytes::from(data), &mode))
     }
 
     /// `delete(path) -> result<_, store-error>`
@@ -344,87 +450,51 @@ impl DiskObjectStore {
         _ctx: &mut HostCallContext<'_>,
         prefix: Option<String>,
     ) -> RuntimeResult<Result<Vec<ObjectMeta>, StoreError>> {
-        let entries = match std::fs::read_dir(&self.root) {
-            Ok(iter) => iter,
-            Err(e) => {
-                return Ok(Err(StoreError::Other(format!(
-                    "read_dir {}: {e}",
-                    self.root.display()
-                ))));
-            }
-        };
-        let mut metas: Vec<ObjectMeta> = entries
-            .flatten()
-            .filter_map(|entry| {
-                let file_name = entry.file_name();
-                let encoded = file_name.to_str()?;
-                let path = decode_path(encoded)?;
-                if let Some(pref) = &prefix
-                    && !path.starts_with(pref)
-                {
-                    return None;
-                }
-                let md = entry.metadata().ok()?;
-                Some(ObjectMeta {
-                    location: path,
-                    size: md.len(),
-                    last_modified_ns: 0,
-                    e_tag: Self::tag(0),
-                    version: Self::tag(0),
-                })
-            })
-            .collect();
-        metas.sort_by(|a, b| a.location.cmp(&b.location));
-        Ok(Ok(metas))
+        Ok(self.list_with_prefix(prefix.as_deref()))
     }
 
-    // ─── Stubs — batch + range surface ─────────────────────────
+    // ─── Batch + range surface ────────────────────────────────
     //
-    // The 5 core methods above are what a first workload needs.
-    // The 9 stubs below preserve the pre-migration behaviour: each
-    // returns `NotImplemented` while advertising the WIT method
-    // in the dispatch table. Filling them in follows the memory
-    // crate's shape verbatim; deferred until a disk-backed consumer
-    // needs the batch surface.
+    // Semantics match `wasmos-object-store-memory` — same
+    // per-op result shape, same not-found propagation, same
+    // `delete-many` divergence from single-op `delete`
+    // ("absent items succeed" per the WIT-doc). Adapted for the
+    // file-per-row backing via `write_one` / `copy_one` /
+    // `read_range` / `list_with_prefix` helpers on
+    // `DiskObjectStore` so the trait bodies stay short.
 
-    /// `get-range(path, offset, length) -> result<list<u8>, store-error>` (stub).
+    /// `get-range(path, offset, length) -> result<list<u8>, store-error>`
     async fn get_range(
         &self,
         _ctx: &mut HostCallContext<'_>,
-        _path: String,
-        _offset: u64,
-        _length: u64,
+        path: String,
+        offset: u64,
+        length: u64,
     ) -> RuntimeResult<Result<Bytes, StoreError>> {
-        Ok(Err(StoreError::NotImplemented(
-            "get-range — see wasmos-object-store-disk".into(),
-        )))
+        Ok(self.read_range(&path, offset, length))
     }
 
-    /// `copy(source, dest) -> result<_, store-error>` (stub).
+    /// `copy(source, dest) -> result<_, store-error>`
     async fn copy(
         &self,
         _ctx: &mut HostCallContext<'_>,
-        _source: String,
-        _dest: String,
+        source: String,
+        dest: String,
     ) -> RuntimeResult<Result<(), StoreError>> {
-        Ok(Err(StoreError::NotImplemented(
-            "copy — see wasmos-object-store-disk".into(),
-        )))
+        Ok(self.copy_one(source, dest, false))
     }
 
-    /// `copy-if-not-exists(source, dest) -> result<_, store-error>` (stub).
+    /// `copy-if-not-exists(source, dest) -> result<_, store-error>`
     async fn copy_if_not_exists(
         &self,
         _ctx: &mut HostCallContext<'_>,
-        _source: String,
-        _dest: String,
+        source: String,
+        dest: String,
     ) -> RuntimeResult<Result<(), StoreError>> {
-        Ok(Err(StoreError::NotImplemented(
-            "copy-if-not-exists — see wasmos-object-store-disk".into(),
-        )))
+        Ok(self.copy_one(source, dest, true))
     }
 
-    /// `get-many(paths) -> list<result<list<u8>, store-error>>` (stub).
+    /// `get-many(paths) -> list<result<list<u8>, store-error>>`
     async fn get_many(
         &self,
         _ctx: &mut HostCallContext<'_>,
@@ -432,15 +502,14 @@ impl DiskObjectStore {
     ) -> RuntimeResult<Vec<Result<Bytes, StoreError>>> {
         Ok(paths
             .into_iter()
-            .map(|_| {
-                Err(StoreError::NotImplemented(
-                    "get-many — see wasmos-object-store-disk".into(),
-                ))
+            .map(|p| match std::fs::read(file_path(&self.root, &p)) {
+                Ok(bytes) => Ok(Bytes::from(bytes)),
+                Err(e) => Err(io_err(e, &p)),
             })
             .collect())
     }
 
-    /// `get-range-many(reqs) -> list<result<list<u8>, store-error>>` (stub).
+    /// `get-range-many(reqs) -> list<result<list<u8>, store-error>>`
     async fn get_range_many(
         &self,
         _ctx: &mut HostCallContext<'_>,
@@ -448,15 +517,11 @@ impl DiskObjectStore {
     ) -> RuntimeResult<Vec<Result<Bytes, StoreError>>> {
         Ok(reqs
             .into_iter()
-            .map(|_| {
-                Err(StoreError::NotImplemented(
-                    "get-range-many — see wasmos-object-store-disk".into(),
-                ))
-            })
+            .map(|r| self.read_range(&r.path, r.offset, r.length))
             .collect())
     }
 
-    /// `head-many(paths) -> list<result<object-meta, store-error>>` (stub).
+    /// `head-many(paths) -> list<result<object-meta, store-error>>`
     async fn head_many(
         &self,
         _ctx: &mut HostCallContext<'_>,
@@ -464,15 +529,20 @@ impl DiskObjectStore {
     ) -> RuntimeResult<Vec<Result<ObjectMeta, StoreError>>> {
         Ok(paths
             .into_iter()
-            .map(|_| {
-                Err(StoreError::NotImplemented(
-                    "head-many — see wasmos-object-store-disk".into(),
-                ))
+            .map(|p| match std::fs::metadata(file_path(&self.root, &p)) {
+                Ok(md) => Ok(ObjectMeta {
+                    location: p,
+                    size: md.len(),
+                    last_modified_ns: 0,
+                    e_tag: Self::tag(0),
+                    version: Self::tag(0),
+                }),
+                Err(e) => Err(io_err(e, &p)),
             })
             .collect())
     }
 
-    /// `put-many(reqs) -> list<result<put-result, store-error>>` (stub).
+    /// `put-many(reqs) -> list<result<put-result, store-error>>`
     async fn put_many(
         &self,
         _ctx: &mut HostCallContext<'_>,
@@ -480,15 +550,17 @@ impl DiskObjectStore {
     ) -> RuntimeResult<Vec<Result<PutResult, StoreError>>> {
         Ok(reqs
             .into_iter()
-            .map(|_| {
-                Err(StoreError::NotImplemented(
-                    "put-many — see wasmos-object-store-disk".into(),
-                ))
-            })
+            .map(|r| self.write_one(r.path, r.data, &r.mode))
             .collect())
     }
 
-    /// `delete-many(paths) -> list<result<_, store-error>>` (stub).
+    /// `delete-many(paths) -> list<result<_, store-error>>`
+    ///
+    /// WIT-doc: "Absent items succeed (matches `delete`)." That
+    /// comment overrides the per-op `delete`'s not-found
+    /// semantics — a missing file on disk yields `Ok(())` here,
+    /// while single-op `delete` on the same missing path returns
+    /// `NotFound`. This matches the memory crate.
     async fn delete_many(
         &self,
         _ctx: &mut HostCallContext<'_>,
@@ -496,15 +568,15 @@ impl DiskObjectStore {
     ) -> RuntimeResult<Vec<Result<(), StoreError>>> {
         Ok(paths
             .into_iter()
-            .map(|_| {
-                Err(StoreError::NotImplemented(
-                    "delete-many — see wasmos-object-store-disk".into(),
-                ))
+            .map(|p| match std::fs::remove_file(file_path(&self.root, &p)) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(io_err(e, &p)),
             })
             .collect())
     }
 
-    /// `list-many(prefixes) -> list<result<list<object-meta>, store-error>>` (stub).
+    /// `list-many(prefixes) -> list<result<list<object-meta>, store-error>>`
     async fn list_many(
         &self,
         _ctx: &mut HostCallContext<'_>,
@@ -512,11 +584,7 @@ impl DiskObjectStore {
     ) -> RuntimeResult<Vec<Result<Vec<ObjectMeta>, StoreError>>> {
         Ok(prefixes
             .into_iter()
-            .map(|_| {
-                Err(StoreError::NotImplemented(
-                    "list-many — see wasmos-object-store-disk".into(),
-                ))
-            })
+            .map(|p| self.list_with_prefix(p.as_deref()))
             .collect())
     }
 }
@@ -838,5 +906,391 @@ mod tests {
     async fn install_on_registers_at_expected_interface() {
         let (s, _tmp) = store();
         let _imports = s.install_on(HostImports::new());
+    }
+
+    // ── batch + range surface ───────────────────────────────
+    //
+    // Mirror the memory crate's coverage: each single-op
+    // semantics (not-found, create-mode, prefix filter, range
+    // clamp) has a batch-shape twin here.
+
+    async fn put_bytes(s: &DiskObjectStore, path: &str, data: &[u8]) {
+        call(
+            s,
+            "put",
+            vec![
+                Value::String(path.into()),
+                Value::Bytes(data.to_vec().into()),
+                Value::Variant {
+                    discriminant: "overwrite".into(),
+                    payload: None,
+                },
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn get_range_slices_bytes_from_file() {
+        let (s, _tmp) = store();
+        put_bytes(&s, "k", b"0123456789").await;
+        let out = call(
+            &s,
+            "get-range",
+            vec![Value::String("k".into()), Value::U64(2), Value::U64(5)],
+        )
+        .await;
+        match out {
+            Value::Result(Ok(Some(payload))) => match *payload {
+                Value::Bytes(b) => assert_eq!(&*b, b"23456"),
+                other => panic!("expected Bytes, got {other:?}"),
+            },
+            other => panic!("got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn get_range_clamps_past_end() {
+        let (s, _tmp) = store();
+        put_bytes(&s, "k", b"abc").await;
+        let out = call(
+            &s,
+            "get-range",
+            vec![Value::String("k".into()), Value::U64(1), Value::U64(100)],
+        )
+        .await;
+        match out {
+            Value::Result(Ok(Some(payload))) => match *payload {
+                Value::Bytes(b) => assert_eq!(&*b, b"bc"),
+                other => panic!("got {other:?}"),
+            },
+            other => panic!("got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn get_range_missing_returns_not_found() {
+        let (s, _tmp) = store();
+        let out = call(
+            &s,
+            "get-range",
+            vec![Value::String("nope".into()), Value::U64(0), Value::U64(1)],
+        )
+        .await;
+        match out {
+            Value::Result(Err(Some(payload))) => {
+                if let Value::Variant { discriminant, .. } = *payload {
+                    assert_eq!(discriminant, "not-found");
+                }
+            }
+            other => panic!("got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn copy_duplicates_row_on_disk() {
+        let (s, tmp) = store();
+        put_bytes(&s, "src", b"payload").await;
+        let out = call(
+            &s,
+            "copy",
+            vec![Value::String("src".into()), Value::String("dst".into())],
+        )
+        .await;
+        assert!(matches!(out, Value::Result(Ok(_))));
+        // Both files exist independently on disk after copy.
+        let src_bytes = std::fs::read(tmp.path().join(encode_path("src"))).unwrap();
+        let dst_bytes = std::fs::read(tmp.path().join(encode_path("dst"))).unwrap();
+        assert_eq!(src_bytes, b"payload");
+        assert_eq!(dst_bytes, b"payload");
+    }
+
+    #[tokio::test]
+    async fn copy_from_missing_returns_not_found() {
+        let (s, _tmp) = store();
+        let out = call(
+            &s,
+            "copy",
+            vec![Value::String("nope".into()), Value::String("dst".into())],
+        )
+        .await;
+        match out {
+            Value::Result(Err(Some(payload))) => {
+                if let Value::Variant { discriminant, .. } = *payload {
+                    assert_eq!(discriminant, "not-found");
+                }
+            }
+            other => panic!("got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn copy_if_not_exists_refuses_existing_dest() {
+        let (s, tmp) = store();
+        put_bytes(&s, "src", b"a").await;
+        put_bytes(&s, "dst", b"b").await;
+        let out = call(
+            &s,
+            "copy-if-not-exists",
+            vec![Value::String("src".into()), Value::String("dst".into())],
+        )
+        .await;
+        match out {
+            Value::Result(Err(Some(payload))) => {
+                if let Value::Variant { discriminant, .. } = *payload {
+                    assert_eq!(discriminant, "already-exists");
+                }
+            }
+            other => panic!("got {other:?}"),
+        }
+        // Destination untouched.
+        assert_eq!(
+            std::fs::read(tmp.path().join(encode_path("dst"))).unwrap(),
+            b"b"
+        );
+    }
+
+    #[tokio::test]
+    async fn copy_if_not_exists_writes_when_dest_absent() {
+        let (s, tmp) = store();
+        put_bytes(&s, "src", b"a").await;
+        let out = call(
+            &s,
+            "copy-if-not-exists",
+            vec![Value::String("src".into()), Value::String("dst".into())],
+        )
+        .await;
+        assert!(matches!(out, Value::Result(Ok(_))));
+        assert_eq!(
+            std::fs::read(tmp.path().join(encode_path("dst"))).unwrap(),
+            b"a"
+        );
+    }
+
+    #[tokio::test]
+    async fn get_many_returns_per_path_results() {
+        let (s, _tmp) = store();
+        put_bytes(&s, "a", b"1").await;
+        put_bytes(&s, "b", b"2").await;
+        let out = call(
+            &s,
+            "get-many",
+            vec![Value::List(vec![
+                Value::String("a".into()),
+                Value::String("nope".into()),
+                Value::String("b".into()),
+            ])],
+        )
+        .await;
+        match out {
+            Value::List(items) => {
+                assert_eq!(items.len(), 3);
+                assert!(matches!(items[0], Value::Result(Ok(_))));
+                assert!(matches!(items[1], Value::Result(Err(_))));
+                assert!(matches!(items[2], Value::Result(Ok(_))));
+            }
+            other => panic!("got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn head_many_returns_meta_per_path() {
+        let (s, _tmp) = store();
+        put_bytes(&s, "a", b"xxx").await;
+        put_bytes(&s, "b", b"yy").await;
+        let out = call(
+            &s,
+            "head-many",
+            vec![Value::List(vec![
+                Value::String("a".into()),
+                Value::String("b".into()),
+            ])],
+        )
+        .await;
+        match out {
+            Value::List(items) => {
+                assert_eq!(items.len(), 2);
+                // First entry: size 3.
+                if let Value::Result(Ok(Some(payload))) = &items[0]
+                    && let Value::Record(fields) = payload.as_ref()
+                {
+                    let size = fields.iter().find(|(k, _)| k == "size").unwrap();
+                    assert_eq!(size.1, Value::U64(3));
+                }
+            }
+            other => panic!("got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn delete_many_absent_paths_succeed() {
+        // Batch semantics diverge from single-op `delete`:
+        // absent items succeed per the WIT-doc, same as the
+        // memory crate.
+        let (s, tmp) = store();
+        put_bytes(&s, "a", b"x").await;
+        let out = call(
+            &s,
+            "delete-many",
+            vec![Value::List(vec![
+                Value::String("a".into()),
+                Value::String("nope".into()),
+            ])],
+        )
+        .await;
+        match out {
+            Value::List(items) => {
+                assert!(matches!(items[0], Value::Result(Ok(_))));
+                assert!(matches!(items[1], Value::Result(Ok(_))));
+            }
+            other => panic!("got {other:?}"),
+        }
+        assert!(!tmp.path().join(encode_path("a")).exists());
+    }
+
+    #[tokio::test]
+    async fn put_many_writes_all_and_returns_results() {
+        let (s, tmp) = store();
+        let req = |path: &str, data: &[u8]| {
+            Value::Record(vec![
+                ("path".into(), Value::String(path.into())),
+                ("data".into(), Value::Bytes(data.to_vec().into())),
+                (
+                    "mode".into(),
+                    Value::Variant {
+                        discriminant: "overwrite".into(),
+                        payload: None,
+                    },
+                ),
+            ])
+        };
+        let out = call(
+            &s,
+            "put-many",
+            vec![Value::List(vec![req("a", b"A"), req("b", b"B")])],
+        )
+        .await;
+        match out {
+            Value::List(items) => {
+                assert_eq!(items.len(), 2);
+                for item in &items {
+                    assert!(matches!(item, Value::Result(Ok(_))));
+                }
+            }
+            other => panic!("got {other:?}"),
+        }
+        assert_eq!(std::fs::read(tmp.path().join(encode_path("a"))).unwrap(), b"A");
+        assert_eq!(std::fs::read(tmp.path().join(encode_path("b"))).unwrap(), b"B");
+    }
+
+    #[tokio::test]
+    async fn put_many_create_mode_rejects_existing() {
+        let (s, tmp) = store();
+        put_bytes(&s, "dup", b"orig").await;
+        let req = Value::Record(vec![
+            ("path".into(), Value::String("dup".into())),
+            ("data".into(), Value::Bytes(b"new".to_vec().into())),
+            (
+                "mode".into(),
+                Value::Variant {
+                    discriminant: "create".into(),
+                    payload: None,
+                },
+            ),
+        ]);
+        let out = call(&s, "put-many", vec![Value::List(vec![req])]).await;
+        match out {
+            Value::List(items) => match &items[0] {
+                Value::Result(Err(Some(payload))) => {
+                    if let Value::Variant { discriminant, .. } = payload.as_ref() {
+                        assert_eq!(discriminant, "already-exists");
+                    }
+                }
+                other => panic!("got {other:?}"),
+            },
+            other => panic!("got {other:?}"),
+        }
+        // Original file untouched.
+        assert_eq!(
+            std::fs::read(tmp.path().join(encode_path("dup"))).unwrap(),
+            b"orig"
+        );
+    }
+
+    #[tokio::test]
+    async fn get_range_many_returns_per_req_slice() {
+        let (s, _tmp) = store();
+        put_bytes(&s, "k", b"0123456789").await;
+        let req = |offset: u64, length: u64| {
+            Value::Record(vec![
+                ("path".into(), Value::String("k".into())),
+                ("offset".into(), Value::U64(offset)),
+                ("length".into(), Value::U64(length)),
+            ])
+        };
+        let out = call(
+            &s,
+            "get-range-many",
+            vec![Value::List(vec![req(0, 3), req(5, 5)])],
+        )
+        .await;
+        match out {
+            Value::List(items) => {
+                assert_eq!(items.len(), 2);
+                if let Value::Result(Ok(Some(payload))) = &items[0]
+                    && let Value::Bytes(b) = payload.as_ref()
+                {
+                    assert_eq!(&**b, b"012");
+                }
+                if let Value::Result(Ok(Some(payload))) = &items[1]
+                    && let Value::Bytes(b) = payload.as_ref()
+                {
+                    assert_eq!(&**b, b"56789");
+                }
+            }
+            other => panic!("got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn list_many_returns_per_prefix_metas() {
+        let (s, _tmp) = store();
+        put_bytes(&s, "a/1", b"x").await;
+        put_bytes(&s, "a/2", b"x").await;
+        put_bytes(&s, "b/1", b"x").await;
+        let out = call(
+            &s,
+            "list-many",
+            vec![Value::List(vec![
+                Value::Option(Some(Box::new(Value::String("a/".into())))),
+                Value::Option(Some(Box::new(Value::String("b/".into())))),
+                Value::Option(None),
+            ])],
+        )
+        .await;
+        match out {
+            Value::List(items) => {
+                assert_eq!(items.len(), 3);
+                // "a/" → 2 metas.
+                if let Value::Result(Ok(Some(payload))) = &items[0]
+                    && let Value::List(metas) = payload.as_ref()
+                {
+                    assert_eq!(metas.len(), 2);
+                }
+                // "b/" → 1.
+                if let Value::Result(Ok(Some(payload))) = &items[1]
+                    && let Value::List(metas) = payload.as_ref()
+                {
+                    assert_eq!(metas.len(), 1);
+                }
+                // None → all 3.
+                if let Value::Result(Ok(Some(payload))) = &items[2]
+                    && let Value::List(metas) = payload.as_ref()
+                {
+                    assert_eq!(metas.len(), 3);
+                }
+            }
+            other => panic!("got {other:?}"),
+        }
     }
 }
