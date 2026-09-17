@@ -11,7 +11,7 @@ use wasmos_runtime_api::preemption::{
     BoxedPreemptionHandler, PreemptionOutcome, cooperative_preemption_unavailable,
 };
 use wasmos_runtime_api::runtime::{
-    ExportHandle, ExportHandleImpl, InstanceImpl, ModuleInstanceImpl,
+    ExportHandle, ExportHandleImpl, InstanceImpl, MemoryView, MemoryViewImpl, ModuleInstanceImpl,
 };
 use wasmos_runtime_api::{CoreValue, RuntimeError, RuntimeResult, Value};
 use wasmtime::Store;
@@ -258,6 +258,11 @@ pub(crate) struct WasmtimeModuleInstance {
     pub(crate) name: String,
     pub(crate) store: Store<()>,
     pub(crate) instance: wasmtime::Instance,
+    /// Phase 6.14 parity with v48 — consumer-state carrier for
+    /// core-module instances. Populated from
+    /// `ExecutionContext::consumer_state` at instantiate time;
+    /// accessed via [`Self::consumer_state_mut`].
+    pub(crate) consumer_state: Option<Box<dyn std::any::Any + Send + 'static>>,
 }
 
 #[async_trait]
@@ -292,7 +297,7 @@ impl ModuleInstanceImpl for WasmtimeModuleInstance {
         }
 
         // Prepare results buffer sized per signature.
-        let mut results: Vec<wasmtime::Val> = ty.results().map(|vt| default_val_for(vt)).collect();
+        let mut results: Vec<wasmtime::Val> = ty.results().map(default_val_for).collect();
 
         func.call_async(&mut self.store, &params, &mut results)
             .await
@@ -300,6 +305,164 @@ impl ModuleInstanceImpl for WasmtimeModuleInstance {
 
         // Marshal results back.
         results.iter().map(wasmtime_val_to_core).collect()
+    }
+
+    async fn read_memory(
+        &mut self,
+        name: &str,
+        offset: u64,
+        dest: &mut [u8],
+    ) -> RuntimeResult<()> {
+        let mem = self.export_memory(name)?;
+        let src = mem.data(&self.store);
+        let start = offset as usize;
+        let end = start
+            .checked_add(dest.len())
+            .ok_or_else(|| RuntimeError::msg("read_memory: offset+len overflow"))?;
+        if end > src.len() {
+            return Err(RuntimeError::msg(format!(
+                "read_memory({name:?}): range {start}..{end} exceeds memory size {}",
+                src.len()
+            )));
+        }
+        dest.copy_from_slice(&src[start..end]);
+        Ok(())
+    }
+
+    async fn write_memory(
+        &mut self,
+        name: &str,
+        offset: u64,
+        src: &[u8],
+    ) -> RuntimeResult<()> {
+        let mem = self.export_memory(name)?;
+        let dest = mem.data_mut(&mut self.store);
+        let start = offset as usize;
+        let end = start
+            .checked_add(src.len())
+            .ok_or_else(|| RuntimeError::msg("write_memory: offset+len overflow"))?;
+        if end > dest.len() {
+            return Err(RuntimeError::msg(format!(
+                "write_memory({name:?}): range {start}..{end} exceeds memory size {}",
+                dest.len()
+            )));
+        }
+        dest[start..end].copy_from_slice(src);
+        Ok(())
+    }
+
+    async fn memory_size(&mut self, name: &str) -> RuntimeResult<u64> {
+        let mem = self.export_memory(name)?;
+        Ok(mem.data_size(&self.store) as u64)
+    }
+
+    async fn grow_memory(&mut self, name: &str, delta_pages: u64) -> RuntimeResult<u64> {
+        let mem = self.export_memory(name)?;
+        mem.grow(&mut self.store, delta_pages)
+            .map_err(|e| internal(e, Some("grow_memory")))
+    }
+
+    fn memory_view(&mut self, name: &str) -> RuntimeResult<MemoryView<'_>> {
+        // NB: export_memory returns a Copy handle. The mut borrow of
+        // `self` released on return; borrowing `self.store` separately
+        // now is fine.
+        let memory = self.export_memory(name)?;
+        Ok(MemoryView::from_impl(Box::new(WasmtimeMemoryView {
+            memory,
+            store: &mut self.store,
+        })))
+    }
+
+    fn consumer_state_mut(
+        &mut self,
+    ) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
+        self.consumer_state.as_deref_mut()
+    }
+
+    async fn call_indirect(
+        &mut self,
+        table_name: &str,
+        slot: u32,
+        args: &[CoreValue],
+    ) -> RuntimeResult<Vec<CoreValue>> {
+        let table = self.export_table(table_name)?;
+        let val = table
+            .get(&mut self.store, slot as u64)
+            .ok_or_else(|| {
+                RuntimeError::msg(format!(
+                    "call_indirect({table_name:?}, {slot}): out-of-bounds table slot"
+                ))
+            })?;
+        let func = val
+            .unwrap_func()
+            .ok_or_else(|| {
+                RuntimeError::msg(format!(
+                    "call_indirect({table_name:?}, {slot}): table entry is not a funcref (or is null)"
+                ))
+            })?
+            .clone();
+
+        let params: Vec<wasmtime::Val> = args.iter().map(core_value_to_wasmtime).collect();
+        let ty = func.ty(&self.store);
+        if params.len() != ty.params().len() {
+            return Err(RuntimeError::msg(format!(
+                "call_indirect({table_name:?}, {slot}): func expects {} args, got {}",
+                ty.params().len(),
+                params.len(),
+            )));
+        }
+        let mut results: Vec<wasmtime::Val> = ty.results().map(default_val_for).collect();
+        func.call_async(&mut self.store, &params, &mut results)
+            .await
+            .map_err(|e| internal(e, Some("call_indirect")))?;
+        results.iter().map(wasmtime_val_to_core).collect()
+    }
+}
+
+impl WasmtimeModuleInstance {
+    fn export_memory(&mut self, name: &str) -> RuntimeResult<wasmtime::Memory> {
+        match self.instance.get_export(&mut self.store, name) {
+            Some(wasmtime::Extern::Memory(m)) => Ok(m),
+            Some(_) => Err(RuntimeError::msg(format!(
+                "ModuleInstance: export {name:?} exists but is not a memory"
+            ))),
+            None => Err(RuntimeError::msg(format!(
+                "ModuleInstance: no exported memory named {name:?}"
+            ))),
+        }
+    }
+
+    fn export_table(&mut self, name: &str) -> RuntimeResult<wasmtime::Table> {
+        match self.instance.get_export(&mut self.store, name) {
+            Some(wasmtime::Extern::Table(t)) => Ok(t),
+            Some(_) => Err(RuntimeError::msg(format!(
+                "ModuleInstance: export {name:?} exists but is not a table"
+            ))),
+            None => Err(RuntimeError::msg(format!(
+                "ModuleInstance: no exported table named {name:?}"
+            ))),
+        }
+    }
+}
+
+/// Wasmtime-backed concrete for [`MemoryView`]. Holds the (Copy)
+/// memory handle plus a mutable borrow of the module instance's
+/// store; the `'a` lifetime is tied to the `&mut ModuleInstance`
+/// borrow that created the view. Same shape as v48's twin.
+struct WasmtimeMemoryView<'a> {
+    memory: wasmtime::Memory,
+    store: &'a mut Store<()>,
+}
+
+impl<'a> MemoryViewImpl for WasmtimeMemoryView<'a> {
+    fn bytes(&self) -> &[u8] {
+        self.memory.data(&*self.store)
+    }
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        self.memory.data_mut(&mut *self.store)
+    }
+    fn size_pages(&self) -> u64 {
+        self.memory.size(&*self.store)
     }
 }
 

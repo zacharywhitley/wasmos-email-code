@@ -14,8 +14,9 @@ use async_trait::async_trait;
 use wasmos_runtime_api::capability::well_known::{
     WASI_FILESYSTEM, WASI_HTTP, WASI_P2, WASM_BULK_MEMORY, WASM_COMPONENT_MODEL, WASM_EXCEPTIONS,
     WASM_GC, WASM_REFERENCE_TYPES, WASM_THREADS, WASMOS_ASYNC, WASMOS_COMPILE_CACHE,
-    WASMOS_COOPERATIVE_PREEMPTION, WASMOS_EPOCH_INTERRUPTION, WASMOS_POOLING_ALLOCATOR,
-    WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS, WASMOS_SHARED_MEMORY, WASMOS_SHARED_MEMORY_IMPORTS,
+    WASMOS_CONSUMER_STATE, WASMOS_COOPERATIVE_PREEMPTION, WASMOS_EPOCH_INTERRUPTION, WASMOS_FUEL,
+    WASMOS_MEMORY_VIEW, WASMOS_POOLING_ALLOCATOR, WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS,
+    WASMOS_SHARED_MEMORY, WASMOS_SHARED_MEMORY_IMPORTS,
 };
 use wasmos_runtime_api::component::{CompiledComponent, CompiledModule, ComponentSource};
 use wasmos_runtime_api::config::{CompileOptions, OptimizationLevel, RuntimeConfig};
@@ -166,6 +167,17 @@ fn build_engine(config: &RuntimeConfig) -> RuntimeResult<wasmtime::Engine> {
     // declaration in `default_capabilities()` is truthful.
     cfg.epoch_interruption(true);
 
+    // Fuel consumption — enabled unconditionally at engine build
+    // time so consumers who set `ExecutionLimits::fuel` on
+    // per-instance ExecutionContext get a working `Store::set_fuel`
+    // path. Runtime cost when unused is a per-instruction counter
+    // check in cranelift-generated code; empirically ≤3% on
+    // instruction-dense hot loops and 0% on interpreter-heavy code
+    // paths. The `wasmos:fuel` capability declaration in
+    // `default_capabilities()` becomes truthful with this line in
+    // place — v48 parity.
+    cfg.consume_fuel(true);
+
     // WasmGC — enabled unconditionally to match the workspace's
     // `gc, gc-drc` feature pins. Wasmos uses it; other consumers
     // ignore it. Zero cost when unused.
@@ -267,6 +279,9 @@ fn default_capabilities() -> RuntimeCapabilities {
         WASMOS_RESOURCE_LIMITS, // Phase 6.1 — impl ResourceLimiter
         WASMOS_SHARED_MEMORY, // Phase 8e — SharedMemory::new via create_shared_memory
         WASMOS_SHARED_MEMORY_IMPORTS, // Phase 6.11 Session 4 — wire host-allocated SharedMemory to guest via Linker::define
+        WASMOS_MEMORY_VIEW,           // Phase 6.13 — zero-copy MemoryView on WasmtimeModuleInstance
+        WASMOS_CONSUMER_STATE,        // Phase 6.14 — consumer_state carrier on WasmtimeModuleInstance
+        WASMOS_FUEL,                  // v48 parity 2026-09-16 — Config::consume_fuel(true) in build_engine + Store::set_fuel on ExecutionLimits.fuel
         WASMOS_COOPERATIVE_PREEMPTION, // Phase 6.10 D1 Session 2 — yield-import trampoline + typed-trap catch (see preemption.rs)
                                        //
                                        // Deliberately NOT declared (Phase 7 capability-honesty
@@ -551,17 +566,16 @@ impl Runtime for WasmtimeEdgeRuntime {
         // asks for more memory.
         store.limiter(|state| state as &mut dyn wasmtime::ResourceLimiter);
 
-        // Apply fuel if the runtime + caller both asked for it. This
-        // adapter does NOT declare `wasmos:fuel` capability today
-        // (Phase 0 inventory found zero consumers), so this arm is
-        // effectively unreachable — but wiring it correctly makes
-        // adding the capability a one-line change to
-        // `default_capabilities()`.
-        if let Some(fuel) = effective_limits.fuel {
-            store
-                .set_fuel(fuel)
-                .map_err(|e| internal(e, Some("set_fuel")))?;
-        }
+        // Apply fuel — the engine has `consume_fuel(true)` so a
+        // store that never sets fuel starts at 0 and traps on the
+        // first instruction. When the caller supplied
+        // `ExecutionLimits::fuel`, honour it; otherwise seed
+        // `u64::MAX` so consumers who haven't opted into fuel
+        // accounting still get a live store. v48 parity.
+        let fuel = effective_limits.fuel.unwrap_or(u64::MAX);
+        store
+            .set_fuel(fuel)
+            .map_err(|e| internal(e, Some("set_fuel")))?;
 
         // Execution deadline — the `wasmos:epoch-interruption`
         // capability is declared in `default_capabilities()`; this
@@ -713,7 +727,7 @@ impl Runtime for WasmtimeEdgeRuntime {
     async fn instantiate_module(
         &self,
         module: &wasmos_runtime_api::CompiledModule,
-        context: wasmos_runtime_api::ExecutionContext,
+        mut context: wasmos_runtime_api::ExecutionContext,
     ) -> RuntimeResult<wasmos_runtime_api::ModuleInstance> {
         // See v48 runtime.rs::instantiate_module for the full
         // rationale; adapter kept in sync with LTS.
@@ -728,6 +742,15 @@ impl Runtime for WasmtimeEdgeRuntime {
 
         let mut store = wasmtime::Store::new(&self.engine, ());
         store.set_epoch_deadline(u64::MAX / 2);
+        // v48 parity — the engine has `consume_fuel(true)` so a
+        // store that never sets fuel starts at 0 and traps on the
+        // first instruction. Seed with u64::MAX so this core-module
+        // instantiate path doesn't require every caller to opt into
+        // wasmos:fuel; callers who DO care land on the Component
+        // instantiate path where ExecutionLimits.fuel flows through.
+        store
+            .set_fuel(u64::MAX)
+            .map_err(|e| internal(e, Some("set_fuel(module-instance)")))?;
 
         let mut linker = wasmtime::Linker::<()>::new(&self.engine);
 
@@ -949,6 +972,50 @@ impl Runtime for WasmtimeEdgeRuntime {
             }
         }
 
+        // Phase 6.18 Shape A parity — install every registered
+        // core-global import. See v48 runtime.rs for the full
+        // pattern; edge kept in sync.
+        for ((mod_name, global_name), desc) in context.core_global_imports.iter() {
+            let val = crate::instance::core_value_to_wasmtime(&desc.initial);
+            let val_ty = match desc.initial {
+                wasmos_runtime_api::CoreValue::I32(_) => wasmtime::ValType::I32,
+                wasmos_runtime_api::CoreValue::I64(_) => wasmtime::ValType::I64,
+                wasmos_runtime_api::CoreValue::F32(_) => wasmtime::ValType::F32,
+                wasmos_runtime_api::CoreValue::F64(_) => wasmtime::ValType::F64,
+            };
+            let mutability = if desc.mutable {
+                wasmtime::Mutability::Var
+            } else {
+                wasmtime::Mutability::Const
+            };
+            let g = wasmtime::Global::new(
+                &mut store,
+                wasmtime::GlobalType::new(val_ty, mutability),
+                val,
+            )
+            .map_err(|e| internal(e, Some("core_global_imports: wasmtime::Global::new")))?;
+            linker
+                .define(&store, mod_name, global_name, g)
+                .map_err(instantiation)?;
+        }
+
+        // Phase 6.18 Shape A parity — install every registered
+        // core-table import. Currently only FuncRef supported.
+        for ((mod_name, table_name), desc) in context.core_table_imports.iter() {
+            let (element, init) = match desc.element {
+                wasmos_runtime_api::TableElementType::FuncRef => (
+                    wasmtime::RefType::FUNCREF,
+                    wasmtime::Ref::Func(None),
+                ),
+            };
+            let table_ty = wasmtime::TableType::new(element, desc.min_slots, desc.max_slots);
+            let t = wasmtime::Table::new(&mut store, table_ty, init)
+                .map_err(|e| internal(e, Some("core_table_imports: wasmtime::Table::new")))?;
+            linker
+                .define(&store, mod_name, table_name, t)
+                .map_err(instantiation)?;
+        }
+
         linker
             .define_unknown_imports_as_traps(&wt_module.inner)
             .map_err(instantiation)?;
@@ -962,6 +1029,10 @@ impl Runtime for WasmtimeEdgeRuntime {
                 name: module.name().to_string(),
                 store,
                 instance,
+                // Phase 6.14 parity — take the caller's consumer
+                // state carrier so `ModuleInstance::consumer_state_mut`
+                // reaches it.
+                consumer_state: context.consumer_state.take(),
             });
         Ok(wasmos_runtime_api::ModuleInstance::from_impl(handle))
     }

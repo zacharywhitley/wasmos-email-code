@@ -27,10 +27,6 @@ pub(crate) fn compilation(err: wasmtime::Error, anchor: Option<String>) -> Runti
 /// Translate a wasmtime error into a [`RuntimeError::Instantiation`].
 /// Used at `Store::new` + `Linker::instantiate` + `*Pre::instantiate`
 /// call sites.
-// TODO(phase-1b, workload=hello-world): used the moment
-// runtime::instantiate grows a real body. Present now so the error
-// translation surface is a single edit target for Phase 1b.
-#[allow(dead_code)]
 pub(crate) fn instantiation(err: wasmtime::Error) -> RuntimeError {
     RuntimeError::Instantiation(InstantiationError::new(err.to_string()))
 }
