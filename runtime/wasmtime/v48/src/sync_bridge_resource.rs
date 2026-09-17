@@ -80,7 +80,7 @@ use crate::error::instantiation;
 /// inside this bridge's dispatch. The stateless-no-resource sibling
 /// uses a different fake ctx that errors on resources; this bridge
 /// hands out real values whose `handle_id` IS the rep.
-const BRIDGE_STORE_ID: u64 = 0xB61D6E00u64; // 'BRIDGE00' — arbitrary marker
+pub(crate) const BRIDGE_STORE_ID: u64 = 0xB61D6E00u64; // 'BRIDGE00' — arbitrary marker
 
 /// Per-invocation counter for host-dynamic resource discriminants. The
 /// discriminant only needs identity within one Linker's registration
