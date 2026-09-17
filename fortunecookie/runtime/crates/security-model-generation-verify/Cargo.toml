@@ -1,0 +1,46 @@
+[package]
+name        = "security-model-generation-verify"
+version     = "0.1.0"
+description = "FC-0032 §17-§28 glue — takes a proposed AuthoritySet through a Solver, records the result on a GenerationStore, and commits atomically on Verified. Keeps security-model-generation free of the verifier dep so the store stays a pure data structure."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+security-model-authority = { path = "../security-model-authority" }
+security-model-core      = { path = "../security-model-core" }
+security-model-generation = { path = "../security-model-generation" }
+security-model-policy    = { path = "../security-model-policy" }
+security-model-verifier  = { path = "../security-model-verifier" }
+hex.workspace       = true
+thiserror.workspace = true
+
+# Live-Z3 integration test deps — declared here rather than
+# under [dev-dependencies] because cargo forbids optional
+# dev-deps. The library code never touches these; the
+# `tests/live_z3_commit.rs` integration test is `#![cfg(feature
+# = "live-z3")]` and only compiles + links against them when
+# that feature is on. Skipped by default so a developer without
+# the `~/git/z3-wasm/` sibling checkout can still run the
+# workspace test suite unchanged.
+security-model-verifier-z3-wasmos = { path = "../security-model-verifier-z3-wasmos", optional = true }
+wasmos-runtime-api                = { path = "../../../../runtime/api", optional = true }
+wasmos-runtime-wasmtime-v48       = { path = "../../../../runtime/wasmtime/v48", optional = true }
+
+[dev-dependencies]
+tokio      = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+serde_json.workspace = true
+
+[features]
+# Enable the live-z3 integration test that drives real z3 wasm
+# through propose_verify_commit_with. Skips itself when the
+# component isn't present on disk, so leaving the feature off in
+# CI is the safe default.
+live-z3 = [
+    "dep:security-model-verifier-z3-wasmos",
+    "dep:wasmos-runtime-api",
+    "dep:wasmos-runtime-wasmtime-v48",
+    "security-model-verifier-z3-wasmos/live-z3",
+]

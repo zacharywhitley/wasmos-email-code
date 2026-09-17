@@ -4719,6 +4719,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "security-model-generation-verify"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "security-model-authority",
+ "security-model-core",
+ "security-model-generation",
+ "security-model-policy",
+ "security-model-verifier",
+ "security-model-verifier-z3-wasmos",
+ "serde_json",
+ "thiserror 2.0.19",
+ "tokio",
+ "wasmos-runtime-api",
+ "wasmos-runtime-wasmtime-v48",
+]
+
+[[package]]
 name = "security-model-iam"
 version = "0.1.0"
 dependencies = [
