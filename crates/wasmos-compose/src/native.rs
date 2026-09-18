@@ -479,6 +479,19 @@ pub fn compose_native_v2(
 
     // 6e. Root exports — surface every root export at the outer
     //     world. All ComponentExportKinds handled.
+    //
+    //     Every emit here consumes two entries in the target kind's
+    //     index space: the alias creates one, and the top-level
+    //     export creates a second (the outer-world binding).  Both
+    //     bumps have to flow through `kind_counters` or the next
+    //     iteration's alias_idx is off by one for each export
+    //     already emitted — which is the outer-instance emit bug
+    //     that surfaced when a component carries two capability-
+    //     shaped exports (adjacent exports get aliased to swapped
+    //     inner instances so the first export loses its function
+    //     and the second gets another package's functions).  See
+    //     the wasmos_compose_multi_export_bug memo in the caller's
+    //     memory for the reproduction + investigation trail.
     {
         let root_inst = *instance_indexes
             .get(root_id)
@@ -498,6 +511,14 @@ pub fn compose_native_v2(
             let mut exports = ComponentExportSection::new();
             exports.export(name, *kind, alias_idx, None);
             out.section(&exports);
+            // Second bump: the top-level export itself consumes an
+            // index in the same kind's space, aliased through the
+            // outer world.  Skipping this bump makes the next
+            // iteration's alias_idx point one behind, which the
+            // wasm decoder resolves by pulling the previous
+            // iteration's aliased inner instance instead of this
+            // one.
+            let _export_idx = kind_counters.bump(*kind);
         }
     }
 
@@ -542,6 +563,10 @@ pub fn compose_native_v2(
         let mut exports = ComponentExportSection::new();
         exports.export(&exp.interface_name, kind, alias_idx, None);
         out.section(&exports);
+        // Same second bump as step 6e — the export creates a
+        // fresh entry in this kind's index space, and the next
+        // iteration's alias_idx is one too low without it.
+        let _export_idx = kind_counters.bump(kind);
     }
 
     let bytes = out.finish();
@@ -2846,6 +2871,13 @@ fn emit_outer_import_wrapper_component(
         let mut exports = ComponentExportSection::new();
         exports.export(&exp.interface_name, kind, alias_idx, None);
         out.section(&exports);
+        // The top-level export creates a fresh entry in the same
+        // kind's index space; without bumping the counter here,
+        // the next iteration's alias_idx points at THIS export
+        // instead of the next iteration's fresh alias.  Fixes
+        // the multi-export outer-instance emit bug that surfaced
+        // when a component declares two capability-shaped exports.
+        let _export_idx = kind_counters.bump(kind);
         surfaced.insert(exp.interface_name.clone());
     }
     // 8b. Auto-surface every root export not already covered by an
@@ -2878,6 +2910,9 @@ fn emit_outer_import_wrapper_component(
         let mut exports = ComponentExportSection::new();
         exports.export(name, kind, alias_idx, None);
         out.section(&exports);
+        // See step 8's comment — bump for the export's own new
+        // entry so the next iteration's alias_idx is right.
+        let _export_idx = kind_counters.bump(kind);
     }
 
     let bytes = out.finish();
