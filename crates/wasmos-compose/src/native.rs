@@ -823,7 +823,34 @@ where
                             format!("analyze_source_drops import: {e}"),
                         )
                     })?;
-                    let dropped = !include_import(import.name.name);
+                    // An import is "dropped" for cascade purposes if
+                    // either the filter rejects its name OR its type
+                    // ref resolves to a cascade-dropped source type
+                    // (and not rescued by a canonical remap).  The
+                    // second check mirrors the emit-time guard at the
+                    // ComponentImportSection handler in
+                    // `reencode_top_level_types_and_imports_with_options`;
+                    // keeping the two checks in sync ensures the
+                    // cascade propagates uniformly.  Without this the
+                    // analyze pass reports "instance N kept" while
+                    // emit later skips instance N, and downstream
+                    // aliases + type-bodies that outer-ref alias-
+                    // produced types from instance N fall back to
+                    // stale `type + type_offset` math targeting
+                    // wrapper indices that don't exist yet
+                    // (slice-2b: kanidm-wasm / openai-remote).
+                    let filter_dropped = !include_import(import.name.name);
+                    let type_ref_dropped = match import.ty {
+                        wasmparser::ComponentTypeRef::Instance(t)
+                        | wasmparser::ComponentTypeRef::Component(t)
+                        | wasmparser::ComponentTypeRef::Func(t)
+                        | wasmparser::ComponentTypeRef::Module(t) => {
+                            dropped_types.contains(&t)
+                                && !canonical_type_remap.contains_key(&t)
+                        }
+                        _ => false,
+                    };
+                    let dropped = filter_dropped || type_ref_dropped;
                     let kind = map_external_kind(import.ty);
                     match kind {
                         ComponentExportKind::Instance => {
