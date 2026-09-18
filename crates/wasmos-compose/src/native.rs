@@ -266,13 +266,36 @@ pub fn compose_native_v2(
     // open imports are single-source (e.g., only model-store
     // imports wasi:http/types@0.2.3), so first-declared-wins covers
     // real production shapes without needing structural merge.
-    let explicit_exports_on_root = plan
+    // Every explicit_export's source_instance must be reachable
+    // through pass-4: either it IS the root (aliased through
+    // root_instance_idx), or it appears as a declared component that
+    // gets instantiated (needed) and tracked in
+    // `provider_instance_idx`.
+    //
+    // Historically this check required `source_instance == root_id`
+    // (single-root exports only).  Widened 2026-09-18 for the
+    // `scripts/plan-composition/wasi-stack/pipeline.wac` shape,
+    // which surfaces the five wasi shims' interfaces at the outer
+    // world via `export io["wasi:io/streams@0.2.3"];` — every let-
+    // binding surfaces its own exports at the outer world, so
+    // `source_instance` legitimately spans multiple sources.
+    let declared_ids: HashSet<&str> =
+        plan.components.iter().map(|c| c.id.as_str()).collect();
+    let explicit_exports_all_reachable = plan
         .explicit_exports
         .iter()
-        .all(|e| e.source_instance == root_id);
-    let all_needed_are_root_or_provider = needed
-        .iter()
-        .all(|id| id == root_id || plan.bindings.iter().any(|b| &b.provider_id == id));
+        .all(|e| declared_ids.contains(e.source_instance.as_str()));
+    // The pass-4 wrapper instantiates only components that are
+    // either the root or a binding provider (see step 5b comment).
+    // Widen "needed" tracking to also include any component named
+    // by an explicit_export whose source is neither: they need a
+    // subcomponent embed + instantiation before their interface can
+    // be aliased into the outer export section.
+    let all_needed_are_root_or_provider_or_export_source = needed.iter().all(|id| {
+        id == root_id
+            || plan.bindings.iter().any(|b| &b.provider_id == id)
+            || plan.explicit_exports.iter().any(|e| &e.source_instance == id)
+    });
     // Slice 10 REMOVED the slice-9-partial `cross_source_dedup_risky`
     // guard: cross-source alias dedup is now correct via
     // `known_canonicals` — a non-root source's alias-produced types
@@ -286,7 +309,8 @@ pub fn compose_native_v2(
     // `reencode_top_level_types_and_imports_with_offset` handles the
     // whole space, and no production plan bailed via that guard once
     // slice 10 landed.
-    let pass4_eligible = explicit_exports_on_root && all_needed_are_root_or_provider;
+    let pass4_eligible = explicit_exports_all_reachable
+        && all_needed_are_root_or_provider_or_export_source;
     if pass4_eligible {
         // Plugged import names — root imports covered by a binding
         // (after `rename` resolution).  The reencoder filter drops
@@ -2505,6 +2529,28 @@ fn emit_outer_import_wrapper_component(
             provider_order.push(b.provider_id.clone());
         }
     }
+    // Non-root sources named by explicit_exports also need a
+    // subcomponent embed + instantiation so the pass-4 explicit
+    // exports loop can alias into them.  Historically pass-4 only
+    // instantiated binding providers; non-provider export sources
+    // (e.g., the wasi-stack pipeline's `random` shim, which is
+    // exported at the outer world but consumes nothing from and
+    // provides nothing to another shim) landed in `plan.components`
+    // without a matching `provider_instance_idx` entry.  Add them
+    // here in `plan.components` declaration order so `sorted_providers`
+    // has them and the loop below emits their instance.
+    for c in &plan.components {
+        if c.id == root_id {
+            continue;
+        }
+        let is_export_source = plan
+            .explicit_exports
+            .iter()
+            .any(|e| e.source_instance == c.id);
+        if is_export_source && seen_providers.insert(c.id.clone()) {
+            provider_order.push(c.id.clone());
+        }
+    }
     for provider_id in &provider_order {
         let bytes = blob_bytes.get(provider_id).ok_or_else(|| {
             Error::new(
@@ -2870,11 +2916,40 @@ fn emit_outer_import_wrapper_component(
     let root_instance_idx = kind_counters.bump(ComponentExportKind::Instance);
 
     // 8. Explicit-exports (pass-4 slice-2): for each declared
-    //    export, alias the root instance's export and surface it
+    //    export, alias the source instance's export and surface it
     //    at the outer world.
+    //
+    // The source is EITHER the root (aliased through
+    // `root_instance_idx` + `root_kinds`), OR any non-root provider
+    // whose instance_idx got tracked in `provider_instance_idx` at
+    // step 6 above.  Multi-source explicit_exports enable pipelines
+    // like `scripts/plan-composition/wasi-stack/pipeline.wac` where
+    // every one of the five wasi shim let-bindings both consumes
+    // another shim's exports AND surfaces some of its own at the
+    // outer world; the pre-2026-09-18 single-source-root form
+    // rejected that shape at the `pass4_eligible` gate.
     let mut surfaced: HashSet<String> = HashSet::new();
     for exp in &plan.explicit_exports {
-        let kind = root_kinds
+        let (source_inst, source_kinds_ref): (u32, &PackageKinds) =
+            if exp.source_instance == root_id {
+                (root_instance_idx, root_kinds)
+            } else {
+                let inst = *provider_instance_idx.get(&exp.source_instance).ok_or_else(|| {
+                    Error::new(
+                        ErrorCode::EmitCompositionFailed,
+                        format!(
+                            "explicit-export {:?}: source instance {:?} not \
+                             instantiated (expected root or a binding provider)",
+                            exp.interface_name, exp.source_instance,
+                        ),
+                    )
+                })?;
+                let kinds = package_kinds.get(&exp.source_instance).ok_or_else(|| {
+                    unreferenced_provider_err(&exp.source_instance)
+                })?;
+                (inst, kinds)
+            };
+        let kind = source_kinds_ref
             .exports
             .get(&exp.interface_name)
             .copied()
@@ -2882,14 +2957,14 @@ fn emit_outer_import_wrapper_component(
                 Error::new(
                     ErrorCode::EmitCompositionFailed,
                     format!(
-                        "explicit-export {:?}: root does not export {:?}",
-                        exp.interface_name, exp.interface_name,
+                        "explicit-export {:?}: source {:?} does not export {:?}",
+                        exp.interface_name, exp.source_instance, exp.interface_name,
                     ),
                 )
             })?;
         let mut aliases = ComponentAliasSection::new();
         aliases.alias(Alias::InstanceExport {
-            instance: root_instance_idx,
+            instance: source_inst,
             kind,
             name: &exp.interface_name,
         });
