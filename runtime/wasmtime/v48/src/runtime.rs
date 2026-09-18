@@ -122,6 +122,85 @@ impl WasmtimeV48Runtime {
         })
     }
 
+    /// Construct a runtime from an externally-supplied
+    /// `wasmtime::Engine`.
+    ///
+    /// **Adapter-specific escape hatch** — per ADR §17. Names
+    /// `wasmtime::Engine`, so it lives on the concrete adapter type
+    /// rather than the portable [`crate::Runtime`] trait. Consumers
+    /// who already own a wasmtime execution substrate — a codebase
+    /// migrating incrementally into wasmos, an adapter-specific
+    /// tuning scenario needing knobs outside [`RuntimeConfig`], or
+    /// an instance-sharing pool that reuses one engine across
+    /// several wasmos runtimes — use this constructor to keep engine
+    /// identity between their own linkers/stores and the modules
+    /// wasmos produces.
+    ///
+    /// [`Self::new`] remains the portable-config path that builds
+    /// its own engine internally.
+    ///
+    /// # Contract
+    ///
+    /// The caller is responsible for having built the engine with
+    /// the wasmtime knobs their workloads require. Wasmos does NOT
+    /// re-validate the engine's [`wasmtime::Config`]; it trusts the
+    /// caller. `RuntimeConfig` fields whose semantics are
+    /// engine-scoped (`optimization`, `async_support`,
+    /// `allocation_strategy`, `profiling`) are advisory here — the
+    /// engine already encodes them. Only `default_limits`,
+    /// `required_capabilities`, and `epoch_tick_period` affect
+    /// this runtime's downstream behavior when constructed via
+    /// `from_engine`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RuntimeError::CapabilityUnavailable`] if
+    /// `config.required_capabilities` names any capability this
+    /// adapter does not declare — same early-fail shape as
+    /// [`Self::new`].
+    pub fn from_engine(
+        engine: wasmtime::Engine,
+        config: RuntimeConfig,
+    ) -> RuntimeResult<Self> {
+        let capabilities = default_capabilities();
+
+        // ADR section 13 — fail before instantiation on capability
+        // mismatch, mirroring `Self::new`.
+        if let Some(required) = config.required_capabilities.as_ref() {
+            for cap in required.iter() {
+                if !capabilities.contains(cap) {
+                    return Err(RuntimeError::CapabilityUnavailable(CapabilityError::new(
+                        cap.clone(),
+                        capabilities.iter().cloned().collect(),
+                    )));
+                }
+            }
+        }
+
+        let metadata = RuntimeMetadata {
+            api_version: API_VERSION,
+            implementation: Cow::Borrowed("wasmtime"),
+            implementation_version: Cow::Borrowed(WASMTIME_VERSION),
+            channel: RuntimeChannel::Lts,
+            capabilities,
+            adapter: Cow::Borrowed(ADAPTER_IDENTITY),
+        };
+
+        // Session A: spawn the engine-wide epoch ticker when the
+        // config asks for one. Uses the caller-supplied engine so
+        // per-instance epoch callbacks fire on that engine's ticker.
+        let epoch_ticker = config
+            .epoch_tick_period
+            .map(|period| Arc::new(EpochTicker::spawn(engine.clone(), period)));
+
+        Ok(Self {
+            engine,
+            metadata,
+            default_limits: config.default_limits,
+            _epoch_ticker: epoch_ticker,
+        })
+    }
+
     /// Adapter-internal: expose the wasmtime engine for
     /// same-crate consumers (e.g. the future `runtime.rs` invocation
     /// paths, the future `wasmos-runtime-wasmtime-native` escape
