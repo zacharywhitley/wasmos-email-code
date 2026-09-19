@@ -393,9 +393,19 @@ impl<E: HostEngine> Runtime<E> {
                             let cvs =
                                 plan::lower_result_via_plan(plan, &cm_out[0], &mut resources_ctx)
                                     .map_err(|e| {
+                                    // Include `func_idx_in_interface`
+                                    // + a short kind_str of the value
+                                    // the plan tried to lower — turns
+                                    // an opaque "expected u32, found
+                                    // result" into an actionable trace
+                                    // pointing at the exact host func
+                                    // whose plan is drifted.
                                     wasmcm_host_api::Error::Invalid(alloc::format!(
-                                        "wasmcm canon-lower trampoline: \
-                                     lower_result_via_plan: {e:?}"
+                                        "wasmcm canon-lower trampoline (plan, \
+                                         func_idx={fi}): lower_result_via_plan \
+                                         over value_kind={vk}: {e:?}",
+                                        fi = func_idx_in_interface,
+                                        vk = cm_out[0].kind_str(),
                                     ))
                                 })?;
                             if cvs.len() != result_flat_len {
