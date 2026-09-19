@@ -242,16 +242,24 @@ where
 ///
 /// `fields` is the declared field layout (same shape as
 /// [`load_record`]); `values` is a slice of `(field_name,
-/// component_value)` pairs. The two slices must have the same length,
-/// and each field name MUST match position-wise (records are ordered,
-/// not name-indexed, on the wire — the type declares the field order
-/// and the caller supplies values in that same order).
+/// component_value)` pairs.  The two slices must carry the same
+/// set of field names; ORDER-INDEPENDENT — records lower into memory
+/// in DECLARATION order, but the caller may supply values in any
+/// order (name-lookup at store time picks the right pair).
+///
+/// Name-based lookup landed 2026-09-18 for the `browser:webgpu@0.9.0
+/// record limits` case, where the composed guest's WIT declaration
+/// ordering diverges from cognition's JS-side
+/// `WIT_LIMITS_FIELDS` ordering.  Both sides carry the same 32
+/// fields with identical names, but position-based zipping produced
+/// a false `field name mismatch` at every offset.  Name-lookup
+/// makes the wire tolerant to JS-side ordering without a per-guest
+/// override.
 ///
 /// # Errors
 ///
 /// - [`CanonError::TypeMismatch`] if `values.len() != fields.len()`
-///   or if any positional field name disagrees with the type's
-///   declared field name.
+///   or if any declared field name is missing from `values`.
 /// - Propagates whatever the callback returns.
 pub fn store_record<F>(
     fields: &[(&str, FieldLayout)],
@@ -269,16 +277,32 @@ where
             found: "record with mismatched field count",
         });
     }
+    // Fast path: positional match works — walk once.
+    let positional_match = fields
+        .iter()
+        .zip(values.iter())
+        .all(|((decl_name, _), (val_name, _))| *decl_name == val_name.as_str());
     let mut cursor = offset;
-    for (idx, ((decl_name, layout), (val_name, val))) in
-        fields.iter().zip(values.iter()).enumerate()
-    {
-        if *decl_name != val_name.as_str() {
-            return Err(CanonError::TypeMismatch {
+    if positional_match {
+        for (idx, ((_decl_name, layout), (_val_name, val))) in
+            fields.iter().zip(values.iter()).enumerate()
+        {
+            cursor = align_up(cursor, layout.align);
+            store_field(idx, val, mem, cursor)?;
+            cursor = cursor.saturating_add(layout.size);
+        }
+        return Ok(());
+    }
+    // Slow path: look up each declared field by name in `values`.
+    // Linear scan is fine — record widths are small (10s of fields).
+    for (idx, (decl_name, layout)) in fields.iter().enumerate() {
+        let (_, val) = values
+            .iter()
+            .find(|(name, _)| name.as_str() == *decl_name)
+            .ok_or(CanonError::TypeMismatch {
                 expected: "record field name matches type declaration",
                 found: "record field name mismatch",
-            });
-        }
+            })?;
         cursor = align_up(cursor, layout.align);
         store_field(idx, val, mem, cursor)?;
         cursor = cursor.saturating_add(layout.size);

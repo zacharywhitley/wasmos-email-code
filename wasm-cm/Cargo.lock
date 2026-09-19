@@ -2934,6 +2934,7 @@ dependencies = [
  "bytes",
  "serde",
  "thiserror 2.0.19",
+ "tokio",
  "wasmos-runtime-api-macros",
 ]
 
@@ -2958,6 +2959,7 @@ dependencies = [
  "http-body-util",
  "tokio",
  "wasmos-runtime-api",
+ "wasmparser 0.253.0",
  "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-http",

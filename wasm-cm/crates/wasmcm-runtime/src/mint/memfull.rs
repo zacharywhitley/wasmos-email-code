@@ -568,9 +568,18 @@ impl<E: HostEngine> Runtime<E> {
                         &mut resources_ctx,
                     )
                     .map_err(|e| {
+                        // Diagnostic (2026-09-18): enrich the memfull
+                        // canon-lower store error with the
+                        // func_idx + produced value kind so callers
+                        // can identify WHICH host function's plan +
+                        // return mismatched.  Symmetric with
+                        // with_local.rs's plan-path instrumentation.
                         wasmcm_host_api::Error::Invalid(alloc::format!(
-                            "wasmcm canon-lower trampoline (memfull): store result at \
-                             retptr={retptr:#x}: {e}"
+                            "wasmcm canon-lower trampoline (memfull, \
+                             func_idx={fi}): store result at \
+                             retptr={retptr:#x} produced_kind={pk}: {e}",
+                            fi = func_idx_in_interface,
+                            pk = produced.kind_str(),
                         ))
                     })?;
                     // R3-Lower B1.3: results side used

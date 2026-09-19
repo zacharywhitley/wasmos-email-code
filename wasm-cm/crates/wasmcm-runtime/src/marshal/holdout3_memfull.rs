@@ -661,15 +661,47 @@ pub(crate) fn store_value_at_dyn(
                     found: "record with mismatched field count",
                 }));
             }
+            // Records lower in DECLARATION order but callers may
+            // supply pairs in any order — walk declared fields and
+            // look up matching value by name (2026-09-18 landing).
+            let positional_match = fields.iter().zip(field_values.iter()).all(
+                |(declared, (val_name, _))| {
+                    label_of(component, declared.name)
+                        .map(|dn| dn == val_name.as_str())
+                        .unwrap_or(false)
+                },
+            );
             let mut cursor = offset;
-            for (declared, (val_name, val)) in fields.iter().zip(field_values.iter()) {
+            if positional_match {
+                for (declared, (_val_name, val)) in fields.iter().zip(field_values.iter()) {
+                    let field_align = align_of_vt_local(component, local_types, &declared.ty)?;
+                    let field_size = size_of_vt_local(component, local_types, &declared.ty)?;
+                    cursor = align_up(cursor, field_align);
+                    store_value_at_dyn(
+                        engine,
+                        component,
+                        local_types,
+                        &declared.ty,
+                        val,
+                        memory,
+                        cursor,
+                        realloc,
+                        encoding,
+                        resources,
+                    )?;
+                    cursor = cursor.saturating_add(field_size);
+                }
+                return Ok(());
+            }
+            for declared in fields.iter() {
                 let decl_name = label_of(component, declared.name)?;
-                if decl_name != val_name.as_str() {
-                    return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+                let (_, val) = field_values
+                    .iter()
+                    .find(|(name, _)| name.as_str() == decl_name)
+                    .ok_or(RuntimeError::Canonical(CanonError::TypeMismatch {
                         expected: "record field name matches type declaration",
                         found: "record field name mismatch",
-                    }));
-                }
+                    }))?;
                 let field_align = align_of_vt_local(component, local_types, &declared.ty)?;
                 let field_size = size_of_vt_local(component, local_types, &declared.ty)?;
                 cursor = align_up(cursor, field_align);
