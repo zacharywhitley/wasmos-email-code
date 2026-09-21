@@ -80,14 +80,46 @@ pub struct RuntimeConfig {
     ///
     /// # Typical values
     ///
-    /// - `Some(Duration::from_millis(10))` — girder's fairness
-    ///   cadence (§7.4 of the girder DESIGN doc). Coarse enough
-    ///   that the ticker overhead is negligible; fine enough that
-    ///   a runaway actor gets pre-empted within ~10ms.
+    /// - `Some(Duration::from_millis(10))` — a common fairness
+    ///   cadence. Coarse enough that the ticker overhead is
+    ///   negligible; fine enough that a runaway guest gets
+    ///   pre-empted within ~10ms.
     /// - `None` — no ticker, no fairness preemption. Fine for
     ///   consumers that don't need it.
     #[serde(default)]
     pub epoch_tick_period: Option<Duration>,
+
+    /// ADR-0029 Phase 6.22 — opt-in support for host-callback
+    /// reentry into the same instance via
+    /// [`crate::HostCallContext::reentry`].
+    ///
+    /// When `true`, adapters that implement reentry configure their
+    /// underlying runtime to permit nested `call_export` from
+    /// within a host handler. On the LTS wasmtime v48 adapter this
+    /// means running with `wasm_component_model_async(false)` +
+    /// `concurrency_support(false)`, trading stream / future
+    /// component-model support for reentry.
+    ///
+    /// When `false` (the default), the adapter runs its
+    /// stream/future-capable config; a host handler that calls
+    /// `ctx.reentry()?.call_export(...)` traps with
+    /// `CannotEnterComponent` at the wasmtime layer.
+    ///
+    /// The corresponding capability id
+    /// ([`crate::capability::well_known::WASMOS_HOST_CALLBACK_REENTRY`])
+    /// is advertised in the runtime's capability set iff this
+    /// config field is `true` AND the adapter supports the
+    /// primitive. Consumers on the workload-derivation path
+    /// (ducklink-host's `primary_nested_exec`) opt in
+    /// here; workloads that use streams / futures leave it off.
+    ///
+    /// Mutually exclusive with async streams / futures on the LTS
+    /// wasmtime adapter — enabling it will fail engine construction
+    /// with a [`crate::CapabilityError`] if the config also
+    /// (implicitly via `WASMOS_ASYNC` requirement) demands async
+    /// component-model support.
+    #[serde(default)]
+    pub allow_host_callback_reentry: bool,
 }
 
 /// Portable instance-allocation strategy — mirrors wasmtime's
@@ -114,10 +146,9 @@ pub enum AllocationStrategy {
 /// Portable pooling-allocator caps. Every field is `Option<_>` —
 /// unset fields inherit the runtime's default. Only a subset of
 /// wasmtime's `PoolingAllocationConfig` knobs is modelled here (the
-/// three most inventory-motivated per Phase 0 — girder configures
-/// all three); tuning that needs additional knobs drops through to
-/// the ADR §17 native escape hatch until a workload asks for
-/// more.
+/// three most commonly-configured); tuning that needs additional
+/// knobs drops through to the ADR §17 native escape hatch until a
+/// workload asks for more.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PoolingConfig {
     /// Maximum concurrent component instances the pool holds. Maps
@@ -197,8 +228,8 @@ pub struct ExecutionLimits {
 
     /// Maximum bytes the guest may grow linear memory to. Requires
     /// [`crate::capability::well_known::WASMOS_RESOURCE_LIMITS`].
-    /// Corresponds to girder's `ResourceLimiter::memory_growing`
-    /// return-`false` trip.
+    /// Corresponds to a `ResourceLimiter::memory_growing` return-
+    /// `false` trip on the underlying runtime.
     pub memory_bytes: Option<u64>,
 
     /// Maximum table elements the guest may grow to. Same capability
@@ -219,9 +250,8 @@ pub struct ExecutionLimits {
     /// this deadline traps during `compile_component` /
     /// `instantiate` with a runtime error, before the guest
     /// starts running. Operators use it to bound cold-JIT
-    /// latency separately from guest execution time — a
-    /// long-JIT clinical component vs a runaway clinical
-    /// component are different diagnostic stories.
+    /// latency separately from guest execution time — the two
+    /// failure modes are different diagnostic stories.
     ///
     /// `None` = no limit. Adapters that don't implement it
     /// treat `Some(_)` as an error via
@@ -230,9 +260,10 @@ pub struct ExecutionLimits {
 
     /// Wall-clock deadline for a single invocation. Requires
     /// [`crate::capability::well_known::WASMOS_EPOCH_INTERRUPTION`].
-    /// Corresponds to girder's `set_epoch_deadline` + `epoch_deadline_callback`
-    /// pattern; wasmtime adapters may implement via that plus a
-    /// background tokio timer that pings `increment_epoch`.
+    /// Wasmtime adapters may implement this via
+    /// `set_epoch_deadline` + a per-store yield-decision callback
+    /// paired with a background tokio timer that pings
+    /// `increment_epoch`.
     pub execution_deadline: Option<Duration>,
 }
 
@@ -250,10 +281,10 @@ pub struct CompileOptions {
     /// component bytes plus any adapter-config that affects the
     /// artefact (ADR §22 lists the required cache-key inputs).
     ///
-    /// TODO(phase-1b, workload=ducklink): the ducklink loader's
-    /// `unsafe { Component::deserialize }` path needs this to be
-    /// stronger — an actual `Cache` handle rather than a hint. Revisit
-    /// once the ducklink workload runs through the abstraction.
+    /// TODO(phase-1b): loaders using
+    /// `unsafe { Component::deserialize }` need this to be
+    /// stronger — an actual `Cache` handle rather than a hint.
+    /// Revisit when a workload asks for the stronger shape.
     pub cache_hint: Option<String>,
 
     /// Whether to enable component-model async streams/futures for

@@ -383,6 +383,62 @@ impl HostCall for ReenteringHandler {
 ///
 /// See phase-6-22-async-safe-reentry.md for the constraint
 /// analysis.
+/// Sibling of `host_handler_reentry_traps_under_async_component_model`
+/// below — under the opt-in
+/// `RuntimeConfig::allow_host_callback_reentry`, the adapter
+/// configures wasmtime with `wasm_component_model_async(false)` +
+/// `concurrency_support(false)`. In that mode `may_enter`
+/// unconditionally permits reentry (the `concurrent_disabled`
+/// shim), so the nested `call_export` on the same instance
+/// actually runs.
+///
+/// This test locks that behaviour: `outer(21)` → host `trigger(21)`
+/// → reentry → guest `double(21)` → 42.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_handler_reentry_succeeds_with_allow_config() {
+    let mut config = RuntimeConfig::default();
+    config.allow_host_callback_reentry = true;
+    let runtime = WasmtimeV48Runtime::new(config).expect("engine");
+    let bytes = Bytes::from(wat::parse_str(REENTRY_COMPONENT_WAT).expect("wat parse"));
+    let component = runtime
+        .compile_component(
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("reentry-allow".into()),
+            },
+            Default::default(),
+        )
+        .await
+        .expect("compile");
+
+    let imports = HostImports::new().register("example:host/reentry", Arc::new(ReenteringHandler));
+
+    let mut instance = runtime
+        .instantiate(
+            &component,
+            ExecutionContext::new()
+                .with_wasi(WasiEnvironment::sandboxed())
+                .with_host_imports(imports),
+        )
+        .await
+        .expect("instantiate");
+
+    // outer(21) → trigger(21) → [host reenters] → double(21) → 42
+    let results = instance
+        .call_export("outer", &[Value::U32(21)])
+        .await
+        .expect("call succeeds under allow_host_callback_reentry");
+    assert_eq!(results, vec![Value::U32(42)]);
+
+    // Second call: outer(100) → 200 — reentry surface survives
+    // across multiple outer calls on the same instance.
+    let results = instance
+        .call_export("outer", &[Value::U32(100)])
+        .await
+        .expect("call");
+    assert_eq!(results, vec![Value::U32(200)]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_handler_reentry_traps_under_async_component_model() {
     let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("engine");

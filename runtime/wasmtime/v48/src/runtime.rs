@@ -11,12 +11,14 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+use wasmos_runtime_api::capability::CapabilityId;
 use wasmos_runtime_api::capability::well_known::{
     WASI_FILESYSTEM, WASI_HTTP, WASI_P2, WASM_BULK_MEMORY, WASM_COMPONENT_MODEL, WASM_EXCEPTIONS,
     WASM_GC, WASM_REFERENCE_TYPES, WASM_THREADS, WASMOS_ASYNC, WASMOS_COMPILE_CACHE,
     WASMOS_CONSUMER_STATE, WASMOS_COOPERATIVE_PREEMPTION, WASMOS_DYLINK_PAIR,
-    WASMOS_EPOCH_INTERRUPTION, WASMOS_FUEL, WASMOS_MEMORY_VIEW, WASMOS_POOLING_ALLOCATOR,
-    WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS, WASMOS_SHARED_MEMORY, WASMOS_SHARED_MEMORY_IMPORTS,
+    WASMOS_EPOCH_INTERRUPTION, WASMOS_FUEL, WASMOS_HOST_CALLBACK_REENTRY, WASMOS_MEMORY_VIEW,
+    WASMOS_POOLING_ALLOCATOR, WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS, WASMOS_SHARED_MEMORY,
+    WASMOS_SHARED_MEMORY_IMPORTS,
 };
 use wasmos_runtime_api::component::{CompiledComponent, CompiledModule, ComponentSource};
 use wasmos_runtime_api::config::{CompileOptions, OptimizationLevel, RuntimeConfig};
@@ -81,7 +83,7 @@ impl WasmtimeV48Runtime {
     /// config's `required_capabilities` names anything this adapter
     /// does not provide (ADR section 13).
     pub fn new(config: RuntimeConfig) -> RuntimeResult<Self> {
-        let capabilities = default_capabilities();
+        let capabilities = default_capabilities(&config);
 
         // ADR section 13 — fail before instantiation on capability
         // mismatch.
@@ -162,7 +164,7 @@ impl WasmtimeV48Runtime {
         engine: wasmtime::Engine,
         config: RuntimeConfig,
     ) -> RuntimeResult<Self> {
-        let capabilities = default_capabilities();
+        let capabilities = default_capabilities(&config);
 
         // ADR section 13 — fail before instantiation on capability
         // mismatch, mirroring `Self::new`.
@@ -231,8 +233,27 @@ fn build_engine(config: &RuntimeConfig) -> RuntimeResult<wasmtime::Engine> {
     // `runtime/fixtures-p3/wit/world.wit`) instantiate cleanly.
     // Async component-model support is separately gated too — turn
     // it on since streams+futures cross the same threshold.
-    cfg.wasm_component_model_async(true);
-    cfg.wasm_component_model_error_context(true);
+    //
+    // ADR-0029 Phase 6.22 — opt-out: consumers who need
+    // host-callback reentry (`ctx.reentry()?.call_export(...)`)
+    // set `RuntimeConfig::allow_host_callback_reentry`. That
+    // trades wasm_component_model_async for reentry — wasmtime's
+    // async component model enforces a per-guest-task entered-
+    // instance check via `Store::may_enter`, and without the
+    // async flag we hit the `concurrent_disabled` shim where
+    // may_enter unconditionally permits reentry. Ducklink-host's
+    // `primary_nested_exec` migration off the sync escape hatch
+    // depends on this trade-off. See phase-6-22-async-safe-reentry.md.
+    if config.allow_host_callback_reentry {
+        cfg.wasm_component_model_async(false);
+        cfg.concurrency_support(false);
+        // error_context is on wasmtime's `requires_concurrency`
+        // feature set — must be off when concurrency_support is off.
+        cfg.wasm_component_model_error_context(false);
+    } else {
+        cfg.wasm_component_model_async(true);
+        cfg.wasm_component_model_error_context(true);
+    }
 
     // Async support: in wasmtime 42+ `Config::async_support` is a
     // no-op — the store's async-ness is derived from the runtime
@@ -287,8 +308,15 @@ fn build_engine(config: &RuntimeConfig) -> RuntimeResult<wasmtime::Engine> {
     // an ADR §12 capability-honesty violation. The `threads` cargo
     // feature (Cargo.toml) unlocks the setter and the
     // wasm-threads proposal validation on component load.
-    cfg.wasm_threads(true);
-    cfg.shared_memory(true);
+    //
+    // Phase 6.22 opt-out: threading + shared-memory require
+    // concurrency_support, which we disable under
+    // `allow_host_callback_reentry`. Trade documented in the
+    // config field's docstring.
+    if !config.allow_host_callback_reentry {
+        cfg.wasm_threads(true);
+        cfg.shared_memory(true);
+    }
 
     // Phase 8d — instance-allocation strategy. Portable
     // `wasmos_runtime_api::AllocationStrategy` maps to wasmtime's
@@ -352,14 +380,13 @@ fn build_engine(config: &RuntimeConfig) -> RuntimeResult<wasmtime::Engine> {
 ///
 /// Each removed capability carries a TODO comment naming what would
 /// need to happen for it to earn its declaration back.
-fn default_capabilities() -> RuntimeCapabilities {
-    RuntimeCapabilities::from_iter([
+fn default_capabilities(config: &RuntimeConfig) -> RuntimeCapabilities {
+    let mut caps: Vec<CapabilityId> = vec![
         // Core Wasm capabilities the wasmtime 48 build supports:
         WASM_COMPONENT_MODEL,
         WASM_EXCEPTIONS,
         WASM_REFERENCE_TYPES,
         WASM_GC,
-        WASM_THREADS,
         WASM_BULK_MEMORY,
         // WASI:
         WASI_P2,
@@ -374,26 +401,10 @@ fn default_capabilities() -> RuntimeCapabilities {
         WASMOS_POOLING_ALLOCATOR, // Phase 8d — Config::allocation_strategy from portable AllocationStrategy + PoolingConfig
         WASMOS_PROFILING, // Phase 8c — Config::profiler mapping from portable ProfilingStrategy
         WASMOS_RESOURCE_LIMITS, // Phase 6.1 — impl ResourceLimiter
-        WASMOS_SHARED_MEMORY, // Phase 8e — SharedMemory::new via create_shared_memory
-        WASMOS_SHARED_MEMORY_IMPORTS, // Phase 6.11 Session 4 — wire host-allocated SharedMemory to guest via Linker::define
         WASMOS_MEMORY_VIEW, // Phase 6.13 — zero-copy MemoryView via wasmtime::Memory::data
         WASMOS_CONSUMER_STATE, // Phase 6.14 — consumer_state carrier on ModuleInstance
         WASMOS_COOPERATIVE_PREEMPTION, // Phase 6.10 D1 Session 2 — yield-import trampoline + typed-trap catch (see preemption.rs)
         WASMOS_DYLINK_PAIR, // Phase 6.21 — instantiate_dylink_pair compound primitive (see dylink_pair.rs)
-        // Phase 6.22 — HostCallContext::reentry via WasmtimeReentryCapability
-        // (see host_imports.rs). NOT advertised today: wasmtime 48's async
-        // component-mode enforces reentry protection via `store.may_enter`
-        // whenever concurrency_support is on, which is required by our
-        // `wasm_component_model_async(true)` config. A nested call_export
-        // from a host handler traps with `CannotEnterComponent`.
-        //
-        // The API surface is wired end-to-end (HostCallContext::reentry
-        // hands out a WasmtimeReentryCapability); the trap fires when the
-        // consumer actually calls `.call_export`. Advertising the
-        // capability would be a lie — the capability model must be
-        // truthful (ADR §12). Follow-up: add a RuntimeConfig knob that
-        // trades wasm_component_model_async for reentry support, and
-        // advertise WASMOS_HOST_CALLBACK_REENTRY only under that config.
                                        //
                                        // Deliberately NOT declared (Phase 7 capability-honesty
                                        // cleanup, ADR §12):
@@ -428,7 +439,29 @@ fn default_capabilities() -> RuntimeCapabilities {
                                        //   MemoryType::shared(...))). Requires the `threads` feature
                                        //   on wasmtime — added in Cargo.toml. Now declared in the
                                        //   enabled list above.
-    ])
+    ];
+
+    // Phase 6.22 — host-callback reentry is opt-in via
+    // `RuntimeConfig::allow_host_callback_reentry`. Enabling it
+    // configures wasmtime with `wasm_component_model_async(false)`
+    // + `concurrency_support(false)`, trading stream/future/threading
+    // support for the ability to reenter the same component
+    // instance from a host handler. Threading capabilities are
+    // therefore advertised ONLY when reentry is off.
+    //
+    // Capability model must be truthful (ADR §12): advertise
+    // WASM_THREADS / WASMOS_SHARED_MEMORY / WASMOS_SHARED_MEMORY_IMPORTS
+    // only when the engine actually supports them, and advertise
+    // WASMOS_HOST_CALLBACK_REENTRY only under the opposite config.
+    if config.allow_host_callback_reentry {
+        caps.push(WASMOS_HOST_CALLBACK_REENTRY);
+    } else {
+        caps.push(WASM_THREADS);
+        caps.push(WASMOS_SHARED_MEMORY);
+        caps.push(WASMOS_SHARED_MEMORY_IMPORTS);
+    }
+
+    RuntimeCapabilities::from_iter(caps)
 }
 
 #[async_trait]

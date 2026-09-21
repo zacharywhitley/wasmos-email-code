@@ -391,14 +391,14 @@ type doesn't make them safe. The API would still require an
 
 ## Status
 
-**Design landed 2026-09-21. API partially implemented 2026-09-21
-(wasmos commit `0097cdf2`).**
+**Design landed 2026-09-21. Implementation LANDED 2026-09-21.**
 
 - ✅ `wasmos_runtime_api::ReentryCapability` + `ReentryCapabilityImpl`
-  API shipped.
+  API shipped (wasmos commit `0097cdf2`).
 - ✅ `HostCallContext::reentry()` returns
   `Err(CapabilityUnavailable)` when the adapter doesn't advertise
-  the primitive. Two unit tests in the api crate lock the shape.
+  the primitive. Two unit tests in the api crate lock the shape
+  (`4ffbc7e3`).
 - ✅ v48 adapter's `HostCallCtxAdapter::reentry_capability`
   returns a `WasmtimeReentryCapability` that reborrows via
   `StoreContextMut::as_context_mut()` and retains the current
@@ -408,7 +408,13 @@ type doesn't make them safe. The API would still require an
 - ✅ `resolve_export` and `invoke_func` broadened to
   `impl AsContextMut<Data = AdapterHostState>` so they accept the
   StoreContextMut reborrow.
-- ❌ Capability **not advertised** — see the constraint below.
+- ✅ **Config-gated capability shipped.** `RuntimeConfig::allow_host_callback_reentry`
+  toggles the wasmtime engine between the streams/futures/threading
+  configuration (default) and the reentry-capable configuration.
+  `WASMOS_HOST_CALLBACK_REENTRY` advertised iff the config is on.
+  Two integration tests lock both paths — reentry works under
+  the opt-in config; traps with `CannotEnterComponent` under the
+  default.
 
 ### Constraint discovered during v48 implementation
 
@@ -441,31 +447,25 @@ advertised — advertising it would be a lie under ADR §12.
 
 ### Follow-up
 
-Two options for closing this properly:
+The trade-off the config knob makes is now explicit. Under
+`allow_host_callback_reentry = true`, the wasmos v48 adapter:
 
-1. **Config-gated capability** — add a
-   `RuntimeConfig::allow_host_callback_reentry: bool` (default
-   `false`). When enabled, the v48 adapter builds its engine with
-   `wasm_component_model_async(false)` +
-   `concurrency_support(false)`, losing stream/future support in
-   exchange for reentry. The capability is advertised iff the
-   config is set. Ducklink's `primary_nested_exec` migration would
-   opt into this config; workloads that use streams/futures
-   wouldn't.
-2. **Wasmtime concurrent-mode reentry primitive** — investigate
-   whether wasmtime 48+ exposes a `Func::call_concurrent`-based
-   reentry surface that plays with the concurrency state.
-   Deferred until a workload asks for it.
+- Configures wasmtime with `wasm_component_model_async(false)` +
+  `concurrency_support(false)` +
+  `wasm_component_model_error_context(false)` (the whole
+  `requires_concurrency` feature set).
+- Disables `wasm_threads(true)` + `shared_memory(true)`.
+- Advertises `WASMOS_HOST_CALLBACK_REENTRY` but drops
+  `WASM_THREADS`, `WASMOS_SHARED_MEMORY`, and
+  `WASMOS_SHARED_MEMORY_IMPORTS` from `default_capabilities`.
 
-Option (1) is the minimum viable path to make ducklink's
-migration off `primary_nested_exec` real. The v48 test
-`host_handler_reentry_traps_under_async_component_model` locks
-the current constraint; a sibling test under the future config
-knob will lock the working path when it lands.
+Ducklink's `primary_nested_exec` opts into this config. Workloads
+that need streams / futures / component-model threading / shared
+memory leave the flag off.
 
-Nothing outside wasmos changes until then. Ducklink can continue
-on the escape-hatch path (`sync_export_bridge` + `unsafe fn
-primary_nested_exec`) as documented in the recipe — that pattern
-is not deprecated by this design, only superseded once the config
-knob (and a follow-up review that the trade-off is acceptable for
-ducklink) land.
+Nothing outside wasmos changes until ducklink's migration lands
+against this config. The recipe tracks the ducklink-side follow-up.
+A future investigation into wasmtime's concurrent-mode reentry
+primitives (if any exist) could offer a path that doesn't trade
+concurrency features away — deferred until a workload actually
+requires the combination.
