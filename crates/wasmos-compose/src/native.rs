@@ -4794,6 +4794,32 @@ impl<'a> wasm_encoder::reencode::ReencodeComponent for RecursiveInliner<'a> {
             ITD::Export { ty, .. } => matches!(ty, CTR::Type(_)),
         };
         let source_slot_before = self.scope_stack.last().map(|s| s.source_slot).unwrap_or(0);
+        // Diagnostic: `WASMOS_COMPOSE_TRACE_UNIONS=1` traces every
+        // Alias(Outer{Type,count,index}) the RecursiveInliner sees,
+        // logging count vs depth and whether we took the inline path.
+        // Feeds the union-synthesis outer-alias-index bug hunt
+        // ([[compose_wasi_io_streams_026_skew]]) without perturbing
+        // production runs (env-gated per invocation).
+        if let ITD::Alias(ComponentAlias::Outer {
+            kind: ComponentOuterAliasKind::Type,
+            count,
+            index,
+        }) = &decl
+        {
+            if std::env::var("WASMOS_COMPOSE_TRACE_UNIONS").is_ok() {
+                eprintln!(
+                    "[union-trace] Alias(Outer Type) count={} index={} \
+                     depth={} scope_stack.len={} outer_types.len={} \
+                     (count==depth? {})",
+                    count,
+                    index,
+                    self.depth,
+                    self.scope_stack.len(),
+                    self.outer_types.len(),
+                    *count as usize == self.depth
+                );
+            }
+        }
         // Outer-Type alias that escapes to the source's top-level
         // scope: flatten-emit the target + all its transitive Type(M)
         // dep types into the union body, then record where the
