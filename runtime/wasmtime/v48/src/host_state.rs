@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use wasmos_runtime_api::RuntimeResult;
 use wasmos_runtime_api::config::ExecutionLimits;
 use wasmos_runtime_api::wasi::WasiEnvironment;
-use wasmtime::component::{ResourceAny, Val};
+use wasmtime::component::{Instance, ResourceAny, Val};
 use wasmtime_wasi::p1::WasiP1Ctx;
 use wasmtime_wasi::{FsPerms, ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
@@ -158,6 +158,21 @@ pub(crate) struct AdapterHostState {
     /// means pass-through (default behaviour), `Some(list)`
     /// means gate every outbound request against the list.
     pub(crate) http_hooks: crate::http_hooks::AllowlistHooks,
+
+    /// ADR-0029 Phase 6.22 — the wasmtime `Instance` handle for
+    /// the guest instance currently associated with this store.
+    /// Populated by `Runtime::instantiate` after the raw
+    /// `linker.instantiate_async` returns; consumed by the
+    /// [`crate::host_imports::HostCallCtxAdapter`] host-callback
+    /// reentry surface so a host handler can dispatch nested
+    /// guest exports on the same instance that dispatched it.
+    ///
+    /// `None` during a brief window inside `Runtime::instantiate`
+    /// (before the raw instance is built) and forever on stores
+    /// created outside `Runtime::instantiate` (test harnesses that
+    /// bypass instantiate never populate it — the reentry surface
+    /// returns `CapabilityUnavailable` in that case).
+    pub(crate) current_instance: Option<Instance>,
 }
 
 impl AdapterHostState {
@@ -193,6 +208,7 @@ impl AdapterHostState {
             consumer_state,
             http_hooks: crate::http_hooks::AllowlistHooks::new(http_allowlist.clone()),
             http_allowlist,
+            current_instance: None,
         })
     }
 

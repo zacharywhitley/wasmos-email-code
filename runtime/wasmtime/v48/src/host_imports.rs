@@ -18,10 +18,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use wasmos_runtime_api::error::MissingImportError;
-use wasmos_runtime_api::host_imports::{HostCallContext, HostCallCtxImpl, HostImports};
+use wasmos_runtime_api::host_imports::{
+    HostCallContext, HostCallCtxImpl, HostImports, ReentryCapability, ReentryCapabilityImpl,
+};
 use wasmos_runtime_api::{RuntimeError, RuntimeResult, Value};
 use wasmtime::component::types::ComponentItem;
-use wasmtime::component::{Component, Linker, ResourceDynamic, ResourceType, Val};
+use wasmtime::component::{Component, Instance, Linker, ResourceDynamic, ResourceType, Val};
 
 use crate::error::instantiation;
 use crate::host_state::AdapterHostState;
@@ -49,6 +51,21 @@ impl<'a> HostCallCtxAdapter<'a> {
 }
 
 impl<'a> HostCallCtxImpl for HostCallCtxAdapter<'a> {
+    fn reentry_capability<'b>(&'b mut self) -> Option<ReentryCapability<'b>> {
+        // ADR-0029 Phase 6.22 — hand the caller a fresh
+        // WasmtimeReentryCapability that reborrows this store
+        // context alongside the current instance handle. If the
+        // store was created outside `Runtime::instantiate` (test
+        // harness bypass), current_instance is None and reentry
+        // isn't available.
+        use wasmtime::AsContextMut;
+        let instance = self.store.data().current_instance?;
+        Some(ReentryCapability::new(Box::new(WasmtimeReentryCapability {
+            store: self.store.as_context_mut(),
+            instance,
+        })))
+    }
+
     fn new_host_resource(
         &mut self,
         interface: &str,
@@ -409,9 +426,12 @@ pub(crate) fn wire_host_imports(
 /// consumer might register a set of handlers reusable across many
 /// components (only some of which use each interface).
 ///
-/// TODO(phase-3, workload=strict-registration): decide whether to
-/// promote this to an error. Not blocking today.
-#[allow(dead_code)]
+/// Promoted to an error in strict mode via
+/// [`require_registrations_used`], which fires from the runtime's
+/// instantiate path when
+/// [`wasmos_runtime_api::ExecutionContext::strict_host_registration`]
+/// is `true`. Default remains permissive so the "one HostImports
+/// set reused across components" pattern keeps working.
 pub(crate) fn unused_registrations<'a>(
     engine: &wasmtime::Engine,
     component: &Component,
@@ -448,14 +468,53 @@ fn strip_iface_version(iface: &str) -> Option<&str> {
     iface.rsplit_once('@').map(|(prefix, _)| prefix)
 }
 
-/// Helper used by tests: check that at least one registered interface
-/// exists on `component` as a `ComponentInstance` import. Returns
-/// [`RuntimeError::MissingImport`] otherwise.
+/// ADR-0029 Phase 6.22 — adapter implementation of
+/// [`ReentryCapabilityImpl`]. Handed out from
+/// [`HostCallCtxAdapter::reentry_capability`] inside a host handler
+/// dispatched during a `call_export`. Reborrows the enclosing
+/// store context and retains a wasmtime `Instance` handle so a
+/// nested `call_export` can resolve exports on the same instance
+/// that dispatched the host handler.
 ///
-/// Not exposed on `Runtime::instantiate` — callers who need strict
-/// mode can call this before instantiating; the default instantiate
-/// is permissive.
-#[allow(dead_code)]
+/// Lifetime: exists for exactly one host-handler frame.
+/// `HostCallCtxAdapter::reentry_capability` returns a
+/// `ReentryCapability<'b>` tying the reborrow's lifetime to the
+/// `&mut self` borrow of the adapter, so the borrow-checker
+/// guarantees the store reborrow doesn't outlive the outer call.
+struct WasmtimeReentryCapability<'b> {
+    store: wasmtime::StoreContextMut<'b, AdapterHostState>,
+    instance: Instance,
+}
+
+impl<'b> ReentryCapabilityImpl<'b> for WasmtimeReentryCapability<'b> {
+    fn call_export<'c>(
+        &'c mut self,
+        name: &'c str,
+        args: &'c [Value],
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = RuntimeResult<Vec<Value>>> + Send + 'c>,
+    >
+    where
+        'b: 'c,
+    {
+        Box::pin(async move {
+            let func = crate::instance::resolve_export(&self.instance, &mut self.store, name)?;
+            crate::instance::invoke_func(func, &mut self.store, args).await
+        })
+    }
+}
+
+/// Strict-mode check: every interface the caller registered in
+/// `imports` MUST appear as a `ComponentInstance` import on
+/// `component`. Returns [`RuntimeError::MissingImport`] naming the
+/// first unused interface otherwise.
+///
+/// Called from
+/// [`crate::runtime::WasmtimeV48Runtime::instantiate`] when the
+/// caller sets
+/// [`wasmos_runtime_api::ExecutionContext::strict_host_registration`]
+/// to `true`; the default instantiate path skips it and stays
+/// permissive.
 pub(crate) fn require_registrations_used(
     engine: &wasmtime::Engine,
     component: &Component,

@@ -15,8 +15,9 @@ use wasmos_runtime_api::capability::well_known::{
     WASI_FILESYSTEM, WASI_HTTP, WASI_P2, WASM_BULK_MEMORY, WASM_COMPONENT_MODEL, WASM_EXCEPTIONS,
     WASM_GC, WASM_REFERENCE_TYPES, WASM_THREADS, WASMOS_ASYNC, WASMOS_COMPILE_CACHE,
     WASMOS_CONSUMER_STATE, WASMOS_COOPERATIVE_PREEMPTION, WASMOS_DYLINK_PAIR,
-    WASMOS_EPOCH_INTERRUPTION, WASMOS_FUEL, WASMOS_MEMORY_VIEW, WASMOS_POOLING_ALLOCATOR,
-    WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS, WASMOS_SHARED_MEMORY, WASMOS_SHARED_MEMORY_IMPORTS,
+    WASMOS_EPOCH_INTERRUPTION, WASMOS_FUEL, WASMOS_HOST_CALLBACK_REENTRY, WASMOS_MEMORY_VIEW,
+    WASMOS_POOLING_ALLOCATOR, WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS, WASMOS_SHARED_MEMORY,
+    WASMOS_SHARED_MEMORY_IMPORTS,
 };
 use wasmos_runtime_api::component::{CompiledComponent, CompiledModule, ComponentSource};
 use wasmos_runtime_api::config::{CompileOptions, OptimizationLevel, RuntimeConfig};
@@ -380,6 +381,7 @@ fn default_capabilities() -> RuntimeCapabilities {
         WASMOS_CONSUMER_STATE, // Phase 6.14 — consumer_state carrier on ModuleInstance
         WASMOS_COOPERATIVE_PREEMPTION, // Phase 6.10 D1 Session 2 — yield-import trampoline + typed-trap catch (see preemption.rs)
         WASMOS_DYLINK_PAIR, // Phase 6.21 — instantiate_dylink_pair compound primitive (see dylink_pair.rs)
+        WASMOS_HOST_CALLBACK_REENTRY, // Phase 6.22 — HostCallContext::reentry via WasmtimeReentryCapability (see host_imports.rs)
                                        //
                                        // Deliberately NOT declared (Phase 7 capability-honesty
                                        // cleanup, ADR §12):
@@ -964,6 +966,14 @@ impl Runtime for WasmtimeV48Runtime {
             .instantiate_async(&mut store, wt_component)
             .await
             .map_err(instantiation)?;
+
+        // ADR-0029 Phase 6.22 — stash the raw Instance on
+        // AdapterHostState so host-callback handlers dispatched
+        // during a call_export can reach it back via
+        // HostCallCtxAdapter for the reentry surface. Instance is
+        // Copy in wasmtime 48 (it wraps a Stored<Option<...>>
+        // handle), so this is a cheap value copy.
+        store.data_mut().current_instance = Some(raw_instance);
 
         // Now attempt the Command binding. `Command::new` is the
         // "unwrap a pre-instantiated component as a Command" path;

@@ -85,9 +85,10 @@ pub use epoch::{EpochCallback, EpochDecision};
 pub use error::{CapabilityError, RuntimeError, RuntimeResult};
 pub use host_imports::{
     AsyncTypedMethodEntry, HostCall, HostCallBuilder, HostCallContext, HostCallCtxImpl,
-    HostImports, MethodFuture, MethodHandler, SyncHostCall, SyncHostCallAdapter,
-    SyncHostCallBuilder, SyncMethodHandler, SyncTypedMethodEntry, SyncTypedMethodHandler,
-    TypedHostArgs, TypedHostRet, TypedMethodFuture, TypedMethodHandler,
+    HostImports, MethodFuture, MethodHandler, ReentryCapability, ReentryCapabilityImpl,
+    SyncHostCall, SyncHostCallAdapter, SyncHostCallBuilder, SyncMethodHandler,
+    SyncTypedMethodEntry, SyncTypedMethodHandler, TypedHostArgs, TypedHostRet, TypedMethodFuture,
+    TypedMethodHandler,
 };
 pub use http::{
     HttpAllowlist, HttpAllowlistScheme, HttpHost, HttpRequest, HttpResponse, SocketAddrSpec,

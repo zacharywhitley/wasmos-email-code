@@ -12,7 +12,7 @@ use wasmos_runtime_api::preemption::{
     BoxedPreemptionHandler, PreemptionOutcome, cooperative_preemption_unavailable,
 };
 use wasmos_runtime_api::runtime::{
-    CallerExportImport, ExportHandle, ExportHandleImpl, InstanceImpl, MemoryView, MemoryViewImpl,
+    ExportHandle, ExportHandleImpl, InstanceImpl, MemoryView, MemoryViewImpl,
     ModuleInstanceImpl,
 };
 use wasmos_runtime_api::{
@@ -482,38 +482,42 @@ impl ExportHandleImpl for WasmtimeExportHandle {
 /// used: "foo" (root export) and "iface#method"
 /// (`#`-delimited nested path for wit-bindgen-style interface
 /// exports).
-fn resolve_export(
+pub(crate) fn resolve_export(
     instance: &Instance,
-    store: &mut Store<AdapterHostState>,
+    mut store: impl wasmtime::AsContextMut<Data = AdapterHostState>,
     name: &str,
 ) -> RuntimeResult<Func> {
     if let Some((iface, method)) = name.split_once('#') {
         let iface_idx = instance
-            .get_export_index(&mut *store, None, iface)
+            .get_export_index(store.as_context_mut(), None, iface)
             .ok_or_else(|| {
                 RuntimeError::MissingImport(MissingImportError::interface(iface.to_string()))
             })?;
         let method_idx = instance
-            .get_export_index(&mut *store, Some(&iface_idx), method)
+            .get_export_index(store.as_context_mut(), Some(&iface_idx), method)
             .ok_or_else(|| {
                 RuntimeError::MissingImport(MissingImportError::interface(name.to_string()))
             })?;
-        instance.get_func(&mut *store, &method_idx).ok_or_else(|| {
-            RuntimeError::MissingImport(MissingImportError::interface(name.to_string()))
-        })
+        instance
+            .get_func(store.as_context_mut(), &method_idx)
+            .ok_or_else(|| {
+                RuntimeError::MissingImport(MissingImportError::interface(name.to_string()))
+            })
     } else {
-        instance.get_func(&mut *store, name).ok_or_else(|| {
-            RuntimeError::MissingImport(MissingImportError::interface(name.to_string()))
-        })
+        instance
+            .get_func(store.as_context_mut(), name)
+            .ok_or_else(|| {
+                RuntimeError::MissingImport(MissingImportError::interface(name.to_string()))
+            })
     }
 }
 
 /// Shared invoke helper. Marshals Value args → wasmtime component
 /// Vals, calls, marshals results back. Same value-marshalling
 /// contract as the pre-refactor `call_export`.
-async fn invoke_func(
+pub(crate) async fn invoke_func(
     func: Func,
-    store: &mut Store<AdapterHostState>,
+    mut store: impl wasmtime::AsContextMut<Data = AdapterHostState>,
     args: &[Value],
 ) -> RuntimeResult<Vec<Value>> {
     // Snapshot the WIT param types so `value_to_wasmtime` can dispatch on
@@ -521,19 +525,23 @@ async fn invoke_func(
     // the store entry is preserved (keep-alive lower); for `own<T>` it's
     // consumed as before.
     let param_types: Vec<wasmtime::component::Type> =
-        func.ty(&*store).params().map(|(_, t)| t).collect();
+        func.ty(store.as_context()).params().map(|(_, t)| t).collect();
     let mut wt_args: Vec<wasmtime::component::Val> = Vec::with_capacity(args.len());
     for (i, v) in args.iter().enumerate() {
         let target = param_types.get(i);
-        wt_args.push(value_to_wasmtime(v, store.data_mut(), target)?);
+        wt_args.push(value_to_wasmtime(
+            v,
+            store.as_context_mut().data_mut(),
+            target,
+        )?);
     }
 
-    let results_len = func.ty(&*store).results().len();
+    let results_len = func.ty(store.as_context()).results().len();
     let mut wt_results: Vec<wasmtime::component::Val> = (0..results_len)
         .map(|_| wasmtime::component::Val::Bool(false))
         .collect();
 
-    func.call_async(&mut *store, &wt_args, &mut wt_results)
+    func.call_async(store.as_context_mut(), &wt_args, &mut wt_results)
         .await
         .map_err(|e| internal(e, Some("call_export")))?;
 
@@ -542,7 +550,7 @@ async fn invoke_func(
 
     let mut out = Vec::with_capacity(wt_results.len());
     for v in &wt_results {
-        out.push(wasmtime_to_value(v, store.data_mut())?);
+        out.push(wasmtime_to_value(v, store.as_context_mut().data_mut())?);
     }
     Ok(out)
 }
@@ -721,72 +729,6 @@ impl ModuleInstanceImpl for WasmtimeModuleInstance {
         results.iter().map(wasmtime_val_to_core).collect()
     }
 
-    async fn compile_module_and_install_into_table(
-        &mut self,
-        module_bytes: &[u8],
-        export_func_name: &str,
-        table_name: &str,
-        imports: &[CallerExportImport],
-    ) -> RuntimeResult<u32> {
-        let table = self.export_table(table_name)?;
-
-        let engine = self.store.engine().clone();
-        let inner_module = wasmtime::Module::new(&engine, module_bytes).map_err(|e| {
-            RuntimeError::msg(format!(
-                "compile_module_and_install_into_table: Module::new: {e}"
-            ))
-        })?;
-
-        let mut linker: wasmtime::Linker<()> = wasmtime::Linker::new(&engine);
-        for imp in imports {
-            let ext = self
-                .instance
-                .get_export(&mut self.store, &imp.caller_export)
-                .ok_or_else(|| {
-                    RuntimeError::msg(format!(
-                        "compile_module_and_install_into_table: parent instance has no \
-                         export named {:?} (needed to bind {}.{})",
-                        imp.caller_export, imp.inner_module, imp.inner_field,
-                    ))
-                })?;
-            linker
-                .define(&self.store, &imp.inner_module, &imp.inner_field, ext)
-                .map_err(|e| {
-                    RuntimeError::msg(format!(
-                        "compile_module_and_install_into_table: linker.define({}.{}) \
-                         from parent export {:?}: {e}",
-                        imp.inner_module, imp.inner_field, imp.caller_export,
-                    ))
-                })?;
-        }
-
-        let inner_instance =
-            linker
-                .instantiate(&mut self.store, &inner_module)
-                .map_err(|e| {
-                    RuntimeError::msg(format!(
-                        "compile_module_and_install_into_table: Instance::new: {e}"
-                    ))
-                })?;
-
-        let func = inner_instance
-            .get_func(&mut self.store, export_func_name)
-            .ok_or_else(|| {
-                RuntimeError::msg(format!(
-                    "compile_module_and_install_into_table: inner module has no exported \
-                     function named {export_func_name:?}"
-                ))
-            })?;
-
-        let old_size = table
-            .grow(&mut self.store, 1, wasmtime::Ref::Func(Some(func)))
-            .map_err(|e| {
-                RuntimeError::msg(format!(
-                    "compile_module_and_install_into_table: Table::grow ({table_name}): {e}"
-                ))
-            })?;
-        Ok(old_size as u32)
-    }
 }
 
 impl WasmtimeModuleInstance {

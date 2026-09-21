@@ -24,18 +24,16 @@
 //! ## Async by default
 //!
 //! [`HostCall::call`] is async. Sync host imports wrap in an `async
-//! move` block — trivial in Rust. Async imports are load-bearing
-//! (Phase 0 inventory: wasmos-runtime wires `add_to_linker_async`
-//! in 11 sites; girder wires 4 async worlds). Making the API sync
-//! and having consumers reach for `block_on` in async host contexts
-//! deadlocks; we forbid that shape at the type level.
+//! move` block — trivial in Rust. Making the API sync and having
+//! consumers reach for `block_on` in async host contexts deadlocks;
+//! we forbid that shape at the type level.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 
-use crate::error::RuntimeResult;
+use crate::error::{RuntimeError, RuntimeResult};
 use crate::value::Value;
 
 /// Adapter-facing trait exposing per-call services a
@@ -91,10 +89,11 @@ pub trait HostCallCtxImpl {
     /// emitted). Consumers that need to look up backend state by rep
     /// call this to bridge back.
     ///
-    /// Landed at ADR-0029 Phase 6.2.b.3 for datalink-dynlink's
-    /// `invoke` dispatch: the host mints a fresh handle in
-    /// `resolve-by-id` (supplying rep=N + storing backend state at
-    /// key N), guest calls invoke(handle, ...); the abstraction
+    /// Landed at ADR-0029 Phase 6.2.b.3 for interfaces where the
+    /// host mints a fresh handle in one WIT method (supplying
+    /// `rep=N` + storing backend state at key N), the guest holds
+    /// the handle, and a later WIT method receives the handle back
+    /// (`invoke(handle, …)`, `close(handle)`, …); the abstraction
     /// hands the host a Value::Resource with a fresh handle_id;
     /// resource_rep recovers N so the backend can look up its
     /// state.
@@ -137,6 +136,121 @@ pub trait HostCallCtxImpl {
     /// [`HostCallCtxImpl`] compiles unchanged.
     fn consumer_state(&mut self) -> Option<&mut (dyn std::any::Any + Send)> {
         None
+    }
+
+    /// Return a live [`ReentryCapability`] bound to the enclosing
+    /// call_export's store context, if this dispatch context
+    /// supports host-callback reentry into the same instance.
+    ///
+    /// Populated by adapters that advertise the
+    /// [`crate::capability::WASMOS_HOST_CALLBACK_REENTRY`]
+    /// capability. Consumers reach this through
+    /// [`HostCallContext::reentry`], which surfaces `None` here as
+    /// a `RuntimeError::CapabilityUnavailable` rather than a silent
+    /// skip — so a workload that requires reentry surfaces the gap
+    /// loudly on an adapter that doesn't support it.
+    ///
+    /// ## Default
+    ///
+    /// Returns `None`. Adapters that support host-callback reentry
+    /// override; adapters that don't (e.g. a hypothetical wamr
+    /// adapter with no `Caller`-equivalent primitive) leave the
+    /// default in place.
+    ///
+    /// ## Added
+    ///
+    /// ADR-0029 Phase 6.22. See
+    /// `docs/design/runtime-abstraction/phase-6-22-async-safe-reentry.md`.
+    fn reentry_capability<'a>(&'a mut self) -> Option<ReentryCapability<'a>> {
+        None
+    }
+}
+
+/// Adapter-facing hook backing [`ReentryCapability`]. Each runtime
+/// adapter that advertises
+/// [`crate::capability::WASMOS_HOST_CALLBACK_REENTRY`] implements this.
+///
+/// The lifetime `'a` binds the reborrow to the host handler's stack
+/// frame — analogous to how wasmtime's `Caller<'a, T>` binds its
+/// store reborrow. Consumers never see this trait; they hold the
+/// wrapper [`ReentryCapability`] and call its methods.
+///
+/// **Not for consumer use.**
+pub trait ReentryCapabilityImpl<'a>: Send + 'a {
+    /// Same shape as [`crate::Instance::call_export`], but
+    /// reborrows the enclosing call_export's store context instead
+    /// of taking `&mut Instance`. The returned future's lifetime is
+    /// tied to `'b` so the borrow of the enclosing store is
+    /// preserved.
+    fn call_export<'b>(
+        &'b mut self,
+        name: &'b str,
+        args: &'b [Value],
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = RuntimeResult<Vec<Value>>> + Send + 'b>,
+    >
+    where
+        'a: 'b;
+}
+
+/// Consumer-facing handle to the enclosing call_export's store
+/// context. Handed out by [`HostCallContext::reentry`] inside a host
+/// handler that was dispatched from a call_export supporting
+/// reentry.
+///
+/// ## Usage
+///
+/// ```rust,ignore
+/// async fn my_host_handler(
+///     &self,
+///     ctx: &mut HostCallContext<'_>,
+///     args: Vec<Value>,
+/// ) -> RuntimeResult<Vec<Value>> {
+///     let mut reentry = ctx.reentry()?;
+///     let nested = reentry
+///         .call_export("my:iface/thing#exec", &[/* args */])
+///         .await?;
+///     // ... use `nested` ...
+/// }
+/// ```
+///
+/// ## Constraints
+///
+/// - The `ReentryCapability` must be dropped before the host handler
+///   returns; the store reborrow is invalid after the handler
+///   yields control back to the outer call_export.
+/// - Only reaches back into the SAME instance that dispatched this
+///   host handler. Reentry across instances is a separate future
+///   primitive (see the design doc's §Open questions).
+///
+/// ## Added
+///
+/// ADR-0029 Phase 6.22. See
+/// `docs/design/runtime-abstraction/phase-6-22-async-safe-reentry.md`.
+pub struct ReentryCapability<'a> {
+    inner: Box<dyn ReentryCapabilityImpl<'a> + 'a>,
+}
+
+impl<'a> ReentryCapability<'a> {
+    /// **Adapter-facing.** Wrap an adapter's
+    /// [`ReentryCapabilityImpl`] so [`HostCallCtxImpl::reentry_capability`]
+    /// can return it. Consumers receive [`ReentryCapability`]s from
+    /// [`HostCallContext::reentry`] — never construct one directly.
+    pub fn new(inner: Box<dyn ReentryCapabilityImpl<'a> + 'a>) -> Self {
+        Self { inner }
+    }
+
+    /// Dispatch a nested guest export on the same instance that
+    /// dispatched this host handler. Semantics match
+    /// [`crate::Instance::call_export`] — same name-resolution
+    /// (`iface#method` or bare export name), same value marshalling,
+    /// same trap-to-`RuntimeError` mapping.
+    pub async fn call_export(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> RuntimeResult<Vec<Value>> {
+        self.inner.call_export(name, args).await
     }
 }
 
@@ -251,7 +365,8 @@ impl<'a> HostCallContext<'a> {
     /// than holding its own `Arc<Mutex<...>>` clone — matches the
     /// store's actual state, no coherence gap.
     ///
-    /// Consumer example (ducklink FileLockHost pattern):
+    /// Example — a bridged sync-shaped host handler reaching its
+    /// consumer state:
     ///
     /// ```rust,ignore
     /// fn acquire_exclusive(
@@ -259,15 +374,47 @@ impl<'a> HostCallContext<'a> {
     ///     ctx: &mut HostCallContext<'_>,
     ///     path: String,
     /// ) -> RuntimeResult<Result<Resource<LockHandle>, String>> {
-    ///     let state = ctx.consumer_state::<ExtensionStoreState>()
+    ///     let state = ctx.consumer_state::<MyStoreState>()
     ///         .ok_or_else(|| RuntimeError::msg(
-    ///             "BridgedFileLockHost: no consumer state in ctx — \
-    ///              the bridge should have populated it"))?;
+    ///             "no consumer state in ctx — the bridge should \
+    ///              have populated it"))?;
     ///     match state.acquire_exclusive_lock(&path) { ... }
     /// }
     /// ```
     pub fn consumer_state<T: 'static>(&mut self) -> Option<&mut T> {
         self.inner.consumer_state()?.downcast_mut::<T>()
+    }
+
+    /// ADR-0029 Phase 6.22 — obtain a [`ReentryCapability`] bound to
+    /// the enclosing call_export's store context. Lets a host
+    /// handler dispatch nested guest exports on the same instance
+    /// that dispatched it, without stashing raw pointers or
+    /// thread-local state.
+    ///
+    /// Returns `Err(RuntimeError::CapabilityUnavailable(WASMOS_HOST_CALLBACK_REENTRY))`
+    /// when the current adapter does not advertise the capability.
+    /// Consumers that require reentry surface the gap loudly rather
+    /// than silently skipping the nested call.
+    ///
+    /// ## Lifetime rules
+    ///
+    /// The returned handle borrows `self`, so it must be dropped
+    /// before the host handler returns. The store reborrow the
+    /// adapter set up is only valid for the duration of the
+    /// enclosing host-callback frame; the borrow-checker enforces
+    /// this by tying `ReentryCapability<'_>`'s lifetime to the
+    /// `&mut HostCallContext<'_>` borrow.
+    ///
+    /// See the design doc at
+    /// `docs/design/runtime-abstraction/phase-6-22-async-safe-reentry.md`
+    /// for the shape and rationale.
+    pub fn reentry(&mut self) -> RuntimeResult<ReentryCapability<'_>> {
+        self.inner.reentry_capability().ok_or_else(|| {
+            RuntimeError::CapabilityUnavailable(crate::CapabilityError::new(
+                crate::capability::well_known::WASMOS_HOST_CALLBACK_REENTRY.clone(),
+                Vec::new(),
+            ))
+        })
     }
 }
 
@@ -309,11 +456,9 @@ pub trait HostCall: Send + Sync + 'static {
     /// This signature gained a `ctx: &mut HostCallContext<'_>`
     /// parameter at Phase 6.2.b.2. The context lets HostCalls that
     /// need to RETURN fresh host-owned resource handles to the guest
-    /// (e.g. `compose:dynlink/linker.resolve-by-id` handing back a
-    /// new `instance` handle) allocate them inline; without it, the
-    /// abstraction had no way to serve host-created resource handles
-    /// to guests. Consumers unaffected — HostCalls that don't
-    /// allocate resources ignore the arg.
+    /// allocate them inline; without it, the abstraction had no way
+    /// to serve host-created resource handles to guests. HostCalls
+    /// that don't allocate resources ignore the arg.
     async fn call(
         &self,
         ctx: &mut HostCallContext<'_>,
@@ -425,9 +570,9 @@ impl HostImports {
     /// Ergonomic sync sibling of [`Self::register`]. Wraps a
     /// [`SyncHostCall`] in [`SyncHostCallAdapter`] so the sync body
     /// runs verbatim inside the async host-call dispatch — no tokio
-    /// bridging, no `block_on`. Consumers whose Host trait impls
-    /// are naturally sync (ducklink's pattern) reach for this
-    /// instead of writing `async fn call { sync_body }`.
+    /// bridging, no `block_on`. Consumers whose `impl Host for _`
+    /// bodies are naturally sync reach for this instead of writing
+    /// `async fn call { sync_body }`.
     ///
     /// Same silent-override semantics as [`Self::register`] on
     /// duplicate interface registration.
@@ -513,10 +658,10 @@ impl std::fmt::Debug for HostImports {
 // closure. Unregistered method dispatches yield a clean
 // `RuntimeError::msg` naming the missing method.
 //
-// Motivating benefit: reduces the Phase 6.2.d.2 ducklink migration
-// cost (24 duckdb:extension host-import interfaces, each with N
-// methods, would need one HostCall impl per interface; the builder
-// halves the ceremony per interface).
+// Motivating benefit: reduces boilerplate for consumers with many
+// host-import interfaces (dozens of interfaces × N methods each
+// would otherwise need one `HostCall` impl per interface; the
+// builder halves the ceremony per interface).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -726,22 +871,21 @@ impl HostCall for BuiltHostCall {
 // ────────────────────────────────────────────────────────────────────
 // Sync sibling shapes.
 //
-// Motivating consumer: ducklink's Host trait impls are all sync (their
-// backend does its work without awaiting), so every HostCall::call
-// currently boils down to `async fn call { sync_body }` — a wrapper
-// per method. Not a correctness or perf issue at ducklink's scale,
-// but the wrappers add friction at every consumer that has this
-// shape. `SyncHostCall` + `SyncHostCallBuilder` + `sync_method_handler!`
-// mirror the async surface but drop the async fn / async move
-// boilerplate.
+// Motivating shape: some consumers' `impl Host for _` bodies are
+// naturally sync (their backend does its work without awaiting),
+// so every `HostCall::call` boils down to `async fn call {
+// sync_body }` — a wrapper per method. Not a correctness or perf
+// issue, but the wrappers add friction at every consumer with this
+// shape. `SyncHostCall` + `SyncHostCallBuilder` +
+// `sync_method_handler!` mirror the async surface but drop the
+// `async fn` / `async move` boilerplate.
 //
 // At registration time we wrap the sync handler in an async adapter,
-// so the adapter surface (v48 / edge / WAMR) sees the same
-// `Arc<dyn HostCall>` shape as before — zero adapter-side change. The
-// sync body runs on the calling thread; there's no tokio bridging,
-// no `block_on`, no runtime handle threading. The adapter's async
-// call site just gets a future that resolves immediately with the
-// sync result.
+// so every adapter still sees the same `Arc<dyn HostCall>` shape as
+// before — zero adapter-side change. The sync body runs on the
+// calling thread; there's no tokio bridging, no `block_on`, no
+// runtime handle threading. The adapter's async call site just
+// gets a future that resolves immediately with the sync result.
 //
 // Consumers can use whichever surface fits their handler:
 //   • Async body → `HostCallBuilder` + `method_handler!` (unchanged)
@@ -808,8 +952,8 @@ macro_rules! sync_method_handler {
 
 /// Sync sibling of [`HostCall`]. Implementors write plain `fn call`
 /// instead of `async fn call`. See the module-level docstring for
-/// the motivating pattern; ducklink's `impl Host for MyBackend` is
-/// the reference shape.
+/// the motivating pattern (naturally-sync `impl Host for MyBackend`
+/// bodies).
 ///
 /// Registered on [`HostImports`] via [`HostImports::register_sync`],
 /// which wraps the impl in [`SyncHostCallAdapter`] so the adapter
@@ -1757,9 +1901,9 @@ mod sync_builder_tests {
         assert_eq!(out, vec![Value::String("second".into())]);
     }
 
-    /// Full `impl SyncHostCall for MyBackend` — the ducklink-shaped
-    /// consumer path. Verifies `HostImports::register_sync` wraps
-    /// this end-to-end.
+    /// Full `impl SyncHostCall for MyBackend` — the sync-consumer
+    /// path. Verifies `HostImports::register_sync` wraps this
+    /// end-to-end.
     struct SyncBackend {
         counter: std::sync::atomic::AtomicU32,
     }
