@@ -764,8 +764,23 @@ impl Runtime for WasmtimeV48Runtime {
         // `p2::add_to_linker_async` already covered), so the two calls
         // together give the full wasi p2 + http surface without
         // double-adding any interface.
-        wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker)
-            .map_err(instantiation)?;
+        //
+        // Fine-grained WASI opt-in: consumers whose guests don't
+        // import wasi:http can pass `WasiEnvironment { enable_http:
+        // false, .. }` (or `.without_http()` on the builder) to
+        // skip the wasi:http linker installation. Saves the
+        // per-instance linker-registration work and gives a
+        // clean MissingImport diagnostic if the guest accidentally
+        // imports wasi:http anyway.
+        let http_enabled = context
+            .wasi
+            .as_ref()
+            .map(|w| w.enable_http)
+            .unwrap_or(true);
+        if http_enabled {
+            wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker)
+                .map_err(instantiation)?;
+        }
         wire_host_imports(
             &self.engine,
             &mut linker,

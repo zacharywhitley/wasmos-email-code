@@ -47,7 +47,7 @@ use serde::{Deserialize, Serialize};
 /// Default construction gives a fully-sandboxed environment: no args,
 /// no env, no preopens, no inherited stdio, no network. Callers opt
 /// in per-capability via the builder methods.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WasiEnvironment {
     /// Command-line arguments the guest sees. `argv[0]` convention is
     /// the component name; callers set explicitly.
@@ -141,6 +141,62 @@ pub struct WasiEnvironment {
     /// that doesn't round-trip through serde.
     #[serde(skip, default)]
     pub stdin: Option<Arc<WasiStdinPipe>>,
+
+    /// Whether the adapter should wire `wasi:http` into the guest's
+    /// linker. Defaults to `true` — matches the pre-flag behaviour
+    /// where every wasmos-native instance had wasi:http auto-wired
+    /// regardless of whether the guest imported anything from it.
+    ///
+    /// Set to `false` when the guest does NOT import `wasi:http`
+    /// and you want to skip the linker's wasi:http installation
+    /// work. Guests that DO import wasi:http with this flag `false`
+    /// hit a `MissingImport` trap at instantiate time — same
+    /// diagnostic as any other unregistered interface.
+    ///
+    /// Motivation: recipe item 4 (fine-grained WASI opt-in).
+    /// Ducklink's `handler.rs` and `driver_exec.rs` don't need
+    /// wasi:http; a workload that opts out here saves the linker
+    /// entries and, indirectly, any surprise trap if the guest
+    /// accidentally starts importing wasi:http (early failure
+    /// beats silent auto-wire).
+    ///
+    /// Consumers who want to override individual wasi:http hooks
+    /// (per-tenant policy, mocking, interception) fall through to
+    /// the escape hatch — hook customisation is deliberately not
+    /// modelled on `WasiEnvironment` today (workload-derivation
+    /// rule per ADR §7).
+    #[serde(default = "default_true")]
+    pub enable_http: bool,
+}
+
+/// serde default for [`WasiEnvironment::enable_http`] — the field
+/// defaults to `true` (auto-wired wasi:http). Explicit fn so the
+/// default is a compile-time constant, not a runtime `Default::default`.
+fn default_true() -> bool {
+    true
+}
+
+impl Default for WasiEnvironment {
+    fn default() -> Self {
+        Self {
+            args: Vec::new(),
+            env: Vec::new(),
+            inherit_stdin: false,
+            inherit_stdout: false,
+            inherit_stderr: false,
+            preopens: Vec::new(),
+            allow_network: false,
+            allow_ip_name_lookup: false,
+            capture_stdout: None,
+            capture_stderr: None,
+            stdio_sink: None,
+            stdin: None,
+            // enable_http defaults to true — matches the pre-flag
+            // auto-wire behaviour. Consumers who don't need
+            // wasi:http set it to false explicitly.
+            enable_http: true,
+        }
+    }
 }
 
 /// D-97: per-write stdio callback. The adapter invokes this once
@@ -394,6 +450,19 @@ impl WasiEnvironment {
         self
     }
 
+    /// Disable auto-wiring of `wasi:http`. Builder-style; returns
+    /// self. Consumers whose guests don't import wasi:http can call
+    /// this to skip the linker's wasi:http installation. Guests
+    /// that DO import wasi:http after this flag is set hit a
+    /// `MissingImport` trap at instantiate time.
+    ///
+    /// See [`Self::enable_http`] for the underlying field + full
+    /// semantics.
+    pub fn without_http(mut self) -> Self {
+        self.enable_http = false;
+        self
+    }
+
     /// Attach a fresh stdout capture buffer, returning both self and
     /// a clone of the shared `Arc<Mutex<Vec<u8>>>` the caller reads
     /// after execution. Convenience over manual
@@ -604,6 +673,26 @@ mod tests {
         }
         // No spurious pairs beyond what the snapshot had.
         assert_eq!(env.env.len(), snapshot.len());
+    }
+
+    #[test]
+    fn default_wasi_env_enables_http() {
+        // The pre-flag behaviour: wasi:http auto-wired on every
+        // instance. `Default::default()` and `sandboxed()` both
+        // preserve this so existing consumers see zero change.
+        let env = WasiEnvironment::default();
+        assert!(env.enable_http, "default() should enable wasi:http");
+        let env = WasiEnvironment::sandboxed();
+        assert!(env.enable_http, "sandboxed() should enable wasi:http");
+    }
+
+    #[test]
+    fn without_http_flag_disables_the_wire() {
+        let env = WasiEnvironment::sandboxed().without_http();
+        assert!(!env.enable_http, "without_http() should clear the flag");
+        // Other flags stay as-is.
+        assert!(!env.inherit_stdout);
+        assert!(!env.allow_network);
     }
 
     #[test]
