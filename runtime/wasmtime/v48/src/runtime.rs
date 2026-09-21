@@ -15,9 +15,8 @@ use wasmos_runtime_api::capability::well_known::{
     WASI_FILESYSTEM, WASI_HTTP, WASI_P2, WASM_BULK_MEMORY, WASM_COMPONENT_MODEL, WASM_EXCEPTIONS,
     WASM_GC, WASM_REFERENCE_TYPES, WASM_THREADS, WASMOS_ASYNC, WASMOS_COMPILE_CACHE,
     WASMOS_CONSUMER_STATE, WASMOS_COOPERATIVE_PREEMPTION, WASMOS_DYLINK_PAIR,
-    WASMOS_EPOCH_INTERRUPTION, WASMOS_FUEL, WASMOS_HOST_CALLBACK_REENTRY, WASMOS_MEMORY_VIEW,
-    WASMOS_POOLING_ALLOCATOR, WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS, WASMOS_SHARED_MEMORY,
-    WASMOS_SHARED_MEMORY_IMPORTS,
+    WASMOS_EPOCH_INTERRUPTION, WASMOS_FUEL, WASMOS_MEMORY_VIEW, WASMOS_POOLING_ALLOCATOR,
+    WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS, WASMOS_SHARED_MEMORY, WASMOS_SHARED_MEMORY_IMPORTS,
 };
 use wasmos_runtime_api::component::{CompiledComponent, CompiledModule, ComponentSource};
 use wasmos_runtime_api::config::{CompileOptions, OptimizationLevel, RuntimeConfig};
@@ -381,7 +380,20 @@ fn default_capabilities() -> RuntimeCapabilities {
         WASMOS_CONSUMER_STATE, // Phase 6.14 — consumer_state carrier on ModuleInstance
         WASMOS_COOPERATIVE_PREEMPTION, // Phase 6.10 D1 Session 2 — yield-import trampoline + typed-trap catch (see preemption.rs)
         WASMOS_DYLINK_PAIR, // Phase 6.21 — instantiate_dylink_pair compound primitive (see dylink_pair.rs)
-        WASMOS_HOST_CALLBACK_REENTRY, // Phase 6.22 — HostCallContext::reentry via WasmtimeReentryCapability (see host_imports.rs)
+        // Phase 6.22 — HostCallContext::reentry via WasmtimeReentryCapability
+        // (see host_imports.rs). NOT advertised today: wasmtime 48's async
+        // component-mode enforces reentry protection via `store.may_enter`
+        // whenever concurrency_support is on, which is required by our
+        // `wasm_component_model_async(true)` config. A nested call_export
+        // from a host handler traps with `CannotEnterComponent`.
+        //
+        // The API surface is wired end-to-end (HostCallContext::reentry
+        // hands out a WasmtimeReentryCapability); the trap fires when the
+        // consumer actually calls `.call_export`. Advertising the
+        // capability would be a lie — the capability model must be
+        // truthful (ADR §12). Follow-up: add a RuntimeConfig knob that
+        // trades wasm_component_model_async for reentry support, and
+        // advertise WASMOS_HOST_CALLBACK_REENTRY only under that config.
                                        //
                                        // Deliberately NOT declared (Phase 7 capability-honesty
                                        // cleanup, ADR §12):

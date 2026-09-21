@@ -2045,3 +2045,115 @@ mod sync_builder_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod reentry_tests {
+    //! Phase 6.22 — verify `HostCallContext::reentry` surfaces
+    //! `CapabilityUnavailable` when the underlying
+    //! `HostCallCtxImpl::reentry_capability` returns `None`
+    //! (the default). Real adapter-side reentry is exercised in
+    //! `wasmos-runtime-wasmtime-v48`'s integration tests.
+    //!
+    //! Note: the default trait method returns `None`, so no adapter
+    //! that hasn't overridden it will hand out a reentry
+    //! capability — even in tests. This test locks the shape of
+    //! the error surface consumers see when reentry is unavailable
+    //! at their adapter, so a workload that requires reentry can
+    //! catch the gap loudly at runtime.
+    use super::*;
+    use crate::error::CapabilityError;
+    use crate::error::RuntimeError;
+
+    struct NoReentryCtx;
+    impl HostCallCtxImpl for NoReentryCtx {
+        fn new_host_resource(
+            &mut self,
+            _iface: &str,
+            _res: &str,
+            _rep: u32,
+        ) -> RuntimeResult<Value> {
+            unreachable!("reentry test handler doesn't allocate host resources")
+        }
+        fn resource_rep(&mut self, _value: &Value) -> RuntimeResult<u32> {
+            unreachable!("reentry test handler doesn't recover rep")
+        }
+        // Deliberately DO NOT override reentry_capability — exercise
+        // the trait's default `None` return.
+    }
+
+    #[test]
+    fn reentry_returns_capability_unavailable_when_adapter_does_not_support() {
+        let mut stub = NoReentryCtx;
+        let mut ctx = HostCallContext::new(&mut stub);
+        // Pattern-match rather than `unwrap_err` — ReentryCapability
+        // isn't Debug (it wraps a dyn trait; Debug would need
+        // manual impl and the surface never surfaces the handle in
+        // a Debug-shaped context).
+        match ctx.reentry() {
+            Err(RuntimeError::CapabilityUnavailable(CapabilityError { required, .. })) => {
+                assert_eq!(
+                    required,
+                    crate::capability::well_known::WASMOS_HOST_CALLBACK_REENTRY
+                );
+            }
+            Err(other) => panic!(
+                "expected RuntimeError::CapabilityUnavailable(WASMOS_HOST_CALLBACK_REENTRY), \
+                 got {other:?}"
+            ),
+            Ok(_) => panic!("default adapter should not hand out a reentry capability"),
+        }
+    }
+
+    // Verify that a HostCallCtxImpl that DOES override
+    // reentry_capability produces a working ReentryCapability
+    // through the wrapper. A stubbed impl that dispatches
+    // in-process (no adapter) suffices for this API-shape check.
+    struct StubReentry;
+    impl<'a> ReentryCapabilityImpl<'a> for StubReentry {
+        fn call_export<'b>(
+            &'b mut self,
+            _name: &'b str,
+            _args: &'b [Value],
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = RuntimeResult<Vec<Value>>> + Send + 'b>,
+        >
+        where
+            'a: 'b,
+        {
+            Box::pin(async { Ok(vec![Value::U32(42)]) })
+        }
+    }
+
+    struct ReentrySupportedCtx;
+    impl HostCallCtxImpl for ReentrySupportedCtx {
+        fn new_host_resource(
+            &mut self,
+            _iface: &str,
+            _res: &str,
+            _rep: u32,
+        ) -> RuntimeResult<Value> {
+            unreachable!("reentry test handler doesn't allocate host resources")
+        }
+        fn resource_rep(&mut self, _value: &Value) -> RuntimeResult<u32> {
+            unreachable!("reentry test handler doesn't recover rep")
+        }
+        fn reentry_capability<'a>(&'a mut self) -> Option<ReentryCapability<'a>> {
+            Some(ReentryCapability::new(Box::new(StubReentry)))
+        }
+    }
+
+    #[tokio::test]
+    async fn reentry_dispatches_call_export_when_adapter_supports() {
+        let mut stub = ReentrySupportedCtx;
+        let mut ctx = HostCallContext::new(&mut stub);
+        let mut reentry = match ctx.reentry() {
+            Ok(r) => r,
+            Err(e) => panic!("reentry expected available, got {e:?}"),
+        };
+        let result = reentry
+            .call_export("some:iface/thing#exec", &[])
+            .await
+            .expect("stub returns Ok");
+        assert_eq!(result, vec![Value::U32(42)]);
+    }
+}

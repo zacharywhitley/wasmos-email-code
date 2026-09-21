@@ -391,18 +391,81 @@ type doesn't make them safe. The API would still require an
 
 ## Status
 
-Design landed 2026-09-21. Implementation gated on:
+**Design landed 2026-09-21. API partially implemented 2026-09-21
+(wasmos commit `0097cdf2`).**
 
-1. Review sign-off on the API shape (this doc's §Proposed API).
-2. Confirmation that consumers other than ducklink would benefit
-   from the primitive as-shaped (workload-derivation rule per ADR
-   §7). Candidate follow-ups: girder's `HostState::execute` recon
-   note in
-   [inventory-girder.md](inventory-girder.md) — check whether
-   it hits the same host-callback pattern.
+- ✅ `wasmos_runtime_api::ReentryCapability` + `ReentryCapabilityImpl`
+  API shipped.
+- ✅ `HostCallContext::reentry()` returns
+  `Err(CapabilityUnavailable)` when the adapter doesn't advertise
+  the primitive. Two unit tests in the api crate lock the shape.
+- ✅ v48 adapter's `HostCallCtxAdapter::reentry_capability`
+  returns a `WasmtimeReentryCapability` that reborrows via
+  `StoreContextMut::as_context_mut()` and retains the current
+  instance handle. `Runtime::instantiate` stashes the instance on
+  `AdapterHostState.current_instance` after
+  `linker.instantiate_async`.
+- ✅ `resolve_export` and `invoke_func` broadened to
+  `impl AsContextMut<Data = AdapterHostState>` so they accept the
+  StoreContextMut reborrow.
+- ❌ Capability **not advertised** — see the constraint below.
 
-Nothing on the wasmos side changes until then. Ducklink can
-continue on the escape-hatch path (`sync_export_bridge` +
-`unsafe fn primary_nested_exec`) as documented in the recipe —
-that pattern is not deprecated by this design, only superseded once
-the wasmos primitive lands.
+### Constraint discovered during v48 implementation
+
+wasmtime 48's async component model tracks which top-level
+component instance is currently entered on each guest task
+(via `Store::may_enter`). Attempting a nested `call_export` from
+a host handler traps with `CannotEnterComponent`. The constraint
+fires whenever `concurrency_support` is enabled, which is
+required by wasmos's default `wasm_component_model_async(true)`
+config.
+
+The `WasmtimeReentryCapability` plumbing IS correct — it resolves
+the export and dispatches the call — but wasmtime's own reentry
+gate rejects the nested entry.
+
+**Why ducklink's `primary_nested_exec` works today**: ducklink runs
+in sync-only wasmtime WITHOUT `wasm_component_model_async(true)`.
+Under that config, wasmtime uses the `concurrent_disabled` shim
+where `may_enter` unconditionally returns `Ok(true)` and reentry
+is permitted. This is the pattern ducklink's
+`reentrancy_poc.rs::wall2_wasmtime_permits_reentry_from_host_callback_with_caller`
+locks.
+
+**Implication for the design**: the API surface is correct and
+adapter-agnostic (a hypothetical wasmtime edge-adapter or wamr
+adapter that supports reentry can advertise the capability), but
+the LTS wasmtime 48 adapter under wasmos's default async config
+cannot support it. The capability is deliberately **not**
+advertised — advertising it would be a lie under ADR §12.
+
+### Follow-up
+
+Two options for closing this properly:
+
+1. **Config-gated capability** — add a
+   `RuntimeConfig::allow_host_callback_reentry: bool` (default
+   `false`). When enabled, the v48 adapter builds its engine with
+   `wasm_component_model_async(false)` +
+   `concurrency_support(false)`, losing stream/future support in
+   exchange for reentry. The capability is advertised iff the
+   config is set. Ducklink's `primary_nested_exec` migration would
+   opt into this config; workloads that use streams/futures
+   wouldn't.
+2. **Wasmtime concurrent-mode reentry primitive** — investigate
+   whether wasmtime 48+ exposes a `Func::call_concurrent`-based
+   reentry surface that plays with the concurrency state.
+   Deferred until a workload asks for it.
+
+Option (1) is the minimum viable path to make ducklink's
+migration off `primary_nested_exec` real. The v48 test
+`host_handler_reentry_traps_under_async_component_model` locks
+the current constraint; a sibling test under the future config
+knob will lock the working path when it lands.
+
+Nothing outside wasmos changes until then. Ducklink can continue
+on the escape-hatch path (`sync_export_bridge` + `unsafe fn
+primary_nested_exec`) as documented in the recipe — that pattern
+is not deprecated by this design, only superseded once the config
+knob (and a follow-up review that the trade-off is acceptable for
+ducklink) land.
