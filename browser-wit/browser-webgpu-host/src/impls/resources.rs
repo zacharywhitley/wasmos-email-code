@@ -30,11 +30,11 @@ use crate::bindings::browser::webgpu::gpu::{
     DeviceDescriptor, Extent3d, GpuError, HostAdapter, HostBindGroup,
     HostBindGroupLayout, HostBuffer, HostCanvasContext, HostCommandBuffer,
     HostCommandEncoder, HostComputePassEncoder, HostComputePipeline, HostDevice,
-    HostMappedRange, HostPipelineLayout, HostQuerySet, HostRenderBundle,
+    HostMappedRange, HostPipelineLayout, HostRenderBundle,
     HostRenderBundleEncoder, HostRenderPassEncoder, HostRenderPipeline,
     HostSampler, HostShaderModule, HostTexture, HostTextureView, IndexFormat,
     Limits, MapMode, MappedRange, PipelineLayout, PipelineLayoutOption,
-    QuerySet, QuerySetDescriptor, QueryType, RenderBundle,
+    AdapterType, BackendType, FeatureName, RenderBundle,
     RenderBundleEncoder, RenderBundleEncoderDescriptor, RenderPassDescriptor,
     RenderPassEncoder, RenderPipeline, RenderPipelineDescriptor, Sampler,
     SamplerDescriptor, ShaderModule, TexelCopyBufferInfo, TexelCopyTextureInfo,
@@ -44,7 +44,7 @@ use crate::bindings::browser::webgpu::gpu::{
 use crate::handle_table::{
     WgpuBindGroup, WgpuBindGroupLayout, WgpuBuffer, WgpuCommandBuffer,
     WgpuCommandEncoder, WgpuComputePassEncoder, WgpuComputePipeline, WgpuDevice,
-    WgpuMappedRange, WgpuPipelineLayout, WgpuQuerySet, WgpuShaderModule,
+    WgpuMappedRange, WgpuPipelineLayout, WgpuShaderModule,
 };
 use super::convert;
 
@@ -78,9 +78,9 @@ impl HostAdapter for HostState {
                 // wgpu's defaults — matching the browser-wit
                 // "minimum-subset" contract.
                 let mut lim = wgpu::Limits::default();
-                lim.max_texture_dimension_1d = l.max_texture_dimension_d1;
-                lim.max_texture_dimension_2d = l.max_texture_dimension_d2;
-                lim.max_texture_dimension_3d = l.max_texture_dimension_d3;
+                lim.max_texture_dimension_1d = l.max_texture_dimension1d;
+                lim.max_texture_dimension_2d = l.max_texture_dimension2d;
+                lim.max_texture_dimension_3d = l.max_texture_dimension3d;
                 lim.max_texture_array_layers = l.max_texture_array_layers;
                 lim.max_bind_groups = l.max_bind_groups;
                 lim.max_uniform_buffer_binding_size =
@@ -144,7 +144,15 @@ impl HostAdapter for HostState {
             architecture: format!("{:?}", info.backend).to_lowercase(),
             device: info.name,
             description,
+            backend_type: BackendType::Undefined,
+            adapter_type: AdapterType::Unknown,
+            vendor_id: info.vendor,
+            device_id: info.device,
         })
+    }
+
+    fn get_info(&mut self, self_: Resource<Adapter>) -> Result<AdapterInfo> {
+        self.info(self_)
     }
 
     fn drop(&mut self, rep: Resource<Adapter>) -> Result<()> {
@@ -166,18 +174,8 @@ impl HostAdapter for HostState {
     /// features the adapter advertises. Stub returns an empty set,
     /// matching the `request_device` path that also rejects any
     /// required-features request.
-    fn get_features(&mut self, self_: Resource<Adapter>) -> Result<Vec<String>> {
+    fn get_features(&mut self, self_: Resource<Adapter>) -> Result<Vec<FeatureName>> {
         Ok(Vec::new())
-    }
-
-    /// v0.8: `adapter.hasFeature(name)`. With no features advertised
-    /// (see [`Self::get_features`]), every check returns `false`.
-    fn has_feature(
-        &mut self,
-        self_: Resource<Adapter>,
-        _feature: String,
-    ) -> Result<bool> {
-        Ok(false)
     }
 }
 
@@ -192,9 +190,9 @@ impl HostAdapter for HostState {
 fn limits_from_wgpu_default() -> Limits {
     let d = wgpu::Limits::default();
     Limits {
-        max_texture_dimension_d1: d.max_texture_dimension_1d,
-        max_texture_dimension_d2: d.max_texture_dimension_2d,
-        max_texture_dimension_d3: d.max_texture_dimension_3d,
+        max_texture_dimension1d: d.max_texture_dimension_1d,
+        max_texture_dimension2d: d.max_texture_dimension_2d,
+        max_texture_dimension3d: d.max_texture_dimension_3d,
         max_texture_array_layers: d.max_texture_array_layers,
         max_bind_groups: d.max_bind_groups,
         max_uniform_buffer_binding_size: d.max_uniform_buffer_binding_size as u64,
@@ -231,6 +229,7 @@ fn limits_from_wgpu_default() -> Limits {
         max_color_attachment_bytes_per_sample: d.max_color_attachment_bytes_per_sample,
         max_compute_workgroup_storage_size: d.max_compute_workgroup_storage_size,
         max_compute_invocations_per_workgroup: d.max_compute_invocations_per_workgroup,
+        max_immediate_size: 0,
     }
 }
 
@@ -330,6 +329,60 @@ impl HostDevice for HostState {
             .as_ref()
             .ok_or_else(|| wasmtime::Error::msg("device.submit: queue empty"))?;
         let _submission = queue.submit(wgpu_bufs);
+        Ok(())
+    }
+
+    fn dispatch_compute_one(
+        &mut self,
+        self_: Resource<Device>,
+        pipeline: Resource<ComputePipeline>,
+        bind_group: Resource<BindGroup>,
+        workgroup_count_x: u32,
+        workgroup_count_y: u32,
+        workgroup_count_z: u32,
+    ) -> Result<()> {
+        // Fused equivalent of the eight-verb dispatch sequence — see
+        // the WIT doc-comment on `device.dispatch-compute-one`. The
+        // encoder is created, one compute pass records the dispatch,
+        // it's finished, and the resulting cbuf submits — all inside
+        // a single host trap so JSPI guests pay one crossing instead
+        // of eight.
+        let pipeline_wrap = self.gpu.table.get(&pipeline)?;
+        let pipeline_ref = pipeline_wrap.inner.as_ref().ok_or_else(|| {
+            wasmtime::Error::msg("device.dispatch-compute-one: pipeline empty")
+        })?;
+        let pipeline_owned = pipeline_ref.clone();
+        let bg_wrap = self.gpu.table.get(&bind_group)?;
+        let bg_ref = bg_wrap.inner.as_ref().ok_or_else(|| {
+            wasmtime::Error::msg("device.dispatch-compute-one: bind-group empty")
+        })?;
+        let bg_owned = bg_ref.clone();
+        let device = self.gpu.table.get(&self_)?;
+        let device_ref = device.device.as_ref().ok_or_else(|| {
+            wasmtime::Error::msg("device.dispatch-compute-one: device empty")
+        })?;
+        let queue = device.queue.as_ref().ok_or_else(|| {
+            wasmtime::Error::msg("device.dispatch-compute-one: queue empty")
+        })?;
+        let mut encoder =
+            device_ref.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("browser-webgpu-host fused-dispatch encoder"),
+            });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("browser-webgpu-host fused-dispatch pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&pipeline_owned);
+            pass.set_bind_group(0, Some(&bg_owned), &[]);
+            pass.dispatch_workgroups(
+                workgroup_count_x,
+                workgroup_count_y,
+                workgroup_count_z,
+            );
+        }
+        let cbuf = encoder.finish();
+        let _submission = queue.submit([cbuf]);
         Ok(())
     }
 
@@ -669,30 +722,6 @@ impl HostDevice for HostState {
         )))
     }
 
-    /// v0.8 batched-async compute-pipeline creation. Delegates to the
-    /// single-item path in a loop so per-descriptor validation errors
-    /// stay isolated to their slot in the result list (see WIT doc for
-    /// semantics). Wasmtime hosts don't get the JS `Promise.all` win —
-    /// the win is on browser hosts where the JS glue drives
-    /// `createComputePipelineAsync` in parallel. Hosting parity is the
-    /// goal here so guests can call the same method in both worlds
-    /// without a compile-time branch.
-    fn create_compute_pipelines_async(
-        &mut self,
-        self_: Resource<Device>,
-        descs: Vec<ComputePipelineDescriptor>,
-    ) -> Result<Vec<Result<Resource<ComputePipeline>, GpuError>>> {
-        let mut out = Vec::with_capacity(descs.len());
-        for desc in descs {
-            let borrow = Resource::<Device>::new_borrow(self_.rep());
-            match self.create_compute_pipeline(borrow, desc)? {
-                Ok(rep) => out.push(Ok(rep)),
-                Err(e) => out.push(Err(e)),
-            }
-        }
-        Ok(out)
-    }
-
     fn drop(&mut self, rep: Resource<Device>) -> Result<()> {
         let _ = self.gpu.table.delete(rep)?;
         Ok(())
@@ -705,23 +734,29 @@ impl HostDevice for HostState {
         Ok(limits_from_wgpu_default())
     }
 
-    /// v0.8: `device.create-query-set`. Stub that stores the
-    /// descriptor's `type` + `count` without allocating a real
-    /// wgpu QuerySet — the shim's timestamp/occlusion path is
-    /// bench-only (WEBGPU_TIMESTAMP_QUERY-gated) and the compute-path
-    /// smoke does not exercise it. If a future consumer calls
-    /// `resolve-query-set`, that method traps with a clear message.
-    fn create_query_set(
+    /// v0.9: `device.queue.writeTexture` — render path, not exercised by
+    /// the compute-path smoke. Trap stub.
+    fn queue_write_texture(
         &mut self,
-        self_: Resource<Device>,
-        desc: QuerySetDescriptor,
-    ) -> Result<Result<Resource<QuerySet>, GpuError>> {
-        let rep = self.gpu.table.push(WgpuQuerySet {
-            inner: None,
-            query_type: desc.type_,
-            count: desc.count,
-        })?;
-        Ok(Ok(rep))
+        _self_: Resource<Device>,
+        _destination: TexelCopyTextureInfo,
+        _data: Vec<u8>,
+        _data_layout_offset: u64,
+        _data_layout_bytes_per_row: Option<u32>,
+        _data_layout_rows_per_image: Option<u32>,
+        _write_size: Extent3d,
+    ) -> Result<()> {
+        Err(wasmtime::Error::msg(
+            "device.queue-write-texture: render path not implemented (M18.5 tier-2)",
+        ))
+    }
+
+    fn set_label(&mut self, _self_: Resource<Device>, _label: String) -> Result<()> {
+        Ok(())
+    }
+
+    fn set_queue_label(&mut self, _self_: Resource<Device>, _label: String) -> Result<()> {
+        Ok(())
     }
 }
 
@@ -730,6 +765,10 @@ impl HostDevice for HostState {
 impl HostShaderModule for HostState {
     fn drop(&mut self, rep: Resource<ShaderModule>) -> Result<()> {
         let _ = self.gpu.table.delete(rep)?;
+        Ok(())
+    }
+
+    fn set_label(&mut self, _self_: Resource<ShaderModule>, _label: String) -> Result<()> {
         Ok(())
     }
 }
@@ -741,6 +780,10 @@ impl HostRenderPipeline for HostState {
         let _ = self.gpu.table.delete(rep)?;
         Ok(())
     }
+
+    fn set_label(&mut self, _self_: Resource<RenderPipeline>, _label: String) -> Result<()> {
+        Ok(())
+    }
 }
 
 // ---- pipeline-layout -------------------------------------------------
@@ -748,6 +791,10 @@ impl HostRenderPipeline for HostState {
 impl HostPipelineLayout for HostState {
     fn drop(&mut self, rep: Resource<PipelineLayout>) -> Result<()> {
         let _ = self.gpu.table.delete(rep)?;
+        Ok(())
+    }
+
+    fn set_label(&mut self, _self_: Resource<PipelineLayout>, _label: String) -> Result<()> {
         Ok(())
     }
 }
@@ -897,53 +944,15 @@ impl HostCommandEncoder for HostState {
         Ok(())
     }
 
-    /// v0.8: `command-encoder.resolve-query-set`. Stub — the
-    /// compute-path smoke does not exercise query pools (they're
-    /// bench-only in the ExecuTorch shim, WEBGPU_TIMESTAMP_QUERY-gated).
-    /// The paired `create_query_set` stub returns a handle with no
-    /// wgpu payload, so this method has nothing to resolve; return an
-    /// error to make any accidental caller diagnose it clearly.
-    fn resolve_query_set(
-        &mut self,
-        self_: Resource<CommandEncoder>,
-        _query_set: Resource<QuerySet>,
-        _first_query: u32,
-        _query_count: u32,
-        _destination: Resource<Buffer>,
-        _destination_offset: u64,
-    ) -> Result<()> {
-        Err(wasmtime::Error::msg(
-            "command-encoder.resolve-query-set: not implemented (query pools \
-             are stubbed for the compute-path smoke — see \
-             device.create-query-set)",
-        ))
-    }
-}
-
-// ---- query-set (v0.8 additive) ---------------------------------------
-
-impl HostQuerySet for HostState {
-    fn type_(&mut self, self_: Resource<QuerySet>) -> Result<QueryType> {
-        let qs = self.gpu.table.get(&self_)?;
-        Ok(qs.query_type)
-    }
-
-    fn count(&mut self, self_: Resource<QuerySet>) -> Result<u32> {
-        let qs = self.gpu.table.get(&self_)?;
-        Ok(qs.count)
-    }
-
-    fn destroy(&mut self, self_: Resource<QuerySet>) -> Result<()> {
-        // Drop the wgpu-side pool eagerly if one exists; the wrapper's
-        // Drop impl will release it either way when the resource is
-        // deleted.
-        let qs = self.gpu.table.get_mut(&self_)?;
-        qs.inner = None;
+    fn push_debug_group(&mut self, _self_: Resource<CommandEncoder>, _group_label: String) -> Result<()> {
         Ok(())
     }
 
-    fn drop(&mut self, rep: Resource<QuerySet>) -> Result<()> {
-        let _ = self.gpu.table.delete(rep)?;
+    fn pop_debug_group(&mut self, _self_: Resource<CommandEncoder>) -> Result<()> {
+        Ok(())
+    }
+
+    fn set_label(&mut self, _self_: Resource<CommandEncoder>, _label: String) -> Result<()> {
         Ok(())
     }
 }
@@ -1066,6 +1075,10 @@ impl HostBuffer for HostState {
 
     fn drop(&mut self, rep: Resource<Buffer>) -> Result<()> {
         let _ = self.gpu.table.delete(rep)?;
+        Ok(())
+    }
+
+    fn set_label(&mut self, _self_: Resource<Buffer>, _label: String) -> Result<()> {
         Ok(())
     }
 }
@@ -1232,6 +1245,43 @@ impl HostRenderPassEncoder for HostState {
         let _ = self.gpu.table.delete(rep)?;
         Ok(())
     }
+
+    fn set_viewport(
+        &mut self,
+        _self_: Resource<RenderPassEncoder>,
+        _x: f32, _y: f32, _width: f32, _height: f32,
+        _min_depth: f32, _max_depth: f32,
+    ) -> Result<()> {
+        unimplemented!("render-pass-encoder.set-viewport — M18.5 tier-2 (render path)")
+    }
+
+    fn set_scissor_rect(
+        &mut self,
+        _self_: Resource<RenderPassEncoder>,
+        _x: u32, _y: u32, _width: u32, _height: u32,
+    ) -> Result<()> {
+        unimplemented!("render-pass-encoder.set-scissor-rect — M18.5 tier-2 (render path)")
+    }
+
+    fn set_blend_constant(
+        &mut self,
+        _self_: Resource<RenderPassEncoder>,
+        _color: crate::bindings::browser::webgpu::gpu::Color,
+    ) -> Result<()> {
+        unimplemented!("render-pass-encoder.set-blend-constant — M18.5 tier-2 (render path)")
+    }
+
+    fn push_debug_group(&mut self, _self_: Resource<RenderPassEncoder>, _group_label: String) -> Result<()> {
+        Ok(())
+    }
+
+    fn pop_debug_group(&mut self, _self_: Resource<RenderPassEncoder>) -> Result<()> {
+        Ok(())
+    }
+
+    fn set_label(&mut self, _self_: Resource<RenderPassEncoder>, _label: String) -> Result<()> {
+        Ok(())
+    }
 }
 
 // ---- command-buffer --------------------------------------------------
@@ -1281,6 +1331,10 @@ impl HostTexture for HostState {
         let _ = self.gpu.table.delete(rep)?;
         Ok(())
     }
+
+    fn set_label(&mut self, _self_: Resource<Texture>, _label: String) -> Result<()> {
+        Ok(())
+    }
 }
 
 // ---- texture-view ----------------------------------------------------
@@ -1288,6 +1342,10 @@ impl HostTexture for HostState {
 impl HostTextureView for HostState {
     fn drop(&mut self, rep: Resource<TextureView>) -> Result<()> {
         let _ = self.gpu.table.delete(rep)?;
+        Ok(())
+    }
+
+    fn set_label(&mut self, _self_: Resource<TextureView>, _label: String) -> Result<()> {
         Ok(())
     }
 }
@@ -1299,6 +1357,10 @@ impl HostBindGroupLayout for HostState {
         let _ = self.gpu.table.delete(rep)?;
         Ok(())
     }
+
+    fn set_label(&mut self, _self_: Resource<BindGroupLayout>, _label: String) -> Result<()> {
+        Ok(())
+    }
 }
 
 // ---- bind-group ------------------------------------------------------
@@ -1306,6 +1368,10 @@ impl HostBindGroupLayout for HostState {
 impl HostBindGroup for HostState {
     fn drop(&mut self, rep: Resource<BindGroup>) -> Result<()> {
         let _ = self.gpu.table.delete(rep)?;
+        Ok(())
+    }
+
+    fn set_label(&mut self, _self_: Resource<BindGroup>, _label: String) -> Result<()> {
         Ok(())
     }
 }
@@ -1317,6 +1383,10 @@ impl HostSampler for HostState {
         let _ = self.gpu.table.delete(rep)?;
         Ok(())
     }
+
+    fn set_label(&mut self, _self_: Resource<Sampler>, _label: String) -> Result<()> {
+        Ok(())
+    }
 }
 
 // ---- compute-pipeline ------------------------------------------------
@@ -1324,6 +1394,10 @@ impl HostSampler for HostState {
 impl HostComputePipeline for HostState {
     fn drop(&mut self, rep: Resource<ComputePipeline>) -> Result<()> {
         let _ = self.gpu.table.delete(rep)?;
+        Ok(())
+    }
+
+    fn set_label(&mut self, _self_: Resource<ComputePipeline>, _label: String) -> Result<()> {
         Ok(())
     }
 }
@@ -1525,6 +1599,18 @@ impl HostRenderBundleEncoder for HostState {
 
     fn drop(&mut self, rep: Resource<RenderBundleEncoder>) -> Result<()> {
         let _ = self.gpu.table.delete(rep)?;
+        Ok(())
+    }
+
+    fn push_debug_group(&mut self, _self_: Resource<RenderBundleEncoder>, _group_label: String) -> Result<()> {
+        Ok(())
+    }
+
+    fn pop_debug_group(&mut self, _self_: Resource<RenderBundleEncoder>) -> Result<()> {
+        Ok(())
+    }
+
+    fn set_label(&mut self, _self_: Resource<RenderBundleEncoder>, _label: String) -> Result<()> {
         Ok(())
     }
 }

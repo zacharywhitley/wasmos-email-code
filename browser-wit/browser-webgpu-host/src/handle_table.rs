@@ -190,18 +190,3 @@ pub struct WgpuRenderBundle {
     pub inner: Option<wgpu::RenderBundle>,
 }
 
-/// v0.8 additive: query-set resource. The compute-path smoke does not
-/// exercise timestamp/occlusion queries (ExecuTorch's WEBGPUQueryPool
-/// is bench-only, gated on WEBGPU_TIMESTAMP_QUERY), so the concrete
-/// wgpu payload stays unused for now — the wrapper exists solely so
-/// the WIT `resource query-set` has a Rust-side backing type. When a
-/// consumer needs real query pools, populate `inner` from
-/// `wgpu::Device::create_query_set(...)`.
-pub struct WgpuQuerySet {
-    pub inner: Option<wgpu::QuerySet>,
-    /// The declared query-type (spec: `GPUQuerySet.type`); stored so
-    /// the `type()` accessor can return it without probing wgpu.
-    pub query_type: crate::bindings::browser::webgpu::gpu::QueryType,
-    /// The declared count (spec: `GPUQuerySet.count`).
-    pub count: u32,
-}

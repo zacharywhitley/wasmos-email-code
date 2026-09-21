@@ -545,6 +545,34 @@ interface gpu {
         /// are consumed (WebGPU spec: a command buffer is single-use).
         submit: func(buffers: list<command-buffer>);
 
+        /// v0.9 fused-crossing shortcut for a single compute dispatch.
+        ///
+        /// Fuses the eight-verb sequence a compute kernel normally
+        /// records — `create-command-encoder` + `begin-compute-pass` +
+        /// `compute-pass-encoder.set-pipeline` + `set-bind-group` +
+        /// `dispatch-workgroups` + `compute-pass-encoder.end` +
+        /// `command-encoder.finish` + `device.submit` — into a single
+        /// method call. Semantically equivalent to that sequence: the
+        /// dispatch executes on the same queue in the same submission
+        /// order as if the caller had issued each verb individually,
+        /// and prior `queue-write-buffer` / earlier `submit` calls
+        /// remain in-order relative to it.
+        ///
+        /// Intended for hosts that pay per-call overhead — a JSPI
+        /// satisfier crosses one suspend/resume boundary here instead
+        /// of eight. Under a native satisfier the collapse is a
+        /// smaller win but still a net reduction. Callers whose
+        /// dispatch needs an encoder-scoped copy-buffer-to-buffer
+        /// (readback staging) MUST use the individual verbs; this
+        /// method finishes and submits its own encoder.
+        dispatch-compute-one: func(
+            pipeline:   borrow<compute-pipeline>,
+            bind-group: borrow<bind-group>,
+            workgroup-count-x: u32,
+            workgroup-count-y: u32,
+            workgroup-count-z: u32,
+        );
+
         /// v0.8: `device.queue.onSubmittedWorkDone()`. Declared sync
         /// here (matches the fetch/request-adapter pattern); the JS
         /// glue wraps in `WebAssembly.Suspending` on JSPI hosts and
