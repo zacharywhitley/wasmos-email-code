@@ -1,16 +1,89 @@
 # State of the ADR-0029 wasmos runtime abstraction
 
-**As of 2026-09-01** (Phase 6.9 D2 arc COMPLETE — end-to-end
-retirement of the deprecated wit-bindgen linker path landed at
-Sessions 15a + 15b. Every downstream consumer — ducklink, sqlink,
-girder — installs tvm:memory@0.1.0 via the wasmos abstraction.
-Zero `add_*_to_linker` call sites remain across the ecosystem).
+**As of 2026-09-21** (Phase 6.22 arc COMPLETE — every wasmos-side
+blocker for ducklink's Path B migration off the escape hatch is
+now shipped. What remains is consumer-side ducklink lib.rs work,
+tracked in `~/git/ducklink/docs/wasmos-migration-recipe.md`).
+
 Consolidation of where the wasmos runtime abstraction stands,
 what's proven, what's known-gap, and what the next work items
 are — so a future session can pick up without re-reading the
 whole Phase 6 landing chain.
 
 ## Recent completions
+
+**Phase 6.22 + companions — ducklink Path B unblock arc**
+(2026-09-17 to 2026-09-21, wasmos commits `bedff545`,
+`187e3cd7`, `9ded78d4`, `a98bc76b`, `993db508`, `0097cdf2`,
+`4ffbc7e3`, `024a3b4a`, `78addf1e`):
+
+Closes every wasmos-side blocker the ducklink migration recipe
+had listed. Ducklink can now retire its escape-hatch
+`primary_nested_exec` + sync_export_bridge dispatch using purely
+wasmos-native primitives.
+
+- **`bedff545` — `SyncStoreState<T>` wrapper**. Public
+  store-data wrapper that owns wasmtime-wasi `WasiCtx` +
+  `WasiHttpCtx` + `wasmtime::component::ResourceTable`
+  internally and implements `WasiView`/`WasiHttpView` on the
+  consumer's behalf. Retires the `impl WasiView for MyState`
+  boilerplate from consumer code. Adopted by icd-9, icd-10,
+  ducklink-host.
+- **`187e3cd7` + `9ded78d4` — `WasiEnvironment` builders**.
+  `inherit_env()` snapshots `std::env::vars()` into
+  `WasiEnvironment.env`; symmetric `inherit_stdin` /
+  `inherit_stdout` / `inherit_stderr` sugar.
+- **`a98bc76b` — `SyncRuntime` + `SyncInstance` facade**.
+  Behind the `sync-facade` Cargo feature on
+  `wasmos-runtime-wasmtime-v48`. Owns a private
+  `tokio::runtime::Runtime` and `block_on`s each async
+  `Runtime`/`Instance` method — lets mid-migration consumers
+  reach the wasmos-native path from sync code without
+  absorbing the async cascade.
+- **`993db508` — Phase 6.22 design doc**. Async-safe
+  host-callback reentry via `ReentryCapability<'a>` primitive
+  on `HostCallContext`, replacing the raw `*mut Store` + TLS
+  pattern in ducklink's `unsafe fn primary_nested_exec`.
+- **`0097cdf2` — Phase 6.22 API + adapter**. Ships
+  `ReentryCapability<'a>` + `ReentryCapabilityImpl<'a>` in
+  `wasmos-runtime-api`; v48 adapter's
+  `WasmtimeReentryCapability` reborrows `StoreContextMut` +
+  retains the current instance handle. `resolve_export` and
+  `invoke_func` broadened to `impl AsContextMut<Data = AdapterHostState>`.
+- **`4ffbc7e3` — Phase 6.22 tests + constraint finding**.
+  Two api-crate unit tests locking `CapabilityUnavailable` +
+  wrapper composition. Integration test discovers wasmtime's
+  async component-model rejects nested calls with
+  `CannotEnterComponent` when `concurrency_support` is on
+  (the default under `wasm_component_model_async(true)`) —
+  motivates the config knob.
+- **`024a3b4a` — Phase 6.22 config knob**.
+  `RuntimeConfig::allow_host_callback_reentry: bool`. When
+  true, v48 configures wasmtime with
+  `wasm_component_model_async(false)` +
+  `concurrency_support(false)` + `wasm_component_model_error_context(false)` +
+  `wasm_threads(false)` + `shared_memory(false)` (the whole
+  `requires_concurrency` feature set). Trades streams /
+  futures / threading / shared-memory for the ability to
+  reenter the same component instance from a host handler.
+  `WASMOS_HOST_CALLBACK_REENTRY` advertised iff config is on;
+  the threading capabilities dropped from `default_capabilities`
+  when it is (capability model stays truthful, ADR §12).
+  Two integration tests lock both paths.
+- **`78addf1e` — `WasiEnvironment::enable_http` opt-in flag**.
+  Consumers whose guests don't import wasi:http can pass
+  `enable_http: false` (or `.without_http()`) to skip the
+  linker's wasi:http installation. Closes recipe items 4/6
+  and the declarative side of the wasi:http hook.
+
+**Consumer adoption** (recipe-tracked): icd-10, icd-9, and
+ducklink-host's `driver_exec.rs` + `handler.rs` all migrated to
+the wasmos-native path or `SyncStoreState<T>` split-table
+pattern. ducklink-host's `lib.rs` (16k lines, DuckDB core
+machinery + `primary_nested_exec`) remains a consumer-side
+migration wedge — no longer wasmos-side blocked.
+
+**Phase 6.9 D2 Sessions 15a + 15b — final wit-bindgen linker retirement**
 
 **Phase 6.9 D2 Sessions 15a + 15b — final wit-bindgen linker retirement**
 (4 commits across 4 repos, 2026-09-01):
