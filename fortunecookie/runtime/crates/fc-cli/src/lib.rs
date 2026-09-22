@@ -48,6 +48,7 @@ pub mod inspect;
 pub mod issue;
 pub mod issue_policy;
 mod json_constraints;
+pub mod revocation;
 pub mod revoke;
 mod signing_common;
 pub mod trust_config_resolver;
@@ -81,6 +82,13 @@ pub enum Command {
     /// Poll a revocation URL or inspect a persisted cache.
     #[command(subcommand)]
     Revoke(RevokeCommand),
+    /// FC-0024 § CLI revocation subcommand tree: fetch / list /
+    /// inspect against the FC-0024 § Cache directory layout
+    /// (`<cache_root>/revocations/<issuer-fingerprint>/current.fcrev`).
+    /// Complements the FC-0012 `fc revoke` publish-side surface
+    /// above.
+    #[command(subcommand)]
+    Revocation(RevocationCommand),
     /// Tail or summarise a persisted fc-audit-secure-log audit trail.
     #[command(subcommand)]
     Audit(AuditCommand),
@@ -132,6 +140,81 @@ pub struct RevokeShowArgs {
     /// Path to the cache file on disk.
     #[arg(long, value_name = "PATH")]
     pub cache: PathBuf,
+}
+
+/// FC-0024 § CLI revocation subcommand tree.
+///
+/// Operates on the directory-shaped operational cache
+/// (`<cache_root>/revocations/<issuer-fingerprint>/current.fcrev`)
+/// that [`fc_revocation::FsRevocationStore`] owns. Distinct from
+/// the FC-0012 `revoke` command family above, which drives the
+/// portable Appendix-A single-file cache and issuer publishing.
+#[derive(Debug, Subcommand)]
+pub enum RevocationCommand {
+    /// HTTP GET a `.fcrev` URL, verify its COSE signature against a
+    /// trust store, and persist the envelope bytes into the
+    /// filesystem-shaped operational cache. Mirrors
+    /// `fc revoke poll` but writes the FC-0024 directory layout
+    /// instead of the single-file Appendix-A blob.
+    Fetch(RevocationFetchArgs),
+    /// Walk `<cache_root>/revocations/` and print one line per
+    /// persisted issuer summarising the current revocation set.
+    List(RevocationListArgs),
+    /// Human-readable dump of a single `.fcrev` envelope file.
+    /// Does not consult any trust store; signature verification is
+    /// out of scope for `inspect`.
+    Inspect(RevocationInspectArgs),
+}
+
+/// Arguments for `fc revocation fetch`.
+#[derive(Debug, Parser)]
+pub struct RevocationFetchArgs {
+    /// URL to fetch. HTTP GET is issued exactly once per invocation.
+    #[arg(long, value_name = "URL")]
+    pub url: String,
+    /// Path to an `fc-trust-store` TOML file. Trusted signers here
+    /// authenticate the fetched `.fcrev` envelope.
+    #[arg(long, value_name = "PATH")]
+    pub trust_store: PathBuf,
+    /// Root of the FC-0024 § Cache directory layout — the parent
+    /// of the `revocations/` subdirectory the store manages.
+    #[arg(long, value_name = "PATH")]
+    pub cache_root: PathBuf,
+    /// Per-request timeout in seconds. Defaults to 10.
+    #[arg(long, value_name = "SECS", default_value_t = 10)]
+    pub timeout_secs: u64,
+    /// When set, additionally retain the fetched envelope at
+    /// `<cache_root>/revocations/<fingerprint>/history/<epoch>.fcrev`
+    /// so a later operator can walk the history. Off by default
+    /// (FC-0024 makes history retention optional).
+    #[arg(long, action = ArgAction::SetTrue)]
+    pub keep_history: bool,
+}
+
+/// Arguments for `fc revocation list`.
+#[derive(Debug, Parser)]
+pub struct RevocationListArgs {
+    /// Root of the FC-0024 § Cache directory layout. A fresh
+    /// directory (or a missing one) prints nothing and exits 0.
+    #[arg(long, value_name = "PATH")]
+    pub cache_root: PathBuf,
+    /// Emit one JSON object per issuer instead of the default
+    /// human-readable table. The object shape is
+    /// `{"fingerprint": "<hex>", "issuer_scheme", "issuer_value",
+    /// "epoch", "issued", "expires", "entries"}`.
+    #[arg(long, action = ArgAction::SetTrue)]
+    pub json: bool,
+}
+
+/// Arguments for `fc revocation inspect`.
+#[derive(Debug, Parser)]
+pub struct RevocationInspectArgs {
+    /// Path to the `.fcrev` envelope file.
+    pub path: PathBuf,
+    /// Emit the parsed set as a JSON object instead of the default
+    /// human-readable dump.
+    #[arg(long, action = ArgAction::SetTrue)]
+    pub json: bool,
 }
 
 /// Subcommands under `fc audit`.
@@ -740,6 +823,15 @@ pub fn run(cli: Cli, stdout: &mut dyn std::io::Write, stderr: &mut dyn std::io::
         Command::Conform => conform::run(stdout, stderr),
         Command::Revoke(RevokeCommand::Poll(args)) => revoke::run_poll(&args, stdout, stderr),
         Command::Revoke(RevokeCommand::Show(args)) => revoke::run_show(&args, stdout, stderr),
+        Command::Revocation(RevocationCommand::Fetch(args)) => {
+            revocation::run_fetch(&args, stdout, stderr)
+        }
+        Command::Revocation(RevocationCommand::List(args)) => {
+            revocation::run_list(&args, stdout, stderr)
+        }
+        Command::Revocation(RevocationCommand::Inspect(args)) => {
+            revocation::run_inspect(&args, stdout, stderr)
+        }
         Command::Audit(AuditCommand::Tail(args)) => audit::run_tail(&args, stdout, stderr),
         Command::Audit(AuditCommand::Summarise(args)) => {
             audit::run_summarise(&args, stdout, stderr)

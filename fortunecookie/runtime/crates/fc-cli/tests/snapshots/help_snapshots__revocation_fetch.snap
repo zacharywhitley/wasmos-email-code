@@ -1,0 +1,15 @@
+---
+source: crates/fc-cli/tests/help_snapshots.rs
+expression: "capture_help(&[\"revocation\", \"fetch\"])"
+---
+HTTP GET a `.fcrev` URL, verify its COSE signature against a trust store, and persist the envelope bytes into the filesystem-shaped operational cache. Mirrors `fc revoke poll` but writes the FC-0024 directory layout instead of the single-file Appendix-A blob
+
+Usage: fc revocation fetch [OPTIONS] --url <URL> --trust-store <PATH> --cache-root <PATH>
+
+Options:
+      --url <URL>            URL to fetch. HTTP GET is issued exactly once per invocation
+      --trust-store <PATH>   Path to an `fc-trust-store` TOML file. Trusted signers here authenticate the fetched `.fcrev` envelope
+      --cache-root <PATH>    Root of the FC-0024 § Cache directory layout — the parent of the `revocations/` subdirectory the store manages
+      --timeout-secs <SECS>  Per-request timeout in seconds. Defaults to 10 [default: 10]
+      --keep-history         When set, additionally retain the fetched envelope at `<cache_root>/revocations/<fingerprint>/history/<epoch>.fcrev` so a later operator can walk the history. Off by default (FC-0024 makes history retention optional)
+  -h, --help                 Print help

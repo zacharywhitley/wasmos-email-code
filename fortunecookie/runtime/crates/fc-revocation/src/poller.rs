@@ -90,6 +90,29 @@ pub enum PollOutcome {
     NoChange,
 }
 
+/// Companion to [`PollOutcome::Merged`] returned by
+/// [`RevocationPoller::poll_once_capturing`]. Carries the raw
+/// envelope bytes so a caller wiring the FC-0024 § Cache
+/// directory layout can drop them through
+/// [`crate::FsRevocationStore::put_envelope`] without re-fetching.
+///
+/// Populated only on `Merged`; `NoChange` outcomes return
+/// `Option::None` for this half of the tuple.
+#[derive(Debug, Clone)]
+pub struct PolledEnvelope {
+    /// The `.fcrev` envelope bytes exactly as the poller fetched
+    /// them from the URL — signature + payload intact.
+    pub envelope_bytes: Vec<u8>,
+    /// The payload's issuer principal. Callers persist the
+    /// envelope at
+    /// `<cache_root>/revocations/<issuer_fingerprint(&issuer)>/current.fcrev`.
+    pub issuer: Principal,
+    /// The payload's `epoch`. Useful when the caller wants to
+    /// additionally write a history file at
+    /// `history/<epoch>.fcrev`.
+    pub epoch: u64,
+}
+
 /// Errors surfaced by [`RevocationPoller::poll_once`] and
 /// [`RevocationPollerBuilder::build`].
 #[derive(Debug, Error)]
@@ -201,6 +224,24 @@ impl RevocationPoller {
     /// than the poller's cached epoch, and a variant of [`PollError`] on
     /// every other failure.
     pub fn poll_once(&mut self) -> Result<PollOutcome, PollError> {
+        self.poll_once_capturing().map(|(outcome, _)| outcome)
+    }
+
+    /// Sibling of [`Self::poll_once`] that also hands back the raw
+    /// `.fcrev` envelope bytes on a `Merged` outcome so callers
+    /// persisting to the FC-0024 § Cache directory layout can
+    /// drop them through
+    /// [`crate::FsRevocationStore::put_envelope`] without a
+    /// second network round-trip.
+    ///
+    /// The extra tuple half is `None` on
+    /// [`PollOutcome::NoChange`] — the poller already had a set
+    /// at least as fresh, so there's nothing new to persist. On
+    /// `Merged`, `Some(PolledEnvelope)` carries the envelope
+    /// bytes + issuer + epoch.
+    pub fn poll_once_capturing(
+        &mut self,
+    ) -> Result<(PollOutcome, Option<PolledEnvelope>), PollError> {
         // 1. HTTP GET + read body with cap.
         let body = self.fetch_body()?;
 
@@ -266,7 +307,7 @@ impl RevocationPoller {
         //     at least as fresh as what we just fetched.
         if let Some(&prior) = self.last_epoch_per_issuer.get(&set.issuer) {
             if set.epoch <= prior {
-                return Ok(PollOutcome::NoChange);
+                return Ok((PollOutcome::NoChange, None));
             }
         }
 
@@ -287,7 +328,7 @@ impl RevocationPoller {
                 // The cache already has a set with `>= epoch` for this
                 // issuer — treat as a no-op and align our local record.
                 self.last_epoch_per_issuer.insert(issuer, epoch);
-                return Ok(PollOutcome::NoChange);
+                return Ok((PollOutcome::NoChange, None));
             }
             InsertOutcome::Rejected(RejectReason::Expired) => {
                 return Err(PollError::Expired(epoch as i64));
@@ -299,11 +340,18 @@ impl RevocationPoller {
             }
         }
         drop(cache);
-        self.last_epoch_per_issuer.insert(issuer, epoch);
-        Ok(PollOutcome::Merged {
-            epoch,
-            entries_added,
-        })
+        self.last_epoch_per_issuer.insert(issuer.clone(), epoch);
+        Ok((
+            PollOutcome::Merged {
+                epoch,
+                entries_added,
+            },
+            Some(PolledEnvelope {
+                envelope_bytes: body,
+                issuer,
+                epoch,
+            }),
+        ))
     }
 
     /// Fetch and read the response body, capping at [`MAX_BODY_BYTES`].

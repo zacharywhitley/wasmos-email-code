@@ -1,0 +1,14 @@
+---
+source: crates/fc-cli/tests/help_snapshots.rs
+expression: "capture_help(&[\"revocation\", \"inspect\"])"
+---
+Human-readable dump of a single `.fcrev` envelope file. Does not consult any trust store; signature verification is out of scope for `inspect`
+
+Usage: fc revocation inspect [OPTIONS] <PATH>
+
+Arguments:
+  <PATH>  Path to the `.fcrev` envelope file
+
+Options:
+      --json  Emit the parsed set as a JSON object instead of the default human-readable dump
+  -h, --help  Print help

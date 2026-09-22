@@ -146,3 +146,23 @@ fn audit_tail() {
 fn audit_summarise() {
     insta::assert_snapshot!(capture_help(&["audit", "summarise"]));
 }
+
+#[test]
+fn revocation() {
+    insta::assert_snapshot!(capture_help(&["revocation"]));
+}
+
+#[test]
+fn revocation_fetch() {
+    insta::assert_snapshot!(capture_help(&["revocation", "fetch"]));
+}
+
+#[test]
+fn revocation_list() {
+    insta::assert_snapshot!(capture_help(&["revocation", "list"]));
+}
+
+#[test]
+fn revocation_inspect() {
+    insta::assert_snapshot!(capture_help(&["revocation", "inspect"]));
+}

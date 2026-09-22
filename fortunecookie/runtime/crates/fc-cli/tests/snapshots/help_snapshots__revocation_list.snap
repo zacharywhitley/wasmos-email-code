@@ -1,0 +1,12 @@
+---
+source: crates/fc-cli/tests/help_snapshots.rs
+expression: "capture_help(&[\"revocation\", \"list\"])"
+---
+Walk `<cache_root>/revocations/` and print one line per persisted issuer summarising the current revocation set
+
+Usage: fc revocation list [OPTIONS] --cache-root <PATH>
+
+Options:
+      --cache-root <PATH>  Root of the FC-0024 § Cache directory layout. A fresh directory (or a missing one) prints nothing and exits 0
+      --json               Emit one JSON object per issuer instead of the default human-readable table. The object shape is `{"fingerprint": "<hex>", "issuer_scheme", "issuer_value", "epoch", "issued", "expires", "entries"}`
+  -h, --help               Print help
