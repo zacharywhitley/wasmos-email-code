@@ -1,0 +1,127 @@
+package fortunecookie:evidence-bounds@0.1.0;
+
+/// FC-0033 Evidence Bounds — a source-scoped, opaque
+/// minimum-revision requirement that policy can attach to
+/// authorization so a verifier never satisfies a request from
+/// stale mutable evidence.
+///
+/// FC-0033 §7 pins this WIT surface at the minimum required for
+/// the initial slices: `source-id`, opaque `revision`,
+/// `consistency::{any, at-least}`, `evidence-query`, `evidence`,
+/// `unavailable-reason`, `resolution`, and a single-verb
+/// `evidence-source` interface.
+///
+/// The consistency variant is deliberately restricted to `any` and
+/// `at-least(...)`; §8 explains why the other modes (`exact`,
+/// `latest`, `linearizable`, `bounded-staleness`, `snapshot`,
+/// `eventual`, `causal`) are intentionally out of scope until
+/// implementation experience demonstrates a requirement.
+///
+/// This package is orthogonal to `fortunecookie:evidence@0.1.0`
+/// (which models cryptographic signature evidence, FC-0006) and to
+/// the FC-0013 / FC-0024 revocation-set schema (which governs
+/// capability revocation). FC-0033 §22 pins that separation.
+
+/// Stable identifier for an evidence source.
+///
+/// The `(namespace, name)` pair is the address the resolver uses
+/// to dispatch a query to an adapter. Two revisions from
+/// different sources MUST NOT be compared, even if their opaque
+/// bytes happen to coincide (FC-0033 §25 Invariant 2).
+record source-id {
+    namespace: string,
+    name: string,
+}
+
+/// A source-scoped opaque consistency position.
+///
+/// `token` is bytewise opaque to FortuneCookie. Its interpretation
+/// (database LSN, MVCC timestamp, Raft index, Zanzibar zookie,
+/// SpiceDB ZedToken, signed epoch, hash, version vector, …) is
+/// entirely the source adapter's business. FortuneCookie MUST NOT
+/// attempt to order or compare revisions itself (FC-0033 §10).
+record revision {
+    source: source-id,
+    token: list<u8>,
+}
+
+/// How fresh the evidence returned to satisfy a query must be.
+///
+/// `any` accepts whatever the source currently has, including
+/// results from unversioned sources (FC-0033 §20).
+///
+/// `at-least(R)` requires the source to answer from state ≥ R.
+/// The source adapter, not FortuneCookie, judges dominance
+/// (§10, §14). If the source cannot establish `observed ≥ R`,
+/// the bound is unsatisfied and the resolver MUST NOT synthesise
+/// a satisfying answer (§9, §25 Invariant 1).
+variant consistency {
+    any,
+    at-least(revision),
+}
+
+/// A request for one piece of evidence.
+///
+/// `namespace` + `name` name the fact (for example
+/// `("tegmentum:iam", "member")`); `arguments` is the
+/// source-defined encoding of the fact's parameters (for example
+/// a CBOR record `{subject: alice, project: project-x}`).
+record evidence-query {
+    namespace: string,
+    name: string,
+    arguments: list<u8>,
+    consistency: consistency,
+}
+
+/// A resolved fact plus the consistency position it represents.
+///
+/// `revision = none` marks an unversioned answer (FC-0033 §20).
+/// Such an answer can only satisfy `consistency::any`; it can
+/// never satisfy `at-least(...)` (§25 Invariant 5).
+record evidence {
+    value: list<u8>,
+    revision: option<revision>,
+}
+
+/// Why a resolver could not satisfy a query.
+///
+/// `insufficient-freshness(observed?)` MUST be used when the
+/// source has an answer but only at a revision that does not
+/// dominate the requested bound. The optional `observed` gives
+/// orchestration (FC-0029) a hint about how far behind the
+/// source is so a retry loop can back off intelligently, but
+/// FortuneCookie itself MUST NOT act on the observed value
+/// beyond returning `INDETERMINATE` (FC-0033 §16, §24).
+///
+/// `unsupported-consistency` MUST be returned by an unversioned
+/// source when the caller asked for `at-least(...)` (§20).
+variant unavailable-reason {
+    source-unavailable,
+    insufficient-freshness(option<revision>),
+    unsupported-consistency,
+    timeout,
+    invalid-request,
+}
+
+/// Terminal result of a resolver invocation.
+///
+/// A resolver MUST NOT satisfy `at-least(R)` with evidence known
+/// to precede R (FC-0033 §9, §25 Invariant 1). A resolver that
+/// cannot prove domination MUST return `unavailable`, never
+/// `resolved`.
+variant resolution {
+    resolved(evidence),
+    unavailable(unavailable-reason),
+}
+
+/// The single verb every evidence-source adapter exposes.
+///
+/// Backends (Zanzibar, SpiceDB, database-LSN, in-memory,
+/// unversioned attribute stores, …) implement this in their own
+/// crates and register with the FortuneCookie evidence resolver
+/// under a `source-id`. FortuneCookie routes queries to the
+/// matching adapter and forwards the returned `resolution` to
+/// the authorization pipeline unchanged.
+interface evidence-source {
+    resolve: func(query: evidence-query) -> resolution;
+}

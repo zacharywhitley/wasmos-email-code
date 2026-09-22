@@ -1,0 +1,12 @@
+[package]
+name        = "fc-evidence-bound"
+version     = "0.1.0"
+description = "FortuneCookie evidence-bound primitive: source-scoped opaque revisions, consistency requirements, and attenuation-monotonic bound composition (FC-0033 Slice 1)."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+thiserror.workspace = true

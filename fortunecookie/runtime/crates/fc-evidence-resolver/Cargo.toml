@@ -1,0 +1,13 @@
+[package]
+name        = "fc-evidence-resolver"
+version     = "0.1.0"
+description = "FortuneCookie evidence-source resolver contract, an unversioned-source adapter, and a revision-preserving in-memory cache (FC-0033 Slice 1)."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-evidence-bound   = { path = "../fc-evidence-bound" }
+thiserror.workspace = true
