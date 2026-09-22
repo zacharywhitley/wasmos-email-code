@@ -154,6 +154,18 @@ impl WasmtimeV48Runtime {
     /// this runtime's downstream behavior when constructed via
     /// `from_engine`.
     ///
+    /// **Required engine knobs** — wasmos's instantiate flow calls
+    /// `Store::set_fuel` and `Store::set_epoch_deadline` even when
+    /// `ExecutionLimits.fuel` / `.execution_deadline` are `None`
+    /// (there's a per-call `set_fuel(u64::MAX)` sentinel and epoch
+    /// bookkeeping). The caller's engine MUST have been built with
+    /// `consume_fuel(true)` + `epoch_interruption(true)` or store
+    /// setup traps with "fuel is not configured in this store" /
+    /// "epoch deadline not configured". `Self::new`'s internal
+    /// [`build_engine`] enables both unconditionally — mirror those
+    /// settings when handing an engine in through `from_engine`, or
+    /// prefer [`Self::new`] when the config-carry isn't essential.
+    ///
     /// # Errors
     ///
     /// Returns [`RuntimeError::CapabilityUnavailable`] if
