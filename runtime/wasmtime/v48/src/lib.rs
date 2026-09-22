@@ -40,6 +40,7 @@
 #![allow(unsafe_code)]
 
 pub mod async_bridge;
+pub mod async_bridge_resource;
 pub mod compiled;
 pub mod core_import_bridge;
 mod core_import_ctx;

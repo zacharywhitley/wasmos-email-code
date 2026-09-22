@@ -1,0 +1,44 @@
+[package]
+name        = "wasmos-compose-dynlink"
+version     = "0.1.0"
+edition     = "2024"
+description = "Portable HostCall bundle that implements the `compose:dynlink/linker@0.1.0` interface on top of wasmos-runtime-api. Consumers implement AsyncProviderBackend for their own resolver + invoke logic; ComposeDynlinkHostCall wraps that backend and plugs into any HostImports composite. Replaces datalink-dynlink's wasmtime-bindgen-shaped host wiring with a wasmos-native path — the crate names no wasmtime symbol."
+license     = "MIT OR Apache-2.0"
+repository  = "https://github.com/tegmentum/wasmos"
+homepage    = "https://github.com/tegmentum/wasmos"
+keywords    = ["wasm", "webassembly", "compose", "dynlink", "wasmos"]
+categories  = ["wasm"]
+
+[lib]
+name       = "wasmos_compose_dynlink"
+path       = "src/lib.rs"
+crate-type = ["rlib"]
+
+[dependencies]
+# Portable runtime-abstraction surface — the ONLY wasm-runtime dep.
+# W3b's design goal is that the crate names no wasmtime symbol; the
+# adapter routing lives inside `wasmos-runtime-wasmtime-v48::async_bridge_resource`
+# and consumers register a ComposeDynlinkHostCall through their
+# HostImports bundle, which the v48 adapter then translates.
+wasmos-runtime-api = { workspace = true }
+
+# Async trait glue — the AsyncProviderBackend trait's methods are
+# async because the guest's `[method]instance.invoke` runs inside
+# wasmtime's async component-model dispatch.
+async-trait = "0.1"
+
+# tokio::sync::Mutex for the handles map — std Mutex's guards
+# aren't Send, and the HostCall::call body needs to await while
+# consulting the map. sync feature only; no runtime, no fs.
+tokio = { workspace = true, features = ["sync"] }
+
+# Std logging facade — consumer-supplied backends are the ones that
+# do meaningful work, but the compose:dynlink dispatch layer logs
+# unknown methods for observability.
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+
+[lints]
+workspace = true
