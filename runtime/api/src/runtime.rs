@@ -28,9 +28,10 @@ use crate::value::{CoreValue, Value};
 ///
 /// ## Send + Sync
 ///
-/// `Send + Sync + 'static` is required because every real consumer
-/// holds this in an `Arc` and spawns work across tokio tasks (girder
-/// actor loops, wasmos control-plane, ducklink extension threads).
+/// `Send + Sync + 'static` is required because consumers hold this
+/// in an `Arc` and spawn work across tokio tasks — actor loops,
+/// control-plane workers, extension threads, etc. all share one
+/// runtime handle.
 #[async_trait]
 pub trait Runtime: Send + Sync + 'static {
     /// Runtime identity + capabilities. Cheap (no allocation, no
@@ -74,12 +75,11 @@ pub trait Runtime: Send + Sync + 'static {
     /// [`ModuleInstance`] handle whose functions can be called via
     /// [`ModuleInstance::call_function`].
     ///
-    /// Landed at ADR-0029 Phase 6.5 as the smallest primitive
-    /// unblocking girder-runtime's SharedMemory TVM path (direct
-    /// `TypedFunc<(i64,i64), i64>`-style calls). This first slice
-    /// supports import-free modules only — core-module import
-    /// wiring (linker.func_wrap-style, memory imports) is a
-    /// follow-up primitive that lands with a concrete workload.
+    /// Landed at ADR-0029 Phase 6.5 as the smallest core-module
+    /// primitive — supports direct `TypedFunc`-style calls on
+    /// import-free modules. Core-module import wiring
+    /// (linker.func_wrap-style, memory imports) is layered on top
+    /// as follow-up primitives when a workload asks.
     ///
     /// Adapters that don't support core modules return
     /// [`RuntimeError::CapabilityUnavailable`] — same shape as
@@ -93,10 +93,11 @@ pub trait Runtime: Send + Sync + 'static {
     /// Allocate a shared-memory region owned by this runtime (Phase
     /// 8e / ADR §12 `wasmos:shared-memory`).
     ///
-    /// Backs girder's TVM shared-region path and wasmos's
-    /// host-invocation shared-memory import. Returns an opaque
-    /// [`SharedMemory`] handle; consumers pass it to guests via a
-    /// linker or hold multiple handles across regions.
+    /// Returns an opaque [`SharedMemory`] handle; consumers pass it
+    /// to guests via a linker or hold multiple handles across
+    /// regions. Backs both host-invocation shared-memory imports
+    /// and consumer-owned shared regions (e.g. the pattern behind
+    /// TVM-shaped guest ↔ host handoffs).
     ///
     /// Adapters that do not implement shared memory return
     /// [`RuntimeError::CapabilityUnavailable`] naming
@@ -139,10 +140,12 @@ pub trait Runtime: Send + Sync + 'static {
     /// adapter's `&mut Store` borrow. No opaque handle to
     /// guest-owned state ever crosses the API boundary.
     ///
-    /// Motivating workload: fiji-jit-broker's dylink loader
-    /// (`crates/fiji-jit-broker/src/jit_guest_loader.rs` in the
-    /// fijivm repo). See design doc
-    /// `docs/design/runtime-abstraction/phase-6-21-dylink-pair.md`
+    /// The two returned handles ARE dylink-linked (they share
+    /// memory + table + PIC globals) but CANNOT punch holes
+    /// between each other post-instantiate — any cross-instance
+    /// wiring happens inside the adapter at instantiate time.
+    ///
+    /// See `docs/design/runtime-abstraction/phase-6-21-dylink-pair.md`
     /// for the full contract, adapter implementation sketch, and
     /// shared-store ownership shape.
     ///
@@ -168,7 +171,7 @@ pub trait Runtime: Send + Sync + 'static {
     /// consumes a [`SerializedModule`] produced by an earlier
     /// `serialize` call under this runtime's capability set.
     /// Adapters route to their own native deserialisation
-    /// (`wasmtime::Module::deserialize`, `girder::Sir::from_bytes`, …).
+    /// (`wasmtime::Module::deserialize` or an equivalent).
     ///
     /// # Trust boundary
     ///
@@ -181,11 +184,6 @@ pub trait Runtime: Send + Sync + 'static {
     ///
     /// See `docs/design/runtime-abstraction/security-posture.md`
     /// for the type-system-level trust boundary discipline.
-    ///
-    /// Landed for the fiji-substrate → wasmos migration
-    /// (`doctrine/forks/wasmos-migration-2026-09-15/openjdk-core-interior-audit-2026-09-16.md`)
-    /// to unblock openjdk-core's `artifacts.rs::try_deserialize` after
-    /// the wider compile-instantiate chain lands.
     async fn deserialize_module(
         &self,
         _serialized: SerializedModule,
@@ -196,12 +194,14 @@ pub trait Runtime: Send + Sync + 'static {
         )))
     }
 
-    // TODO(phase-3, workload=ducklink): add `register_host_interface`
-    //   — the ADR §9 note that the abstraction should expose "an
-    //   import registration mechanism", NOT a `linker()` getter.
-    //   Discover the right shape by running a component through.
-    // TODO(phase-3, workload=ducklink): add `precompile_to_cache` for
-    //   the `engine.precompile_component` path.
+    // TODO(phase-3): add `register_host_interface` — the ADR §9
+    //   note that the abstraction should expose "an import
+    //   registration mechanism", NOT a `linker()` getter. Lands
+    //   when a workload asks; discover the right shape by running
+    //   a component through it.
+    // TODO(phase-3): add `precompile_to_cache` for the
+    //   `engine.precompile_component` path. Lands when a workload
+    //   asks.
 }
 
 /// Opaque per-instantiation instance handle. Owns the runtime's
@@ -260,9 +260,9 @@ impl Instance {
     /// `wasi:http`.
     ///
     /// Bodies are buffered end-to-end (Vec<u8>). A streaming
-    /// variant lands when a workload asks for it — DICOMweb
-    /// today serves single-instance-shape requests that fit
-    /// comfortably in memory.
+    /// variant lands when a workload needs one — current shapes
+    /// (metadata, single-instance transfers, tens-of-MB multipart)
+    /// fit comfortably in memory.
     pub async fn call_wasi_http_incoming_handler(
         &mut self,
         request: crate::HttpRequest,
@@ -309,11 +309,10 @@ impl Instance {
     /// re-resolving the name. Complement to [`Self::call_export`]
     /// (which does name lookup on every call).
     ///
-    /// The primary consumer is wasm-cm's `ComponentRuntime`
-    /// provider pattern (ADR-014), which uses `FuncHandle` as an
-    /// opaque associated type — see the Phase 6.8 wasm-cm recon.
-    /// For consumers who name-resolve on every call,
-    /// `call_export` remains the simpler surface.
+    /// Complement to [`Self::call_export`] for consumers that
+    /// invoke the same export repeatedly — the opaque handle
+    /// avoids the per-call name lookup. Consumers that name-
+    /// resolve on every call can stay on `call_export`.
     ///
     /// ## Errors
     ///
@@ -371,6 +370,30 @@ impl Instance {
     /// contract.
     pub fn memory_limit_tripped(&self) -> bool {
         self.inner.memory_limit_tripped()
+    }
+
+    /// Mutable access to the consumer state supplied via
+    /// [`crate::ExecutionContext::consumer_state`] at instantiation.
+    /// Returns `None` when no consumer state was set or the adapter
+    /// does not carry consumer state on the component-instance
+    /// shape.
+    ///
+    /// Symmetric with [`ModuleInstance::consumer_state_mut`] on the
+    /// core-module path. Component adapters that thread consumer
+    /// state through their `Store<AdapterHostState>` expose it here
+    /// so consumers can reach it from outer Rust code without
+    /// routing through a host callback (mirrors the sync facade's
+    /// [`crate::HostCallContext::consumer_state`] use inside
+    /// callbacks).
+    ///
+    /// Typical use: consumers that hold `Store<T>`-shaped per-
+    /// instance host state and want to mutate it between
+    /// `call_export` invocations (attach late-bound bookkeeping,
+    /// drain buffers, wire archives).
+    pub fn consumer_state_mut(
+        &mut self,
+    ) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
+        self.inner.consumer_state_mut()
     }
 
     /// Install a cooperative-preemption handler (ADR-0029 Phase
@@ -517,10 +540,9 @@ pub trait InstanceImpl: Send + 'static {
     /// Returns `true` once the limit tripped, stays `true` for
     /// the lifetime of the instance. Consumers that need
     /// per-call semantics should read this immediately after
-    /// each `call_export{,_handle}` (like girder's
-    /// `classify_wasmos_failure` does) — and, if the shape
-    /// warrants, clear via a future
-    /// `InstanceImpl::reset_memory_limit_tripped` addition.
+    /// each `call_export{,_handle}` — and, if the shape warrants,
+    /// clear via a future `InstanceImpl::reset_memory_limit_tripped`
+    /// addition.
     ///
     /// # Default
     ///
@@ -528,6 +550,24 @@ pub trait InstanceImpl: Send + 'static {
     /// ResourceLimiter don't have a signal to expose.
     fn memory_limit_tripped(&self) -> bool {
         false
+    }
+
+    /// Mutable access to the consumer state supplied via
+    /// [`crate::ExecutionContext::consumer_state`] at instantiation.
+    /// See [`Instance::consumer_state_mut`] for consumer-facing
+    /// contract.
+    ///
+    /// # Default
+    ///
+    /// Returns `None` — adapters that don't carry consumer state
+    /// on the component-instance shape (or don't expose it) fall
+    /// through here. Component adapters that thread consumer_state
+    /// through their `Store<AdapterHostState>` override this to
+    /// reach into the store's data.
+    fn consumer_state_mut(
+        &mut self,
+    ) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
+        None
     }
 
     /// Look up an exported function by name and return an opaque
@@ -644,15 +684,11 @@ pub trait InstanceImpl: Send + 'static {
 ///      even if the wasmos-level checks miss.
 ///
 /// The wasmos-api chose runtime enforcement over type-level
-/// lifetime binding because ExportHandle is stored in
-/// long-lived consumer structures (girder actors, wasm-cm
-/// component-runtime provider caches) that would otherwise need
-/// cascading lifetime parameters. See
+/// lifetime binding because `ExportHandle` is typically stored
+/// in long-lived consumer structures (actor mailboxes, provider
+/// caches, per-connection routing tables) that would otherwise
+/// need cascading lifetime parameters. See
 /// `docs/design/runtime-abstraction/security-posture.md`.
-///
-/// Motivating consumer: wasm-cm's `ComponentRuntime` provider
-/// pattern (ADR-014) uses `FuncHandle` as an opaque associated
-/// type. See `phase-6-8-wasm-cm-recon.md`.
 pub struct ExportHandle {
     inner: ::std::sync::Arc<dyn ExportHandleImpl>,
 }
@@ -713,10 +749,10 @@ impl ExportHandleImpl for SyntheticExportHandle {
 /// to [`Instance`] but for the core-Wasm (non-component-model)
 /// execution path.
 ///
-/// Landed at ADR-0029 Phase 6.5 to unblock girder-runtime's
-/// SharedMemory TVM path (direct `TypedFunc`-style calls into a
-/// core module). This first slice supports import-free modules
-/// only; core-module import wiring is a follow-up primitive.
+/// Landed at ADR-0029 Phase 6.5. The first slice supports
+/// import-free core modules with direct `TypedFunc`-style calls;
+/// core-module import wiring is layered on top by follow-up
+/// primitives that land when a workload asks.
 pub struct ModuleInstance {
     inner: Box<dyn ModuleInstanceImpl>,
 }
@@ -764,10 +800,10 @@ impl ModuleInstance {
 
     /// Read from a guest-exported memory. Same shape as the
     /// core-import-side [`crate::CoreImportContext::guest_memory_read`]
-    /// but at the consumer surface (outside a handler). Motivating
-    /// workload: fiji-shell's JNI dispatch walks the guest's env
-    /// function-table and needs to read u32 pointers out of guest
-    /// memory from the consumer side.
+    /// but at the consumer surface (outside a handler) — the copy-
+    /// based sibling of [`Self::memory_view`], used by consumers
+    /// walking guest data structures (function tables, per-actor
+    /// state, packed records) from outside guest execution.
     pub async fn read_memory(
         &mut self,
         name: &str,
@@ -829,11 +865,11 @@ impl ModuleInstance {
     /// letting VM-side state persist across export calls without
     /// each call routing through a host-callback closure.
     ///
-    /// Motivating workload: fiji-substrate's openjdk-core, whose
-    /// `WasmVm` holds `Store<VmState>` today with dozens of
-    /// custom fields (`call_gate`, `indirection_map`, telemetry,
-    /// GC bookkeeping). Migration to wasmos requires reaching that
-    /// state from the outer Rust code. See
+    /// Enables consumers that hold `Store<T>`-shaped per-instance
+    /// host state (call gates, indirection maps, telemetry,
+    /// per-actor GC bookkeeping) to reach that state from outer
+    /// Rust code after `instantiate_module` returns, without every
+    /// call routing through a host callback. See
     /// `docs/design/runtime-abstraction/phase-6-14-consumer-state-carrier.md`.
     pub fn consumer_state_mut(
         &mut self,
@@ -846,11 +882,10 @@ impl ModuleInstance {
     /// side analogue to the wasm `call_indirect` opcode.
     ///
     /// Adapter looks up `table_name` on the instance, reads the
-    /// funcref at `slot`, and calls it with `args`. Motivating
-    /// workload: fiji-shell's JNI dispatch walks the guest's env
-    /// jvalue-table (reading the u32 func-pointer out of guest
-    /// memory) and calls it via `__indirect_function_table` +
-    /// slot.
+    /// funcref at `slot`, and calls it with `args`. Consumers
+    /// that walk a guest-owned function table (e.g. one produced
+    /// by the guest's runtime and populated with call-site targets)
+    /// can dispatch through it directly.
     pub async fn call_indirect(
         &mut self,
         table_name: &str,
@@ -860,37 +895,6 @@ impl ModuleInstance {
         self.inner.call_indirect(table_name, slot, args).await
     }
 
-    /// Host-side compile-and-install primitive. See
-    /// [`ModuleInstanceImpl::compile_module_and_install_into_table`]
-    /// for full contract.
-    ///
-    /// Compiles `module_bytes` into a nested module, wires the
-    /// `imports` (each binding an inner-module import to a caller
-    /// export), instantiates into this instance's store, retrieves
-    /// the exported function `export_func_name`, grows the table
-    /// `table_name` by 1 with that function as the initial value,
-    /// and returns the new slot index (which the caller can
-    /// register for later `call_indirect` dispatch).
-    ///
-    /// Pass an empty `imports` slice for fully self-contained inner
-    /// modules (same shape as the callback-scope
-    /// `compile_module_and_install_into_table`).
-    pub async fn compile_module_and_install_into_table(
-        &mut self,
-        module_bytes: &[u8],
-        export_func_name: &str,
-        table_name: &str,
-        imports: &[CallerExportImport],
-    ) -> RuntimeResult<u32> {
-        self.inner
-            .compile_module_and_install_into_table(
-                module_bytes,
-                export_func_name,
-                table_name,
-                imports,
-            )
-            .await
-    }
 }
 
 impl std::fmt::Debug for ModuleInstance {
@@ -898,49 +902,6 @@ impl std::fmt::Debug for ModuleInstance {
         f.debug_struct("ModuleInstance")
             .field("name", &self.name())
             .finish_non_exhaustive()
-    }
-}
-
-/// Import binding used by
-/// [`ModuleInstance::compile_module_and_install_into_table`].
-///
-/// Wires one of the inner (nested) module's imports to an export
-/// already present on the parent [`ModuleInstance`]. The parent's
-/// `caller_export` (e.g. its `"memory"` or
-/// `"__indirect_function_table"` export) is bound as the inner
-/// module's `(inner_module, inner_field)` import (e.g. `("env",
-/// "memory")`).
-///
-/// Motivating workload: fiji-jit-broker's `arm_threshold` /
-/// `drain_once` install path (host-driven, outside a guest
-/// callback). Its emitted modules import `env.memory` (field
-/// access, W3-α) and `env.__indirect_function_table`
-/// (pre-resolved invokes, W3-β) — both satisfied by the parent
-/// JVM instance's own exports.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CallerExportImport {
-    /// Import module name on the inner module (e.g. `"env"`).
-    pub inner_module: String,
-    /// Import field name on the inner module (e.g. `"memory"`).
-    pub inner_field: String,
-    /// Export name on the parent [`ModuleInstance`] used to
-    /// satisfy that import.
-    pub caller_export: String,
-}
-
-impl CallerExportImport {
-    /// Convenience constructor from three string-ish inputs. Any
-    /// `Into<String>` works — literals, owned strings, borrowed.
-    pub fn new(
-        inner_module: impl Into<String>,
-        inner_field: impl Into<String>,
-        caller_export: impl Into<String>,
-    ) -> Self {
-        Self {
-            inner_module: inner_module.into(),
-            inner_field: inner_field.into(),
-            caller_export: caller_export.into(),
-        }
     }
 }
 
@@ -960,8 +921,8 @@ pub trait ModuleInstanceImpl: Send + 'static {
 
     /// Read from a guest-exported memory. Default returns
     /// `CapabilityUnavailable`; adapters implement this for the
-    /// consumer-side memory-access workloads (fiji-shell's JNI
-    /// dispatch, per-actor state peek/poke).
+    /// consumer-side memory-access shape (walk guest data
+    /// structures, per-actor state peek/poke).
     async fn read_memory(
         &mut self,
         _name: &str,
@@ -1051,81 +1012,6 @@ pub trait ModuleInstanceImpl: Send + 'static {
         ))
     }
 
-    /// Compile a nested wasm module from bytes, wire the requested
-    /// imports from this instance's own exports, instantiate INTO
-    /// this instance's store, retrieve the named exported function,
-    /// grow the named table by 1 with that function as the initial
-    /// value, and return the new slot index.
-    ///
-    /// # Security posture
-    ///
-    /// **This is a dynamic wasm-code loading primitive.** The
-    /// caller supplies arbitrary `module_bytes` which the adapter
-    /// compiles, instantiates inside this instance's store, and
-    /// installs into the parent's exported table so the guest can
-    /// reach it via `call_indirect`. Wasmtime allows the same
-    /// pattern via `Linker::instantiate(inner_module)` +
-    /// `table.grow(&mut store, 1, Ref::Func(...))`; the wasmos
-    /// primitive preserves the same trust model:
-    ///
-    ///   1. Caller owns `&mut self` on the parent instance, so
-    ///      capability enforcement is the same as any other
-    ///      instance mutation.
-    ///   2. Child module can only reach state the parent already
-    ///      exposes as exports (via [`CallerExportImport`]).
-    ///   3. Child module runs inside the parent's fuel /
-    ///      deadline / resource-limits — no isolation dodge.
-    ///
-    /// However, the primitive IS a code-injection surface — a
-    /// consumer with `&mut ModuleInstance` can install arbitrary
-    /// wasm inside it. The gating capability is
-    /// [`crate::capability::well_known::WASMOS_JIT_INSTALL_INTO_TABLE`];
-    /// adapters that don't declare it MUST return
-    /// `CapabilityUnavailable`.
-    ///
-    /// Host-side counterpart of
-    /// [`CoreImportContext::compile_module_and_install_into_table`] —
-    /// callable from consumer code outside a guest callback. Unlike
-    /// the callback-scope variant, this one lets the caller specify
-    /// which of the parent instance's exports satisfy which imports
-    /// on the inner module, so it can compile modules that are not
-    /// self-contained (e.g. JIT-emitted bodies that import
-    /// `env.memory` and `env.__indirect_function_table`).
-    ///
-    /// Motivating workload: fiji-jit-broker's `JitBroker::arm_threshold`
-    /// / `drain_once` — the host-driven JIT install path. The host
-    /// owns compilation (translator runs in Rust) and needs to
-    /// install compiled bodies into the guest's indirect-function
-    /// table with `env.memory` + `env.__indirect_function_table`
-    /// wired from the JVM substrate's own exports.
-    ///
-    /// ## Errors
-    ///
-    /// - `CapabilityUnavailable(wasmos:jit-install-into-table)` —
-    ///   the adapter does not support dynamic nested-module
-    ///   instantiation into the parent's store.
-    /// - `Internal` — module compile / instantiate failure, missing
-    ///   inner export, missing caller export, import type mismatch,
-    ///   table not found, table grow rejected.
-    ///
-    /// ## Default
-    ///
-    /// Returns `CapabilityUnavailable`. Adapters that support the
-    /// pattern (wasmtime v48) override.
-    async fn compile_module_and_install_into_table(
-        &mut self,
-        _module_bytes: &[u8],
-        _export_func_name: &str,
-        _table_name: &str,
-        _imports: &[CallerExportImport],
-    ) -> RuntimeResult<u32> {
-        Err(crate::error::RuntimeError::CapabilityUnavailable(
-            crate::error::CapabilityError::new(
-                crate::capability::well_known::WASMOS_JIT_INSTALL_INTO_TABLE,
-                Vec::new(),
-            ),
-        ))
-    }
 }
 
 /// Phase 6.13 — borrow-scoped zero-copy view of a guest-
@@ -1196,9 +1082,8 @@ pub struct GlobalDescriptor {
 
 /// Phase 6.17 — element type of a Wasm table. Present at the
 /// API surface for the `TableDescriptor` shape; only `FuncRef`
-/// is modelled at Phase 6.17 (the fiji-jit-broker workload).
-/// `ExternRef` and typed-function-reference proposal variants
-/// land when a workload asks.
+/// is modelled at Phase 6.17. `ExternRef` and typed-function-
+/// reference proposal variants land when a workload asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableElementType {
     /// Wasm `funcref`. Table entries are (possibly null)

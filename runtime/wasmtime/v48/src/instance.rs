@@ -105,6 +105,12 @@ impl InstanceImpl for WasmtimeInstance {
         self.store.data().memory_limit_tripped
     }
 
+    fn consumer_state_mut(
+        &mut self,
+    ) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
+        self.store.data_mut().consumer_state.as_deref_mut()
+    }
+
     async fn call_wasi_command(&mut self) -> RuntimeResult<Result<(), ()>> {
         let command = self.command.as_ref().ok_or_else(|| {
             RuntimeError::MissingImport(MissingImportError::method("wasi:cli/run@0.2.0", "run"))

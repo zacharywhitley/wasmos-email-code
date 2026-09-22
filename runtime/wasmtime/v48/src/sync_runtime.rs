@@ -191,6 +191,17 @@ impl SyncInstance {
         &mut self.inner
     }
 
+    /// Sync mirror of [`Instance::consumer_state_mut`]. Reach the
+    /// per-instance consumer state supplied via
+    /// [`wasmos_runtime_api::ExecutionContext::consumer_state`] at
+    /// instantiate time — from outer sync code, without a host
+    /// callback.
+    pub fn consumer_state_mut(
+        &mut self,
+    ) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
+        self.inner.consumer_state_mut()
+    }
+
     /// The tokio runtime handle backing this instance. Consumers
     /// who need to `block_on` an async operation this facade
     /// doesn't mirror can pair this with [`Self::as_async_mut`].
@@ -236,5 +247,76 @@ mod tests {
         let _inst = sync_rt
             .instantiate(&compiled, ctx)
             .expect("instantiate trivial component");
+    }
+
+    #[test]
+    fn sync_instance_consumer_state_mut_roundtrips() {
+        // Consumer state supplied via ExecutionContext::with_consumer_state
+        // is reachable through SyncInstance::consumer_state_mut for
+        // outer-code mutation — the mirror of ModuleInstance::consumer_state_mut
+        // on the component-instance path.
+        #[derive(Debug, PartialEq)]
+        struct Ducklinky {
+            counter: u32,
+        }
+
+        let wat = r#"(component)"#;
+        let bytes = wat::parse_str(wat).expect("wat parse");
+
+        let sync_rt = SyncRuntime::new(RuntimeConfig::default()).unwrap();
+        let compiled = sync_rt
+            .compile_component(
+                ComponentSource::Bytes {
+                    name: Some("consumer-state-poc".to_string()),
+                    bytes: bytes.into(),
+                },
+                CompileOptions::default(),
+            )
+            .expect("compile_component");
+
+        let ctx = ExecutionContext::new().with_consumer_state(Ducklinky { counter: 42 });
+        let mut inst = sync_rt
+            .instantiate(&compiled, ctx)
+            .expect("instantiate with consumer state");
+
+        // Read + mutate the consumer state through the new accessor.
+        {
+            let cs = inst
+                .consumer_state_mut()
+                .expect("consumer_state_mut returns Some");
+            let state = cs
+                .downcast_mut::<Ducklinky>()
+                .expect("downcast to Ducklinky");
+            assert_eq!(state.counter, 42);
+            state.counter = 100;
+        }
+
+        // Second read sees the mutation — proves &mut aliases the
+        // actual store-owned box, not a snapshot copy.
+        let cs = inst.consumer_state_mut().expect("still Some");
+        let state = cs.downcast_mut::<Ducklinky>().expect("downcast");
+        assert_eq!(state.counter, 100);
+    }
+
+    #[test]
+    fn sync_instance_consumer_state_mut_none_when_unset() {
+        let wat = r#"(component)"#;
+        let bytes = wat::parse_str(wat).expect("wat parse");
+
+        let sync_rt = SyncRuntime::new(RuntimeConfig::default()).unwrap();
+        let compiled = sync_rt
+            .compile_component(
+                ComponentSource::Bytes {
+                    name: Some("no-consumer".to_string()),
+                    bytes: bytes.into(),
+                },
+                CompileOptions::default(),
+            )
+            .expect("compile_component");
+
+        let mut inst = sync_rt
+            .instantiate(&compiled, ExecutionContext::new())
+            .expect("instantiate");
+        assert!(inst.consumer_state_mut().is_none());
     }
 }
