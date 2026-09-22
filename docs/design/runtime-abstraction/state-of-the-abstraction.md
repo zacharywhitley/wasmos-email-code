@@ -163,6 +163,48 @@ wasmos adapter). The two prior blockers landed as:
    types remains a future arc but is no longer prerequisite
    for the Cargo drop.
 
+**ExtensionManager migration arc — deeper type-level closure**
+(wasmos `c7fdc6c2` + ducklink follow-up arc, 2026-09-22):
+after ducklink Path B's Cargo-dep-level closure, a follow-up
+arc retires the wasmtime types INSIDE `ducklink-runtime`'s
+ExtensionManager as well — the wasmtime-typed internals the
+earlier closure only encapsulated behind re-exports. The
+wasmos-side gap the arc needed closed as:
+
+- **`c7fdc6c2` — `RuntimeConfig::sync_dispatch`**. Opt-in flag
+  routing sync `Func::call` on engines wrapped via
+  `SyncRuntime::from_engine`. Fixes an `InstancePre::asyncness`
+  taint the wrapper otherwise inherits from the externally-
+  supplied engine — without the flag, sync dispatch on
+  `from_engine`-wrapped engines panics with wasmtime's fiber-
+  context requirement. This is now the canonical way for
+  consumers to opt into sync `Func::call` on externally
+  supplied engines, and enables `SyncInstance::call_export_reentrant`
+  on such engines.
+
+  **Fragile-but-not-broken observation:** ducklink's
+  `datalink_dynlink_wasmos::install_host_imports` currently
+  runs inside `futures::executor::block_on` with a
+  `tokio::sync::Mutex` reached from the async host body. This
+  works because tokio's `Mutex` doesn't require the tokio
+  reactor to be running — only the runtime primitives that
+  actually schedule I/O do. A genuinely reactor-bound async
+  host body (one awaiting on tokio-driven I/O, timers,
+  channels, etc.) would deadlock under `block_on` and would
+  need a proper sync-adapter shim. Called out here so future
+  authors don't copy the pattern into places where the
+  invariant no longer holds.
+
+**Consumers of `SyncInstance::call_export_reentrant`**:
+ducklink `CoreExecution` (via `39ac622`, already noted above)
+and now also ducklink's ExtensionManager extension-load path
+(via `d9f72e5d`) — the latter pairs the reentrant call with
+`RuntimeConfig::sync_dispatch` so the sync path stays intact
+on `from_engine`-wrapped engines. See ducklink's
+`docs/path-b-closure-plan.md` "Follow-up (2026-09-22)"
+section for the full ExtensionManager arc (six steps +
+Option B macro retirement + wasmos gap #2 + ducklink flip).
+
 **Prior "blocker #3" retired**: an earlier revision of this
 page (368a9357) named `wasmtime::Cache::from_file` as a wasmos
 gap. That was wrong — wasmos has exposed
