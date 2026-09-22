@@ -1,9 +1,9 @@
 //! Per-instantiation execution context (ADR §8, §9, §19).
 //!
-//! [`ExecutionContext`] carries what a `wasmtime::Store<T>`'s
-//! `T` state carries today across the inventory: WASI declaration,
-//! per-instance execution limits, and (Phase 3+) a host-state slot
-//! for the ExtensionServices-shaped ducklink path.
+//! [`ExecutionContext`] carries the per-instantiation state a
+//! `wasmtime::Store<T>`'s `T` typically holds: WASI declaration,
+//! per-instance execution limits, host-import registrations, and
+//! a consumer-supplied `Any`-typed host state slot.
 
 use crate::config::ExecutionLimits;
 use crate::core_imports::CoreImports;
@@ -17,10 +17,10 @@ use crate::wasi::WasiEnvironment;
 /// [`crate::Runtime::instantiate`]. Carries per-instance limits + a
 /// WASI environment description.
 ///
-/// **Growing shape.** Phase 2b adds the [`WasiEnvironment`] slot to
-/// satisfy the hello-world workload. ADR-0029 Phase 6.5.e Session 5
-/// (2026-09-02) adds the `consumer_state` slot to satisfy the
-/// girder-runtime `HostState` workload — see the field's docs.
+/// **Growing shape.** Phase 2b added the [`WasiEnvironment`] slot;
+/// ADR-0029 Phase 6.5.e Session 5 (2026-09-02) added the
+/// `consumer_state` slot for `Any`-typed per-instance host state —
+/// see the field docs.
 #[derive(Default)]
 pub struct ExecutionContext {
     /// Per-instance limits. Override the runtime-level
@@ -73,9 +73,10 @@ pub struct ExecutionContext {
     /// in its internal store at instantiate time and defines it as
     /// a named import on the linker.
     ///
-    /// Motivating workload: fiji-jit-broker's PIC dylink imports
-    /// (`env.__memory_base`, `env.__stack_pointer`, per-symbol
-    /// `GOT.func.*` placeholders). Design doc
+    /// Used by wasi-sdk PIC dylink hosting (`env.__memory_base`,
+    /// `env.__stack_pointer`, per-symbol `GOT.func.*`
+    /// placeholders) and other core-module setups that need
+    /// caller-defined imported globals. Design doc:
     /// `docs/design/runtime-abstraction/phase-6-18-prepared-instance.md`.
     pub core_global_imports:
         ::std::collections::BTreeMap<(String, String), crate::GlobalDescriptor>,
@@ -108,10 +109,9 @@ pub struct ExecutionContext {
     /// downcast in the callback body) and returns
     /// [`crate::EpochDecision`] — either yield-and-update or trap.
     ///
-    /// Motivating workload: girder-runtime's per-turn fairness
-    /// reduction model (§7.4/§8.4) — a turn-actor's `handle`
-    /// yields between epochs under budget and traps over budget.
-    /// See [`crate::EpochCallback`] for the design.
+    /// See [`crate::EpochCallback`] for the design — the shape a
+    /// fairness-scheduled consumer uses to yield-between-epochs
+    /// under budget and trap-over-budget.
     ///
     /// When `None`, the instance runs without periodic epoch
     /// interruption (the runtime's engine ticker still runs
@@ -128,7 +128,7 @@ pub struct ExecutionContext {
     /// the same instance, the callback takes precedence
     /// (`execution_deadline`'s hard-trap timer is suppressed).
     /// The callback body can implement its own deadline logic
-    /// against the consumer state if needed — girder does this.
+    /// against the consumer state if needed.
     pub epoch_callback: Option<std::sync::Arc<dyn crate::EpochCallback>>,
 
     /// Consumer-supplied per-instance state, opaque to the adapter.
@@ -136,17 +136,12 @@ pub struct ExecutionContext {
     /// [`crate::HostCallContext::consumer_state`], which downcasts
     /// back to the caller's concrete type.
     ///
-    /// # Motivating workload — girder-runtime `HostState`
-    ///
-    /// Landed at ADR-0029 Phase 6.5.e Session 5 (2026-09-02) to
-    /// unblock the girder migration's D1 wholesale-adoption arc.
-    /// Girder's `TurnActorInstance` needs its per-actor `HostState`
-    /// (routing, capability grants, loop mailbox, per-actor TVM
-    /// budget, WASI ctx, ...) reachable from
-    /// `girder:actor/host` handlers dispatched by the wasmos-native
-    /// instantiation flow. Without this slot, the adapter's own
-    /// internal store data owns all of it, and the consumer's
-    /// per-instance state has nowhere to live.
+    /// The shape a consumer uses when their per-instance host state
+    /// (routing tables, capability grants, mailbox handles,
+    /// budgets, WASI ctx handles, …) needs to be reachable from
+    /// host-import handlers without every handler routing through
+    /// a global lookup. Landed at ADR-0029 Phase 6.5.e Session 5
+    /// (2026-09-02).
     ///
     /// # Contract on the adapter side
     ///
@@ -156,10 +151,9 @@ pub struct ExecutionContext {
     /// [`crate::HostCallCtxImpl::consumer_state`] on every host-call
     /// dispatch. Handlers pull `&mut T` via
     /// [`crate::HostCallContext::consumer_state::<T>()`]
-    /// (Any downcast) — same shape as the sqlink-pattern
-    /// `install_stateless_host_call(external_linker)` flow the D2
-    /// Session 15b consumer_state fix already supports on both v46
-    /// + v48, so both flows expose the same handler API.
+    /// (Any downcast). Both the wasmos-native instantiation flow
+    /// and the external-Linker install flow expose the same handler
+    /// API.
     ///
     /// # Type contract
     ///
@@ -180,21 +174,45 @@ pub struct ExecutionContext {
     /// Enforcement is per-adapter. Adapters that can't install
     /// the filter SHOULD reject `Some(_)` with
     /// [`crate::CapabilityError`] rather than silently drop
-    /// (per ADR §12 capability honesty). The wasmtime v48 adapter
-    /// accepts the field; the `send_request` override that turns
-    /// acceptance into a wire-level filter is a follow-up
-    /// tracked in THWSP's ADR-0003.
+    /// (per ADR §12 capability honesty). Adapters that accept
+    /// the field but haven't yet wired the `send_request`
+    /// override should note that gap in their own capability
+    /// declaration.
     pub http_allowlist: Option<crate::HttpAllowlist>,
 
     /// Per-instance outbound-socket allowlist for raw wasi:sockets
     /// authority. See [`crate::SocketAllowlist`]. When `None`
     /// (the default), no filter is installed. Adapters that wire
     /// `wasi:sockets/*` install a check via
-    /// `WasiCtxBuilder::socket_addr_check` (wasmtime v48) or the
-    /// equivalent hook; a connect/bind whose `SocketAddr` is not
-    /// in the list is refused before the syscall. THWSP consumes
-    /// this via its N3 network-level enforcement path.
+    /// `WasiCtxBuilder::socket_addr_check` or the equivalent
+    /// hook; a connect/bind whose `SocketAddr` is not in the list
+    /// is refused before the syscall.
     pub socket_allowlist: Option<crate::SocketAllowlist>,
+
+    /// Opt-in strict-registration check for [`Self::host_imports`].
+    /// When `true`, the adapter MUST error at instantiate time if
+    /// any interface the caller registered in `host_imports` is
+    /// not among the component's imports. When `false` (the
+    /// default), unused registrations are silently ignored — a
+    /// consumer that reuses a single [`HostImports`] set across
+    /// several components (only some of which use each interface)
+    /// keeps working.
+    ///
+    /// Strict mode surfaces
+    /// [`crate::RuntimeError::MissingImport`] naming the first
+    /// unused interface. Callers that need the full list can
+    /// iterate their own registrations against
+    /// [`crate::Runtime::metadata`]-style component introspection
+    /// before instantiating.
+    ///
+    /// Motivating workload: none in-tree today — this closes the
+    /// long-standing `TODO(phase-3, workload=strict-registration)`
+    /// in the v48/edge adapters' `host_imports.rs::unused_registrations`
+    /// by making the choice caller-configurable rather than
+    /// forcing a global policy. Consumers that want the tighter
+    /// check (audit / conformance) can opt in without any other
+    /// consumer breaking.
+    pub strict_host_registration: bool,
 }
 
 impl std::fmt::Debug for ExecutionContext {
@@ -215,6 +233,7 @@ impl std::fmt::Debug for ExecutionContext {
                 "epoch_callback",
                 &self.epoch_callback.as_ref().map(|_| "<opaque>"),
             )
+            .field("strict_host_registration", &self.strict_host_registration)
             .finish()
     }
 }
@@ -370,5 +389,67 @@ impl ExecutionContext {
         self.core_table_imports
             .insert((module.into(), name.into()), descriptor);
         self
+    }
+
+    /// Opt into strict host-import registration checking. See
+    /// [`Self::strict_host_registration`] for the full contract.
+    pub fn with_strict_host_registration(mut self, strict: bool) -> Self {
+        self.strict_host_registration = strict;
+        self
+    }
+
+    /// Replace the [`Self::limits`] wholesale. Sits alongside the
+    /// per-field `.with_fuel` / `.with_memory_limit` /
+    /// `.with_deadline` builders — call this when constructing a
+    /// full `ExecutionLimits` up front, then use the field-level
+    /// builders for tweaks.
+    pub fn with_limits(mut self, limits: crate::config::ExecutionLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Attach a per-instance outbound-HTTP allowlist. Adapters
+    /// that wire `wasi:http/outgoing-handler` should install a
+    /// hook that consults this list before opening the socket.
+    /// Builder-style; returns self.
+    pub fn with_http_allowlist(mut self, list: crate::HttpAllowlist) -> Self {
+        self.http_allowlist = Some(list);
+        self
+    }
+
+    /// Attach a per-instance outbound-socket allowlist for raw
+    /// `wasi:sockets/*` connections. Builder-style; returns self.
+    pub fn with_socket_allowlist(mut self, list: crate::SocketAllowlist) -> Self {
+        self.socket_allowlist = Some(list);
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ExecutionLimits;
+
+    #[test]
+    fn default_context_has_expected_empty_state() {
+        let c = ExecutionContext::default();
+        assert!(c.wasi.is_none());
+        assert!(c.host_imports.is_empty());
+        assert!(c.consumer_state.is_none());
+        assert!(c.http_allowlist.is_none());
+        assert!(c.socket_allowlist.is_none());
+        assert!(!c.strict_host_registration);
+    }
+
+    #[test]
+    fn builders_compose_the_expected_context() {
+        let ctx = ExecutionContext::new()
+            .with_limits(ExecutionLimits::default())
+            .with_fuel(1_000_000)
+            .with_memory_limit(64 * 1024 * 1024)
+            .with_strict_host_registration(true);
+        assert_eq!(ctx.limits.fuel, Some(1_000_000));
+        assert_eq!(ctx.limits.memory_bytes, Some(64 * 1024 * 1024));
+        assert!(ctx.strict_host_registration);
     }
 }

@@ -362,6 +362,23 @@ pub struct CompileOptions {
     pub async_override: Option<bool>,
 }
 
+impl CompileOptions {
+    /// Set the cache-key hint. Builder-style; returns self. See
+    /// [`Self::cache_hint`] for semantics.
+    pub fn with_cache_hint(mut self, hint: impl Into<String>) -> Self {
+        self.cache_hint = Some(hint.into());
+        self
+    }
+
+    /// Override the runtime-level async-support flag for this
+    /// specific compilation. Builder-style; returns self. See
+    /// [`Self::async_override`] for semantics.
+    pub fn with_async_override(mut self, enabled: bool) -> Self {
+        self.async_override = Some(enabled);
+        self
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,6 +402,15 @@ mod tests {
         assert!(matches!(c.optimization, OptimizationLevel::Speed));
         assert!(c.async_support);
         assert!(c.allow_host_callback_reentry);
+    }
+
+    #[test]
+    fn compile_options_builders_set_expected_fields() {
+        let opts = CompileOptions::default()
+            .with_cache_hint("component-42")
+            .with_async_override(true);
+        assert_eq!(opts.cache_hint.as_deref(), Some("component-42"));
+        assert_eq!(opts.async_override, Some(true));
     }
 
     #[test]
