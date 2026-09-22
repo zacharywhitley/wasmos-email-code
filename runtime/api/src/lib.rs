@@ -94,7 +94,7 @@ pub use http::{
     HttpAllowlist, HttpAllowlistScheme, HttpHost, HttpRequest, HttpResponse, SocketAddrSpec,
     SocketAllowlist,
 };
-pub use metadata::{RuntimeApiVersion, RuntimeChannel, RuntimeMetadata};
+pub use metadata::{RuntimeApiVersion, RuntimeChannel, RuntimeIdentity, RuntimeMetadata};
 pub use preemption::{
     BoxedPreemptionHandler, PreemptionHandler, PreemptionOutcome, PreemptionSlot, YieldDecision,
 };

@@ -134,3 +134,81 @@ impl fmt::Display for RuntimeMetadata {
         Ok(())
     }
 }
+
+/// Stable, load-bearing identity of a live [`crate::Runtime`] — the
+/// fingerprint consumers HMAC-bind precompiled artefacts to (ADR §22
+/// cache-key inputs). Distinct from [`RuntimeMetadata`], which is a
+/// human-readable diagnostic view:
+///
+/// - [`RuntimeMetadata`] is what an operator prints. Free-form; safe
+///   to extend with new descriptive fields.
+/// - [`RuntimeIdentity`] is what a cache seal binds to. Every field
+///   is load-bearing; changing any of them invalidates artefacts sealed
+///   against the previous identity.
+///
+/// A consumer that stores a precompiled [`crate::CompiledComponent`]
+/// derived under a specific runtime seals the artefact against
+/// `blake3(RuntimeIdentity)` (or any HMAC over the four fields) and
+/// refuses to load an artefact whose seal doesn't match the current
+/// runtime's identity.
+///
+/// `config_hash` is the piece adapters MUST override — an adapter
+/// that returns [`RuntimeIdentity::UNKNOWN_CONFIG_HASH`] here declares
+/// it does not offer a stable cryptographic binding, and consumers
+/// that require one MUST reject that identity rather than treat it as
+/// a valid seal.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct RuntimeIdentity {
+    /// Adapter crate name — e.g. `"wasmos-runtime-wasmtime-v48"`. Static
+    /// per adapter build; changes only when a new adapter ships.
+    pub adapter: Cow<'static, str>,
+    /// Adapter crate version. Different adapter builds produce
+    /// different artefact layouts; the version dimension keeps the
+    /// seal from surviving an adapter upgrade.
+    pub adapter_version: Cow<'static, str>,
+    /// Backend runtime version — the wasmtime / WAMR / V8 version the
+    /// adapter wraps. Distinct dimension from `adapter_version`; a
+    /// wasmtime patch upgrade changes this without moving the
+    /// adapter.
+    pub backend_version: Cow<'static, str>,
+    /// Blake3 hash of the [`crate::RuntimeConfig`] the runtime was
+    /// constructed with, in a canonical form. Distinguishes two
+    /// runtimes from the same adapter that differ only in config
+    /// (e.g. a fuel-enabled engine vs. its `consume_fuel(false)`
+    /// twin). Adapters that don't yet compute a stable hash return
+    /// [`Self::UNKNOWN_CONFIG_HASH`]; consumers that need
+    /// cryptographic binding MUST reject that.
+    pub config_hash: [u8; 32],
+}
+
+impl RuntimeIdentity {
+    /// Sentinel `config_hash` value indicating the adapter does not
+    /// yet offer a stable config fingerprint. All zeros.
+    ///
+    /// Consumers HMAC-binding artefacts to a runtime identity MUST
+    /// treat this as "no cryptographic seal available" and refuse
+    /// rather than accept the zero hash as a legitimate match.
+    pub const UNKNOWN_CONFIG_HASH: [u8; 32] = [0u8; 32];
+
+    /// `true` if this identity's `config_hash` is
+    /// [`Self::UNKNOWN_CONFIG_HASH`] — the "adapter didn't compute a
+    /// hash" sentinel.
+    pub fn has_unknown_config_hash(&self) -> bool {
+        self.config_hash == Self::UNKNOWN_CONFIG_HASH
+    }
+}
+
+impl fmt::Display for RuntimeIdentity {
+    /// Compact single-line form: `adapter@adapter_version/backend_version:config_hash[..8]`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}@{}/{}:",
+            self.adapter, self.adapter_version, self.backend_version
+        )?;
+        for byte in &self.config_hash[..8] {
+            write!(f, "{:02x}", byte)?;
+        }
+        Ok(())
+    }
+}

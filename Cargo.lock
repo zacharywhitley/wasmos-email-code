@@ -7345,10 +7345,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "blake3",
  "bytes",
  "http",
  "http-body",
  "http-body-util",
+ "serde_json",
  "tokio",
  "wasmos-runtime-api",
  "wasmos-runtime-conformance",

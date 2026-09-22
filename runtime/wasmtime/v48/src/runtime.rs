@@ -60,6 +60,13 @@ pub struct WasmtimeV48Runtime {
     /// [`wasmos_runtime_api::EpochCallback`]s to fire on a regular
     /// cadence.
     _epoch_ticker: Option<Arc<EpochTicker>>,
+    /// Blake3 hash of the canonical JSON serialisation of the
+    /// [`RuntimeConfig`] this runtime was built with. Returned via
+    /// [`wasmos_runtime_api::Runtime::identity`] as the load-bearing
+    /// fingerprint consumers HMAC-seal precompiled artefacts
+    /// against. Computed once at construction; cheap to return
+    /// (`[u8; 32]` copy) on every `identity()` call.
+    config_hash: [u8; 32],
 }
 
 impl std::fmt::Debug for WasmtimeV48Runtime {
@@ -109,6 +116,21 @@ impl WasmtimeV48Runtime {
             adapter: Cow::Borrowed(ADAPTER_IDENTITY),
         };
 
+        // Config fingerprint for `Runtime::identity()`. Canonical
+        // JSON via `serde_json::to_vec` — serde-derived Serialize
+        // on RuntimeConfig walks its fields in declaration order, so
+        // the byte sequence is stable across builds for a given
+        // config value. Constructed once; cheap `[u8; 32]` copies
+        // on every identity() call thereafter.
+        //
+        // Falling back to UNKNOWN_CONFIG_HASH on serde failure is
+        // deliberate: identity() must be infallible per the trait
+        // contract, and the sentinel already carries "no cryptographic
+        // binding" semantics that consumers must check anyway.
+        let config_hash = serde_json::to_vec(&config)
+            .map(|bytes| *blake3::hash(&bytes).as_bytes())
+            .unwrap_or(wasmos_runtime_api::RuntimeIdentity::UNKNOWN_CONFIG_HASH);
+
         // Session A: spawn the engine-wide epoch ticker when the
         // config asks for one. Persistent thread; Drop signals stop
         // + join on last-Arc drop.
@@ -121,6 +143,7 @@ impl WasmtimeV48Runtime {
             metadata,
             default_limits: config.default_limits,
             _epoch_ticker: epoch_ticker,
+            config_hash,
         })
     }
 
@@ -207,11 +230,21 @@ impl WasmtimeV48Runtime {
             .epoch_tick_period
             .map(|period| Arc::new(EpochTicker::spawn(engine.clone(), period)));
 
+        // Config fingerprint — same shape as `Self::new`. The
+        // engine may be caller-supplied here but the identity still
+        // covers only the wasmos-visible RuntimeConfig; if the
+        // caller tuned their engine outside wasmos, that is by
+        // definition not part of the wasmos-observable identity.
+        let config_hash = serde_json::to_vec(&config)
+            .map(|bytes| *blake3::hash(&bytes).as_bytes())
+            .unwrap_or(wasmos_runtime_api::RuntimeIdentity::UNKNOWN_CONFIG_HASH);
+
         Ok(Self {
             engine,
             metadata,
             default_limits: config.default_limits,
             _epoch_ticker: epoch_ticker,
+            config_hash,
         })
     }
 
@@ -480,6 +513,15 @@ fn default_capabilities(config: &RuntimeConfig) -> RuntimeCapabilities {
 impl Runtime for WasmtimeV48Runtime {
     fn metadata(&self) -> &RuntimeMetadata {
         &self.metadata
+    }
+
+    fn identity(&self) -> wasmos_runtime_api::RuntimeIdentity {
+        wasmos_runtime_api::RuntimeIdentity {
+            adapter: Cow::Borrowed("wasmos-runtime-wasmtime-v48"),
+            adapter_version: Cow::Borrowed(env!("CARGO_PKG_VERSION")),
+            backend_version: Cow::Borrowed(WASMTIME_VERSION),
+            config_hash: self.config_hash,
+        }
     }
 
     async fn compile_component(

@@ -7,7 +7,7 @@ use crate::component::{CompiledComponent, CompiledModule, ComponentSource, Seria
 use crate::config::CompileOptions;
 use crate::context::ExecutionContext;
 use crate::error::{CapabilityError, RuntimeError, RuntimeResult};
-use crate::metadata::RuntimeMetadata;
+use crate::metadata::{RuntimeIdentity, RuntimeMetadata};
 use crate::preemption::{
     BoxedPreemptionHandler, PreemptionHandler, PreemptionOutcome,
     cooperative_preemption_unavailable,
@@ -37,6 +37,39 @@ pub trait Runtime: Send + Sync + 'static {
     /// Runtime identity + capabilities. Cheap (no allocation, no
     /// I/O); consumers may call frequently.
     fn metadata(&self) -> &RuntimeMetadata;
+
+    /// Stable, load-bearing identity for HMAC-binding of
+    /// precompiled artefacts to this runtime. See
+    /// [`RuntimeIdentity`] for the split between the human-readable
+    /// diagnostic view ([`Self::metadata`]) and the sealed identity
+    /// this returns.
+    ///
+    /// # Default impl
+    ///
+    /// The default derives the three version dimensions from
+    /// [`Self::metadata`] and returns
+    /// [`RuntimeIdentity::UNKNOWN_CONFIG_HASH`] as the
+    /// `config_hash` — the "adapter has not opted into config
+    /// fingerprinting" sentinel. Consumers that require
+    /// cryptographic binding MUST reject an identity carrying the
+    /// unknown-config-hash value (see
+    /// [`RuntimeIdentity::has_unknown_config_hash`]).
+    ///
+    /// Adapters that want cache-seal-compatible identities override
+    /// this and compute a stable hash over the [`crate::RuntimeConfig`]
+    /// (and any adapter-native tuning) they were built with. The
+    /// reference implementation is
+    /// `wasmos-runtime-wasmtime-v48::WasmtimeV48Runtime`, which
+    /// blake3-hashes a canonical JSON encoding of its config.
+    fn identity(&self) -> RuntimeIdentity {
+        let meta = self.metadata();
+        RuntimeIdentity {
+            adapter: meta.adapter.clone(),
+            adapter_version: std::borrow::Cow::Borrowed(""),
+            backend_version: meta.implementation_version.clone(),
+            config_hash: RuntimeIdentity::UNKNOWN_CONFIG_HASH,
+        }
+    }
 
     /// Compile a Wasm component from source bytes/path/precompiled.
     ///
