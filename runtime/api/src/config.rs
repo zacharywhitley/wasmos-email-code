@@ -209,6 +209,45 @@ pub struct RuntimeConfig {
     /// component-model support.
     #[serde(default)]
     pub allow_host_callback_reentry: bool,
+
+    /// Foundational-correctness follow-up (2026-09-22) — opt into
+    /// sync-only host-import wiring so `SyncInstance::call_export_reentrant`
+    /// (wasmtime sync `Func::call`) works on the produced instances.
+    ///
+    /// When `false` (the default), the wasmtime v48 adapter wires
+    /// WASI + registered host imports through wasmtime's `*_async`
+    /// APIs (`add_to_linker_async`, `func_new_async`). Any component
+    /// with imports then produces an `InstancePre` whose
+    /// `Asyncness::Yes` flips the store's `async_required` flag at
+    /// instantiate time — after that, sync `Func::call` on the same
+    /// store is refused with "store configuration requires that
+    /// `*_async` functions are used instead", even when the caller
+    /// disabled `wasm_component_model_async` on their own
+    /// `wasmtime::Config`.
+    ///
+    /// When `true`, the adapter wires everything through wasmtime's
+    /// sync APIs (`add_to_linker_sync`, `func_new`) and uses
+    /// `linker.instantiate` (sync) at instantiate time. Async
+    /// `HostCall::call` bodies are polled via a non-tokio executor
+    /// so consumers registering `SyncHostCall` handlers (which are
+    /// wrapped in `SyncHostCallAdapter` — the async body returns
+    /// `Ready` on first poll) see no change; genuinely async host
+    /// handlers that await tokio primitives are NOT supported in
+    /// sync-dispatch mode.
+    ///
+    /// The primary consumer is a caller that already owns a sync
+    /// `wasmtime::Engine` (e.g. built via
+    /// `Config::new()` + `wasm_component_model(true)`, no
+    /// `wasm_component_model_async`) and wraps it through
+    /// [`crate::Runtime::from_engine`]-style adapter constructors,
+    /// then dispatches guest exports from a CoreExecution-callback
+    /// re-entry site that must not `block_on` a nested tokio runtime.
+    ///
+    /// This flag is orthogonal to
+    /// [`Self::allow_host_callback_reentry`]: the two knobs address
+    /// disjoint reentry shapes and can be enabled independently.
+    #[serde(default)]
+    pub sync_dispatch: bool,
 }
 
 /// serde default fn for [`RuntimeConfig::consume_fuel`]. Returns
@@ -240,6 +279,7 @@ impl Default for RuntimeConfig {
             wasm_multi_memory: false,
             compile_cache: None,
             allow_host_callback_reentry: false,
+            sync_dispatch: false,
         }
     }
 }
@@ -332,6 +372,19 @@ impl RuntimeConfig {
     /// this is `false`).
     pub fn with_consume_fuel(mut self, enable: bool) -> Self {
         self.consume_fuel = enable;
+        self
+    }
+
+    /// Opt into sync-only host-import wiring. Builder-style; returns
+    /// self. See [`Self::sync_dispatch`] for the trade-offs — sync
+    /// mode requires all registered host handlers to be
+    /// synchronously invokable (typically via
+    /// [`crate::HostImports::register_sync`]), and disables
+    /// wasmtime's async component-model paths on the produced
+    /// instances so `SyncInstance::call_export_reentrant` (sync
+    /// `Func::call`) works.
+    pub fn with_sync_dispatch(mut self, enable: bool) -> Self {
+        self.sync_dispatch = enable;
         self
     }
 }
@@ -599,6 +652,13 @@ mod tests {
         assert!(c.required_capabilities.is_none());
         assert!(c.epoch_tick_period.is_none());
         assert!(!c.allow_host_callback_reentry);
+        assert!(!c.sync_dispatch);
+    }
+
+    #[test]
+    fn with_sync_dispatch_sets_the_field() {
+        let c = RuntimeConfig::default().with_sync_dispatch(true);
+        assert!(c.sync_dispatch);
     }
 
     #[test]

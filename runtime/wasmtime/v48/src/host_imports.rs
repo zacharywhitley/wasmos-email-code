@@ -211,6 +211,22 @@ static NEXT_RESOURCE_DISCRIMINANT: AtomicU32 = AtomicU32::new(0);
 /// registered a handler for, install a `func_new_async` closure that
 /// dispatches each method to the caller's [`HostCall`].
 ///
+/// When `sync_dispatch` is `true`, method handlers are wired via
+/// wasmtime's sync [`wasmtime::component::LinkerInstance::func_new`]
+/// instead of `func_new_async`, and resource destructors via
+/// [`wasmtime::component::LinkerInstance::resource`] instead of
+/// `resource_async`. The async `HostCall::call` /
+/// `HostCall::on_resource_drop` bodies are driven to completion via
+/// `futures::executor::block_on` — sync-adapted handlers registered
+/// through [`wasmos_runtime_api::HostImports::register_sync`] return
+/// `Ready` on first poll, so this is a single-poll no-op there.
+/// Genuinely async handlers that await tokio primitives are NOT
+/// supported in sync-dispatch mode; the primary consumer is
+/// re-entry-safe sync dispatch via
+/// [`crate::SyncInstance::call_export_reentrant`] which requires
+/// the store's `async_required` flag to stay `false` post-
+/// instantiate.
+///
 /// The scan is one-shot at instantiate time — the linker is
 /// per-instance, so registrations only affect that specific instance.
 pub(crate) fn wire_host_imports(
@@ -223,6 +239,13 @@ pub(crate) fn wire_host_imports(
     // here at wire time so the HostCallCtxAdapter can look up the
     // discriminant when allocating fresh host-owned resources.
     host_resource_types: &mut HashMap<(String, String), u32>,
+    // Foundational-correctness follow-up (2026-09-22) — mirrors
+    // `RuntimeConfig::sync_dispatch`. When `true`, wire method
+    // handlers + resource dtors through wasmtime's sync
+    // `func_new` / `resource` APIs (with the async trait body
+    // block_on'd via `futures::executor`), so the produced
+    // InstancePre carries `Asyncness::No`.
+    sync_dispatch: bool,
 ) -> RuntimeResult<()> {
     if imports.is_empty() {
         return Ok(());
@@ -288,26 +311,56 @@ pub(crate) fn wire_host_imports(
                 let ty = ResourceType::host_dynamic(discriminant);
                 let drop_handler = Arc::clone(handler);
                 let drop_resource_name = method.to_string();
-                linker_iface
-                    .resource_async(method, ty, move |mut store, rep| {
-                        let drop_handler = Arc::clone(&drop_handler);
-                        let drop_resource_name = drop_resource_name.clone();
-                        Box::new(async move {
+                if sync_dispatch {
+                    // Sync-dispatch mirror: use sync `resource` (not
+                    // `resource_async`) so the InstancePre's
+                    // asyncness stays `No`. The async body from the
+                    // `HostCall::on_resource_drop` trait is polled
+                    // via `futures::executor::block_on` — a sync
+                    // handler wrapped in `SyncHostCallAdapter` returns
+                    // `Ready` on first poll, so this is a single-poll
+                    // no-op there.
+                    linker_iface
+                        .resource(method, ty, move |mut store, rep| {
                             use wasmtime::AsContextMut;
-                            let mut adapter_ctx = HostCallCtxAdapter::new(store.as_context_mut());
+                            let mut adapter_ctx =
+                                HostCallCtxAdapter::new(store.as_context_mut());
                             let mut ctx = HostCallContext::new(&mut adapter_ctx);
-                            drop_handler
-                                .on_resource_drop(&mut ctx, &drop_resource_name, rep)
-                                .await
-                                .map_err(|e| {
-                                    wasmtime::Error::msg(format!(
-                                        "host drop handler for `{drop_resource_name}` \
-                                         failed: {e}"
-                                    ))
-                                })
+                            futures::executor::block_on(
+                                drop_handler
+                                    .on_resource_drop(&mut ctx, &drop_resource_name, rep),
+                            )
+                            .map_err(|e| {
+                                wasmtime::Error::msg(format!(
+                                    "host drop handler for `{drop_resource_name}` \
+                                     failed: {e}"
+                                ))
+                            })
                         })
-                    })
-                    .map_err(instantiation)?;
+                        .map_err(instantiation)?;
+                } else {
+                    linker_iface
+                        .resource_async(method, ty, move |mut store, rep| {
+                            let drop_handler = Arc::clone(&drop_handler);
+                            let drop_resource_name = drop_resource_name.clone();
+                            Box::new(async move {
+                                use wasmtime::AsContextMut;
+                                let mut adapter_ctx =
+                                    HostCallCtxAdapter::new(store.as_context_mut());
+                                let mut ctx = HostCallContext::new(&mut adapter_ctx);
+                                drop_handler
+                                    .on_resource_drop(&mut ctx, &drop_resource_name, rep)
+                                    .await
+                                    .map_err(|e| {
+                                        wasmtime::Error::msg(format!(
+                                            "host drop handler for `{drop_resource_name}` \
+                                             failed: {e}"
+                                        ))
+                                    })
+                            })
+                        })
+                        .map_err(instantiation)?;
+                }
                 // Phase 6.2.b.2 — remember the discriminant so
                 // HostCallCtxAdapter::new_host_resource can look it up
                 // when the HostCall allocates a fresh handle against
@@ -347,45 +400,50 @@ pub(crate) fn wire_host_imports(
             let handler = Arc::clone(handler);
             let method = method.to_string();
 
-            linker_iface
-                .func_new_async(
-                    &method.clone(),
-                    move |mut store, _ty, wt_args: &[Val], wt_results: &mut [Val]| {
-                        let handler = Arc::clone(&handler);
-                        let method = method.clone();
+            if sync_dispatch {
+                // Sync-dispatch mirror of the async wire. Uses
+                // wasmtime's sync `func_new` so the InstancePre's
+                // asyncness derived from imports stays `No`; then
+                // when instantiate runs, the store's
+                // `async_required` flag stays `false` and sibling
+                // sync `Func::call` (via
+                // `SyncInstance::call_export_reentrant`) succeeds on
+                // the same instance. `futures::executor::block_on`
+                // polls the async `HostCall::call` body without
+                // engaging tokio — sync handlers wrapped in
+                // `SyncHostCallAdapter` return `Ready` on first
+                // poll, so this is a single-poll no-op there.
+                linker_iface
+                    .func_new(
+                        &method.clone(),
+                        move |mut store, _ty, wt_args: &[Val], wt_results: &mut [Val]| {
+                            let method = method.clone();
 
-                        // Lift args synchronously so a marshalling
-                        // failure surfaces without needing to await.
-                        // Phase 5.2 — the marshal fns now need
-                        // &mut AdapterHostState (for Value::Resource
-                        // registration). store.data_mut() gives us
-                        // that; non-resource args ignore it.
-                        let lifted: Result<Vec<Value>, RuntimeError> = wt_args
-                            .iter()
-                            .map(|v| wasmtime_to_value(v, store.data_mut()))
-                            .collect();
+                            let args: Vec<Value> = wt_args
+                                .iter()
+                                .map(|v| wasmtime_to_value(v, store.data_mut()))
+                                .collect::<Result<_, _>>()
+                                .map_err(|e| {
+                                    wasmtime::Error::msg(format!(
+                                        "host arg marshalling failed: {e}"
+                                    ))
+                                })?;
 
-                        Box::new(async move {
-                            let args = lifted.map_err(|e| {
-                                wasmtime::Error::msg(format!("host arg marshalling failed: {e}"))
-                            })?;
-                            // Phase 6.2.b.2 — construct the HostCallContext
-                            // wrapping this store, so the HostCall can allocate
-                            // fresh host-owned resource handles inline via
-                            // ctx.new_host_resource(...).
                             let out = {
                                 use wasmtime::AsContextMut;
                                 let mut adapter_ctx =
                                     HostCallCtxAdapter::new(store.as_context_mut());
                                 let mut ctx = HostCallContext::new(&mut adapter_ctx);
-                                handler.call(&mut ctx, &method, args).await.map_err(|e| {
+                                futures::executor::block_on(handler.call(
+                                    &mut ctx,
+                                    &method,
+                                    args,
+                                ))
+                                .map_err(|e| {
                                     wasmtime::Error::msg(format!(
                                         "host handler for `{method}` failed: {e}"
                                     ))
                                 })?
-                                // adapter_ctx + ctx drop here — store's mutable
-                                // borrow is released, so the return-value marshal
-                                // below can call store.data_mut() again.
                             };
 
                             if out.len() != wt_results.len() {
@@ -396,23 +454,92 @@ pub(crate) fn wire_host_imports(
                                     wt_results.len(),
                                 )));
                             }
-                            // Host-import returns are lowered as own<T> from
-                            // the guest's perspective (the host is giving up
-                            // any handle it returns), so pass None to keep
-                            // the pre-Phase-6 single-consume semantics.
                             for (i, v) in out.into_iter().enumerate() {
-                                let wt = value_to_wasmtime(&v, store.data_mut(), None).map_err(|e| {
-                                    wasmtime::Error::msg(format!(
-                                        "host return marshalling failed: {e}"
-                                    ))
-                                })?;
+                                let wt = value_to_wasmtime(&v, store.data_mut(), None)
+                                    .map_err(|e| {
+                                        wasmtime::Error::msg(format!(
+                                            "host return marshalling failed: {e}"
+                                        ))
+                                    })?;
                                 wt_results[i] = wt;
                             }
                             Ok(())
-                        })
-                    },
-                )
-                .map_err(instantiation)?;
+                        },
+                    )
+                    .map_err(instantiation)?;
+            } else {
+                linker_iface
+                    .func_new_async(
+                        &method.clone(),
+                        move |mut store, _ty, wt_args: &[Val], wt_results: &mut [Val]| {
+                            let handler = Arc::clone(&handler);
+                            let method = method.clone();
+
+                            // Lift args synchronously so a marshalling
+                            // failure surfaces without needing to await.
+                            // Phase 5.2 — the marshal fns now need
+                            // &mut AdapterHostState (for Value::Resource
+                            // registration). store.data_mut() gives us
+                            // that; non-resource args ignore it.
+                            let lifted: Result<Vec<Value>, RuntimeError> = wt_args
+                                .iter()
+                                .map(|v| wasmtime_to_value(v, store.data_mut()))
+                                .collect();
+
+                            Box::new(async move {
+                                let args = lifted.map_err(|e| {
+                                    wasmtime::Error::msg(format!(
+                                        "host arg marshalling failed: {e}"
+                                    ))
+                                })?;
+                                // Phase 6.2.b.2 — construct the HostCallContext
+                                // wrapping this store, so the HostCall can allocate
+                                // fresh host-owned resource handles inline via
+                                // ctx.new_host_resource(...).
+                                let out = {
+                                    use wasmtime::AsContextMut;
+                                    let mut adapter_ctx =
+                                        HostCallCtxAdapter::new(store.as_context_mut());
+                                    let mut ctx = HostCallContext::new(&mut adapter_ctx);
+                                    handler.call(&mut ctx, &method, args).await.map_err(
+                                        |e| {
+                                            wasmtime::Error::msg(format!(
+                                                "host handler for `{method}` failed: {e}"
+                                            ))
+                                        },
+                                    )?
+                                    // adapter_ctx + ctx drop here — store's mutable
+                                    // borrow is released, so the return-value marshal
+                                    // below can call store.data_mut() again.
+                                };
+
+                                if out.len() != wt_results.len() {
+                                    return Err(wasmtime::Error::msg(format!(
+                                        "host handler for `{method}` returned {} values, \
+                                         component expects {}",
+                                        out.len(),
+                                        wt_results.len(),
+                                    )));
+                                }
+                                // Host-import returns are lowered as own<T> from
+                                // the guest's perspective (the host is giving up
+                                // any handle it returns), so pass None to keep
+                                // the pre-Phase-6 single-consume semantics.
+                                for (i, v) in out.into_iter().enumerate() {
+                                    let wt = value_to_wasmtime(&v, store.data_mut(), None)
+                                        .map_err(|e| {
+                                            wasmtime::Error::msg(format!(
+                                                "host return marshalling failed: {e}"
+                                            ))
+                                        })?;
+                                    wt_results[i] = wt;
+                                }
+                                Ok(())
+                            })
+                        },
+                    )
+                    .map_err(instantiation)?;
+            }
         }
     }
 

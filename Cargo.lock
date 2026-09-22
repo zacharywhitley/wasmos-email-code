@@ -1860,6 +1860,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "datalink-dynlink-wasmos"
+version = "0.1.0"
+source = "git+https://github.com/tegmentum/datalink.git?tag=v0.2.0#4edf501aa84b24fa24d5a1b5a89b4523cff7553f"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bytes",
+ "tokio",
+ "wasmos-runtime-api",
+]
+
+[[package]]
 name = "debugid"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1971,6 +1983,7 @@ version = "0.1.0"
 dependencies = [
  "datalink-contract",
  "datalink-dynlink",
+ "datalink-dynlink-wasmos",
  "fs2",
  "hex",
  "sha2",
@@ -7357,6 +7370,7 @@ dependencies = [
  "async-trait",
  "blake3",
  "bytes",
+ "futures",
  "http",
  "http-body",
  "http-body-util",

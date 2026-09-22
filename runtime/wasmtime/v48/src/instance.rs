@@ -80,6 +80,16 @@ pub(crate) struct WasmtimeInstance {
     /// `install_preemption_handler(module, name, ...)` arguments
     /// before touching the store's `preemption_slot` mutex.
     pub(crate) preemption_yield_import: Option<(String, String)>,
+    /// Foundational-correctness follow-up (2026-09-22) — snapshot of
+    /// [`wasmos_runtime_api::RuntimeConfig::sync_dispatch`] at
+    /// instantiate time. When `true`, [`Self::call_export`] uses
+    /// wasmtime's sync `Func::call` (via [`invoke_func_sync`])
+    /// instead of `Func::call_async` — matching the sync host-import
+    /// wiring done during instantiate, so the store's
+    /// `async_required` flag stays `false` and the sibling
+    /// `SyncInstance::call_export_reentrant` succeeds on the same
+    /// instance across subsequent calls.
+    pub(crate) sync_dispatch: bool,
 }
 
 impl Drop for WasmtimeInstance {
@@ -318,7 +328,19 @@ impl InstanceImpl for WasmtimeInstance {
 
     async fn call_export(&mut self, name: &str, args: &[Value]) -> RuntimeResult<Vec<Value>> {
         let func = resolve_export(&self.raw, &mut self.store, name)?;
-        invoke_func(func, &mut self.store, args).await
+        if self.sync_dispatch {
+            // Foundational-correctness follow-up (2026-09-22) — sync
+            // dispatch mode. Wire matches sync host-import wiring at
+            // instantiate: use wasmtime's sync `Func::call` so the
+            // store's `async_required` flag stays `false` and a
+            // subsequent `SyncInstance::call_export_reentrant`
+            // succeeds on the same instance. `call_export` remains
+            // `async fn` at the trait level; the body just doesn't
+            // hit any `.await` in sync mode.
+            invoke_func_sync(func, &mut self.store, args)
+        } else {
+            invoke_func(func, &mut self.store, args).await
+        }
     }
 
     async fn get_export(&mut self, name: &str) -> RuntimeResult<ExportHandle> {
@@ -358,7 +380,11 @@ impl InstanceImpl for WasmtimeInstance {
             )));
         }
         // `func` is Copy — safe to snapshot for the async call.
-        invoke_func(wt.func, &mut self.store, args).await
+        if self.sync_dispatch {
+            invoke_func_sync(wt.func, &mut self.store, args)
+        } else {
+            invoke_func(wt.func, &mut self.store, args).await
+        }
     }
 
     /// Phase 6.10 D1 Session 2 — swap `handler` into the store's

@@ -104,6 +104,16 @@ wasmparser = { workspace = true }
 # needs to hand the guest's outgoing-response back out of the call.
 tokio = { workspace = true, features = ["fs", "sync", "macros"] }
 
+# `futures` — non-tokio poll driver used by the sync-dispatch host-import
+# wire (`RuntimeConfig::sync_dispatch = true`). The async `HostCall::call`
+# body registered via `func_new` in that mode is polled to completion via
+# `futures::executor::block_on`; SyncHostCallAdapter's `call` future
+# returns `Ready` on first poll so this is a single-poll no-op there.
+# `futures::executor` is NOT tokio, so nesting inside a live tokio runtime
+# does not trigger tokio's "cannot start a runtime from within a runtime"
+# panic.
+futures = { workspace = true }
+
 # `async-trait` because the Runtime trait uses it.
 async-trait = "0.1"
 

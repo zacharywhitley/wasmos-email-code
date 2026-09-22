@@ -74,6 +74,18 @@ pub struct WasmtimeV48Runtime {
     /// engine) and whether to reject caller-supplied fuel budgets
     /// with a CapabilityError.
     consume_fuel: bool,
+    /// Foundational-correctness follow-up (2026-09-22) — snapshot of
+    /// [`wasmos_runtime_api::RuntimeConfig::sync_dispatch`] at
+    /// construction. Instantiate consults it to decide between the
+    /// async wire (`add_to_linker_async`, `func_new_async`,
+    /// `instantiate_async`) and the sync wire
+    /// (`add_to_linker_sync`, `func_new`, `linker.instantiate`);
+    /// the flag is threaded onto each [`WasmtimeInstance`] so
+    /// [`Instance::call_export`] picks the matching sync `Func::call`
+    /// path — keeping the store's `async_required` flag `false`
+    /// end-to-end so `SyncInstance::call_export_reentrant` succeeds
+    /// on the produced instance.
+    sync_dispatch: bool,
 }
 
 impl std::fmt::Debug for WasmtimeV48Runtime {
@@ -166,6 +178,7 @@ impl WasmtimeV48Runtime {
             _epoch_ticker: epoch_ticker,
             config_hash,
             consume_fuel: config.consume_fuel,
+            sync_dispatch: config.sync_dispatch,
         })
     }
 
@@ -268,6 +281,7 @@ impl WasmtimeV48Runtime {
             _epoch_ticker: epoch_ticker,
             config_hash,
             consume_fuel: config.consume_fuel,
+            sync_dispatch: config.sync_dispatch,
         })
     }
 
@@ -904,7 +918,21 @@ impl Runtime for WasmtimeV48Runtime {
         // consumer can override wasi behaviour if they need to;
         // silent last-wins.
         let mut linker = wasmtime::component::Linker::<AdapterHostState>::new(&self.engine);
-        wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(instantiation)?;
+        // Foundational-correctness follow-up (2026-09-22) — sync/async
+        // wire branch. `sync_dispatch` mode uses wasmtime's sync
+        // `add_to_linker_sync` + `func_new` so the produced
+        // InstancePre's asyncness stays `No`; the store's
+        // `async_required` flag then stays `false` post-instantiate
+        // and sibling sync `Func::call` (via
+        // `SyncInstance::call_export_reentrant`) succeeds. The two
+        // branches wire the same wasi + host-import surface — sync
+        // mode is a pure dispatch-shape difference, not a capability
+        // reduction.
+        if self.sync_dispatch {
+            wasmtime_wasi::p2::add_to_linker_sync(&mut linker).map_err(instantiation)?;
+        } else {
+            wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(instantiation)?;
+        }
         // Phase 8a — wasi:http. `add_only_http_to_linker_async` wires
         // only the wasi:http interfaces (not the wasi:cli/etc. that
         // `p2::add_to_linker_async` already covered), so the two calls
@@ -924,8 +952,13 @@ impl Runtime for WasmtimeV48Runtime {
             .map(|w| w.enable_http)
             .unwrap_or(true);
         if http_enabled {
-            wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker)
-                .map_err(instantiation)?;
+            if self.sync_dispatch {
+                wasmtime_wasi_http::p2::add_only_http_to_linker_sync(&mut linker)
+                    .map_err(instantiation)?;
+            } else {
+                wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker)
+                    .map_err(instantiation)?;
+            }
         }
         wire_host_imports(
             &self.engine,
@@ -933,6 +966,7 @@ impl Runtime for WasmtimeV48Runtime {
             wt_component,
             &context.host_imports,
             &mut host_state.host_resource_types,
+            self.sync_dispatch,
         )?;
         // Opt-in strict-registration check: fail early when the caller
         // registered a handler for an interface the guest doesn't
@@ -1175,10 +1209,24 @@ impl Runtime for WasmtimeV48Runtime {
         // there to explain the pattern in comment. Discard.
         let _ = raw;
 
-        let raw_instance = linker
-            .instantiate_async(&mut store, wt_component)
-            .await
-            .map_err(instantiation)?;
+        let raw_instance = if self.sync_dispatch {
+            // Sync-dispatch instantiate: mirror the sync host-import
+            // wire. The InstancePre's asyncness is `No` (every method
+            // handler was registered via `func_new`, WASI via
+            // `add_to_linker_sync`), so `linker.instantiate` succeeds
+            // without flipping the store's `async_required` flag.
+            // Post-instantiate the store still supports sync
+            // `Func::call` — that's what
+            // `SyncInstance::call_export_reentrant` needs.
+            linker
+                .instantiate(&mut store, wt_component)
+                .map_err(instantiation)?
+        } else {
+            linker
+                .instantiate_async(&mut store, wt_component)
+                .await
+                .map_err(instantiation)?
+        };
 
         // ADR-0029 Phase 6.22 — stash the raw Instance on
         // AdapterHostState so host-callback handlers dispatched
@@ -1213,6 +1261,7 @@ impl Runtime for WasmtimeV48Runtime {
             deadline_timer,
             preemption_yield_import,
             instance_id: next_instance_id(),
+            sync_dispatch: self.sync_dispatch,
         })))
     }
 
