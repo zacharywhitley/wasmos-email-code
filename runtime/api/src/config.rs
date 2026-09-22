@@ -20,6 +20,17 @@ use crate::capability::RuntimeCapabilities;
 /// runtime-native tuning (fuel budgets on wasmtime, pooling allocator
 /// slot counts, `WasmBacktraceDetails::Environment`, …) expose those
 /// via their own adapter-specific config type.
+/// # Forwards-compatibility
+///
+/// Prefer the builder methods (`.with_optimization`,
+/// `.with_async_support`, …) plus `..Default::default()` over
+/// exhaustive struct-literal construction. Wasmos adds new fields
+/// as workload derivation surfaces them, and downstream sites
+/// that use `..Default::default()` (or the builders) survive
+/// those additions without a compile-error ripple. Phase 6.22's
+/// `allow_host_callback_reentry` field landing broke tvm-wasm's
+/// exhaustive struct-literal sites — a real signal that the
+/// pattern is worth adopting.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct RuntimeConfig {
     /// Compile-time optimisation policy for the runtime. Adapters map
@@ -120,6 +131,61 @@ pub struct RuntimeConfig {
     /// component-model support.
     #[serde(default)]
     pub allow_host_callback_reentry: bool,
+}
+
+impl RuntimeConfig {
+    /// Set the optimization level. Builder-style; returns self.
+    pub fn with_optimization(mut self, level: OptimizationLevel) -> Self {
+        self.optimization = level;
+        self
+    }
+
+    /// Toggle async support. Builder-style; returns self.
+    pub fn with_async_support(mut self, enabled: bool) -> Self {
+        self.async_support = enabled;
+        self
+    }
+
+    /// Set the default execution limits every instance inherits.
+    /// Builder-style; returns self.
+    pub fn with_default_limits(mut self, limits: ExecutionLimits) -> Self {
+        self.default_limits = limits;
+        self
+    }
+
+    /// Set the required-capabilities gate. Builder-style; returns self.
+    pub fn with_required_capabilities(mut self, caps: RuntimeCapabilities) -> Self {
+        self.required_capabilities = Some(caps);
+        self
+    }
+
+    /// Set the profiling strategy. Builder-style; returns self.
+    pub fn with_profiling(mut self, strategy: ProfilingStrategy) -> Self {
+        self.profiling = strategy;
+        self
+    }
+
+    /// Set the instance-allocation strategy. Builder-style; returns self.
+    pub fn with_allocation_strategy(mut self, strategy: AllocationStrategy) -> Self {
+        self.allocation_strategy = strategy;
+        self
+    }
+
+    /// Set the engine-wide epoch tick cadence. Builder-style; returns
+    /// self. See the field's docstring for guidance on typical values.
+    pub fn with_epoch_tick_period(mut self, period: std::time::Duration) -> Self {
+        self.epoch_tick_period = Some(period);
+        self
+    }
+
+    /// Opt into host-callback reentry — the wasmos-native equivalent
+    /// of wasmtime's re-entrancy-via-Caller pattern. Builder-style;
+    /// returns self. See the field's docstring for the streams /
+    /// futures / threading trade-off. Phase 6.22.
+    pub fn with_host_callback_reentry(mut self) -> Self {
+        self.allow_host_callback_reentry = true;
+        self
+    }
 }
 
 /// Portable instance-allocation strategy — mirrors wasmtime's
@@ -294,4 +360,48 @@ pub struct CompileOptions {
     /// `None` means "inherit runtime default". `Some(true)` forces
     /// on; `Some(false)` forces off.
     pub async_override: Option<bool>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_has_expected_defaults() {
+        let c = RuntimeConfig::default();
+        assert!(matches!(c.optimization, OptimizationLevel::Balanced));
+        assert!(!c.async_support);
+        assert!(c.required_capabilities.is_none());
+        assert!(c.epoch_tick_period.is_none());
+        assert!(!c.allow_host_callback_reentry);
+    }
+
+    #[test]
+    fn builders_return_a_modified_config() {
+        let c = RuntimeConfig::default()
+            .with_optimization(OptimizationLevel::Speed)
+            .with_async_support(true)
+            .with_host_callback_reentry();
+        assert!(matches!(c.optimization, OptimizationLevel::Speed));
+        assert!(c.async_support);
+        assert!(c.allow_host_callback_reentry);
+    }
+
+    #[test]
+    fn builders_are_order_independent() {
+        // Same fields set via different call orders should yield
+        // the same config — mixing builder+struct-literal patterns
+        // gives predictable results.
+        let a = RuntimeConfig::default()
+            .with_optimization(OptimizationLevel::SpeedAndSize)
+            .with_async_support(true);
+        let b = RuntimeConfig::default()
+            .with_async_support(true)
+            .with_optimization(OptimizationLevel::SpeedAndSize);
+        assert_eq!(
+            format!("{a:?}"),
+            format!("{b:?}"),
+            "builder order should not affect the final config"
+        );
+    }
 }
