@@ -1,17 +1,17 @@
 # State of the ADR-0029 wasmos runtime abstraction
 
-**As of 2026-09-21** (Phase 6.22 arc COMPLETE + follow-up polish
-arc COMPLETE — every wasmos-side blocker for ducklink's Path B
-migration is shipped, all three ducklink-family consumers are
-fully typed via `#[host_iface(sync)]`, four ducklink-host
-consumer files (`replicate.rs`, `ui_server.rs`, `httpd.rs`,
-`quack_server.rs`) no longer name `wasmtime::component::ResourceAny`
-directly, forwards-compat builders on the three main
-field-holding config types insulate consumers from future
-wasmos field additions. Consumer-side ducklink `lib.rs` migration
-+ `ExtensionServices` trait break for `primary_nested_exec`
-retirement remain as consumer-scoped follow-ups tracked in
-`~/git/ducklink/docs/wasmos-migration-recipe.md`).
+**As of 2026-09-22** (Phase 6.22 + Phase 6.24 arcs COMPLETE —
+every wasmos-side blocker for ducklink's Path B migration is
+shipped. Phase 6.24 ships the CROSS-instance sync reentry
+primitive that Phase 6.22's same-instance
+`ReentryCapability::call_export_sync` explicitly did not cover —
+ducklink's `primary_nested_exec` is a cross-instance reentry
+(extension SyncInstance's callback back into core SyncInstance's
+store) and needed a wasmos-supported primitive to survive the
+`CoreExecution → SyncInstance` swap. Consumer-side ducklink
+`lib.rs` migration is now a pure consumer-scope arc — no more
+wasmos-side gaps tracked in
+`~/git/ducklink/docs/path-b-closure-plan.md`).
 
 Consolidation of where the wasmos runtime abstraction stands,
 what's proven, what's known-gap, and what the next work items
@@ -19,6 +19,59 @@ are — so a future session can pick up without re-reading the
 whole Phase 6 landing chain.
 
 ## Recent completions
+
+**Phase 6.24 — cross-instance sync reentry primitive**
+(2026-09-22, wasmos commits `958d5d66`, `d25b2e67`):
+
+Closes the last wasmos-side gap for ducklink's Path B closure.
+Phase 6.22's `ReentryCapability::call_export_sync` is explicitly
+same-instance only ("Reentry across instances is a separate
+future primitive" per its docstring). Ducklink's flow is
+cross-instance: extension SyncInstance's host handler needs to
+dispatch a nested export on the core SyncInstance, which
+`ReentryCapability` cannot reach.
+
+- **`958d5d66` — Phase 6.24 design doc**. Sibling to Phase 6.22.
+  Documents the three ducklink-side layers (host drives core;
+  core's callback-dispatch enters extension; extension's
+  nested-exec wants back into core), the four alternatives
+  considered (safe cross-instance-ctx API; sync_export_bridge
+  extension; ducklink restructure; Path B partial), and the
+  choice: a small unsafe adapter-internal primitive matching the
+  raw-pointer pattern ducklink's `primary_nested_exec` already
+  uses today.
+- **`d25b2e67` — Phase 6.24 implementation + tests**. Ships
+  `SyncCrossInstanceHandle` + `SyncInstance::cross_instance_reentry_handle`
+  in the v48 adapter. Adds `InstanceImpl::as_any_mut` (default
+  None; v48 override returns Some(self)) as the adapter-internal
+  downcast seam. Handle is `Copy + Send + Sync` so consumers can
+  stash it in TLS + RAII guards without ceremony. Dispatch is via
+  the existing `sync_export_bridge::call_export_with_resources`
+  — the primitive makes reaching it from a `SyncInstance` a
+  supported wasmos operation rather than a consumer-side
+  raw-pointer stunt. Round-trip test with two SyncInstances (one
+  as source, one as target with a sync host handler that calls
+  through the primitive) verifies end-to-end.
+
+**Discovery during implementation:** cross-instance dispatch
+works under the DEFAULT config
+(`allow_host_callback_reentry = false`) too, unlike Phase 6.22's
+same-instance reentry which requires the config knob. wasmtime's
+`may_enter` gate tracks per-instance; when target's host handler
+fires, target is entered but source is not, so may_enter on source
+has no reason to reject. **Consumers using Phase 6.24 don't have
+to trade away `wasm_component_model_async` / concurrency support
+/ streams / futures / component-model threading.** This is a
+genuinely stronger guarantee than the same-instance primitive.
+Both tests (with knob on and off) lock the parity.
+
+**Consumer path:** ducklink's `primary_nested_exec` rewires from
+raw `*mut Store<CoreStoreState>` + `*const Instance` pointers
+onto a stashed `SyncCrossInstanceHandle`. The unsafe pattern
+stays (the primitive doesn't erase the invariants — target
+quiescent, single-thread pin, no aliasing borrows) but the raw
+wasmtime types disappear from consumer signatures, unblocking
+Slice 3 of the path-b-closure-plan.md arc.
 
 **Phase 6.22 + companions — ducklink Path B unblock arc**
 (2026-09-17 to 2026-09-21, wasmos commits `bedff545`,
