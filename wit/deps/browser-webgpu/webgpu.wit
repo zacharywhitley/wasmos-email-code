@@ -1669,6 +1669,26 @@ interface gpu {
             indirect-offset: u64,
         );
 
+        /// v0.9 fused-crossing shortcut for the per-kernel dispatch
+        /// pattern that dominates ML runtimes' compute passes:
+        /// `set-pipeline(pipeline)` + `set-bind-group(0, group, [])`
+        /// + `dispatch-workgroups(x, y, z)` collapsed into one host
+        /// trap. The kernel-loop's inner triple ships as 1 crossing
+        /// rather than 3. Bind group is always slot 0 with no
+        /// dynamic offsets; if a caller needs a different slot or
+        /// dynamic-offsets they must emit the separate set-* /
+        /// dispatch-* calls. The wire-slot analog of
+        /// `device.dispatch-compute-one` but at the per-pass loop
+        /// scope, targeting runtimes (ExecuTorch, LiteRT) that
+        /// amortize encoder+pass+submit across many dispatches.
+        dispatch-configured: func(
+            pipeline:   borrow<compute-pipeline>,
+            bind-group: borrow<bind-group>,
+            workgroup-count-x: u32,
+            workgroup-count-y: u32,
+            workgroup-count-z: u32,
+        );
+
         /// `pass.end()`. Consumes the pass — drop after this call.
         %end: func();
     }
