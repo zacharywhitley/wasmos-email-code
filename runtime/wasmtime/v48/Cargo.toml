@@ -108,14 +108,14 @@ tokio = { workspace = true, features = ["fs", "sync", "macros"] }
 async-trait = "0.1"
 
 # blake3 for the `Runtime::identity()` config fingerprint. Hashed
-# over a canonical serialisation of the RuntimeConfig so
-# precompiled-artefact HMAC seals rebind cleanly when the runtime
-# is reconstructed under the same config.
+# over a canonical serialisation of the RuntimeConfig + adapter
+# tuning so precompiled-artefact HMAC seals rebind cleanly when the
+# runtime is reconstructed under the same config.
 blake3 = { workspace = true }
-# serde_json for the canonical config serialisation the blake3
-# hash covers. serde-derived Serialize on RuntimeConfig is stable
-# across builds; using JSON keeps the encoding human-inspectable
-# (matters for the `wasmos runtime info` diagnostic path).
+# serde + serde_json for the canonical config serialisation the
+# blake3 hash covers, and for the adapter-native
+# `WasmtimeV48Tuning` struct's Serialize/Deserialize derives.
+serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 
 [features]

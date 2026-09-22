@@ -101,6 +101,41 @@ pub struct RuntimeConfig {
     #[serde(default)]
     pub epoch_tick_period: Option<Duration>,
 
+    /// W4 — Enable the WASM exception-handling proposal. Off by
+    /// default (matches wasmtime's default). Consumers that need
+    /// C++ exceptions or the try/throw/catch flavours from
+    /// component-model-async flip this on.
+    ///
+    /// Portable: any WASM engine can implement the exception-
+    /// handling proposal. Adapters that don't support it and see
+    /// this set to `true` reject at construction with a
+    /// [`crate::CapabilityError`] naming
+    /// [`crate::capability::well_known::WASM_EXCEPTIONS`].
+    #[serde(default)]
+    pub wasm_exceptions: bool,
+
+    /// W4 — Enable the WASM memory64 proposal (64-bit linear
+    /// memory addressing). Off by default. Wasm32-wasip2 doesn't
+    /// need it; wasm64-wasip2 and any 64-bit-addressing component
+    /// requires this on.
+    ///
+    /// Portable: WASM spec feature. Adapters without memory64
+    /// support reject at construction with a
+    /// [`crate::CapabilityError`].
+    #[serde(default)]
+    pub wasm_memory64: bool,
+
+    /// W4 — Enable the WASM multi-memory proposal (multiple linear
+    /// memories per module). Off by default. Consumers with
+    /// multi-pool memory strategies (see tvm-guest-mm) flip this
+    /// on.
+    ///
+    /// Portable: WASM spec feature. Adapters without multi-memory
+    /// support reject at construction with a
+    /// [`crate::CapabilityError`].
+    #[serde(default)]
+    pub wasm_multi_memory: bool,
+
     /// W1 — On-disk compile cache. When `Some`, the adapter wires
     /// its native compilation-artefact cache to the named directory
     /// (creating it if missing) with the optional size cap. When
@@ -213,6 +248,27 @@ impl RuntimeConfig {
     /// self. See [`Self::compile_cache`] for semantics.
     pub fn with_compile_cache(mut self, cache: CompileCacheConfig) -> Self {
         self.compile_cache = Some(cache);
+        self
+    }
+
+    /// Enable the WASM exception-handling proposal (W4).
+    /// Builder-style; returns self.
+    pub fn with_wasm_exceptions(mut self, enable: bool) -> Self {
+        self.wasm_exceptions = enable;
+        self
+    }
+
+    /// Enable the WASM memory64 proposal (W4). Builder-style;
+    /// returns self.
+    pub fn with_wasm_memory64(mut self, enable: bool) -> Self {
+        self.wasm_memory64 = enable;
+        self
+    }
+
+    /// Enable the WASM multi-memory proposal (W4). Builder-style;
+    /// returns self.
+    pub fn with_wasm_multi_memory(mut self, enable: bool) -> Self {
+        self.wasm_multi_memory = enable;
         self
     }
 }

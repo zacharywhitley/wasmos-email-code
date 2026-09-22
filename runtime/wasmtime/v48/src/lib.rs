@@ -59,6 +59,7 @@ pub mod sync_export_bridge;
 #[cfg(feature = "sync-facade")]
 pub mod sync_runtime;
 pub mod sync_store_state;
+mod tuning;
 mod value;
 
 pub use sync_store_state::SyncStoreState;
@@ -68,6 +69,7 @@ pub use sync_runtime::{SyncCrossInstanceHandle, SyncInstance, SyncRuntime};
 
 pub use compiled::{WasmtimeCompiledComponent, WasmtimeCompiledModule};
 pub use runtime::{WasmtimeV48Runtime, precompile_component};
+pub use tuning::WasmtimeV48Tuning;
 
 /// The wasmtime crate version this adapter is built against. Reported
 /// via [`wasmos_runtime_api::RuntimeMetadata::implementation_version`].

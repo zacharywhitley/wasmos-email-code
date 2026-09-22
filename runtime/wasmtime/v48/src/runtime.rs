@@ -37,6 +37,7 @@ use crate::host_imports::wire_host_imports;
 use crate::host_state::AdapterHostState;
 use crate::instance::{WasmtimeInstance, next_instance_id};
 use crate::shared_memory::WasmtimeSharedMemory;
+use crate::tuning::{self, WasmtimeV48Tuning};
 use crate::{ADAPTER_IDENTITY, WASMTIME_VERSION};
 
 /// The wasmtime 48 LTS runtime implementation.
@@ -90,6 +91,24 @@ impl WasmtimeV48Runtime {
     /// config's `required_capabilities` names anything this adapter
     /// does not provide (ADR section 13).
     pub fn new(config: RuntimeConfig) -> RuntimeResult<Self> {
+        Self::new_with_tuning(config, WasmtimeV48Tuning::default())
+    }
+
+    /// Adapter-native constructor that also takes wasmtime-specific
+    /// tuning knobs — the ADR §17 native escape hatch for
+    /// configuration that has no portable analogue on
+    /// [`RuntimeConfig`]. See [`WasmtimeV48Tuning`] for the knobs
+    /// and the design rationale.
+    ///
+    /// Both the portable [`RuntimeConfig`] and the adapter-native
+    /// [`WasmtimeV48Tuning`] participate in
+    /// [`wasmos_runtime_api::Runtime::identity`] — changing either
+    /// invalidates precompiled artefacts sealed against the
+    /// previous identity.
+    pub fn new_with_tuning(
+        config: RuntimeConfig,
+        tuning: WasmtimeV48Tuning,
+    ) -> RuntimeResult<Self> {
         let capabilities = default_capabilities(&config);
 
         // ADR section 13 — fail before instantiation on capability
@@ -105,7 +124,7 @@ impl WasmtimeV48Runtime {
             }
         }
 
-        let engine = build_engine(&config)?;
+        let engine = build_engine_with_tuning(&config, &tuning)?;
 
         let metadata = RuntimeMetadata {
             api_version: API_VERSION,
@@ -116,18 +135,14 @@ impl WasmtimeV48Runtime {
             adapter: Cow::Borrowed(ADAPTER_IDENTITY),
         };
 
-        // Config fingerprint for `Runtime::identity()`. Canonical
-        // JSON via `serde_json::to_vec` — serde-derived Serialize
-        // on RuntimeConfig walks its fields in declaration order, so
+        // Config fingerprint for `Runtime::identity()`. Hashes a
+        // canonical JSON serialisation of the (config, tuning)
+        // tuple so adapter-native tuning also participates in
+        // identity distinctness. Serde-derived Serialize on
+        // RuntimeConfig walks its fields in declaration order, so
         // the byte sequence is stable across builds for a given
-        // config value. Constructed once; cheap `[u8; 32]` copies
-        // on every identity() call thereafter.
-        //
-        // Falling back to UNKNOWN_CONFIG_HASH on serde failure is
-        // deliberate: identity() must be infallible per the trait
-        // contract, and the sentinel already carries "no cryptographic
-        // binding" semantics that consumers must check anyway.
-        let config_hash = serde_json::to_vec(&config)
+        // config+tuning value pair.
+        let config_hash = serde_json::to_vec(&(&config, &tuning))
             .map(|bytes| *blake3::hash(&bytes).as_bytes())
             .unwrap_or(wasmos_runtime_api::RuntimeIdentity::UNKNOWN_CONFIG_HASH);
 
@@ -263,7 +278,20 @@ impl WasmtimeV48Runtime {
 /// construct the `Engine`. Every knob mapping here is deliberate — a
 /// future wasmtime version that changes a knob shape lands as a
 /// change to this fn body only.
+///
+/// Peer helper for the tuning-free path — delegates to
+/// [`build_engine_with_tuning`] with default tuning.
 fn build_engine(config: &RuntimeConfig) -> RuntimeResult<wasmtime::Engine> {
+    build_engine_with_tuning(config, &WasmtimeV48Tuning::default())
+}
+
+/// Adapter-native variant of [`build_engine`] that also applies
+/// wasmtime-specific tuning knobs after every portable knob has been
+/// mapped. Called from [`WasmtimeV48Runtime::new_with_tuning`].
+fn build_engine_with_tuning(
+    config: &RuntimeConfig,
+    tuning: &WasmtimeV48Tuning,
+) -> RuntimeResult<wasmtime::Engine> {
     let mut cfg = wasmtime::Config::new();
 
     // Component Model is always on — universally required per Phase 0
@@ -299,6 +327,13 @@ fn build_engine(config: &RuntimeConfig) -> RuntimeResult<wasmtime::Engine> {
         cfg.wasm_component_model_async(true);
         cfg.wasm_component_model_error_context(true);
     }
+
+    // W4 portable knobs — WASM proposal toggles. Default is off
+    // (matches wasmtime's own defaults); consumers that need them
+    // flip via `RuntimeConfig::with_wasm_*`.
+    cfg.wasm_exceptions(config.wasm_exceptions);
+    cfg.wasm_memory64(config.wasm_memory64);
+    cfg.wasm_multi_memory(config.wasm_multi_memory);
 
     // Async support: in wasmtime 42+ `Config::async_support` is a
     // no-op — the store's async-ness is derived from the runtime
@@ -406,6 +441,11 @@ fn build_engine(config: &RuntimeConfig) -> RuntimeResult<wasmtime::Engine> {
         wasmos_runtime_api::config::ProfilingStrategy::VTune => wasmtime::ProfilingStrategy::VTune,
     };
     cfg.profiler(wt_strategy);
+
+    // W4 adapter-native tuning — wasmtime-specific knobs with no
+    // portable analogue. Applied after every portable knob so that
+    // future overlap ordering is unambiguous.
+    tuning::apply(&mut cfg, tuning);
 
     // W1 — on-disk compile cache. Wasmtime's `Cache` is initialised
     // from a `CacheConfig` naming the directory (created on first

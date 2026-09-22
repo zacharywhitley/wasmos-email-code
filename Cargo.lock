@@ -7350,6 +7350,7 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
