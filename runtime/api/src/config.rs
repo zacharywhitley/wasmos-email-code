@@ -32,7 +32,7 @@ use crate::capability::RuntimeCapabilities;
 /// `allow_host_callback_reentry` field landing broke tvm-wasm's
 /// exhaustive struct-literal sites — a real signal that the
 /// pattern is worth adopting.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RuntimeConfig {
     /// Compile-time optimisation policy for the runtime. Adapters map
     /// to their native representation (wasmtime's `OptLevel::None`,
@@ -100,6 +100,27 @@ pub struct RuntimeConfig {
     ///   consumers that don't need it.
     #[serde(default)]
     pub epoch_tick_period: Option<Duration>,
+
+    /// W5 — Whether the engine emits fuel-decrement instructions
+    /// on every backedge. Default is `true` — enables per-instance
+    /// fuel budgets via [`ExecutionLimits::fuel`]. Consumers with a
+    /// trusted-tier runner engine where fuel budgeting is dead
+    /// weight (e.g. sqlink's own CLI runner) flip this to `false`
+    /// to avoid the codegen cost.
+    ///
+    /// Trade-off: when `false`, per-instance `ExecutionLimits::fuel`
+    /// is a no-op (the engine has no fuel counter). Adapters MUST
+    /// reject a `Some(_)` fuel budget under a `consume_fuel = false`
+    /// runtime with a [`crate::CapabilityError`] naming
+    /// [`crate::capability::well_known::WASMOS_FUEL`] — silent
+    /// downgrade is an ADR §12 violation.
+    ///
+    /// Wasmtime maps this to `Config::consume_fuel`. Other adapters
+    /// that don't have a codegen-time fuel toggle honour it as a
+    /// runtime-only enable/disable, or ignore it if they never
+    /// support fuel at all.
+    #[serde(default = "default_consume_fuel")]
+    pub consume_fuel: bool,
 
     /// W4 — Enable the WASM exception-handling proposal. Off by
     /// default (matches wasmtime's default). Consumers that need
@@ -190,6 +211,39 @@ pub struct RuntimeConfig {
     pub allow_host_callback_reentry: bool,
 }
 
+/// serde default fn for [`RuntimeConfig::consume_fuel`]. Returns
+/// `true` — the historical wasmos default before W5. Consumers who
+/// want the trusted-tier codegen (no fuel-decrement) call
+/// [`RuntimeConfig::with_consume_fuel(false)`] explicitly.
+fn default_consume_fuel() -> bool {
+    true
+}
+
+impl Default for RuntimeConfig {
+    /// Field-by-field default — mostly delegates to each field's own
+    /// `Default`, EXCEPT `consume_fuel` which defaults to `true`
+    /// (bool's derive-default would give `false`, but the W5 knob's
+    /// semantics require fuel on by default for backward compat
+    /// with pre-W5 callers who never named the field).
+    fn default() -> Self {
+        Self {
+            optimization: OptimizationLevel::default(),
+            async_support: false,
+            default_limits: ExecutionLimits::default(),
+            required_capabilities: None,
+            profiling: ProfilingStrategy::default(),
+            allocation_strategy: AllocationStrategy::default(),
+            epoch_tick_period: None,
+            consume_fuel: default_consume_fuel(),
+            wasm_exceptions: false,
+            wasm_memory64: false,
+            wasm_multi_memory: false,
+            compile_cache: None,
+            allow_host_callback_reentry: false,
+        }
+    }
+}
+
 impl RuntimeConfig {
     /// Set the optimization level. Builder-style; returns self.
     pub fn with_optimization(mut self, level: OptimizationLevel) -> Self {
@@ -269,6 +323,15 @@ impl RuntimeConfig {
     /// returns self.
     pub fn with_wasm_multi_memory(mut self, enable: bool) -> Self {
         self.wasm_multi_memory = enable;
+        self
+    }
+
+    /// Toggle codegen-time fuel-decrement emission (W5). Builder-
+    /// style; returns self. See [`Self::consume_fuel`] for the
+    /// trade-off (per-instance fuel budgets become no-ops when
+    /// this is `false`).
+    pub fn with_consume_fuel(mut self, enable: bool) -> Self {
+        self.consume_fuel = enable;
         self
     }
 }

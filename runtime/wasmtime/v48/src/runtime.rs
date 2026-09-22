@@ -68,6 +68,12 @@ pub struct WasmtimeV48Runtime {
     /// against. Computed once at construction; cheap to return
     /// (`[u8; 32]` copy) on every `identity()` call.
     config_hash: [u8; 32],
+    /// W5 — snapshot of `RuntimeConfig::consume_fuel` at
+    /// construction. Instantiate consults it to decide whether to
+    /// call `Store::set_fuel` (would trap on a fuel-disabled
+    /// engine) and whether to reject caller-supplied fuel budgets
+    /// with a CapabilityError.
+    consume_fuel: bool,
 }
 
 impl std::fmt::Debug for WasmtimeV48Runtime {
@@ -159,6 +165,7 @@ impl WasmtimeV48Runtime {
             default_limits: config.default_limits,
             _epoch_ticker: epoch_ticker,
             config_hash,
+            consume_fuel: config.consume_fuel,
         })
     }
 
@@ -260,6 +267,7 @@ impl WasmtimeV48Runtime {
             default_limits: config.default_limits,
             _epoch_ticker: epoch_ticker,
             config_hash,
+            consume_fuel: config.consume_fuel,
         })
     }
 
@@ -364,16 +372,17 @@ fn build_engine_with_tuning(
     // declaration in `default_capabilities()` is truthful.
     cfg.epoch_interruption(true);
 
-    // Fuel consumption — enabled unconditionally at engine build
-    // time so consumers who set `ExecutionLimits::fuel` on
-    // per-instance ExecutionContext get a working `Store::set_fuel`
-    // path. Runtime cost when unused is a per-instruction counter
-    // check in cranelift-generated code; empirically ≤3% on
-    // instruction-dense hot loops and 0% on interpreter-heavy code
-    // paths. The `wasmos:fuel` capability declaration in
-    // `default_capabilities()` becomes truthful with this line in
-    // place.
-    cfg.consume_fuel(true);
+    // W5 — fuel-decrement codegen. Default is on (`consume_fuel:
+    // true`) so per-instance `ExecutionLimits::fuel` works as
+    // documented; consumers with a trusted-tier runner that never
+    // wants fuel checks flip
+    // `RuntimeConfig::with_consume_fuel(false)`. When disabled,
+    // adapters MUST reject `Some(_)` per-instance fuel budgets with
+    // `CapabilityError(WASMOS_FUEL)` — see the docstring on
+    // `RuntimeConfig::consume_fuel`. Enforcement of that in
+    // `Runtime::instantiate` is the v48 instance module's
+    // responsibility.
+    cfg.consume_fuel(config.consume_fuel);
 
     // WasmGC — enabled unconditionally to match the workspace's
     // `gc, gc-drc` feature pins. Wasmos uses it; other consumers
@@ -1002,27 +1011,34 @@ impl Runtime for WasmtimeV48Runtime {
         // asks for more memory.
         store.limiter(|state| state as &mut dyn wasmtime::ResourceLimiter);
 
-        // Apply fuel. The engine is built with
-        // `Config::consume_fuel(true)` (see `build_engine`) so
-        // `Store::set_fuel` is a valid path; the `wasmos:fuel`
-        // capability is declared in `default_capabilities()`. Two
-        // shapes:
+        // Apply fuel. Behaviour splits on the runtime-level
+        // `RuntimeConfig::consume_fuel` toggle (W5):
         //
-        //   * Caller opted into a specific fuel budget →
-        //     `Store::set_fuel(N)`.
-        //   * Caller didn't set fuel → `Store::set_fuel(u64::MAX)`
-        //     so consume_fuel(true) doesn't starve a guest that
-        //     never asked for fuel accounting. Wasmtime's
-        //     consume_fuel default is 0 fuel remaining, which
-        //     would trap on the first instruction (see the
-        //     `all fuel consumed` error). This preserves the
-        //     pre-2026-09-16 "no fuel = no cap" behaviour for
-        //     callers that don't consume the wasmos:fuel
-        //     capability.
-        let fuel_to_set = effective_limits.fuel.unwrap_or(u64::MAX);
-        store
-            .set_fuel(fuel_to_set)
-            .map_err(|e| internal(e, Some("set_fuel")))?;
+        //   * `consume_fuel: true` (default) — engine emits fuel
+        //     decrements; `Store::set_fuel` is a valid path. Two
+        //     sub-cases:
+        //       - Caller opted into a specific budget →
+        //         `Store::set_fuel(N)`.
+        //       - Caller didn't set fuel → `Store::set_fuel(u64::MAX)`
+        //         so `consume_fuel(true)` doesn't starve a guest
+        //         that never asked for fuel accounting.
+        //   * `consume_fuel: false` (trusted-tier flip) — engine
+        //     has no fuel counter; `Store::set_fuel` traps with
+        //     "fuel is not configured". We MUST NOT call it.
+        //     Caller-supplied fuel budgets are honoured as a hard
+        //     capability error per the ADR §12 rule (documented on
+        //     `RuntimeConfig::consume_fuel`).
+        if self.consume_fuel {
+            let fuel_to_set = effective_limits.fuel.unwrap_or(u64::MAX);
+            store
+                .set_fuel(fuel_to_set)
+                .map_err(|e| internal(e, Some("set_fuel")))?;
+        } else if effective_limits.fuel.is_some() {
+            return Err(RuntimeError::CapabilityUnavailable(CapabilityError::new(
+                wasmos_runtime_api::capability::well_known::WASMOS_FUEL,
+                self.metadata.capabilities.iter().cloned().collect(),
+            )));
+        }
 
         // Bump component-model hostcall fuel — the byte budget for
         // data copied across the guest/host boundary in one call.
@@ -1256,18 +1272,20 @@ impl Runtime for WasmtimeV48Runtime {
         // immediately. u64::MAX/2 avoids arithmetic overflow in the
         // +delta computation (Phase 6.2 latent bug).
         store.set_epoch_deadline(u64::MAX / 2);
-        // Same rationale for fuel: the engine has
-        // `consume_fuel(true)` (Phase 8f, 2026-09-16) so a store
-        // that never sets fuel starts at 0 and traps on the first
-        // instruction. Seed with u64::MAX so this core-module
-        // instantiate path doesn't require every caller to opt
-        // into the wasmos:fuel capability. Callers who DO care
-        // about fuel accounting land on the Component
-        // `instantiate` path where ExecutionLimits.fuel flows
-        // through.
-        store
-            .set_fuel(u64::MAX)
-            .map_err(|e| internal(e, Some("set_fuel(module-instance)")))?;
+        // Same rationale for fuel — but W5-aware. When the runtime
+        // was built with `consume_fuel: true` the engine has fuel
+        // decrements, so a fresh store starts at 0 and would trap
+        // on the first instruction. Seed with u64::MAX so this
+        // core-module instantiate path doesn't require every
+        // caller to opt into the wasmos:fuel capability. When the
+        // runtime was built with `consume_fuel: false` the engine
+        // has no fuel counter and `set_fuel` would trap; skip the
+        // call entirely.
+        if self.consume_fuel {
+            store
+                .set_fuel(u64::MAX)
+                .map_err(|e| internal(e, Some("set_fuel(module-instance)")))?;
+        }
 
         let mut linker = wasmtime::Linker::<()>::new(&self.engine);
 
@@ -1627,6 +1645,7 @@ impl Runtime for WasmtimeV48Runtime {
     )> {
         instantiate_dylink_pair_impl(
             &self.engine,
+            self.consume_fuel,
             peer_module,
             peer_context,
             guest_module,
@@ -1851,6 +1870,7 @@ pub fn precompile_component(config: &RuntimeConfig, bytes: &[u8]) -> RuntimeResu
 /// inside the trait — never exposed as a public API.
 async fn instantiate_dylink_pair_impl(
     engine: &wasmtime::Engine,
+    consume_fuel: bool,
     peer_module: &CompiledModule,
     mut peer_context: ExecutionContext,
     guest_module: &CompiledModule,
@@ -1967,11 +1987,15 @@ async fn instantiate_dylink_pair_impl(
     );
     // Match instantiate_module: seed epoch + fuel to sentinels so
     // a caller that hasn't opted into deadline/fuel accounting
-    // still gets a live store.
+    // still gets a live store. Fuel seeding is skipped when the
+    // runtime was built with `consume_fuel: false` — the engine
+    // has no fuel counter and `set_fuel` would trap.
     store.set_epoch_deadline(u64::MAX / 2);
-    store
-        .set_fuel(u64::MAX)
-        .map_err(|e| internal(e, Some("dylink_pair: set_fuel")))?;
+    if consume_fuel {
+        store
+            .set_fuel(u64::MAX)
+            .map_err(|e| internal(e, Some("dylink_pair: set_fuel")))?;
+    }
 
     // Non-shared linear memory. Matches wasi-sdk's default PIC
     // output — env::memory declared without the `shared` flag —
