@@ -569,6 +569,68 @@ pub(crate) async fn invoke_func(
     Ok(out)
 }
 
+/// Synchronous sibling of [`invoke_func`]. Same value-marshalling
+/// contract — `Value::Resource` in `args` is lowered against the
+/// store's per-instance resource table (via `AdapterHostState`),
+/// and returned resources are registered back into the same table
+/// — but the wasmtime call uses `Func::call` (sync) instead of
+/// `Func::call_async`.
+///
+/// Provided for cross-instance sync reentry: a sync host handler
+/// on one `SyncInstance` reaches into a different `SyncInstance`'s
+/// store to dispatch a nested export. The nested call cannot use
+/// `call_async` because the caller sits on a tokio executor thread
+/// driving `block_on` for its own instance — a second `block_on`
+/// on a different tokio runtime would deadlock or panic.
+///
+/// # Preconditions
+///
+/// The target instance must be QUIESCENT (no `call_export` in
+/// progress). Cross-instance reentry into an already-running
+/// instance is UB regardless of how the dispatch is spelled.
+///
+/// # Wasmtime config note
+///
+/// `Func::call` (sync) on a component function of an async-support
+/// store works in wasmtime 48 when the target component instance's
+/// `may_enter` gate is permissive. For cross-instance dispatch this
+/// is trivially satisfied (the target's `may_enter` sees no
+/// already-entered state — the entered instance is the caller's).
+/// Same-instance sync reentry (Phase 6.22) has to trade away
+/// `wasm_component_model_async` to make this work; cross-instance
+/// does not.
+pub(crate) fn invoke_func_sync(
+    func: Func,
+    mut store: impl wasmtime::AsContextMut<Data = AdapterHostState>,
+    args: &[Value],
+) -> RuntimeResult<Vec<Value>> {
+    let param_types: Vec<wasmtime::component::Type> =
+        func.ty(store.as_context()).params().map(|(_, t)| t).collect();
+    let mut wt_args: Vec<wasmtime::component::Val> = Vec::with_capacity(args.len());
+    for (i, v) in args.iter().enumerate() {
+        let target = param_types.get(i);
+        wt_args.push(value_to_wasmtime(
+            v,
+            store.as_context_mut().data_mut(),
+            target,
+        )?);
+    }
+
+    let results_len = func.ty(store.as_context()).results().len();
+    let mut wt_results: Vec<wasmtime::component::Val> = (0..results_len)
+        .map(|_| wasmtime::component::Val::Bool(false))
+        .collect();
+
+    func.call(store.as_context_mut(), &wt_args, &mut wt_results)
+        .map_err(|e| internal(e, Some("call_export_sync")))?;
+
+    let mut out = Vec::with_capacity(wt_results.len());
+    for v in &wt_results {
+        out.push(wasmtime_to_value(v, store.as_context_mut().data_mut())?);
+    }
+    Ok(out)
+}
+
 /// Phase 6.5 — core-module direct-call instance. Analogous to the
 /// component `WasmtimeInstance` above but for the core-Wasm path;
 /// no AdapterHostState, no ResourceTable, no WASI. Store data is

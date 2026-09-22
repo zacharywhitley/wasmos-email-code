@@ -405,6 +405,55 @@ impl SyncCrossInstanceHandle {
             resources,
         )
     }
+
+    /// Wasmos-native sibling of [`Self::call_export_sync`] that
+    /// dispatches through the source instance's own per-instance
+    /// resource table (via `AdapterHostState`) instead of a
+    /// caller-owned [`crate::sync_export_bridge::ExportResourceTable`].
+    ///
+    /// Consumers holding [`wasmos_runtime_api::Value::Resource`]
+    /// entries — as returned by [`SyncInstance::call_export`] —
+    /// pass them directly. No `wasmtime::component::ResourceAny`
+    /// at the API boundary.
+    ///
+    /// Use this variant when the resources are long-lived in the
+    /// source's store table (e.g. a database connection minted by
+    /// the guest and held for the process lifetime). Use
+    /// [`Self::call_export_sync`] when the resource entries are
+    /// caller-managed via a fresh `ExportResourceTable` per call.
+    ///
+    /// The `name` argument matches [`SyncInstance::call_export`]:
+    /// either `"iface#method"` for interface-scoped exports or a
+    /// bare export name for the root world.
+    ///
+    /// # Safety
+    ///
+    /// Same invariants as [`Self::call_export_sync`]: source must
+    /// be quiescent, same-thread dispatch, no aliasing borrows.
+    /// Does NOT require `allow_host_callback_reentry = true`.
+    pub unsafe fn call_export_via_store(
+        &mut self,
+        name: &str,
+        args: &[wasmos_runtime_api::Value],
+    ) -> wasmos_runtime_api::RuntimeResult<Vec<wasmos_runtime_api::Value>> {
+        use wasmtime::AsContextMut;
+        debug_assert_eq!(
+            self.adapter_id,
+            crate::ADAPTER_IDENTITY,
+            "SyncCrossInstanceHandle used with a mismatched adapter build"
+        );
+        // SAFETY: caller upholds all invariants — same as
+        // `call_export_sync`. Localising the deref for the Rust
+        // 2024 unsafe-op-in-unsafe-fn lint.
+        let store: &mut wasmtime::Store<crate::host_state::AdapterHostState> =
+            unsafe { &mut *self.store_ptr };
+        let func = crate::instance::resolve_export(
+            &self.instance,
+            store.as_context_mut(),
+            name,
+        )?;
+        crate::instance::invoke_func_sync(func, store.as_context_mut(), args)
+    }
 }
 
 #[cfg(test)]

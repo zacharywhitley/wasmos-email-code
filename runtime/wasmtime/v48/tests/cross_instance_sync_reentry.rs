@@ -21,7 +21,7 @@ use wasmos_runtime_api::{
     RuntimeConfig, RuntimeResult, SyncHostCall, Value,
 };
 use wasmos_runtime_wasmtime_v48::{
-    sync_export_bridge::ExportResourceTable, SyncCrossInstanceHandle, SyncRuntime,
+    sync_export_bridge::ExportResourceTable, SyncCrossInstanceHandle, SyncInstance, SyncRuntime,
 };
 
 /// SOURCE component — a single exported `double(u32) -> u32`.
@@ -239,6 +239,84 @@ fn cross_instance_sync_reentry_across_separate_runtimes() {
     drop(source);
     drop(source_rt);
     drop(target_rt);
+}
+
+/// The wasmos-native dispatch variant (`call_export_via_store`)
+/// works end-to-end without an `ExportResourceTable`. For a
+/// resource-free export this is behaviourally identical to
+/// `call_export_sync`, but proves the invoke_func_sync path
+/// (using the store's AdapterHostState) resolves + dispatches
+/// correctly. Consumers holding Value::Resource for real
+/// resources use this variant to avoid wasmtime types at the API
+/// boundary — behaviour for that path is tested by ducklink's
+/// end-to-end suite where a resource-carrying fixture already
+/// exists.
+struct ReenteringHandlerViaStore {
+    handle: Mutex<SyncCrossInstanceHandle>,
+}
+
+impl SyncHostCall for ReenteringHandlerViaStore {
+    fn call(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        method: &str,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        assert_eq!(method, "reenter");
+        let v = match args.as_slice() {
+            [Value::U32(n)] => *n,
+            other => panic!("reenter expected [U32(_)], got {other:?}"),
+        };
+        let mut handle_guard = self.handle.lock().unwrap();
+        // SAFETY: same invariants as the round-trip test.
+        unsafe {
+            // "double" is a root-level export (not inside an
+            // interface), so bare name — no "iface#method" form.
+            handle_guard.call_export_via_store("double", &[Value::U32(v)])
+        }
+    }
+}
+
+fn build_target_via_store(
+    sync_rt: &SyncRuntime,
+    handler: ReenteringHandlerViaStore,
+) -> SyncInstance {
+    let bytes = Bytes::from(wat::parse_str(TARGET_WAT).expect("TARGET wat parse"));
+    let compiled = sync_rt
+        .compile_component(
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("cross-instance-target-via-store".into()),
+            },
+            CompileOptions::default(),
+        )
+        .expect("compile TARGET");
+    let imports = HostImports::new().register_sync("example:target/host", handler);
+    sync_rt
+        .instantiate(&compiled, ExecutionContext::new().with_host_imports(imports))
+        .expect("instantiate TARGET")
+}
+
+#[test]
+fn cross_instance_sync_reentry_via_store_round_trip() {
+    let sync_rt = SyncRuntime::new(RuntimeConfig::default())
+        .expect("SyncRuntime::new");
+
+    let mut source = build_source(&sync_rt);
+    // SAFETY: same invariants as the primary round-trip test.
+    let handle = unsafe { source.cross_instance_reentry_handle() };
+
+    let handler = ReenteringHandlerViaStore {
+        handle: Mutex::new(handle),
+    };
+    let mut target = build_target_via_store(&sync_rt, handler);
+
+    let out = target
+        .call_export("outer", &[Value::U32(21)])
+        .expect("via-store outer call");
+    assert_eq!(out, vec![Value::U32(42)]);
+
+    drop(source);
 }
 
 /// Cross-instance sync reentry works under the DEFAULT
