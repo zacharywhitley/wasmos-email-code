@@ -638,14 +638,22 @@ mod tests {
     }
 
     #[test]
-    fn layout_plan_reserves_one_page_minimum() {
+    fn layout_plan_reserves_headroom_when_sides_declare_zero() {
         // Both sides declare zero bytes — total_bytes = 0.
-        // Layout must still allocate at least one page so the
-        // guest has stack + heap headroom.
+        // Layout must still allocate headroom pages so the guest
+        // has stack + scratch on top of its data region. The
+        // planner adds DEFAULT_STACK_BYTES (512 KiB) +
+        // DEFAULT_SCRATCH_BYTES (64 KiB) = 576 KiB, which rounds
+        // up to 9 wasm pages of 64 KiB each — well above the
+        // one-page floor the max(WASM_PAGE_SIZE) clamp still
+        // guarantees for any zero-headroom callers.
         let peer = meta(0, 0, 0);
         let guest = meta(0, 0, 0);
         let l = SharedLayout::plan(&peer, &guest).unwrap();
-        assert_eq!(l.mem_pages_initial, 1);
+        let expected_pages =
+            (DEFAULT_STACK_BYTES + DEFAULT_SCRATCH_BYTES).div_ceil(WASM_PAGE_SIZE);
+        assert_eq!(l.mem_pages_initial, expected_pages);
+        assert!(l.mem_pages_initial >= 1, "one-page floor invariant");
     }
 
     #[test]
