@@ -184,6 +184,63 @@ fn cross_instance_sync_reentry_round_trip() {
     drop(source);
 }
 
+/// Cross-instance sync reentry with SOURCE and TARGET on
+/// SEPARATE `SyncRuntime`s (each with its own private tokio
+/// runtime). This is the shape ducklink's core + extension will
+/// use — the core component is instantiated by one SyncRuntime,
+/// the extension by another, and the primitive dispatches across
+/// the boundary.
+///
+/// Locks that the primitive doesn't depend on shared tokio state
+/// between source and target: source's store pointer is
+/// dereferenced from target's callback thread, and the sync
+/// export bridge drives the underlying wasmtime `Func::call`
+/// synchronously without touching either tokio runtime.
+#[test]
+fn cross_instance_sync_reentry_across_separate_runtimes() {
+    let mut config = RuntimeConfig::default();
+    config.allow_host_callback_reentry = true;
+
+    // Two separate SyncRuntimes, each with its own private tokio
+    // runtime. Matches ducklink's core-vs-extension split.
+    let source_rt = SyncRuntime::new(RuntimeConfig::default())
+        .expect("source SyncRuntime::new");
+    let target_rt = SyncRuntime::new(config)
+        .expect("target SyncRuntime::new");
+
+    let mut source = build_source(&source_rt);
+    // SAFETY: source is quiescent; source_rt outlives the handle
+    // by lexical scope (the handler holds it via the target's
+    // registered SyncHostCall, which is dropped when target is
+    // dropped — before source_rt goes).
+    let handle = unsafe { source.cross_instance_reentry_handle() };
+
+    let handler = ReenteringHandler {
+        handle: Mutex::new(handle),
+    };
+    let mut target = build_target(&target_rt, handler);
+
+    let out = target
+        .call_export("outer", &[Value::U32(50)])
+        .expect("cross-runtime outer call");
+    assert_eq!(out, vec![Value::U32(100)]);
+
+    // Second call locks that the source's tokio runtime doesn't
+    // enter a weird state after the first sync bridge dispatch.
+    let out = target
+        .call_export("outer", &[Value::U32(7)])
+        .expect("cross-runtime outer call #2");
+    assert_eq!(out, vec![Value::U32(14)]);
+
+    // Explicit drop-order: target first (drops the handler with
+    // its handle), then source (whose raw pointer is now
+    // unreferenced), then the runtimes.
+    drop(target);
+    drop(source);
+    drop(source_rt);
+    drop(target_rt);
+}
+
 /// Cross-instance sync reentry works under the DEFAULT
 /// `RuntimeConfig` too (`allow_host_callback_reentry = false`),
 /// unlike Phase 6.22's same-instance reentry which requires the
