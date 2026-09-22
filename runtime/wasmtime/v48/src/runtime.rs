@@ -271,13 +271,21 @@ impl WasmtimeV48Runtime {
         })
     }
 
-    /// Adapter-internal: expose the wasmtime engine for
-    /// same-crate consumers (e.g. the future `runtime.rs` invocation
-    /// paths, the future `wasmos-runtime-wasmtime-native` escape
-    /// hatch). NOT `pub` — consumers outside this crate must never
-    /// reach the engine directly.
-    #[allow(dead_code)]
-    pub(crate) fn engine(&self) -> &wasmtime::Engine {
+    /// Adapter-native escape hatch (ADR §17) — expose the wasmtime
+    /// engine.
+    ///
+    /// **Migration-only.** Consumers eliminating raw `wasmtime::Engine`
+    /// usage from their code go through this to get the underlying
+    /// engine for interop with code that hasn't migrated yet
+    /// (bindgen'd `add_to_linker` calls, `Store::new`, etc.). The
+    /// long-term shape is `runtime.compile_component` +
+    /// `runtime.instantiate` + `ExecutionContext` — nothing else in
+    /// wasmos's portable surface exposes the wasmtime type.
+    ///
+    /// Named `engine` (not `engine_ref` / `wasmtime_engine`) so grep
+    /// discovery ties this to the sqlink S1 migration pattern
+    /// (`self.runtime.engine()`).
+    pub fn engine(&self) -> &wasmtime::Engine {
         &self.engine
     }
 }
