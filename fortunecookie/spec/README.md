@@ -41,6 +41,7 @@ Each RFC is a Markdown file in this directory, numbered `FC-NNNN`.
 | FC-0030 | [Human Resolution Transport](./FC-0030-human-resolution-transport.md) — v0.1 | Draft |
 | FC-0031 | [Application Security Model](./FC-0031-application-security-model.md) — v0.1 | Draft |
 | FC-0032 | [Verified Capability and Human Authorization System](./FC-0032-verified-authority.md) — v0.1 | Draft |
+| FC-0033 | [Evidence Consistency and Attribute Revocation](./FC-0033-evidence-consistency.md) — v0.1 | Proposed |
 
 ## Statuses
 
