@@ -144,21 +144,32 @@ flips to wasmos-native `WasiEnvironment.capture_stdout` /
 `capture_stderr`.
 
 Phase 6 (ducklink's wasmtime Cargo dep drop) remains blocked on
-three cross-crate consumer arcs (ducklink `b45bfe8` documents
-the precise blockers):
+two cross-crate consumer arcs (ducklink `b45bfe8` documents the
+precise blockers, revised in `1502f67`):
 
 1. DotcmdInstance / compose_dynlink migration — Phase 6.2.d.4
    in ducklink-runtime, est. 3-5 sessions
 2. ExtensionManager Engine cascade via `build_engine_for_driver` —
    ExtensionManager uses `Engine` for compiling extension
    components via the bindgen path; est. 5-8 sessions
-3. `wasmtime::Cache::from_file` compile-cache primitive gap —
-   wasmos `RuntimeConfig` lacks a cache handle; a future
-   `RuntimeConfig::cache` addition could close this
+
+**Prior "blocker #3" retired**: an earlier revision of this
+page (368a9357) named `wasmtime::Cache::from_file` as a wasmos
+gap. That was wrong — wasmos has exposed
+`RuntimeConfig::compile_cache` (a `CompileCacheConfig` with
+`directory: PathBuf` + optional size cap) since the initial
+config landing, wired to `wasmtime::Cache` in the v48 adapter
+at `runtime/wasmtime/v48/src/runtime.rs:467-495`. Ducklink's
+`39a5525` routes all four wasmos-native SyncRuntime
+construction sites through a shared helper that populates
+`compile_cache = ~/.cache/ducklink/compile-cache`, restoring
+the disk cache Slice 3 accidentally regressed. Cold builds
+still cost ~7s; warm hits are milliseconds. No wasmos
+follow-up needed.
 
 Total further work to fully retire ducklink's direct wasmtime
-Cargo deps: ~8-15 focused sessions across ducklink-runtime +
-ducklink-host + wasmos.
+Cargo deps: ~8-13 focused sessions across ducklink-runtime +
+ducklink-host.
 
 **Phase 6.22 + companions — ducklink Path B unblock arc**
 (2026-09-17 to 2026-09-21, wasmos commits `bedff545`,
