@@ -209,6 +209,58 @@ impl SyncInstance {
         &self.tokio_rt
     }
 
+    /// Drop a guest resource identified by its wasmos-native
+    /// `(store_id, handle_id)` — the fields carried inside
+    /// [`Value::Resource`]. Consumes the entry from the store's
+    /// per-instance resource table and calls wasmtime's
+    /// `ResourceAny::resource_drop` against the store.
+    ///
+    /// Provided so consumers holding [`Value::Resource`] as their
+    /// canonical resource-handle shape can drop resources without
+    /// ever naming `wasmtime::component::ResourceAny` themselves.
+    /// Complements [`Self::call_export`]'s wasmos-native resource
+    /// marshalling on the dispatch side.
+    ///
+    /// # Errors
+    ///
+    /// - `RuntimeError::Internal` naming the missing
+    ///   `(store_id, handle_id)` when the resource is not in this
+    ///   instance's table (already dropped, wrong store, or was
+    ///   never minted here).
+    /// - `RuntimeError::Internal` wrapping wasmtime's trap when
+    ///   the guest's canonical-ABI destructor traps.
+    pub fn resource_drop(
+        &mut self,
+        store_id: u64,
+        handle_id: u64,
+    ) -> RuntimeResult<()> {
+        use wasmtime::AsContextMut;
+        let wt = self
+            .inner
+            .as_any_mut()
+            .and_then(|a| a.downcast_mut::<crate::instance::WasmtimeInstance>())
+            .expect(
+                "SyncInstance::resource_drop: inner Instance is not a WasmtimeInstance",
+            );
+        let ra = wt
+            .store
+            .data_mut()
+            .take_resource(store_id, handle_id)
+            .ok_or_else(|| {
+                RuntimeError::msg(format!(
+                    "SyncInstance::resource_drop: no resource for \
+                     (store_id={store_id}, handle_id={handle_id}) — \
+                     either already dropped, wrong store, or never registered"
+                ))
+            })?;
+        ra.resource_drop(wt.store.as_context_mut())
+            .map_err(|e| {
+                RuntimeError::msg(format!(
+                    "SyncInstance::resource_drop: guest destructor trapped: {e}"
+                ))
+            })
+    }
+
     /// ADR-0029 Phase 6.24 — adapter-internal unsafe primitive for
     /// **cross-instance sync reentry**. See
     /// [`docs/design/runtime-abstraction/phase-6-24-cross-instance-sync-reentry.md`].
@@ -474,6 +526,49 @@ mod tests {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_copy::<SyncCrossInstanceHandle>();
         assert_send_sync::<SyncCrossInstanceHandle>();
+    }
+
+    /// `SyncInstance::resource_drop` on a nonexistent
+    /// `(store_id, handle_id)` returns a clean `RuntimeError` naming
+    /// the missing handle — no panic, no UB. Locks the error path
+    /// consumers rely on when they hand back a resource handle that
+    /// was already dropped or came from a different instance.
+    ///
+    /// A round-trip test that mints and drops a real resource
+    /// requires a component with a resource type declaration in
+    /// WAT — deferred to the ducklink migration where the natural
+    /// fixture (duckdb-core's connection resource) already exists.
+    #[test]
+    fn sync_instance_resource_drop_nonexistent_returns_clean_error() {
+        let wat = r#"(component)"#;
+        let bytes = wat::parse_str(wat).expect("wat parse");
+
+        let sync_rt = SyncRuntime::new(RuntimeConfig::default()).unwrap();
+        let compiled = sync_rt
+            .compile_component(
+                ComponentSource::Bytes {
+                    name: Some("resource-drop-error-path".to_string()),
+                    bytes: bytes.into(),
+                },
+                CompileOptions::default(),
+            )
+            .expect("compile_component");
+
+        let mut inst = sync_rt
+            .instantiate(&compiled, ExecutionContext::new())
+            .expect("instantiate");
+
+        let err = inst
+            .resource_drop(0, 999_999)
+            .expect_err("dropping a non-existent resource must fail");
+        // The RuntimeError variant is Internal (via
+        // RuntimeError::msg); its Display carries the missing
+        // (store_id, handle_id) pair for diagnosability.
+        let msg = format!("{err}");
+        assert!(
+            msg.contains("no resource for") && msg.contains("999999"),
+            "error message should identify the missing handle: {msg}"
+        );
     }
 
     /// Phase 6.24 — the primitive constructs cleanly on a
