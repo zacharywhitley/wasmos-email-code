@@ -73,6 +73,34 @@ quiescent, single-thread pin, no aliasing borrows) but the raw
 wasmtime types disappear from consumer signatures, unblocking
 Slice 3 of the path-b-closure-plan.md arc.
 
+**Follow-up primitives** (same session):
+
+- **`9a7c61ea` — `SyncInstance::resource_drop`**. Wasmos-native
+  drop primitive: takes `(store_id, handle_id)`, consumes the
+  entry from the store's `AdapterHostState` resource table,
+  calls `ResourceAny::resource_drop` internally. Consumers
+  holding `Value::Resource` as the canonical handle shape can
+  drop resources without naming `wasmtime::component::ResourceAny`
+  themselves.
+- **`daeaed79` — `SyncCrossInstanceHandle::call_export_via_store`**.
+  Wasmos-native dispatch variant that reaches through the
+  source's `AdapterHostState` resource table instead of a
+  caller-owned `ExportResourceTable`. Accepts `Value::Resource`
+  in args directly. Consumer surface has no
+  `wasmtime::component::ResourceAny` even on the cross-instance
+  dispatch path. New internal helper `instance::invoke_func_sync`
+  (sync sibling of `invoke_func`) does the marshalling; uses
+  `Func::call` instead of `call_async` — safe under async-support
+  stores for cross-instance dispatch because target's `may_enter`
+  gate has no already-entered state to reject.
+
+**Consequence for ducklink Slice 3:** all three partial-retirement
+gaps flagged at design time are closed before Slice 3 execution
+begins. Consumer surface will have ZERO
+`wasmtime::component::ResourceAny` references after Slice 3
+lands, and Phase 6's Cargo dep drop becomes a pure
+remove-the-imports mechanical change.
+
 **Phase 6.22 + companions — ducklink Path B unblock arc**
 (2026-09-17 to 2026-09-21, wasmos commits `bedff545`,
 `187e3cd7`, `9ded78d4`, `a98bc76b`, `993db508`, `0097cdf2`,
