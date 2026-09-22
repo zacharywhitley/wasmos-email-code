@@ -1,9 +1,17 @@
 # State of the ADR-0029 wasmos runtime abstraction
 
-**As of 2026-09-21** (Phase 6.22 arc COMPLETE — every wasmos-side
-blocker for ducklink's Path B migration off the escape hatch is
-now shipped. What remains is consumer-side ducklink lib.rs work,
-tracked in `~/git/ducklink/docs/wasmos-migration-recipe.md`).
+**As of 2026-09-21** (Phase 6.22 arc COMPLETE + follow-up polish
+arc COMPLETE — every wasmos-side blocker for ducklink's Path B
+migration is shipped, all three ducklink-family consumers are
+fully typed via `#[host_iface(sync)]`, four ducklink-host
+consumer files (`replicate.rs`, `ui_server.rs`, `httpd.rs`,
+`quack_server.rs`) no longer name `wasmtime::component::ResourceAny`
+directly, forwards-compat builders on the three main
+field-holding config types insulate consumers from future
+wasmos field additions. Consumer-side ducklink `lib.rs` migration
++ `ExtensionServices` trait break for `primary_nested_exec`
+retirement remain as consumer-scoped follow-ups tracked in
+`~/git/ducklink/docs/wasmos-migration-recipe.md`).
 
 Consolidation of where the wasmos runtime abstraction stands,
 what's proven, what's known-gap, and what the next work items
@@ -83,7 +91,80 @@ pattern. ducklink-host's `lib.rs` (16k lines, DuckDB core
 machinery + `primary_nested_exec`) remains a consumer-side
 migration wedge — no longer wasmos-side blocked.
 
-**Phase 6.9 D2 Sessions 15a + 15b — final wit-bindgen linker retirement**
+**Follow-up polish arc — API forwards-compat + typed dispatch
+adoption** (2026-09-21, wasmos commits `678c8da4`, `849eb763`,
+`eb703c86`, `fae8b5ad`, `93130e39`; consumer commits ducklink
+`1161813` / `f7758b2` / `01f7a3b`, icd-10 `10419a8` /
+`5527c29`, icd-9 `789ad1b` / `d91c669`, tvm-wasm `0f33051`):
+
+Closes the "consumer adoption of `#[host_iface(sync)]`" gap the
+Phase 6.22 arc left open, plus forwards-compat + doc polish.
+
+- **`678c8da4` — RuntimeConfig builder methods**
+  (`.with_optimization`, `.with_async_support`,
+  `.with_default_limits`, `.with_required_capabilities`,
+  `.with_profiling`, `.with_allocation_strategy`,
+  `.with_epoch_tick_period`, `.with_host_callback_reentry`).
+  Insulates consumers from future field additions — tvm-wasm's
+  full-struct-literal init broke on the Phase 6.22
+  `allow_host_callback_reentry` field landing; adopting the
+  builder pattern (`Default::default().with_*(...)`) fixes that
+  forward. `#[non_exhaustive]` was considered but rejected (it
+  blocks even `..Default::default()`).
+- **`849eb763` — ExecutionContext + CompileOptions builders**.
+  Rounds out coverage: `ExecutionContext::with_limits` /
+  `.with_http_allowlist` / `.with_socket_allowlist`;
+  `CompileOptions::with_cache_hint` / `.with_async_override`.
+  Same forwards-compat rationale.
+- **`0f33051` — tvm-wasm adopts the RuntimeConfig builders**.
+  Retires the full-struct-literal init in
+  `imported_region_runtime_config` +
+  `pooling_imported_region_runtime_config`. Immune to future
+  wasmos field additions.
+- **`eb703c86` — WasiEnvironment::with_ip_name_lookup sugar**.
+  Standalone DNS-without-network builder (previously only
+  reachable via `with_network` which also grants network).
+- **`fae8b5ad` — nested-container doc correction**.
+  `#[host_iface(sync)]` docs claimed
+  `Option<Vec<T>>` / `Vec<Vec<T>>` / etc. were out of scope, but
+  the Custom fallback + `WitBridge` blanket impls
+  (`Vec<T: WitBridge>`, `Option<T: WitBridge>`,
+  `Result<T: WitBridge, E: WitBridge>`) already composed them.
+  Verified by retiring ~30 lines of manual
+  `Value::Result(Value::List(...))` construction across three
+  consumers (ducklink `f7758b2`, icd-10 `5527c29`, icd-9
+  `d91c669`) in favor of typed
+  `Result<Vec<Vec<String>>, String>` returns.
+- **Consumer `#[host_iface(sync)]` adoption** (ducklink
+  `1161813`, icd-10 `10419a8`, icd-9 `789ad1b`): retires the
+  hand-written `SyncHostCall::call { match method { ... } }`
+  dispatch + inherent-impl split in all three ducklink-family
+  consumers. `#[derive(HostResourceType)]` on the marker types
+  (`DriverConnection`, `GuestConnHandle`) binds the WIT
+  (interface, name) pair; typed args (`Resource<T>`, `String`)
+  and typed returns (`Result<Resource<T>, String>`,
+  `Result<u64, String>`, `Result<Vec<Vec<String>>, String>`)
+  replace ~350 lines of manual `Value` marshalling with ~225
+  lines of typed signatures reading like the WIT surface.
+- **`93130e39` — Phase 6.22 girder cross-check**. Answers
+  Open Question §1 in `phase-6-22-async-safe-reentry.md`:
+  girder's actor model precludes host-callback reentry into
+  the same instance (actor turns bounded, guest `call` goes
+  through the runtime mailbox). Ducklink's
+  `primary_nested_exec` remains the sole Phase 6.22 workload
+  driver; per ADR §7 that suffices.
+- **ducklink `01f7a3b` — `CoreResourceHandle` newtype**.
+  Adds a `pub(crate) struct CoreResourceHandle(ResourceAny)`
+  wrapper in `ducklink-host/src/lib.rs` + three convenience
+  methods on `CoreExecution`
+  (`call_database_returning_handle` / `execute_on_handle` /
+  `call_export_on_handle`). Retires
+  `use wasmtime::component::ResourceAny;` from four consumer
+  files: `replicate.rs`, `ui_server.rs`, `httpd.rs`,
+  `quack_server.rs`. Zero direct wasmtime type references in
+  those files after the landing. Lib.rs's ~31 internal call
+  sites of the underlying helpers keep the raw ResourceAny
+  signature — legitimate ducklink-host-internal use.
 
 **Phase 6.9 D2 Sessions 15a + 15b — final wit-bindgen linker retirement**
 (4 commits across 4 repos, 2026-09-01):
