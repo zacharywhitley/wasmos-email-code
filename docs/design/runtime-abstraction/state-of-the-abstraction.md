@@ -112,15 +112,53 @@ PreparedEntry, AppenderEntry, SiblingSlot, DriverCoreState,
 retired on the CoreExecution path; `primary_nested_exec` uses
 `SyncCrossInstanceHandle::call_export_via_store` for cross-instance
 sync reentry; `resource_drop_handle` uses
-`SyncInstance::resource_drop`. All three Phase 6.24 wasmos-side
-follow-up primitives (`call_export_via_store`, `resource_drop`)
-proven end-to-end against real ducklink workload.
+`SyncInstance::resource_drop`. All Phase 6.24 wasmos-side
+follow-up primitives proven end-to-end against real ducklink
+workload.
+
+**Follow-up regression fix — `SyncInstance::call_export_reentrant`**
+(wasmos `88d45bc1`, 2026-09-22): landed after tegmentum-health-
+terminology reported a production panic ("Cannot start a runtime
+from within a runtime") when embedding ducklink's SyncInstance
+inside its own tokio-driven pipeline. `SyncInstance::call_export`
+uses `block_on` on a private tokio runtime; nested block_on from
+a different runtime's executor thread traps unconditionally.
+The new `call_export_reentrant` dispatches synchronously via
+wasmtime's `Func::call` (same `invoke_func_sync` path
+`call_export_via_store` uses), bypassing tokio entirely. Safe
+from any sync context including within another runtime.
+Ducklink's Slice 3 CoreExecution dispatch (`39ac622`) routed
+through this primitive; `DriverConnection::exec/query` propagate
+automatically. External consumers embedding wasmos SyncInstance
+inside their own tokio pipeline are unblocked.
+
+**Ducklink CliHarness + standalone-shell migrations**
+(2026-09-22, ducklink `4f56c37` + `1ac637c`): both migrated to
+the wasmos-native SyncInstance path. Retire the wasmtime
+Linker + Store<HostState> shape plus the escape-hatch dispatch
+helpers (`wire_cli_bridged_host_imports` + `dispatch_cli_run`).
+HostState drops its `wasi` + `wasi_http` + `table` fields and
+the `WasiView` + `WasiHttpView` impls — wasmos's
+`AdapterHostState` provides those blanket. CLI stdio capture
+flips to wasmos-native `WasiEnvironment.capture_stdout` /
+`capture_stderr`.
 
 Phase 6 (ducklink's wasmtime Cargo dep drop) remains blocked on
-migrating four separate consumer paths outside CoreExecution
-(CliHarness, standalone-shell driver, ExtensionManager,
-`build_engine_for_driver`) — those are separate migration arcs,
-not Slice 3 follow-ups.
+three cross-crate consumer arcs (ducklink `b45bfe8` documents
+the precise blockers):
+
+1. DotcmdInstance / compose_dynlink migration — Phase 6.2.d.4
+   in ducklink-runtime, est. 3-5 sessions
+2. ExtensionManager Engine cascade via `build_engine_for_driver` —
+   ExtensionManager uses `Engine` for compiling extension
+   components via the bindgen path; est. 5-8 sessions
+3. `wasmtime::Cache::from_file` compile-cache primitive gap —
+   wasmos `RuntimeConfig` lacks a cache handle; a future
+   `RuntimeConfig::cache` addition could close this
+
+Total further work to fully retire ducklink's direct wasmtime
+Cargo deps: ~8-15 focused sessions across ducklink-runtime +
+ducklink-host + wasmos.
 
 **Phase 6.22 + companions — ducklink Path B unblock arc**
 (2026-09-17 to 2026-09-21, wasmos commits `bedff545`,
