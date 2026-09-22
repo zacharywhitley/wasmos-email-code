@@ -191,6 +191,36 @@ pub trait ReentryCapabilityImpl<'a>: Send + 'a {
     >
     where
         'a: 'b;
+
+    /// Sync sibling of [`Self::call_export`]. Used by sync host
+    /// handlers (registered via [`HostImports::register_sync`]) that
+    /// need to reenter the enclosing call without an
+    /// `async`/`.await` — the async form's `block_on` deadlocks when
+    /// the caller already sits on the tokio executor thread the
+    /// outer `call_export` is driving.
+    ///
+    /// Adapters route this through their sync-export bridge (or the
+    /// same store-reborrow the async path uses, driven synchronously
+    /// via wasmtime's sync `Func::call`).
+    ///
+    /// # Default
+    ///
+    /// Returns [`RuntimeError::CapabilityUnavailable`] naming
+    /// [`crate::capability::well_known::WASMOS_HOST_CALLBACK_REENTRY`]
+    /// with a `sync-reentry` note. Adapters that support sync
+    /// reentry override.
+    fn call_export_sync(
+        &mut self,
+        _name: &str,
+        _args: &[Value],
+    ) -> RuntimeResult<Vec<Value>> {
+        Err(RuntimeError::CapabilityUnavailable(
+            crate::error::CapabilityError::new(
+                crate::capability::well_known::WASMOS_HOST_CALLBACK_REENTRY,
+                Vec::new(),
+            ),
+        ))
+    }
 }
 
 /// Consumer-facing handle to the enclosing call_export's store
@@ -251,6 +281,26 @@ impl<'a> ReentryCapability<'a> {
         args: &[Value],
     ) -> RuntimeResult<Vec<Value>> {
         self.inner.call_export(name, args).await
+    }
+
+    /// Sync sibling of [`Self::call_export`]. Used by sync host
+    /// handlers (registered via [`HostImports::register_sync`])
+    /// that need to reenter the enclosing call from a sync body —
+    /// the async form's `block_on` deadlocks when the caller sits
+    /// on the tokio executor thread driving the outer `call_export`.
+    ///
+    /// # Errors
+    ///
+    /// `RuntimeError::CapabilityUnavailable` naming
+    /// [`crate::capability::well_known::WASMOS_HOST_CALLBACK_REENTRY`]
+    /// when the adapter does not implement sync reentry. Same
+    /// diagnostic taxonomy as [`Self::call_export`] otherwise.
+    pub fn call_export_sync(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> RuntimeResult<Vec<Value>> {
+        self.inner.call_export_sync(name, args)
     }
 }
 
@@ -2155,5 +2205,79 @@ mod reentry_tests {
             .await
             .expect("stub returns Ok");
         assert_eq!(result, vec![Value::U32(42)]);
+    }
+
+    // Sync reentry — the default trait method returns
+    // CapabilityUnavailable naming WASMOS_HOST_CALLBACK_REENTRY so
+    // consumers that need sync reentry catch the missing adapter
+    // support loudly.
+    #[test]
+    fn call_export_sync_default_returns_capability_unavailable() {
+        let mut stub = ReentrySupportedCtx;
+        let mut ctx = HostCallContext::new(&mut stub);
+        let mut reentry = ctx.reentry().expect("reentry available");
+        match reentry.call_export_sync("some:iface/thing#exec", &[]) {
+            Err(RuntimeError::CapabilityUnavailable(CapabilityError { required, .. })) => {
+                assert_eq!(
+                    required,
+                    crate::capability::well_known::WASMOS_HOST_CALLBACK_REENTRY
+                );
+            }
+            Err(other) => panic!(
+                "expected CapabilityUnavailable(WASMOS_HOST_CALLBACK_REENTRY), got {other:?}"
+            ),
+            Ok(v) => panic!(
+                "default impl should surface as CapabilityUnavailable, got Ok({v:?})"
+            ),
+        }
+    }
+
+    // An adapter that overrides `call_export_sync` on
+    // ReentryCapabilityImpl delivers the sync-reentry surface all
+    // the way through the wrapper.
+    struct SyncReentryStub;
+    impl<'a> ReentryCapabilityImpl<'a> for SyncReentryStub {
+        fn call_export<'b>(
+            &'b mut self,
+            _name: &'b str,
+            _args: &'b [Value],
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = RuntimeResult<Vec<Value>>> + Send + 'b>,
+        >
+        where
+            'a: 'b,
+        {
+            Box::pin(async { Ok(vec![Value::U32(100)]) })
+        }
+        fn call_export_sync(
+            &mut self,
+            _name: &str,
+            _args: &[Value],
+        ) -> RuntimeResult<Vec<Value>> {
+            Ok(vec![Value::U32(200)])
+        }
+    }
+    struct SyncReentryCtx;
+    impl HostCallCtxImpl for SyncReentryCtx {
+        fn new_host_resource(&mut self, _: &str, _: &str, _: u32) -> RuntimeResult<Value> {
+            unreachable!()
+        }
+        fn resource_rep(&mut self, _: &Value) -> RuntimeResult<u32> {
+            unreachable!()
+        }
+        fn reentry_capability<'a>(&'a mut self) -> Option<ReentryCapability<'a>> {
+            Some(ReentryCapability::new(Box::new(SyncReentryStub)))
+        }
+    }
+
+    #[test]
+    fn call_export_sync_dispatches_when_adapter_overrides() {
+        let mut stub = SyncReentryCtx;
+        let mut ctx = HostCallContext::new(&mut stub);
+        let mut reentry = ctx.reentry().expect("reentry available");
+        let result = reentry
+            .call_export_sync("some:iface/thing#exec", &[])
+            .expect("stub returns Ok");
+        assert_eq!(result, vec![Value::U32(200)]);
     }
 }

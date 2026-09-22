@@ -502,6 +502,38 @@ impl<'b> ReentryCapabilityImpl<'b> for WasmtimeReentryCapability<'b> {
             crate::instance::invoke_func(func, &mut self.store, args).await
         })
     }
+
+    fn call_export_sync(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> RuntimeResult<Vec<Value>> {
+        // Route through the sync export bridge to avoid a nested
+        // `block_on` on the tokio executor thread — sync host
+        // handlers may already sit on the same executor the outer
+        // `call_export` is driving, so `.call_async().await`-shaped
+        // reentry deadlocks.
+        //
+        // Name form matches [`Instance::call_export`]: either
+        // `"iface#method"` for interface-scoped exports or a bare
+        // export name for the root world.
+        use wasmtime::AsContextMut;
+        let (iface, method) = match name.split_once('#') {
+            Some((i, m)) => (Some(i), m),
+            None => (None, name),
+        };
+        // AdapterHostState carries the consumer's state; the sync
+        // bridge is generic in `S: Send + 'static`, so we pass the
+        // adapter's own state type here — same store data the
+        // async path reborrows above.
+        crate::sync_export_bridge::call_export(
+            self.store.as_context_mut(),
+            &self.instance,
+            iface,
+            method,
+            args,
+        )
+    }
 }
 
 /// Strict-mode check: every interface the caller registered in
