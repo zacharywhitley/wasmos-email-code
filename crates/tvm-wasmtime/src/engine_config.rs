@@ -101,30 +101,17 @@ pub fn pooling_imported_region_engine_config(n_regions: u32, region_bytes: u32) 
 /// this version speaks it through the portable RuntimeConfig
 /// vocabulary.
 pub fn imported_region_runtime_config() -> wasmos_runtime_api::RuntimeConfig {
-    wasmos_runtime_api::RuntimeConfig {
-        // Balanced maps to wasmtime's default OptLevel — matches the
-        // omitted opt-level in imported_region_engine_config above.
-        optimization: wasmos_runtime_api::config::OptimizationLevel::Balanced,
-        // tvm-wasmtime's raw + WIT paths both need the async
-        // execution surface (raw_linker_wasmos::add_raw_imports_*
-        // dispatches through async CoreImportFn::call).
-        async_support: true,
-        default_limits: wasmos_runtime_api::ExecutionLimits::default(),
-        required_capabilities: None,
-        profiling: wasmos_runtime_api::config::ProfilingStrategy::None,
-        allocation_strategy: wasmos_runtime_api::config::AllocationStrategy::OnDemand,
-        // ADR-0029 Phase 6.5.e Session A — added to satisfy the
-        // new RuntimeConfig field. tvm-wasm's raw path doesn't
-        // need periodic epoch preemption (its consumers use the
-        // execution_deadline hard-trap path when they need
-        // preemption).
-        epoch_tick_period: None,
-        // ADR-0029 Phase 6.22 — added to satisfy the new field.
-        // tvm-wasm's raw path doesn't use host-callback reentry
-        // and would rather keep streams/futures/threading support
-        // (which are on iff this flag is off).
-        allow_host_callback_reentry: false,
-    }
+    // Balanced maps to wasmtime's default OptLevel — matches the
+    // omitted opt-level in imported_region_engine_config above.
+    // tvm-wasmtime's raw + WIT paths both need the async execution
+    // surface (raw_linker_wasmos::add_raw_imports_* dispatches
+    // through async CoreImportFn::call), so async_support = true.
+    // Every other field takes its Default; using the builders
+    // insulates this code from future wasmos RuntimeConfig field
+    // additions.
+    wasmos_runtime_api::RuntimeConfig::default()
+        .with_optimization(wasmos_runtime_api::config::OptimizationLevel::Balanced)
+        .with_async_support(true)
 }
 
 /// Wasmos peer of [`pooling_imported_region_engine_config`].
@@ -142,13 +129,10 @@ pub fn pooling_imported_region_runtime_config(
     let pages = (region_bytes as u64).div_ceil(PAGE as u64).max(1);
     let memory_max_bytes = pages.saturating_mul(PAGE as u64);
 
-    wasmos_runtime_api::RuntimeConfig {
-        optimization: wasmos_runtime_api::config::OptimizationLevel::Balanced,
-        async_support: true,
-        default_limits: wasmos_runtime_api::ExecutionLimits::default(),
-        required_capabilities: None,
-        profiling: wasmos_runtime_api::config::ProfilingStrategy::None,
-        allocation_strategy: wasmos_runtime_api::config::AllocationStrategy::Pooling(
+    wasmos_runtime_api::RuntimeConfig::default()
+        .with_optimization(wasmos_runtime_api::config::OptimizationLevel::Balanced)
+        .with_async_support(true)
+        .with_allocation_strategy(wasmos_runtime_api::config::AllocationStrategy::Pooling(
             wasmos_runtime_api::config::PoolingConfig {
                 // `max_component_instances` isn't the right axis for
                 // core-module-only workloads — leave None so the
@@ -157,14 +141,7 @@ pub fn pooling_imported_region_runtime_config(
                 max_memories: Some(n_regions.saturating_add(2)),
                 max_memory_bytes: Some(memory_max_bytes),
             },
-        ),
-        // Session A — same rationale as
-        // `imported_region_runtime_config`.
-        epoch_tick_period: None,
-        // Phase 6.22 — same rationale as
-        // `imported_region_runtime_config`.
-        allow_host_callback_reentry: false,
-    }
+        ))
 }
 
 #[cfg(test)]
