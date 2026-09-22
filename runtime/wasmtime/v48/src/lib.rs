@@ -64,7 +64,7 @@ mod value;
 pub use sync_store_state::SyncStoreState;
 
 #[cfg(feature = "sync-facade")]
-pub use sync_runtime::{SyncInstance, SyncRuntime};
+pub use sync_runtime::{SyncCrossInstanceHandle, SyncInstance, SyncRuntime};
 
 pub use compiled::{WasmtimeCompiledComponent, WasmtimeCompiledModule};
 pub use runtime::{WasmtimeV48Runtime, precompile_component};

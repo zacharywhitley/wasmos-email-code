@@ -111,6 +111,14 @@ impl InstanceImpl for WasmtimeInstance {
         self.store.data_mut().consumer_state.as_deref_mut()
     }
 
+    fn as_any_mut(&mut self) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
+        // ADR-0029 Phase 6.24 — adapter-internal downcast seam so
+        // `SyncInstance::cross_instance_reentry_handle` (defined in
+        // this same crate) can reach the concrete
+        // `WasmtimeInstance` from a wasmos-api `Instance` wrapper.
+        Some(self)
+    }
+
     async fn call_wasi_command(&mut self) -> RuntimeResult<Result<(), ()>> {
         let command = self.command.as_ref().ok_or_else(|| {
             RuntimeError::MissingImport(MissingImportError::method("wasi:cli/run@0.2.0", "run"))

@@ -396,6 +396,16 @@ impl Instance {
         self.inner.consumer_state_mut()
     }
 
+    /// ADR-0029 Phase 6.24 — adapter-internal downcast seam.
+    ///
+    /// Delegates to [`InstanceImpl::as_any_mut`]. Consumers should
+    /// never call this directly; adapter-specific extensions
+    /// (e.g. `wasmos_runtime_wasmtime_v48::SyncInstance::cross_instance_reentry_handle`)
+    /// perform the downcast internally.
+    pub fn as_any_mut(&mut self) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
+        self.inner.as_any_mut()
+    }
+
     /// Install a cooperative-preemption handler (ADR-0029 Phase
     /// 6.10 D1). The handler's [`PreemptionHandler::on_yield`]
     /// fires on every guest yield during subsequent
@@ -567,6 +577,27 @@ pub trait InstanceImpl: Send + 'static {
     fn consumer_state_mut(
         &mut self,
     ) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
+        None
+    }
+
+    /// ADR-0029 Phase 6.24 — adapter-internal downcast seam.
+    ///
+    /// Returns `Some(self as &mut dyn Any)` when the adapter wants
+    /// to expose adapter-specific extensions (e.g. the wasmtime v48
+    /// adapter's `SyncCrossInstanceHandle` primitive at
+    /// [`docs/design/runtime-abstraction/phase-6-24-cross-instance-sync-reentry.md`]).
+    ///
+    /// Adapter-internal by design — consumers should never call
+    /// this directly; they reach adapter-specific extensions via
+    /// each adapter's public entry points (e.g.
+    /// `wasmos_runtime_wasmtime_v48::SyncInstance::cross_instance_reentry_handle`)
+    /// which perform the downcast internally.
+    ///
+    /// # Default
+    ///
+    /// Returns `None` — adapters without adapter-specific
+    /// extensions leak nothing.
+    fn as_any_mut(&mut self) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
         None
     }
 

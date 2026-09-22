@@ -86,20 +86,25 @@ primitive if their flows evolve to need it.
 
 ## Preconditions
 
-Ducklink's `primary_nested_exec` works today because wasmtime's
-component-model `may_enter` gate is permissive under
-`concurrency_support(false)` — the `concurrent_disabled` shim
-unconditionally admits nested entry. Phase 6.22's follow-up already
-documents this: `RuntimeConfig::allow_host_callback_reentry = true`
-turns off `wasm_component_model_async` + `concurrency_support` on
-the underlying wasmtime `Config`.
+**Discovery during implementation (2026-09-22):** unlike Phase
+6.22's same-instance reentry, the cross-instance primitive
+**does not require** `RuntimeConfig::allow_host_callback_reentry
+= true`. It works under the default async component-model config
+too. The reason: wasmtime's `may_enter` gate is tracked per
+component instance. When target's host handler fires, the TARGET
+instance is entered — but the SOURCE instance (a different
+`SyncInstance`) has no "already-entered" state, so `may_enter` on
+the source has no reason to reject the nested entry.
 
-**The cross-instance primitive requires the same flag.** With
-async/concurrency support ON, wasmtime rejects the nested entry
-via `CannotEnterComponent`. The primitive's API surface stays
-correct; the capability just isn't reachable when the config knob
-is off. The design mirrors Phase 6.22's discipline: advertise only
-when the config permits.
+This is a genuinely stronger guarantee than the same-instance
+primitive. Consumers who need cross-instance sync reentry (like
+ducklink's `primary_nested_exec`) don't have to trade away
+`wasm_component_model_async` / concurrency support / streams /
+futures / component-model threading. All those features stay
+available.
+
+`tests/cross_instance_sync_reentry.rs::cross_instance_sync_reentry_works_under_default_config`
+locks this behaviour.
 
 ## Proposed API
 
@@ -149,12 +154,11 @@ impl SyncCrossInstanceHandle {
     ///   is invoked.
     /// - This call must happen on the same OS thread that would
     ///   drive `SyncInstance::call_export` on the source directly.
-    /// - The source `SyncInstance`'s `RuntimeConfig` must have been
-    ///   built with `allow_host_callback_reentry = true`; otherwise
-    ///   wasmtime's `may_enter` gate traps the nested entry with
-    ///   `CannotEnterComponent`.
     /// - No other `&mut Store` / `&Instance` borrow may be active
     ///   on the source at dispatch time.
+    /// - (Unlike Phase 6.22's same-instance reentry, this does NOT
+    ///   require `allow_host_callback_reentry = true` on the
+    ///   source — see "Preconditions" above.)
     ///
     /// Violating any invariant is UB.
     pub unsafe fn call_export_sync(
@@ -361,14 +365,16 @@ Two small commits:
 2. **Adapter implementation + tests.** Adds
    `SyncCrossInstanceHandle` + `SyncInstance::cross_instance_reentry_handle`
    in `runtime/wasmtime/v48/src/sync_runtime.rs`. Tests:
-   - Round-trip: build two SyncInstances (each with
+   - Round-trip: build two SyncInstances (with
      `allow_host_callback_reentry = true`); handle from A, dispatch
      inside a sync host handler installed on B; verify the export
      runs on A and returns.
-   - Rejection under async config: build with
-     `allow_host_callback_reentry = false`; dispatch traps with
-     `CannotEnterComponent`; wrap the error message.
-   - Handle is `Copy` (compile-time assertion).
+   - Parity under default config: same round-trip with the config
+     knob OFF; verifies cross-instance dispatch doesn't require
+     the same-instance-reentry trade-off (see "Preconditions").
+   - Compile-time assertion that the handle is `Copy + Send + Sync`.
+   - Construction smoke test in the crate's own unit tests
+     confirming the adapter-internal downcast plumbing works.
 
 Then `state-of-the-abstraction.md` gets a Phase 6.24 entry.
 
@@ -395,4 +401,16 @@ path-b-closure task tracker).
 
 ## Status
 
-Design draft — awaiting implementation.
+Landed 2026-09-22. Design doc committed at `958d5d66`; adapter
+implementation + tests committed alongside this update.
+
+### Follow-up
+
+The default-config parity discovered during implementation is
+the key result — cross-instance sync reentry doesn't need the
+`allow_host_callback_reentry` trade-off, so ducklink can keep
+`wasm_component_model_async` / concurrency support / streams /
+futures available even after wiring the primitive. The
+`Preconditions` section above reflects this; the same-instance
+Phase 6.22 primitive keeps its config-knob requirement (their
+`may_enter` constraints are different).

@@ -208,6 +208,151 @@ impl SyncInstance {
     pub fn tokio_runtime(&self) -> &Arc<TokioRuntime> {
         &self.tokio_rt
     }
+
+    /// ADR-0029 Phase 6.24 — adapter-internal unsafe primitive for
+    /// **cross-instance sync reentry**. See
+    /// [`docs/design/runtime-abstraction/phase-6-24-cross-instance-sync-reentry.md`].
+    ///
+    /// Snapshots opaque raw handles into this instance's underlying
+    /// wasmtime store + component instance, packaged as a
+    /// [`SyncCrossInstanceHandle`]. Consumers typically stash the
+    /// returned handle in TLS at the top of a callback pipeline
+    /// (via an RAII guard) and read it back from a deeper sync host
+    /// handler running on a DIFFERENT `SyncInstance` to dispatch a
+    /// nested export on this one.
+    ///
+    /// This complements [`wasmos_runtime_api::ReentryCapability::call_export_sync`]
+    /// (same-instance reentry, Phase 6.22) — the two primitives
+    /// address disjoint reentry shapes.
+    ///
+    /// # Safety
+    ///
+    /// See [`SyncCrossInstanceHandle::call_export_sync`] for the
+    /// full invariant list. Summary: target must be quiescent,
+    /// same-thread dispatch, no aliasing borrows. This primitive
+    /// does NOT require `allow_host_callback_reentry = true` —
+    /// unlike Phase 6.22's same-instance reentry, cross-instance
+    /// dispatch works under the default async component-model
+    /// config too.
+    pub unsafe fn cross_instance_reentry_handle(
+        &mut self,
+    ) -> SyncCrossInstanceHandle {
+        // Reach the concrete WasmtimeInstance through the
+        // adapter-internal downcast seam.
+        let wt = self
+            .inner
+            .as_any_mut()
+            .and_then(|a| a.downcast_mut::<crate::instance::WasmtimeInstance>())
+            .expect(
+                "SyncInstance::cross_instance_reentry_handle: inner Instance is \
+                 not a WasmtimeInstance — indicates the SyncInstance was built \
+                 from a non-wasmtime-v48 adapter's Instance, which is an \
+                 API-level type error caught here rather than silently misusing \
+                 the wrong runtime",
+            );
+        SyncCrossInstanceHandle {
+            store_ptr: (&mut wt.store) as *mut wasmtime::Store<crate::host_state::AdapterHostState>,
+            instance: wt.raw,
+            adapter_id: crate::ADAPTER_IDENTITY,
+        }
+    }
+}
+
+/// ADR-0029 Phase 6.24 — adapter-internal unsafe handle for
+/// cross-instance sync reentry. Constructed by
+/// [`SyncInstance::cross_instance_reentry_handle`]; used from a
+/// sync host handler running on a DIFFERENT `SyncInstance` to
+/// dispatch a nested export on the source.
+///
+/// `Copy` so consumers can stash the handle in TLS, per-frame RAII
+/// guards, or any other data structure that needs to pass it across
+/// callback boundaries.
+///
+/// See
+/// [`docs/design/runtime-abstraction/phase-6-24-cross-instance-sync-reentry.md`]
+/// for the design and safety rationale.
+#[derive(Clone, Copy)]
+pub struct SyncCrossInstanceHandle {
+    // Opaque to the consumer — kept as raw pointer / Copy handle so
+    // the whole struct is Copy without exposing wasmtime types in
+    // the field API.
+    store_ptr: *mut wasmtime::Store<crate::host_state::AdapterHostState>,
+    instance: wasmtime::component::Instance,
+    adapter_id: &'static str,
+}
+
+// SAFETY: the handle is a bag of raw pointers; the invariants that
+// make it safe are documented on the accessor and use methods, not
+// on the type. Send + Sync so consumers can stash the handle in TLS
+// / shared state alongside the reentry guard; single-thread pin is
+// required by dispatch semantics, not by the type-level bounds.
+unsafe impl Send for SyncCrossInstanceHandle {}
+unsafe impl Sync for SyncCrossInstanceHandle {}
+
+impl SyncCrossInstanceHandle {
+    /// Dispatch a nested guest export on the source `SyncInstance`
+    /// synchronously. Semantics match
+    /// [`SyncInstance::call_export`] with resource marshalling
+    /// delegated to the caller's
+    /// [`crate::sync_export_bridge::ExportResourceTable`] — matches
+    /// the shape ducklink's existing
+    /// `sync_export_bridge::call_export_with_resources` entry point
+    /// uses today.
+    ///
+    /// Unlike Phase 6.22's same-instance
+    /// [`wasmos_runtime_api::ReentryCapability::call_export_sync`],
+    /// this primitive does NOT require
+    /// `allow_host_callback_reentry = true` on the source's
+    /// `RuntimeConfig` — wasmtime's `may_enter` gate on the source
+    /// has no "already-entered" state to reject the entry, because
+    /// what's entered is the CALLER's instance, not this one. See
+    /// `tests/cross_instance_sync_reentry.rs::cross_instance_sync_reentry_works_under_default_config`.
+    ///
+    /// # Safety
+    ///
+    /// - The source `SyncInstance` must still be alive at dispatch
+    ///   time (the returned handle does not keep it alive).
+    /// - The source `SyncInstance` must be QUIESCENT (no
+    ///   `call_export` in progress on it) at the moment this method
+    ///   is invoked.
+    /// - This call must happen on the same OS thread that would
+    ///   drive `SyncInstance::call_export` on the source directly.
+    /// - No other `&mut Store` / `&Instance` borrow may be active
+    ///   on the source at dispatch time.
+    ///
+    /// Violating any invariant is UB.
+    pub unsafe fn call_export_sync(
+        &mut self,
+        interface: Option<&str>,
+        method: &str,
+        args: &[wasmos_runtime_api::Value],
+        resources: &mut crate::sync_export_bridge::ExportResourceTable,
+    ) -> wasmos_runtime_api::RuntimeResult<Vec<wasmos_runtime_api::Value>> {
+        use wasmtime::AsContextMut;
+        // Debug-assert the handle came from this adapter build; a
+        // mismatch is a genuine API misuse worth flagging in dev
+        // builds. Release builds skip the check — the caller has
+        // already accepted the unsafe contract.
+        debug_assert_eq!(
+            self.adapter_id,
+            crate::ADAPTER_IDENTITY,
+            "SyncCrossInstanceHandle used with a mismatched adapter build"
+        );
+        // SAFETY: caller upholds all the invariants listed on this
+        // fn's Safety block. This unsafe block localises the raw
+        // deref to satisfy the Rust 2024 `unsafe_op_in_unsafe_fn`
+        // lint.
+        let store: &mut wasmtime::Store<crate::host_state::AdapterHostState> =
+            unsafe { &mut *self.store_ptr };
+        crate::sync_export_bridge::call_export_with_resources(
+            store.as_context_mut(),
+            &self.instance,
+            interface,
+            method,
+            args,
+            resources,
+        )
+    }
 }
 
 #[cfg(test)]
@@ -318,5 +463,61 @@ mod tests {
             .instantiate(&compiled, ExecutionContext::new())
             .expect("instantiate");
         assert!(inst.consumer_state_mut().is_none());
+    }
+
+    /// Phase 6.24 — the cross-instance reentry handle must be
+    /// `Copy` so consumers can stash it in TLS + RAII guards without
+    /// clone/borrow ceremony. Compile-time assertion.
+    #[test]
+    fn sync_cross_instance_handle_is_copy_send_sync() {
+        fn assert_copy<T: Copy>() {}
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_copy::<SyncCrossInstanceHandle>();
+        assert_send_sync::<SyncCrossInstanceHandle>();
+    }
+
+    /// Phase 6.24 — the primitive constructs cleanly on a
+    /// well-formed SyncInstance under the required
+    /// `allow_host_callback_reentry = true` config. This test locks
+    /// the accessor plumbing (adapter-internal downcast succeeds,
+    /// handle carries the expected adapter id) without exercising a
+    /// full cross-instance dispatch — the round-trip lives in
+    /// `tests/cross_instance_sync_reentry.rs` where the two-instance
+    /// setup fits cleanly.
+    #[test]
+    fn sync_instance_cross_instance_handle_constructs() {
+        let mut config = RuntimeConfig::default();
+        config.allow_host_callback_reentry = true;
+
+        let wat = r#"(component)"#;
+        let bytes = wat::parse_str(wat).expect("wat parse");
+
+        let sync_rt = SyncRuntime::new(config).expect("SyncRuntime::new");
+        let compiled = sync_rt
+            .compile_component(
+                ComponentSource::Bytes {
+                    name: Some("cross-instance-poc".to_string()),
+                    bytes: bytes.into(),
+                },
+                CompileOptions::default(),
+            )
+            .expect("compile_component");
+
+        let mut inst = sync_rt
+            .instantiate(&compiled, ExecutionContext::new())
+            .expect("instantiate");
+
+        // SAFETY: the returned handle is inspected for its
+        // adapter_id only, not dereferenced. The test doesn't
+        // dispatch through it, so the idle-instance invariant is
+        // trivially satisfied.
+        let handle = unsafe { inst.cross_instance_reentry_handle() };
+        assert_eq!(handle.adapter_id, crate::ADAPTER_IDENTITY);
+
+        // The handle is Copy — proving it via an explicit clone
+        // that leaves the original in scope. Compile-time proof is
+        // the assert_copy above; this line documents runtime usage.
+        let _handle_copy = handle;
+        let _reuse = handle;
     }
 }
