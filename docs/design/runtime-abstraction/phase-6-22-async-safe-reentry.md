@@ -367,6 +367,22 @@ type doesn't make them safe. The API would still require an
    ducklink, matches wasmtime's `Caller` semantics. A future
    `reentry_across_instances` primitive would be additive.
 
+   **Workload cross-check** (2026-09-21): girder's
+   `HostState::execute` was proposed as a candidate second
+   workload for this primitive. Investigated at wasmos commit
+   `fae8b5ad` — girder's actor model precludes host-callback
+   reentry into the same instance. Actor turns are bounded guest
+   executions; guest-side `call` operations go through the
+   runtime's mailbox, not back into the same guest store during
+   a callback. No `reentr` / `nested_exec` / equivalent pattern
+   found in `girder-runtime` or `girder-wasmtime`.
+
+   Ducklink's `primary_nested_exec` remains the sole workload
+   driving Phase 6.22. Per ADR §7, one workload is enough for
+   a primitive; the API is general and a future workload with
+   the same pattern (host callback invoking nested guest export
+   on the same instance) can adopt it without wasmos changes.
+
 2. **Nesting depth guard.** Ducklink's `NESTED_EXEC_MAX_DEPTH`
    guards against runaway callback recursion. Should wasmos enforce
    a similar cap in the adapter (e.g. tracking depth on
