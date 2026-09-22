@@ -112,10 +112,16 @@ use syn::{
 /// | `Vec<u8>` | `Value::Bytes(Bytes::from(v))` |
 /// | `Vec<primitive>` (T ≠ u8) | `Value::List(v.into_iter().map(Value::V).collect())` |
 ///
-/// Nested containers (`Option<Vec<T>>`, `Vec<Option<T>>`) are out
-/// of scope; construct manually via a `Value` return. Custom types,
-/// tuples, references also surface as clean compile errors naming
-/// the offending type.
+/// Nested containers (`Option<Vec<T>>`, `Vec<Option<T>>`,
+/// `Vec<Vec<T>>`, `Result<Vec<Vec<T>>, E>`, …) fall through to the
+/// `Custom` fallback and lift/lower through `WitBridge`. Wasmos
+/// ships blanket `WitBridge` impls for `Vec<T: WitBridge>`,
+/// `Option<T: WitBridge>`, and `Result<T: WitBridge, E: WitBridge>`,
+/// so any nesting of primitives / `String` / user types that
+/// implement `WitBridge` composes automatically.
+///
+/// Tuples and references aren't `WitBridge` and surface as clean
+/// "trait bound not satisfied" errors at the generated call site.
 ///
 /// ## Args (Phase 6.7.b)
 ///
@@ -182,9 +188,13 @@ use syn::{
 /// }
 /// ```
 ///
-/// Nested containers (`Option<Vec<T>>` etc.) remain out of scope
-/// and error cleanly at the classifier — nesting doesn't reach the
-/// WitEnum fallback.
+/// Nested containers like `Option<Vec<T>>` reach the `WitBridge`
+/// fallback and compose via the blanket impls — see the return-type
+/// table above for the full story. A user type in the `T` position
+/// must implement `WitBridge` (usually via `#[derive(WitEnum)]` /
+/// `#[derive(WitRecord)]` / `#[derive(WitVariant)]`); a naked type
+/// with no such impl surfaces as a clean rustc "trait bound not
+/// satisfied" at the generated call site.
 ///
 /// Example:
 ///
