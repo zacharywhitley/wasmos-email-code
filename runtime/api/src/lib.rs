@@ -75,7 +75,7 @@ pub mod wit_enum;
 // Flat re-exports for the ergonomic surface consumers use most.
 pub use capability::{CapabilityId, RuntimeCapabilities};
 pub use component::{CompiledComponent, CompiledModule, ComponentSource, SerializedModule};
-pub use config::{CompileOptions, ExecutionLimits, RuntimeConfig};
+pub use config::{CompileCacheConfig, CompileOptions, ExecutionLimits, RuntimeConfig};
 pub use context::ExecutionContext;
 pub use core_imports::{
     CoreImportContext, CoreImportCtxImpl, CoreImportFn, CoreImports, StaticCoreImport,

@@ -52,6 +52,7 @@ wasmtime = { workspace = true, features = [
     "gc-drc",
     "pooling-allocator", # Phase 8d — backs wasmos:pooling-allocator
     "threads", # Phase 8e — backs wasmos:shared-memory (SharedMemory::new, MemoryType::shared)
+    "cache", # W1 — on-disk compile cache backing wasmos-runtime-api's CompileCacheConfig
 ] }
 
 # `wasmtime-wasi` — the wasip2 host trait impls + `Command` binding.
@@ -133,6 +134,8 @@ sync-facade = ["tokio/rt-multi-thread", "tokio/time"]
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
 # wat for constructing minimal component fixtures inline in tests.
 wat = { workspace = true }
+# W1 compile-cache smoke test constructs a scratch directory.
+tempfile = { workspace = true }
 # The runtime-independent executable specification (ADR-0029 §6.4).
 # Any adapter that claims wasmos-runtime-api conformance MUST pass
 # this suite; the adapter's own test binary runs it.

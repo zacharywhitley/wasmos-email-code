@@ -7351,6 +7351,7 @@ dependencies = [
  "http-body",
  "http-body-util",
  "serde_json",
+ "tempfile",
  "tokio",
  "wasmos-runtime-api",
  "wasmos-runtime-conformance",

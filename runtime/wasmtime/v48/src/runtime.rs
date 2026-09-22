@@ -32,7 +32,7 @@ use wasmos_runtime_api::{
 };
 
 use crate::compiled::{WasmtimeCompiledComponent, WasmtimeCompiledModule};
-use crate::error::{compilation, instantiation, internal, map_internal};
+use crate::error::{compilation, instantiation, internal, internal_msg, map_internal};
 use crate::host_imports::wire_host_imports;
 use crate::host_state::AdapterHostState;
 use crate::instance::{WasmtimeInstance, next_instance_id};
@@ -406,6 +406,41 @@ fn build_engine(config: &RuntimeConfig) -> RuntimeResult<wasmtime::Engine> {
         wasmos_runtime_api::config::ProfilingStrategy::VTune => wasmtime::ProfilingStrategy::VTune,
     };
     cfg.profiler(wt_strategy);
+
+    // W1 — on-disk compile cache. Wasmtime's `Cache` is initialised
+    // from a `CacheConfig` naming the directory (created on first
+    // touch). We ensure the directory exists before handing it to
+    // wasmtime so the failure mode is a clear wasmos `RuntimeError`,
+    // not a lazy wasmtime error deep in the compile path.
+    if let Some(cache_cfg) = config.compile_cache.as_ref() {
+        if let Err(e) = std::fs::create_dir_all(&cache_cfg.directory) {
+            return Err(internal_msg(
+                format!(
+                    "create compile-cache directory {}: {e}",
+                    cache_cfg.directory.display()
+                ),
+                "compile-cache-mkdir",
+            ));
+        }
+        let mut wt_cache_cfg = wasmtime::CacheConfig::new();
+        wt_cache_cfg.with_directory(&cache_cfg.directory);
+        // `max_size_bytes` deferred to a follow-up: wasmtime 48's
+        // CacheConfig exposes a size cap via `.with_worker_max_bytes`
+        // on some builds; not on the shape we build against here.
+        // Consumers that need a cap can rotate the directory
+        // externally today.
+        let _ = cache_cfg.max_size_bytes;
+        let cache = wasmtime::Cache::new(wt_cache_cfg).map_err(|e| {
+            internal_msg(
+                format!(
+                    "init compile cache at {}: {e}",
+                    cache_cfg.directory.display()
+                ),
+                "compile-cache-init",
+            )
+        })?;
+        cfg.cache(Some(cache));
+    }
 
     map_internal(wasmtime::Engine::new(&cfg), "engine-construction")
 }

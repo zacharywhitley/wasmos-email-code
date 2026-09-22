@@ -6,6 +6,7 @@
 //! that need such knobs expose them via a separate adapter-specific
 //! API (ADR §17 native escape hatch).
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -100,6 +101,27 @@ pub struct RuntimeConfig {
     #[serde(default)]
     pub epoch_tick_period: Option<Duration>,
 
+    /// W1 — On-disk compile cache. When `Some`, the adapter wires
+    /// its native compilation-artefact cache to the named directory
+    /// (creating it if missing) with the optional size cap. When
+    /// `None`, no on-disk cache is configured; every
+    /// [`crate::Runtime::compile_component`] call recomputes from
+    /// source.
+    ///
+    /// The cache is portable in intent (any adapter with a compile
+    /// cache can honour the directory + cap); the wire-shape of
+    /// artefacts inside the directory is adapter-private. Two
+    /// runtimes from different adapters MUST NOT be pointed at the
+    /// same directory.
+    ///
+    /// Advertised via
+    /// [`crate::capability::well_known::WASMOS_COMPILE_CACHE`];
+    /// adapters that don't implement compile caching either drop
+    /// the capability or reject `Some(_)` at construction with a
+    /// [`crate::CapabilityError`].
+    #[serde(default)]
+    pub compile_cache: Option<CompileCacheConfig>,
+
     /// ADR-0029 Phase 6.22 — opt-in support for host-callback
     /// reentry into the same instance via
     /// [`crate::HostCallContext::reentry`].
@@ -184,6 +206,73 @@ impl RuntimeConfig {
     /// futures / threading trade-off. Phase 6.22.
     pub fn with_host_callback_reentry(mut self) -> Self {
         self.allow_host_callback_reentry = true;
+        self
+    }
+
+    /// Configure the on-disk compile cache. Builder-style; returns
+    /// self. See [`Self::compile_cache`] for semantics.
+    pub fn with_compile_cache(mut self, cache: CompileCacheConfig) -> Self {
+        self.compile_cache = Some(cache);
+        self
+    }
+}
+
+/// On-disk compilation-artefact cache configuration (W1). Adapters
+/// with a compile cache back this with their native mechanism
+/// (wasmtime's `CacheConfig` + `Cache`; a filesystem KV for WAMR AOT;
+/// a keyed IndexedDB for a hypothetical JS-side compile cache).
+///
+/// The cache is opt-in on [`RuntimeConfig::compile_cache`]; when unset
+/// no cache is configured. Adapters that don't implement compile
+/// caching either drop the
+/// [`crate::capability::well_known::WASMOS_COMPILE_CACHE`] capability
+/// declaration or reject `Some(_)` at construction with a
+/// [`crate::CapabilityError`] naming the missing capability — silent
+/// downgrade is an ADR §12 violation.
+///
+/// # Cross-adapter contract
+///
+/// Two runtimes built from DIFFERENT adapters MUST NOT be pointed at
+/// the same `directory`. The on-disk artefact layout is adapter-
+/// private; sharing a directory between adapters yields undefined
+/// behaviour ranging from silent hit-miss to panic on load.
+///
+/// Two runtimes built from the SAME adapter MAY share a directory —
+/// the adapter is expected to key its artefacts by
+/// `blake3(source + adapter-config)` so runs with different configs
+/// coexist cleanly.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CompileCacheConfig {
+    /// Filesystem path holding cached artefacts. Created on adapter
+    /// construction if missing. Adapters that can't create the
+    /// directory (permissions, filesystem full) fail runtime
+    /// construction with a [`crate::RuntimeError`].
+    pub directory: PathBuf,
+
+    /// Optional cap on the on-disk size of the cache. `None` = no
+    /// cap; the adapter's native default policy applies. `Some(n)`
+    /// = adapter aims to keep the cache under `n` bytes; eviction
+    /// policy is adapter-defined (typically LRU-ish).
+    ///
+    /// Adapters that don't support size caps ignore this field.
+    #[serde(default)]
+    pub max_size_bytes: Option<u64>,
+}
+
+impl CompileCacheConfig {
+    /// Construct from a directory path with no size cap. Sugar for
+    /// the common case; use struct-literal syntax for the full
+    /// shape.
+    pub fn new(directory: impl Into<PathBuf>) -> Self {
+        Self {
+            directory: directory.into(),
+            max_size_bytes: None,
+        }
+    }
+
+    /// Set the on-disk size cap. Builder-style; returns self.
+    pub fn with_max_size_bytes(mut self, bytes: u64) -> Self {
+        self.max_size_bytes = Some(bytes);
         self
     }
 }
