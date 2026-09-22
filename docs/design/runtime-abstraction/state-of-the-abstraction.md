@@ -101,6 +101,27 @@ begins. Consumer surface will have ZERO
 lands, and Phase 6's Cargo dep drop becomes a pure
 remove-the-imports mechanical change.
 
+**Ducklink Slice 3 landed 2026-09-22** (ducklink `ad3156a`
+followed by `a79c6f6` cleanup): CoreExecution flipped to
+wasmos-native `sync_inst: SyncInstance`. All 8+ ducklink-host
+resource-holding state types (ConnectionEntry, StreamEntry,
+PreparedEntry, AppenderEntry, SiblingSlot, DriverCoreState,
+`current_connection`, PrimaryReentry) carry the wasmos-native
+`CoreResourceHandle` (two-`u64` struct) instead of
+`wasmtime::component::ResourceAny`. Escape-hatch bridge dispatch
+retired on the CoreExecution path; `primary_nested_exec` uses
+`SyncCrossInstanceHandle::call_export_via_store` for cross-instance
+sync reentry; `resource_drop_handle` uses
+`SyncInstance::resource_drop`. All three Phase 6.24 wasmos-side
+follow-up primitives (`call_export_via_store`, `resource_drop`)
+proven end-to-end against real ducklink workload.
+
+Phase 6 (ducklink's wasmtime Cargo dep drop) remains blocked on
+migrating four separate consumer paths outside CoreExecution
+(CliHarness, standalone-shell driver, ExtensionManager,
+`build_engine_for_driver`) — those are separate migration arcs,
+not Slice 3 follow-ups.
+
 **Phase 6.22 + companions — ducklink Path B unblock arc**
 (2026-09-17 to 2026-09-21, wasmos commits `bedff545`,
 `187e3cd7`, `9ded78d4`, `a98bc76b`, `993db508`, `0097cdf2`,
