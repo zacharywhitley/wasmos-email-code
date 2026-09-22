@@ -443,9 +443,22 @@ impl WasiEnvironment {
     }
 
     /// Grant network + name-lookup access. Sugar for the common case
-    /// of "allow outgoing HTTP".
+    /// of "allow outgoing HTTP". Sets both
+    /// [`Self::allow_network`] and [`Self::allow_ip_name_lookup`];
+    /// finer-grained control (network without DNS, or DNS without
+    /// network) can flip either flag directly or use the
+    /// [`Self::with_ip_name_lookup`] sugar below.
     pub fn with_network(mut self) -> Self {
         self.allow_network = true;
+        self.allow_ip_name_lookup = true;
+        self
+    }
+
+    /// Grant `wasi:sockets/ip-name-lookup` alone (DNS without
+    /// network). Sets only [`Self::allow_ip_name_lookup`] — pair
+    /// with [`Self::with_network`] for the common case.
+    /// Builder-style; returns self.
+    pub fn with_ip_name_lookup(mut self) -> Self {
         self.allow_ip_name_lookup = true;
         self
     }
@@ -693,6 +706,20 @@ mod tests {
         // Other flags stay as-is.
         assert!(!env.inherit_stdout);
         assert!(!env.allow_network);
+    }
+
+    #[test]
+    fn with_ip_name_lookup_grants_dns_without_network() {
+        let env = WasiEnvironment::sandboxed().with_ip_name_lookup();
+        assert!(!env.allow_network, "network stays denied");
+        assert!(env.allow_ip_name_lookup, "DNS granted");
+    }
+
+    #[test]
+    fn with_network_grants_both_network_and_dns() {
+        let env = WasiEnvironment::sandboxed().with_network();
+        assert!(env.allow_network);
+        assert!(env.allow_ip_name_lookup);
     }
 
     #[test]
