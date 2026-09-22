@@ -209,6 +209,66 @@ impl SyncInstance {
         &self.tokio_rt
     }
 
+    /// Reentrant-safe sibling of [`Self::call_export`].
+    ///
+    /// [`Self::call_export`] internally uses `tokio.block_on` on
+    /// this instance's private tokio runtime. That is invalid when
+    /// the caller is already running inside a DIFFERENT tokio
+    /// runtime — tokio's multi-threaded scheduler traps
+    /// unconditionally with the "Cannot start a runtime from
+    /// within a runtime" panic. Consumers that embed a
+    /// `SyncInstance` inside their own tokio-driven pipeline
+    /// (external consumers running their own `SyncRuntime`,
+    /// `#[tokio::main]` binaries, integration tests using
+    /// `#[tokio::test]`) reach this path any time their host
+    /// handler wants to call back into the ducklink-hosted
+    /// instance.
+    ///
+    /// This method dispatches synchronously via wasmtime's
+    /// `Func::call` (through the same `invoke_func_sync` path
+    /// [`SyncCrossInstanceHandle::call_export_via_store`] uses),
+    /// bypassing the private tokio runtime entirely. Safe from
+    /// any sync context, including within another runtime's
+    /// executor thread.
+    ///
+    /// # When to prefer this over `call_export`
+    ///
+    /// - You are inside a tokio runtime not owned by this
+    ///   `SyncRuntime` (the panic condition above).
+    /// - You want same-instance dispatch that doesn't burn a
+    ///   `block_on` thread hop per call.
+    ///
+    /// `call_export`'s async-driven path stays valid for callers
+    /// on wasmos's own runtime and callers that need async
+    /// component-model features (streams / futures / etc.) that
+    /// require the async execution machinery.
+    ///
+    /// Semantics otherwise match [`Self::call_export`]: same
+    /// `iface#method`-or-bare-name form, same `Value::Resource`
+    /// marshalling through the store's per-instance resource
+    /// table, same `RuntimeError` taxonomy.
+    pub fn call_export_reentrant(
+        &mut self,
+        name: &str,
+        args: &[wasmos_runtime_api::Value],
+    ) -> wasmos_runtime_api::RuntimeResult<Vec<wasmos_runtime_api::Value>> {
+        use wasmtime::AsContextMut;
+        let wt = self
+            .inner
+            .as_any_mut()
+            .and_then(|a| a.downcast_mut::<crate::instance::WasmtimeInstance>())
+            .expect(
+                "SyncInstance::call_export_reentrant: inner Instance is not a WasmtimeInstance",
+            );
+        let instance = wt.raw;
+        let func = crate::instance::resolve_export(
+            &instance,
+            wt.store.as_context_mut(),
+            name,
+        )?;
+        crate::instance::invoke_func_sync(func, wt.store.as_context_mut(), args)
+    }
+
     /// Drop a guest resource identified by its wasmos-native
     /// `(store_id, handle_id)` — the fields carried inside
     /// [`Value::Resource`]. Consumes the entry from the store's
@@ -575,6 +635,48 @@ mod tests {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_copy::<SyncCrossInstanceHandle>();
         assert_send_sync::<SyncCrossInstanceHandle>();
+    }
+
+    /// `SyncInstance::call_export_reentrant` on a nonexistent export
+    /// returns a clean `MissingImport` error naming the target — no
+    /// panic even when the export doesn't exist. Locks the error path
+    /// consumers rely on for defensive dispatch.
+    ///
+    /// The regression this method fixes lives at
+    /// `docs/design/runtime-abstraction/phase-6-24-cross-instance-sync-reentry.md`:
+    /// external consumers embedding a `SyncInstance` inside their own
+    /// tokio-driven pipeline (their own `SyncRuntime`, `#[tokio::main]`,
+    /// `#[tokio::test]`) would hit a "Cannot start a runtime from
+    /// within a runtime" panic when `call_export`'s block_on tried to
+    /// nest a second runtime on the executor thread. This method
+    /// bypasses tokio entirely via wasmtime's sync `Func::call`.
+    #[test]
+    fn sync_instance_call_export_reentrant_missing_export_returns_clean_error() {
+        let wat = r#"(component)"#;
+        let bytes = wat::parse_str(wat).expect("wat parse");
+
+        let sync_rt = SyncRuntime::new(RuntimeConfig::default()).unwrap();
+        let compiled = sync_rt
+            .compile_component(
+                ComponentSource::Bytes {
+                    name: Some("reentrant-error-path".to_string()),
+                    bytes: bytes.into(),
+                },
+                CompileOptions::default(),
+            )
+            .expect("compile_component");
+        let mut inst = sync_rt
+            .instantiate(&compiled, ExecutionContext::new())
+            .expect("instantiate");
+        let err = inst
+            .call_export_reentrant("nonexistent-export", &[])
+            .expect_err("missing export must return an error");
+        // MissingImport arm is what resolve_export emits for a
+        // missing bare export name — same taxonomy call_export uses.
+        assert!(
+            matches!(err, wasmos_runtime_api::RuntimeError::MissingImport(_)),
+            "expected MissingImport, got {err:?}"
+        );
     }
 
     /// `SyncInstance::resource_drop` on a nonexistent
