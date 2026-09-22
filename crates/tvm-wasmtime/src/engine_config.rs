@@ -119,6 +119,11 @@ pub fn imported_region_runtime_config() -> wasmos_runtime_api::RuntimeConfig {
         // execution_deadline hard-trap path when they need
         // preemption).
         epoch_tick_period: None,
+        // ADR-0029 Phase 6.22 — added to satisfy the new field.
+        // tvm-wasm's raw path doesn't use host-callback reentry
+        // and would rather keep streams/futures/threading support
+        // (which are on iff this flag is off).
+        allow_host_callback_reentry: false,
     }
 }
 
@@ -156,6 +161,9 @@ pub fn pooling_imported_region_runtime_config(
         // Session A — same rationale as
         // `imported_region_runtime_config`.
         epoch_tick_period: None,
+        // Phase 6.22 — same rationale as
+        // `imported_region_runtime_config`.
+        allow_host_callback_reentry: false,
     }
 }
 
@@ -175,12 +183,18 @@ mod wasmos_config_tests {
             c.allocation_strategy,
             wasmos_runtime_api::config::AllocationStrategy::OnDemand
         ));
-        assert!(matches!(c.profiling, wasmos_runtime_api::config::ProfilingStrategy::None));
+        assert!(matches!(
+            c.profiling,
+            wasmos_runtime_api::config::ProfilingStrategy::None
+        ));
     }
 
     #[test]
     fn pooling_runtime_config_sizes_pool_from_arguments() {
-        let c = pooling_imported_region_runtime_config(/* n_regions */ 8, /* bytes */ 128 * 1024);
+        let c = pooling_imported_region_runtime_config(
+            /* n_regions */ 8,
+            /* bytes */ 128 * 1024,
+        );
         match c.allocation_strategy {
             wasmos_runtime_api::config::AllocationStrategy::Pooling(pool) => {
                 assert_eq!(pool.max_memories, Some(10)); // n + 2
