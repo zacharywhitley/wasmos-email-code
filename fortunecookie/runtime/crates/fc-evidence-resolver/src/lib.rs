@@ -1,6 +1,7 @@
 //! FortuneCookie **evidence resolver** — the sync trait that
 //! backends implement to satisfy FC-0033 [`EvidenceQuery`]s, plus
-//! two reference building blocks:
+//! reference building blocks that let the invariants be
+//! demonstrated end-to-end:
 //!
 //! - [`UnversionedResolver`] wraps an existing attribute source
 //!   that has no notion of a consistency position, so it stays
@@ -16,12 +17,28 @@
 //!   revision dominates R under a supplied
 //!   [`RevisionComparator`].
 //!
+//! - [`InMemoryEvidenceSource`] (Slice 2) is the *controlled
+//!   resolver* FC-0033 §27 calls for: a versioned in-memory
+//!   backend with a monotonic head, per-key history, and full
+//!   `at-least(R)` semantics honouring [`UnavailableReason::InsufficientFreshness`]
+//!   (§25 Invariant 1).
+//!
+//! - [`CachingResolver`] (Slice 2) puts an [`InMemoryEvidenceCache`]
+//!   in front of any inner [`EvidenceResolver`] so a stale cache
+//!   entry falls through to the source rather than being served
+//!   as fresh (§19 + §25 Invariant 1 composed).
+//!
 //! ## Invariants pinned here
 //!
-//! - **§25 Invariant 1 — no stale success.** The cache MUST NOT
-//!   satisfy `AtLeast(R)` with an entry whose revision precedes
-//!   R (or is incomparable to it). See
-//!   [`InMemoryEvidenceCache::lookup`].
+//! - **§25 Invariant 1 — no stale success.** Neither the cache
+//!   nor [`InMemoryEvidenceSource::resolve`] returns
+//!   [`Resolution::Resolved`] with a revision that does not
+//!   strictly dominate a requested `at-least(R)` bound. See
+//!   [`InMemoryEvidenceCache::lookup`] and [`source`].
+//! - **§25 Invariant 2 — no cross-source comparison.**
+//!   [`InMemoryEvidenceSource`] refuses `at-least(R)` requests
+//!   whose `R.source` is not its own with
+//!   [`UnavailableReason::InvalidRequest`].
 //! - **§25 Invariant 5 — unversioned evidence cannot satisfy a
 //!   bound.** [`UnversionedResolver`] always returns
 //!   `UnsupportedConsistency` for `AtLeast`.
@@ -50,6 +67,12 @@ use fc_evidence_bound::{
 // `fc-evidence-resolver` don't also need to add `fc-evidence-bound`
 // to their dependency list to name the shared types.
 pub use fc_evidence_bound;
+
+pub mod caching;
+pub mod source;
+
+pub use caching::CachingResolver;
+pub use source::{InMemoryEvidenceSource, WriteError};
 
 // ─── Resolver contract (FC-0033 §9 + §10) ────────────────────────────────
 
