@@ -26,7 +26,24 @@ export function probe(env = {}) {
   const gpu = nav?.gpu
 
   if (!gpu || typeof gpu.requestAdapter !== 'function') {
-    return { state: 'browser-missing' }
+    // Browser lacks the underlying API — every progressive layer of the
+    // WIT is unreachable, so report each as browser-missing rather than
+    // letting the guest synthesise them as shim-missing. The shim
+    // itself covers these layers; what's absent is the API they wrap.
+    return {
+      state: 'browser-missing',
+      subfeatures: {
+        triangle: 'browser-missing',
+        buffers: 'browser-missing',
+        'bind-groups': 'browser-missing',
+        'vertex-index': 'browser-missing',
+        'textures-samplers': 'browser-missing',
+        'depth-stencil-blend': 'browser-missing',
+        'compute-bundles': 'browser-missing',
+        polish: 'browser-missing',
+        introspection: 'browser-missing',
+      },
+    }
   }
 
   // Everything WebGPU-related that has shipped in any browser to date came
