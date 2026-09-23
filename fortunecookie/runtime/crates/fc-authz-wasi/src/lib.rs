@@ -137,6 +137,38 @@ impl WakingManager {
         Self { manager, registry }
     }
 
+    /// Install a forward-hook bridge on a shared
+    /// [`fc_authz_manager::WakeRegistry`] so a terminal transition
+    /// triggered directly on the underlying manager (bypassing
+    /// this wrapper's `authorize` / `cancel` / `submit_fact` /
+    /// `expire` methods) still wakes async waiters registered
+    /// on this [`WakingManager`].
+    ///
+    /// Closes the gap the two-layer wake design would otherwise
+    /// leave: without this bridge, a caller that clones the
+    /// underlying `Arc<AuthorizationRequestManager>` and calls a
+    /// state-changing method on it wakes any
+    /// `fc_authz_manager::WakeRegistry` subscribers but does
+    /// NOT wake this crate's Waker-based subscribers. The
+    /// installed hook forwards each notify into
+    /// [`WakeRegistry::notify`] so both layers see every
+    /// transition.
+    ///
+    /// The bridge is a persistent forward hook — a single call
+    /// wires all future transitions. Callers typically install
+    /// it at manager-construction time.
+    pub fn install_manager_wake_bridge(
+        &self,
+        manager_registry: &fc_authz_manager::WakeRegistry,
+    ) {
+        let wasi_reg = self.registry.clone();
+        manager_registry.set_forward_hook(Arc::new(
+            move |id: &RequestId| {
+                wasi_reg.notify(id);
+            },
+        ));
+    }
+
     /// Factory: build a `WakingManager` backed by a
     /// [`ContinuityAuthorizationStore`], for callers that want the
     /// FC-0029 §75 restart-and-recover story wired end-to-end.

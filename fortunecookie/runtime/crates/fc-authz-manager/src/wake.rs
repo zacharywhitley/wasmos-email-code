@@ -52,6 +52,19 @@ use fc_authz_request::RequestId;
 /// notified.
 pub type WakeHandler = Box<dyn FnOnce() + Send + 'static>;
 
+/// A persistent forward hook: fires once per [`WakeRegistry::notify`]
+/// call, receiving the request id that transitioned. Distinct
+/// from the per-subscription [`WakeHandler`] in that it survives
+/// firings — a hook set once keeps forwarding every future
+/// transition.
+///
+/// Bridges into higher-level async surfaces (e.g.
+/// `fc-authz-wasi::WakeRegistry`) install a hook here so a
+/// terminal transition on the manager wakes async waiters
+/// regardless of whether the caller went through the async
+/// wrapper or hit the manager directly.
+pub type ForwardHook = Arc<dyn Fn(&RequestId) + Send + Sync>;
+
 /// A registry of live subscribers keyed by [`RequestId`].
 ///
 /// Cheap to construct, cheap to share (wrap in `Arc<_>`), safe
@@ -64,9 +77,20 @@ pub type WakeHandler = Box<dyn FnOnce() + Send + 'static>;
 /// `FnOnce()` closure — an async-runtime integration supplies
 /// its own bridging closure (e.g. `move || notify.notify_one()`
 /// for `tokio::sync::Notify`).
+///
+/// # Forward hooks
+///
+/// [`Self::set_forward_hook`] installs a persistent function
+/// that fires on every [`Self::notify`]. Unlike per-subscription
+/// handlers, a hook survives firings — it forwards every
+/// future transition. Higher-level async surfaces
+/// (`fc-authz-wasi::WakeRegistry`, tokio-based subscribers)
+/// install a hook here so a bare-manager transition wakes their
+/// waiters too.
 #[derive(Default)]
 pub struct WakeRegistry {
     inner: Mutex<HashMap<RequestId, Vec<WakeHandler>>>,
+    forward: Mutex<Option<ForwardHook>>,
 }
 
 impl WakeRegistry {
@@ -142,6 +166,20 @@ impl WakeRegistry {
             // notifying every other subscriber.
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(handler));
         }
+        // Persistent forward hook — fires AFTER the per-request
+        // handlers so a bridged async surface sees the wake
+        // whether or not any per-request subscribers were
+        // registered. Snapshotted under a lock to avoid holding
+        // the mutex across the hook call.
+        let forward = {
+            let guard = self.forward.lock().expect("wake registry poisoned");
+            guard.clone()
+        };
+        if let Some(hook) = forward {
+            let hook_call =
+                std::panic::AssertUnwindSafe(|| hook(request_id));
+            let _ = std::panic::catch_unwind(hook_call);
+        }
         count
     }
 
@@ -167,6 +205,21 @@ impl WakeRegistry {
     pub fn tracked_request_count(&self) -> usize {
         let guard = self.inner.lock().expect("wake registry poisoned");
         guard.len()
+    }
+
+    /// Install (or replace) the persistent forward hook. See the
+    /// crate-level docs on [`ForwardHook`] for the shape and
+    /// intent. Passing a hook here replaces any previously
+    /// installed one.
+    ///
+    /// A caller that wants to remove the hook can pass one that
+    /// does nothing; the hook is called on every notify without
+    /// exception so there is no "clear" API to avoid the
+    /// impression that a cleared hook silently discards
+    /// notifications.
+    pub fn set_forward_hook(&self, hook: ForwardHook) {
+        let mut guard = self.forward.lock().expect("wake registry poisoned");
+        *guard = Some(hook);
     }
 }
 
@@ -322,6 +375,83 @@ mod tests {
     }
 
     // ── panic isolation ──────────────────────────────────────
+
+    // ── forward hook ─────────────────────────────────────────
+
+    #[test]
+    fn forward_hook_fires_on_every_notify_regardless_of_subscribers() {
+        let reg = WakeRegistry::new();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hc = hits.clone();
+        reg.set_forward_hook(Arc::new(move |_id: &RequestId| {
+            hc.fetch_add(1, Ordering::SeqCst);
+        }));
+        // Two notifies, no per-request subscribers → the hook
+        // still fires twice.
+        reg.notify(&req("r-1"));
+        reg.notify(&req("r-2"));
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn forward_hook_and_per_request_subscribers_both_fire() {
+        let reg = WakeRegistry::new();
+        let hook_hits = Arc::new(AtomicUsize::new(0));
+        let sub_hits = Arc::new(AtomicUsize::new(0));
+        let hh = hook_hits.clone();
+        reg.set_forward_hook(Arc::new(move |_id: &RequestId| {
+            hh.fetch_add(1, Ordering::SeqCst);
+        }));
+        let sh = sub_hits.clone();
+        reg.subscribe(
+            req("r-1"),
+            Box::new(move || {
+                sh.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        reg.notify(&req("r-1"));
+        assert_eq!(hook_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(sub_hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn panicking_forward_hook_does_not_break_the_registry() {
+        let reg = WakeRegistry::new();
+        reg.set_forward_hook(Arc::new(|_id: &RequestId| {
+            panic!("intentional forward-hook panic — should be caught");
+        }));
+        // A per-request subscriber must still fire.
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hc = hits.clone();
+        reg.subscribe(
+            req("r-1"),
+            Box::new(move || {
+                hc.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        assert_eq!(reg.notify(&req("r-1")), 1);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        // A subsequent notify still works.
+        reg.notify(&req("r-2"));
+    }
+
+    #[test]
+    fn setting_forward_hook_replaces_the_previous_one() {
+        let reg = WakeRegistry::new();
+        let first_hits = Arc::new(AtomicUsize::new(0));
+        let second_hits = Arc::new(AtomicUsize::new(0));
+        let fh = first_hits.clone();
+        reg.set_forward_hook(Arc::new(move |_id: &RequestId| {
+            fh.fetch_add(1, Ordering::SeqCst);
+        }));
+        let sh = second_hits.clone();
+        reg.set_forward_hook(Arc::new(move |_id: &RequestId| {
+            sh.fetch_add(1, Ordering::SeqCst);
+        }));
+        reg.notify(&req("r-1"));
+        assert_eq!(first_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(second_hits.load(Ordering::SeqCst), 1);
+    }
 
     #[test]
     fn panicking_handler_does_not_prevent_sibling_handlers_from_firing() {
