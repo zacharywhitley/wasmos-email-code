@@ -53,7 +53,7 @@ use thiserror::Error;
 /// `("tegmentum:iam", "member")` or `("resource-store", "owner")`.
 /// FC-0033 §25 Invariant 2 forbids comparing revisions across
 /// distinct source ids even when their opaque bytes coincide.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct SourceId {
     /// Source namespace, e.g. `"tegmentum:iam"`.
     pub namespace: String,
@@ -82,7 +82,7 @@ impl SourceId {
 /// consistency-order equality. The trait exists only to key
 /// collections; ordering questions go through
 /// [`RevisionComparator`].
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Revision {
     /// The source this revision belongs to.
     pub source: SourceId,

@@ -1,0 +1,19 @@
+[package]
+name        = "fc-evidence-receipt"
+version     = "0.1.0"
+description = "FortuneCookie evidence receipts and decision attestations (FC-0033 §17/§18) plus the fc-evidence-bound / security-model-iam bridges that make an INDETERMINATE decision actionable to orchestration (FC-0033 Slice 5)."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-evidence-bound   = { path = "../fc-evidence-bound" }
+security-model-iam  = { path = "../security-model-iam" }
+sha2.workspace      = true
+serde.workspace     = true
+
+[dev-dependencies]
+fc-evidence-resolver = { path = "../fc-evidence-resolver" }
+serde_json.workspace = true
