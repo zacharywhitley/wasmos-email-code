@@ -233,19 +233,36 @@ impl SyncInstance {
     }
 
     /// Sync mirror of [`Instance::call_wasi_http_incoming_handler`].
-    /// Convenience for wasi:http/proxy components. The http path
-    /// still uses `tokio.block_on` even under sync_dispatch — the
-    /// streaming/response-outparam plumbing genuinely needs the
-    /// reactor, and the sync http proxy binding isn't wired in this
-    /// direction yet. Consumers that run http workflows under
-    /// sync_dispatch should port the streaming shape to the sync
-    /// proxy first (see the `proxy_sync` field on `WasmtimeInstance`).
+    /// Convenience for wasi:http/proxy components.
+    ///
+    /// Under `sync_dispatch`, the inner future dispatches through
+    /// the sync `wasi:http/proxy` binding (`proxy_sync` on the
+    /// underlying `WasmtimeInstance`) — its `call_handle(...)` is
+    /// synchronous, the receiver/body-collect are driven with
+    /// `try_recv` + `now_or_never`, and no `.await` yield-point is
+    /// reached; the returned future is Ready on first poll. Drive it
+    /// with `now_or_never` for the same reason `call_export` /
+    /// `call_wasi_command` do: staying out of `tokio.block_on` lets
+    /// wasmtime-wasi's `in_tokio` observe no ambient runtime and
+    /// spin up its own mini-runtime for host-side async work,
+    /// instead of hitting "Cannot start a runtime from within a
+    /// runtime". Streaming responses (guest sets response early and
+    /// keeps writing body after handle returns) are NOT supported on
+    /// this path — see the `proxy_sync` doc-comment on
+    /// `WasmtimeInstance` for the rationale.
     pub fn call_wasi_http_incoming_handler(
         &mut self,
         request: HttpRequest,
     ) -> RuntimeResult<HttpResponse> {
-        self.tokio_rt
-            .block_on(self.inner.call_wasi_http_incoming_handler(request))
+        if self.sync_dispatch {
+            sync_dispatch_now_or_never(
+                self.inner.call_wasi_http_incoming_handler(request),
+                "call_wasi_http_incoming_handler",
+            )
+        } else {
+            self.tokio_rt
+                .block_on(self.inner.call_wasi_http_incoming_handler(request))
+        }
     }
 
     /// Escape hatch back to the async surface. Consumers who need

@@ -6,6 +6,7 @@ use async_trait::async_trait;
 
 use std::sync::Arc;
 
+use futures::future::FutureExt;
 use http_body_util::{BodyExt, Full};
 use wasmos_runtime_api::error::MissingImportError;
 use wasmos_runtime_api::preemption::{
@@ -88,16 +89,20 @@ pub(crate) struct WasmtimeInstance {
     /// Sync-mode counterpart of [`Self::proxy`] — populated only
     /// when `sync_dispatch = true` at instantiate. Wraps
     /// `wasmtime_wasi_http::p2::bindings::sync::Proxy` (see
-    /// `command_sync` for the rationale). Note that
-    /// [`Self::call_wasi_http_incoming_handler`] currently only
-    /// supports the async proxy — the sync path is populated so
-    /// the http entry point can distinguish "guest doesn't export
-    /// proxy at all" (both `proxy` and `proxy_sync` are None →
-    /// MissingImport) from "guest DOES export proxy but sync
-    /// dispatch hasn't wired the streaming shape yet" (`proxy` is
-    /// None because sync_dispatch is on, `proxy_sync` is Some →
-    /// clean "not-yet-supported" error). A follow-up will mirror
-    /// the tokio+select! streaming shape onto the sync path.
+    /// `command_sync` for the rationale). Under sync_dispatch,
+    /// [`Self::call_wasi_http_incoming_handler`] drives this
+    /// binding's `wasi_http_incoming_handler().call_handle(...)`
+    /// synchronously — no tokio runtime is entered on the call
+    /// path (wasmtime-wasi's sync path uses `in_tokio` internally
+    /// with a fresh mini-runtime when there is no ambient tokio).
+    /// The streaming shape (guest sets response early and keeps
+    /// writing body after handle returns) is NOT supported on the
+    /// sync path — the sync `call_handle` returns only after the
+    /// guest's `handle` finishes, so buffered handlers that call
+    /// `set-response(outparam, resp)` and `finish` before returning
+    /// are what works. Streaming under sync_dispatch would need a
+    /// second thread draining the body in parallel, which is out of
+    /// scope for the sync-dispatch config knob.
     pub(crate) proxy_sync: Option<ProxySync>,
     /// Phase 6.10 D1 Session 2 — the `(module, name)` yield-import
     /// pair the adapter bound at instantiate time. `Some((m, n))`
@@ -214,42 +219,22 @@ impl InstanceImpl for WasmtimeInstance {
         &mut self,
         request: HttpRequest,
     ) -> RuntimeResult<HttpResponse> {
-        // sync_dispatch: `proxy` is None regardless of whether the
-        // guest exports wasi:http/proxy; the sync variant lives on
-        // `proxy_sync` instead. The http path's streaming +
-        // response-outparam plumbing — `tokio::select!` between
-        // `call_handle` and the response `oneshot::Receiver`,
-        // `tokio::join!` for body-drain vs. handle completion — has
-        // not yet been mirrored onto the sync proxy binding. When
-        // the guest DOES export the proxy world, surface an explicit
-        // "sync_dispatch + http not supported" error instead of the
-        // misleading `MissingImport("wasi:http/incoming-handler")`
-        // that a None `proxy` would otherwise produce. A guest that
-        // doesn't export proxy at all still gets the MissingImport
-        // (proxy_sync is None too), which is the correct signal.
-        // Follow-up: port the streaming shape onto `proxy_sync` and
-        // dispatch based on `self.sync_dispatch`.
-        if self.sync_dispatch && self.proxy_sync.is_some() {
-            return Err(RuntimeError::msg(
-                "wasi:http/incoming-handler.handle: sync_dispatch is on but the \
-                 sync wasi:http/proxy dispatch shape has not been implemented \
-                 (the streaming/response-outparam plumbing on `proxy` still \
-                 uses tokio, and its sync mirror is not yet wired). Consumers \
-                 running http workflows must construct the runtime without \
-                 sync_dispatch (or with sync_dispatch selectively disabled \
-                 for the http-bearing instance) until this is ported.",
-            ));
-        }
-        // Guest must have been an http/proxy component. If not,
-        // surface the same MissingImport shape call_wasi_command
-        // does — the caller gets a clean signal that the world's
-        // handle export was absent.
-        let proxy = self.proxy.as_ref().ok_or_else(|| {
-            RuntimeError::MissingImport(MissingImportError::method(
+        // The guest must be a wasi:http/proxy component. Under
+        // sync_dispatch the sync `proxy_sync` binding is populated
+        // (and `proxy` is None); non-sync the async `proxy` binding
+        // is populated. Not-a-proxy in either mode surfaces the same
+        // MissingImport shape `call_wasi_command` uses.
+        let is_proxy = if self.sync_dispatch {
+            self.proxy_sync.is_some()
+        } else {
+            self.proxy.is_some()
+        };
+        if !is_proxy {
+            return Err(RuntimeError::MissingImport(MissingImportError::method(
                 "wasi:http/incoming-handler@0.2.0",
                 "handle",
-            ))
-        })?;
+            )));
+        }
 
         // Portable request → wasmtime IncomingRequest resource.
         // Build an http::Request first, then hand it to the
@@ -299,6 +284,124 @@ impl InstanceImpl for WasmtimeInstance {
             .http()
             .new_response_outparam(sender)
             .map_err(|e| internal(e, Some("wasi:http new-response-outparam")))?;
+
+        if self.sync_dispatch {
+            // Sync path: drive the sync Proxy binding's
+            // `wasi_http_incoming_handler().call_handle` synchronously.
+            // The sync `call_handle` returns only after the guest's
+            // `handle` finishes, so this path supports the BUFFERED
+            // pattern — guest calls
+            // `set-response-outparam(outparam, resp)` and finishes the
+            // body before returning from handle. Streaming (guest
+            // sets response early and keeps writing after handle
+            // returns) needs a parallel body-drain, which requires
+            // tokio+select! — not available on the sync-dispatch call
+            // path.
+            let proxy_sync = self
+                .proxy_sync
+                .as_ref()
+                .expect("checked above: sync_dispatch implies proxy_sync.is_some()");
+            let handle_result = proxy_sync
+                .wasi_http_incoming_handler()
+                .call_handle(&mut self.store, incoming, outparam);
+
+            // By the time handle returned, the outparam sender either
+            // fired (guest called `set-response-outparam`) or was
+            // dropped (guest never set). No `.await` required —
+            // `try_recv()` observes the terminal state directly.
+            use tokio::sync::oneshot::error::TryRecvError;
+            let response = match receiver.try_recv() {
+                Ok(Ok(resp)) => resp,
+                Ok(Err(err)) => {
+                    return Err(internal_msg(
+                        format!("{err:?}"),
+                        "wasi:http guest signalled response-outparam Err",
+                    ));
+                }
+                Err(TryRecvError::Closed) => {
+                    // Sender dropped: guest returned from handle
+                    // without ever setting the response. Prefer
+                    // surfacing the underlying call_handle error if
+                    // one is available.
+                    if let Err(e) = handle_result {
+                        return Err(internal(e, Some("wasi:http call_handle")));
+                    }
+                    return Err(internal_msg(
+                        "guest never sent a response".to_string(),
+                        "wasi:http/incoming-handler.handle",
+                    ));
+                }
+                Err(TryRecvError::Empty) => {
+                    // Sender still alive and un-fired after handle
+                    // returned. This shouldn't be reachable — when
+                    // `handle` returns, the guest's `own` of the
+                    // outparam resource is dropped, which drops the
+                    // sender if the guest didn't consume it via
+                    // `set-response`. Surface a targeted diagnostic
+                    // rather than deadlocking on a `.await`.
+                    if let Err(e) = handle_result {
+                        return Err(internal(e, Some("wasi:http call_handle")));
+                    }
+                    return Err(internal_msg(
+                        "response-outparam sender still alive and un-fired \
+                         after handle returned (sync_dispatch path expects the \
+                         guest's `own` to have been consumed or dropped)"
+                            .to_string(),
+                        "wasi:http/incoming-handler.handle",
+                    ));
+                }
+            };
+
+            if let Err(e) = handle_result {
+                return Err(internal(e, Some("wasi:http call_handle post-response")));
+            }
+
+            // Body-collect. Under sync_dispatch we require the
+            // buffered pattern: the guest's `finish` on the outgoing
+            // body has already been called (handle has returned), so
+            // the internal channel is closed with all frames queued.
+            // `Collect::poll` reads frames from a `tokio::mpsc`
+            // receiver — receivers accept `poll_recv` calls without a
+            // runtime context and return Ready(Some(_)) / Ready(None)
+            // as long as data / a close marker is queued, so this
+            // future is Ready on first poll.
+            let (parts, body) = response.into_parts();
+            let collect_result = body.collect().now_or_never().ok_or_else(|| {
+                RuntimeError::msg(
+                    "wasi:http/incoming-handler.handle: sync_dispatch requires the \
+                     guest to fully write and finish its response body BEFORE \
+                     returning from handle (buffered pattern); the body stream was \
+                     still Pending after handle completed. Streaming responses \
+                     under sync_dispatch would require parallel body-drain, which \
+                     the sync-dispatch call path does not support — build the \
+                     runtime without sync_dispatch for streaming http workloads.",
+                )
+            })?;
+            let bytes = collect_result
+                .map_err(|e| internal_msg(format!("{e:?}"), "wasi:http body collect"))?
+                .to_bytes()
+                .to_vec();
+            let headers = parts
+                .headers
+                .iter()
+                .map(|(k, v)| (k.as_str().to_string(), v.as_bytes().to_vec()))
+                .collect();
+            return Ok(HttpResponse {
+                status: parts.status.as_u16(),
+                headers,
+                body: bytes,
+            });
+        }
+
+        // Async path — see the sync branch above for the mode split
+        // rationale. Async proxy binding drives call_handle +
+        // body-drain concurrently in the same task via
+        // `tokio::select!` / `tokio::join!` (`&mut Store<'_>: !Send`
+        // rules out task fan-out).
+        let proxy = self
+            .proxy
+            .as_ref()
+            .expect("checked above: !sync_dispatch implies proxy.is_some()");
 
         // wasi:http/incoming-handler.handle can either:
         //   a) buffer the whole body in the guest and finish before

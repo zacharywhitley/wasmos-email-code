@@ -49,8 +49,8 @@ use std::sync::Mutex;
 
 use bytes::Bytes;
 use wasmos_runtime_api::{
-    CompileOptions, ComponentSource, ExecutionContext, HostCallContext, HostImports,
-    RuntimeConfig, RuntimeResult, SyncHostCall, Value,
+    CompileOptions, ComponentSource, ExecutionContext, HostCallContext, HostImports, HttpRequest,
+    RuntimeConfig, RuntimeError, RuntimeResult, SyncHostCall, Value,
 };
 use wasmos_runtime_wasmtime_v48::{SyncRuntime, WasmtimeV48Runtime};
 use wasmtime::{Config, Engine};
@@ -301,4 +301,66 @@ fn from_engine_sync_dispatch_host_handler_sees_each_call() {
         assert_eq!(out, vec![Value::U32(v + 1)]);
     }
     assert_eq!(seen.lock().unwrap().as_slice(), &[10, 20, 30]);
+}
+
+/// Foundational-correctness follow-up (2026-09-22) — under
+/// `sync_dispatch = true`, `SyncInstance::call_wasi_http_incoming_handler`
+/// on a component that is NOT a `wasi:http/proxy` guest surfaces the
+/// same `MissingImport("wasi:http/incoming-handler@0.2.0", "handle")`
+/// signal it gives in async mode. Prior to the sync-http wiring this
+/// path returned a "sync_dispatch + http not yet supported" catch-all
+/// when the sync proxy binding was populated, and a MissingImport
+/// only when it wasn't — this test locks the always-MissingImport
+/// contract now that the sync `call_handle` path is real.
+///
+/// This also anchors the mode-branch itself: `SyncRuntime`'s http
+/// facade routes through `sync_dispatch_now_or_never` under
+/// sync_dispatch (see `sync_runtime.rs`); before that change, the
+/// facade always went through `tokio.block_on`, and this test would
+/// still pass but under the wrong plumbing.
+#[test]
+fn from_engine_sync_dispatch_call_wasi_http_on_non_proxy_returns_missing_import() {
+    let engine = build_ducklink_style_engine();
+    let runtime = WasmtimeV48Runtime::from_engine(
+        engine,
+        RuntimeConfig::default()
+            .with_consume_fuel(false)
+            .with_sync_dispatch(true),
+    )
+    .expect("WasmtimeV48Runtime::from_engine");
+    let sync_rt = SyncRuntime::from_runtime(runtime).expect("SyncRuntime::from_runtime");
+
+    let bytes = Bytes::from(wat::parse_str(TARGET_WAT).expect("wat parse"));
+    let compiled = sync_rt
+        .compile_component(
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("sync-dispatch-non-proxy".into()),
+            },
+            CompileOptions::default(),
+        )
+        .expect("compile_component");
+
+    let imports = HostImports::new().register_sync("example:target/host", DoublingHandler);
+    let mut inst = sync_rt
+        .instantiate(
+            &compiled,
+            ExecutionContext::new().with_host_imports(imports),
+        )
+        .expect("instantiate");
+
+    // TARGET_WAT does NOT export wasi:http/incoming-handler.handle, so
+    // proxy_sync is None on the WasmtimeInstance. The sync http
+    // dispatch must return the MissingImport shape identical to the
+    // async path — no adapter-specific catch-all error.
+    let err = inst
+        .call_wasi_http_incoming_handler(HttpRequest::get("http://localhost/x"))
+        .expect_err("expected MissingImport for non-proxy guest under sync_dispatch");
+    match err {
+        RuntimeError::MissingImport(_) => {}
+        other => panic!(
+            "expected MissingImport for wasi:http/incoming-handler on a non-proxy \
+             component under sync_dispatch, got: {other:?}"
+        ),
+    }
 }
