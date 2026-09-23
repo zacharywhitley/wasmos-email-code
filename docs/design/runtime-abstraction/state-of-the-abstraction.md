@@ -276,6 +276,16 @@ wrapped handler body regardless of the internal `.await`
 surface (the wrapper drives the inner future to completion
 on the caller's thread via `now_or_never`).
 
+**Consumer alignment.** `datalink-dynlink-wasmos` landed
+`0032272` migrating `DynLinkBridge` from `HostCall` (async) to
+`SyncHostCall` to align with this contract; its
+`tests/sync_dispatch_contract.rs` (added in `03aee3b4`)
+demonstrates Ready-on-first-poll via `now_or_never` +
+`Waker::noop`. Registration flips from
+`HostImports::register` to `HostImports::register_sync` in
+`install_host_imports`, matching the "sync_dispatch requires
+`register_sync` handlers" invariant `dd8c05ad` sharpened.
+
 **Prior "blocker #3" retired**: an earlier revision of this
 page (368a9357) named `wasmtime::Cache::from_file` as a wasmos
 gap. That was wrong — wasmos has exposed
