@@ -36,7 +36,7 @@ symbol occurrences matching
 |-------|---------|----------------------|------------------|-------|--------------------|
 | `fc-runtime-wasmtime` | 4875 | 65 | 1 (large surface) | **deep** — full verifier executor + linker install + resource wiring | fc-cli-daemon, fc-admission-component-tests, phase6_exports tests |
 | `fc-broker-http-wasmtime` | 2956 | 24 | 1 (large surface) | **substantive** — depends on `wasmtime-wasi-http` for outbound HTTP handler | (audit pending) |
-| `fc-broker-fs-wasmtime` | 2116 | 2 (src) + tests | 1 (small surface) | **thin bindings, deep tests** — bindgen + ResourceTable usage in tests | (audit pending) |
+| ~~`fc-broker-fs-wasmtime`~~ | ~~2116~~ | ~~2 (src) + tests~~ | ~~1 (small surface)~~ | **LANDED 2026-09-23** as `fc-broker-fs-host` (resource marshaling via `#[derive(HostResourceType)]` + side table); old crate removed | ~~none in-tree~~ |
 | ~~`fc-broker-attenuation-wasmtime`~~ | ~~891~~ | ~~2 (src) + tests~~ | ~~1 (small surface)~~ | ~~**thin bindings**~~ — **PILOT LANDED 2026-09-23** as `fc-broker-attenuation-host`; old crate removed | ~~**none in-tree**~~ |
 
 ## Root cause

@@ -73,8 +73,8 @@ mod generated {
     // host-side wrapper type so bindgen generates `Resource<super::
     // RestrictedOutgoingHandlerResource>` in every method signature.
     // The resource key is `<ns>:<pkg>/<interface>[@<version>].<resource>`
-    // — the same shape `fc-broker-fs-wasmtime` uses for its dir
-    // resource.
+    // — the same shape the sibling wasmtime brokers use for their
+    // resources.
     wasmtime::component::bindgen!({
         world: "broker-http-guest",
         path: "wit",

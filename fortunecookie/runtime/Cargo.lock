@@ -1678,20 +1678,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "fc-broker-fs-wasmtime"
+name = "fc-broker-fs-host"
 version = "0.1.0"
 dependencies = [
  "fc-broker",
  "fc-broker-fs",
- "fc-context",
- "fc-testing",
- "tempfile",
  "thiserror 2.0.19",
- "wasmtime",
- "wasmtime-wasi",
- "wat",
- "wit-component 0.251.0",
- "wit-parser 0.251.0",
+ "wasmos-runtime-api",
 ]
 
 [[package]]

@@ -1,0 +1,16 @@
+[package]
+name        = "fc-broker-fs-host"
+version     = "0.1.0"
+description = "ADR-0029 wasmos-native host binding for fortunecookie:broker-fs/fs. Replaces the wasmtime::component::bindgen! site in fc-broker-fs-wasmtime — the RestrictedDirectory resource + 6 I/O methods route through wasmos_runtime_api's #[host_iface(sync)] + WitRecord/WitVariant/HostResourceType derives."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-broker           = { path = "../fc-broker" }
+fc-broker-fs        = { path = "../fc-broker-fs" }
+# ADR-0029 §Phase 6.6 wasmos-native host-binding surface.
+wasmos-runtime-api  = { path = "../../../../runtime/api" }
+thiserror.workspace = true

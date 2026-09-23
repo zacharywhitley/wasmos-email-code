@@ -876,7 +876,7 @@ pub(crate) const WIT_CORE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../.
 /// # Why this exists
 ///
 /// Every wasm-consuming test in the workspace — in `fc-runtime-wasmtime`,
-/// `fc-broker-fs-wasmtime`, and `examples/wasm-cookie` — currently
+/// `fc-broker-fs-host`, and `examples/wasm-cookie` — currently
 /// re-implements the same ~40-line scaffold:
 ///
 /// ```text
