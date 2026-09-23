@@ -1398,24 +1398,70 @@ impl WasmtimeExecutor {
             grants,
         )?;
 
-        // The FC-0004 baseline requires every Verify component to export
-        // `fortunecookie:core/verify@0.1.0`. Failure to look up the
-        // per-interface indices for `verify` is a hard error — unlike
-        // the Phase 6 role exports below, `verify` is not optional.
-        let indices = wit_verify_export::GuestIndices::new(&pre)
-            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+        // ADR-0029 §Slice-5 — verify's guest export invocation went
+        // off the bindgen `wit_verify_export::GuestIndices` /
+        // `.call_verify(&mut store, ctx_handle)` path onto raw
+        // `Instance::get_func("verify")` + `Func::call(store, args,
+        // returns)` + `crate::values::lift_decision`. ctx is still
+        // registered by bindgen's `HostCtx` impl (Slice 4c blocker
+        // unaddressed), so the `Resource<Ctx>` handle constructed in
+        // prepare_pre stays bindgen-typed; we convert it to a
+        // `ResourceAny` via wasmtime's `into_any` and pass in as a
+        // Val::Resource.
+        //
+        // The other four exports (produce/explain/delegate/authorize)
+        // stay on the bindgen wrappers this slice. Follow-on commits
+        // migrate them one at a time so any behavioural drift lands
+        // in a small, bisectable diff.
         let instance = pre
             .instantiate(&mut store)
             .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
-        let guest = indices
-            .load(&mut store, &instance)
+        // The world declares `export verify;` as shorthand for the
+        // `fortunecookie:core/verify@0.1.0` interface with a `verify`
+        // function inside. Two-step lookup: get the exported instance
+        // by canonical iface name, then get the func within.
+        let (_, iface_idx) = instance
+            .get_export(&mut store, None, "fortunecookie:core/verify@0.1.0")
+            .ok_or_else(|| {
+                WasmtimeExecutorError::Wasmtime(
+                    "FC-0004 verifier component missing required \
+                     `fortunecookie:core/verify@0.1.0` export"
+                        .to_string(),
+                )
+            })?;
+        let (_, verify_idx) = instance
+            .get_export(&mut store, Some(&iface_idx), "verify")
+            .ok_or_else(|| {
+                WasmtimeExecutorError::Wasmtime(
+                    "FC-0004 verifier component's core/verify interface \
+                     missing required `verify` function"
+                        .to_string(),
+                )
+            })?;
+        let verify_func = instance
+            .get_func(&mut store, &verify_idx)
+            .ok_or_else(|| {
+                WasmtimeExecutorError::Wasmtime(
+                    "core/verify.verify export resolved but is not a function".to_string(),
+                )
+            })?;
+        let ctx_any = ctx_handle
+            .try_into_resource_any(&mut store)
+            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+        let mut returns = [wasmtime::component::Val::Bool(false)];
+        verify_func
+            .call(
+                &mut store,
+                &[wasmtime::component::Val::Resource(ctx_any)],
+                &mut returns,
+            )
+            .map_err(classify_wasmtime_error)?;
+        verify_func
+            .post_return(&mut store)
             .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
 
-        let decision = guest
-            .call_verify(&mut store, ctx_handle)
-            .map_err(classify_wasmtime_error)?;
-
-        Ok(decision_from_wit(decision))
+        let decision = crate::values::lift_decision(&returns[0])?;
+        Ok(decision)
     }
 
     /// Full-context variant of [`Self::execute_produce`]. Used by the
@@ -2388,6 +2434,12 @@ fn authorize_constraint_from_wit(c: wit_authorizer_export::Constraint) -> Constr
 // once bindgen! no longer generates the four migrated interfaces)
 // can reach the install helper directly.
 pub mod wasmos_install;
+
+// ADR-0029 §Slice-5 — hand-written lift helpers for the wasmtime
+// canonical-ABI `Val` returns coming back from raw `Func::call`
+// export invocations. Landing incrementally as each export migrates
+// off bindgen's typed wrapper.
+pub mod values;
 
 #[cfg(test)]
 mod tests;
