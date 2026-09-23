@@ -1248,6 +1248,42 @@ mod tests {
     }
 
     #[test]
+    fn each_host_implements_sync_host_call() {
+        // The wasmtime sync bridge — `sync_bridge::install_stateless_host_call`
+        // (stateless) and `sync_bridge_resource::install_host_call`
+        // (resource-declaring) — both take `Arc<dyn SyncHostCall>`.
+        // This compile-time proof shows every host is coercible into
+        // that shape; the eventual fc-runtime-wasmtime-v48 Slice 4
+        // wire-up will install each via the matching bridge fn:
+        //
+        //   sync_bridge::install_stateless_host_call        <- grants,
+        //   sync_bridge::install_stateless_host_call        <- registry,
+        //   sync_bridge::install_stateless_host_call        <- signatures,
+        //   sync_bridge_resource::install_host_call         <- context (ctx
+        //                                                     resource).
+        use wasmos_runtime_api::SyncHostCall;
+        fn accept_sync_host_call<T: SyncHostCall>(_: T) {}
+        accept_sync_host_call(GrantsHost::empty());
+        accept_sync_host_call(RegistryHost::new(Arc::new(BrokerRegistry::new())));
+        accept_sync_host_call(SignaturesHost::new(
+            SignatureTable {
+                entries: Vec::new(),
+                payload: Vec::new(),
+                body_protected_bytes: Vec::new(),
+            },
+            HashSet::new(),
+            HashSet::new(),
+            Vec::new(),
+        ));
+        accept_sync_host_call(CtxHost::new(
+            [0u8; 32],
+            Vec::new(),
+            0,
+            BTreeMap::new(),
+        ));
+    }
+
+    #[test]
     fn render_principal_covers_the_four_fc_0003_schemes() {
         assert_eq!(
             render_principal(&BrokerPrincipal::DidWeb("host.example".into())),
