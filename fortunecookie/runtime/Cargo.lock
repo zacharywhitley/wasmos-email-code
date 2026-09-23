@@ -1962,6 +1962,7 @@ version = "0.1.0"
 dependencies = [
  "fc-evidence-bound",
  "fc-evidence-resolver",
+ "security-model-core",
  "security-model-iam",
  "serde",
  "serde_json",

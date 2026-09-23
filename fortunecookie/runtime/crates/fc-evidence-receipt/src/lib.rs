@@ -492,5 +492,12 @@ pub fn receipt_or_reason(
     }
 }
 
+pub mod hooks;
+
+pub use hooks::{
+    decode_ascii_bool, principal_only, with_key_value_args, ArgumentEncoder, DecodeError,
+    EvidenceRuleHooks, PredicateBinding, ValueDecoder,
+};
+
 #[cfg(test)]
 mod tests;

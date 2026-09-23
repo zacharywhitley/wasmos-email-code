@@ -9,11 +9,12 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-fc-evidence-bound   = { path = "../fc-evidence-bound" }
-security-model-iam  = { path = "../security-model-iam" }
-sha2.workspace      = true
-serde.workspace     = true
+fc-evidence-bound    = { path = "../fc-evidence-bound" }
+fc-evidence-resolver = { path = "../fc-evidence-resolver" }
+security-model-iam   = { path = "../security-model-iam" }
+sha2.workspace       = true
+serde.workspace      = true
 
 [dev-dependencies]
-fc-evidence-resolver = { path = "../fc-evidence-resolver" }
+security-model-core  = { path = "../security-model-core" }
 serde_json.workspace = true
