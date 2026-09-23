@@ -26,6 +26,11 @@ fc-broker-registry = { path = "../fc-broker-registry" }
 # hash-bound issuance.
 fc-authz-request   = { path = "../fc-authz-request" }
 fc-constraints     = { path = "../fc-constraints" }
+# FC-0033 §12/§13/§27 Slice 4: attenuation composes evidence
+# bounds across delegation. `fc-evidence-bound` supplies the
+# `EvidenceBounds` set, monotonic `compose`, and the
+# `RevisionComparator` seam the broker consults per call.
+fc-evidence-bound  = { path = "../fc-evidence-bound" }
 thiserror.workspace = true
 
 [dev-dependencies]

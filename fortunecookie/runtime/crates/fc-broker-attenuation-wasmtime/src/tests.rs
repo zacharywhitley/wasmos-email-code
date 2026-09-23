@@ -65,6 +65,10 @@ fn parent_grant() -> GrantSpec {
         // grants are not hash-bound; the standalone crate has
         // dedicated tests for the hash-bound path.
         capability_binding: None,
+        // FC-0033 §12 evidence-bounds: default empty for the
+        // legacy wrapper tests; the standalone crate covers the
+        // evidence-bound composition path directly.
+        evidence_bounds: fc_broker_attenuation::EvidenceBoundsSet::empty(),
     }
 }
 

@@ -162,6 +162,7 @@ fn make_attenuation_broker() -> Arc<AttenuationBroker> {
         )],
         expires_at: Some(YEAR_2100),
         capability_binding: None,
+        evidence_bounds: fc_broker_attenuation::EvidenceBoundsSet::empty(),
     };
     let parent_manifest = ManifestBuilder::new(Principal::did_web("parent.issuer.example.com"))
         .issued(0)

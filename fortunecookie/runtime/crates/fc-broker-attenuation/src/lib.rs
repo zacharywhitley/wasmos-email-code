@@ -90,6 +90,17 @@ use fc_artifact::Envelope;
 use fc_broker::{Constraint, InterfaceId};
 use fc_broker_registry::Broker;
 use fc_constraints::{constraint_narrows, list_string_value_subset, NarrowingError};
+use fc_evidence_bound::{EvidenceBounds, Revision, RevisionComparator, SourceId};
+
+// Re-export the FC-0033 primitives a caller needs to construct a
+// [`GrantSpec`] or drive [`AttenuationBroker::attenuate_with_bounds`],
+// so downstream crates that only need to name these types don't
+// also have to depend on `fc-evidence-bound` directly.
+pub use fc_evidence_bound::{
+    EvidenceBounds as EvidenceBoundsSet, Revision as EvidenceRevision,
+    RevisionComparator as EvidenceRevisionComparator, RevisionOrder as EvidenceRevisionOrder,
+    SourceId as EvidenceSourceId,
+};
 use fc_issuer::{IssuerError, Signer, SignerError};
 use fc_manifest::{
     DelegationRecord, Manifest, ManifestError, MetadataValue, Principal, MANIFEST_VERSION,
@@ -118,6 +129,18 @@ pub const GRANT_METADATA_KEY: &str = "fc.attenuation.grant";
 /// was minted for (see [`ScopeHint`]). Purely advisory — verifiers do
 /// not condition policy on this field.
 pub const SCOPE_HINT_METADATA_KEY: &str = "fc.attenuation.scope-hint";
+
+/// Nested metadata key inside a [`GRANT_METADATA_KEY`] map where a
+/// grant carries its FC-0033 [`EvidenceBounds`] set (§12). Bounds
+/// are per-source lower revisions the grant requires satisfying
+/// evidence to dominate; delegation composes monotonically under
+/// [`fc_evidence_bound::EvidenceBounds::compose`] (§13,
+/// §25 Invariant 3).
+///
+/// Pre-FC-0033 grants have no such key; the decoder returns
+/// [`EvidenceBounds::empty`] in that case so legacy metadata
+/// bytes round-trip unchanged.
+pub const EVIDENCE_BOUNDS_METADATA_KEY: &str = "evidence-bounds";
 
 /// Canonical WIT interface this broker materialises.
 ///
@@ -199,6 +222,17 @@ pub struct GrantSpec {
     /// the metadata codec so pre-FC-0029 GrantSpec bytes round-trip
     /// unchanged.
     pub capability_binding: Option<fc_authz_request::RequestBinding>,
+    /// FC-0033 §12 evidence-bounds set — the per-source lower
+    /// revisions the grant requires attribute-resolution evidence
+    /// to dominate. Attenuation composes these monotonically
+    /// (§13, §25 Invariant 3): a child may add or strengthen
+    /// bounds, but never weaken an inherited one.
+    ///
+    /// Default is [`EvidenceBounds::empty`] so pre-FC-0033 grants
+    /// (whose manifest metadata carries no
+    /// [`EVIDENCE_BOUNDS_METADATA_KEY`] entry) round-trip
+    /// unchanged.
+    pub evidence_bounds: EvidenceBounds,
 }
 
 impl GrantSpec {
@@ -233,6 +267,12 @@ impl GrantSpec {
         );
         if let Some(e) = self.expires_at {
             m.insert("expires-at".into(), MetadataValue::Int(e as i128));
+        }
+        if !self.evidence_bounds.is_empty() {
+            m.insert(
+                EVIDENCE_BOUNDS_METADATA_KEY.into(),
+                encode_evidence_bounds(&self.evidence_bounds),
+            );
         }
         MetadataValue::Map(m)
     }
@@ -285,6 +325,15 @@ impl GrantSpec {
             }
             _ => None,
         };
+        // FC-0033 §12: evidence-bounds. Pre-FC-0033 metadata has
+        // no such key, decoded as the empty bound set. Malformed
+        // bound bytes decode as empty as well — the metadata codec
+        // is deliberately lenient (a schema check is the writer's
+        // problem, not the decoder's).
+        let evidence_bounds = m
+            .get(EVIDENCE_BOUNDS_METADATA_KEY)
+            .and_then(decode_evidence_bounds)
+            .unwrap_or_else(EvidenceBounds::empty);
         Some(GrantSpec {
             interface,
             resource,
@@ -297,6 +346,7 @@ impl GrantSpec {
             // metadata key; this decoder leaves it None for now
             // and callers stamp it on afterward if applicable.
             capability_binding: None,
+            evidence_bounds,
         })
     }
 
@@ -333,6 +383,103 @@ fn constraint_to_metadata(c: &Constraint) -> MetadataValue {
     m.insert("key".into(), MetadataValue::Text(key.clone()));
     m.insert("value".into(), value);
     MetadataValue::Map(m)
+}
+
+/// Encode an [`EvidenceBounds`] set into the manifest metadata
+/// wire shape used under [`EVIDENCE_BOUNDS_METADATA_KEY`].
+///
+/// The shape is a `MetadataValue::Array` of per-bound
+/// `MetadataValue::Map`s, each carrying the source id and opaque
+/// token bytes verbatim:
+///
+/// ```text
+/// [
+///   { "source-namespace": "tegmentum:iam",
+///     "source-name":      "member",
+///     "token":            <opaque bytes> },
+///   ...
+/// ]
+/// ```
+///
+/// The token bytes are opaque to this crate (FC-0033 §10); we
+/// only round-trip them.
+fn encode_evidence_bounds(bounds: &EvidenceBounds) -> MetadataValue {
+    let items: Vec<MetadataValue> = bounds
+        .iter()
+        .map(|rev| {
+            let mut m: BTreeMap<String, MetadataValue> = BTreeMap::new();
+            m.insert(
+                "source-namespace".into(),
+                MetadataValue::Text(rev.source.namespace.clone()),
+            );
+            m.insert(
+                "source-name".into(),
+                MetadataValue::Text(rev.source.name.clone()),
+            );
+            m.insert("token".into(), MetadataValue::Bytes(rev.token.clone()));
+            MetadataValue::Map(m)
+        })
+        .collect();
+    MetadataValue::Array(items)
+}
+
+/// Decode an [`EvidenceBounds`] set from the wire shape produced
+/// by [`encode_evidence_bounds`]. Returns `None` when the value
+/// is not an array, or when any entry is malformed — callers
+/// upgrade `None` to `EvidenceBounds::empty` so pre-FC-0033
+/// grants keep decoding.
+///
+/// The decoder does **not** consult a `RevisionComparator`. Two
+/// bounds within the same source that dominate each other under
+/// some comparator will be preserved verbatim; the compose-time
+/// enforcement (§13) is where the comparator lives.
+fn decode_evidence_bounds(value: &MetadataValue) -> Option<EvidenceBounds> {
+    let arr = match value {
+        MetadataValue::Array(a) => a,
+        _ => return None,
+    };
+    // A comparator that never claims to compare succeeds here —
+    // we're deserialising previously-composed bounds. If two
+    // byte-identical entries snuck in (which the writer would
+    // never emit), `EvidenceBounds::insert` collapses them via
+    // its byte-identity fast path; anything non-identical
+    // survives because Incomparable never drops a bound (§25
+    // Invariant 4).
+    struct NoopComparator;
+    impl RevisionComparator for NoopComparator {
+        fn compare(
+            &self,
+            _: &SourceId,
+            _: &[u8],
+            _: &[u8],
+        ) -> fc_evidence_bound::RevisionOrder {
+            fc_evidence_bound::RevisionOrder::Incomparable
+        }
+    }
+    let mut out = EvidenceBounds::empty();
+    for entry in arr {
+        let map = match entry {
+            MetadataValue::Map(m) => m,
+            _ => return None,
+        };
+        let ns = match map.get("source-namespace") {
+            Some(MetadataValue::Text(s)) => s.clone(),
+            _ => return None,
+        };
+        let name = match map.get("source-name") {
+            Some(MetadataValue::Text(s)) => s.clone(),
+            _ => return None,
+        };
+        let token = match map.get("token") {
+            Some(MetadataValue::Bytes(b)) => b.clone(),
+            _ => return None,
+        };
+        out.insert(
+            Revision::new(SourceId::new(ns, name), token),
+            &NoopComparator,
+        );
+    }
+    Some(out)
 }
 
 fn constraint_from_metadata(value: &MetadataValue) -> Option<Constraint> {
@@ -639,6 +786,67 @@ impl AttenuationBroker {
         additional_constraints: &[Constraint],
         scope_hint: ScopeHint,
     ) -> Result<Vec<u8>, AttenuationError> {
+        // Delegate to the bounds-aware entry point with an empty
+        // additional set. `EvidenceBounds::compose` is defined so
+        // that composing with an empty right-hand side is
+        // identity — the parent's bounds pass through untouched —
+        // and no `RevisionComparator` is ever consulted along
+        // that path. `NoopComparator` therefore serves fine as
+        // the stand-in.
+        struct NoopComparator;
+        impl RevisionComparator for NoopComparator {
+            fn compare(
+                &self,
+                _: &SourceId,
+                _: &[u8],
+                _: &[u8],
+            ) -> fc_evidence_bound::RevisionOrder {
+                fc_evidence_bound::RevisionOrder::Incomparable
+            }
+        }
+        self.attenuate_with_bounds(
+            parent_envelope,
+            additional_constraints,
+            &EvidenceBounds::empty(),
+            &NoopComparator,
+            scope_hint,
+        )
+    }
+
+    /// Attenuate `parent_envelope` and simultaneously strengthen
+    /// its FC-0033 evidence bounds with `additional_bounds`.
+    ///
+    /// Composition rules (FC-0033 §13, §25 Invariant 3):
+    ///
+    /// - The child inherits the parent's bounds set verbatim.
+    /// - Each entry of `additional_bounds` is joined into the
+    ///   inherited set under
+    ///   [`fc_evidence_bound::EvidenceBounds::compose`], which
+    ///   uses `comparator` to decide domination:
+    ///     * a strictly stronger new bound REPLACES the inherited
+    ///       one (strengthens);
+    ///     * a strictly weaker new bound is DROPPED (never
+    ///       weakens);
+    ///     * an incomparable new bound COEXISTS alongside the
+    ///       inherited one (§25 Invariant 4 — fail-closed under
+    ///       ambiguity).
+    ///
+    /// The composed set is what the child cookie carries. Because
+    /// `compose` is the join in the bound lattice, the resulting
+    /// child bounds ALWAYS dominate the parent's — attenuation
+    /// through this method is monotonic by construction.
+    ///
+    /// Passing an empty `additional_bounds` slice is equivalent to
+    /// [`Self::attenuate`] and is guaranteed not to consult
+    /// `comparator`.
+    pub fn attenuate_with_bounds(
+        &self,
+        parent_envelope: &[u8],
+        additional_constraints: &[Constraint],
+        additional_bounds: &EvidenceBounds,
+        comparator: &dyn RevisionComparator,
+        scope_hint: ScopeHint,
+    ) -> Result<Vec<u8>, AttenuationError> {
         // 1. Parse + verify parent.
         let verification = self.verifier.verify(parent_envelope)?;
         let parent_manifest = &verification.manifest;
@@ -659,8 +867,18 @@ impl AttenuationBroker {
             }
         }
 
-        // 3. Compute the child grant.
-        let child_grant = narrow_grant(&parent_grant, additional_constraints)?;
+        // 3. Compute the child grant — inherits parent bounds.
+        let mut child_grant = narrow_grant(&parent_grant, additional_constraints)?;
+
+        // 3b. FC-0033 §13 + §25 Invariant 3 — compose evidence
+        //     bounds. `compose` is the monotonic join; the result
+        //     dominates both the parent's inherited set and the
+        //     caller's requested additions, and no code path here
+        //     can weaken an inherited bound.
+        if !additional_bounds.is_empty() {
+            child_grant.evidence_bounds =
+                EvidenceBounds::compose(&child_grant.evidence_bounds, additional_bounds, comparator);
+        }
 
         // 4. Interface + operations subset check happens inside
         //    `narrow_grant`; nothing left to re-verify here.
@@ -851,6 +1069,14 @@ fn narrow_grant(
         // guards against any change that would push the child past
         // the bound operation.
         capability_binding: parent.capability_binding.clone(),
+        // FC-0033 §25 Invariant 3: attenuation is monotonic. A
+        // child that does not supply additional evidence bounds
+        // inherits the parent's set verbatim — never fewer, never
+        // weaker. `AttenuationBroker::attenuate_with_bounds`
+        // routes additional bounds through
+        // [`fc_evidence_bound::EvidenceBounds::compose`], which
+        // is the join operation and cannot weaken by construction.
+        evidence_bounds: parent.evidence_bounds.clone(),
     })
 }
 
@@ -909,6 +1135,7 @@ mod tests {
             ],
             expires_at: Some(YEAR_2100),
             capability_binding: None,
+            evidence_bounds: EvidenceBounds::empty(),
         }
     }
 
@@ -1439,5 +1666,199 @@ mod tests {
         let child = narrow_grant(&parent, &[]).expect("identity narrowing ok");
         assert_eq!(child.capability_binding, parent.capability_binding);
         assert_eq!(child.operations, parent.operations);
+    }
+
+    // ── FC-0033 Slice 4 — evidence-bound attenuation ──────────────
+
+    /// Big-endian u64 tokens, totally ordered under one specific
+    /// source id. Reused from the FC-0033 Slice-1/2 test kit.
+    struct NumericComparator {
+        source: SourceId,
+    }
+    impl RevisionComparator for NumericComparator {
+        fn compare(
+            &self,
+            source: &SourceId,
+            a: &[u8],
+            b: &[u8],
+        ) -> fc_evidence_bound::RevisionOrder {
+            if source != &self.source {
+                return fc_evidence_bound::RevisionOrder::Incomparable;
+            }
+            fn to_u64(bytes: &[u8]) -> Option<u64> {
+                if bytes.len() != 8 {
+                    return None;
+                }
+                let mut buf = [0u8; 8];
+                buf.copy_from_slice(bytes);
+                Some(u64::from_be_bytes(buf))
+            }
+            match (to_u64(a), to_u64(b)) {
+                (Some(x), Some(y)) if x < y => fc_evidence_bound::RevisionOrder::Before,
+                (Some(x), Some(y)) if x > y => fc_evidence_bound::RevisionOrder::After,
+                (Some(_), Some(_)) => fc_evidence_bound::RevisionOrder::Equal,
+                _ => fc_evidence_bound::RevisionOrder::Incomparable,
+            }
+        }
+    }
+
+    fn iam_source() -> SourceId {
+        SourceId::new("tegmentum:iam", "member")
+    }
+    fn rs_source() -> SourceId {
+        SourceId::new("resource-store", "owner")
+    }
+    fn rev(source: SourceId, n: u64) -> Revision {
+        Revision::new(source, n.to_be_bytes().to_vec())
+    }
+
+    #[test]
+    fn grantspec_evidence_bounds_metadata_round_trip() {
+        // Encode → decode preserves both source and opaque token
+        // bytes verbatim (§10, §25 Invariant 6).
+        let cmp = NumericComparator { source: iam_source() };
+        let mut spec = parent_grant();
+        spec.evidence_bounds = EvidenceBounds::from_iter_with(
+            [rev(iam_source(), 120), rev(rs_source(), 7)],
+            &cmp,
+        );
+        let meta = spec.to_metadata();
+        let decoded =
+            GrantSpec::from_metadata(&meta).expect("round-trip decode of GrantSpec");
+        assert_eq!(decoded.evidence_bounds.len(), 2);
+        // Both original bounds must be present, unchanged.
+        let original: std::collections::HashSet<_> = spec.evidence_bounds.iter().collect();
+        let round_trip: std::collections::HashSet<_> = decoded.evidence_bounds.iter().collect();
+        assert_eq!(original, round_trip);
+    }
+
+    #[test]
+    fn grantspec_pre_fc0033_metadata_decodes_with_empty_bounds() {
+        // A metadata map with no `evidence-bounds` key (i.e. a
+        // pre-FC-0033 GrantSpec) MUST decode with the empty bound
+        // set. This is the additive-compat guarantee: legacy
+        // cookies keep working.
+        let mut m: BTreeMap<String, MetadataValue> = BTreeMap::new();
+        m.insert("interface".into(), MetadataValue::Text(iface_fs().canonical()));
+        m.insert("resource".into(), MetadataValue::Text("descriptor".into()));
+        m.insert(
+            "operations".into(),
+            MetadataValue::Array(vec![MetadataValue::Text("read".into())]),
+        );
+        m.insert("constraints".into(), MetadataValue::Array(Vec::new()));
+        // NO evidence-bounds entry — this is the legacy shape.
+        let decoded =
+            GrantSpec::from_metadata(&MetadataValue::Map(m)).expect("legacy decode");
+        assert!(decoded.evidence_bounds.is_empty());
+    }
+
+    #[test]
+    fn empty_bounds_are_not_written_to_metadata_wire_bytes() {
+        // The encoder skips the key when the set is empty — this
+        // is what makes the wire form backward-compat.
+        let spec = parent_grant();
+        let meta = spec.to_metadata();
+        let map = match meta {
+            MetadataValue::Map(m) => m,
+            _ => panic!("expected map"),
+        };
+        assert!(
+            !map.contains_key(EVIDENCE_BOUNDS_METADATA_KEY),
+            "empty bound sets MUST NOT emit an evidence-bounds key"
+        );
+    }
+
+    #[test]
+    fn attenuate_with_bounds_strengthens_when_child_dominates() {
+        // §13 + §25 Invariant 3: parent has iam@100, child
+        // supplies iam@120. Result MUST have iam@120.
+        let cmp = NumericComparator { source: iam_source() };
+        let parent_bounds =
+            EvidenceBounds::from_iter_with([rev(iam_source(), 100)], &cmp);
+        let child_extra =
+            EvidenceBounds::from_iter_with([rev(iam_source(), 120)], &cmp);
+        let composed =
+            EvidenceBounds::compose(&parent_bounds, &child_extra, &cmp);
+        assert_eq!(composed.len(), 1);
+        assert_eq!(composed.iter().next().unwrap(), &rev(iam_source(), 120));
+    }
+
+    #[test]
+    fn attenuate_with_bounds_never_weakens_when_child_would_weaken() {
+        // §25 Invariant 3: parent has iam@200, child asks for
+        // iam@80. Result MUST still carry iam@200 — the weaker
+        // request is dropped by the composition primitive.
+        let cmp = NumericComparator { source: iam_source() };
+        let parent_bounds =
+            EvidenceBounds::from_iter_with([rev(iam_source(), 200)], &cmp);
+        let child_extra =
+            EvidenceBounds::from_iter_with([rev(iam_source(), 80)], &cmp);
+        let composed =
+            EvidenceBounds::compose(&parent_bounds, &child_extra, &cmp);
+        assert_eq!(composed.len(), 1);
+        assert_eq!(composed.iter().next().unwrap(), &rev(iam_source(), 200));
+    }
+
+    #[test]
+    fn attenuate_with_bounds_keeps_cross_source_bounds_side_by_side() {
+        // §25 Invariant 2: cross-source bounds never merge. A
+        // child adding a bound on a distinct source must coexist
+        // with the parent's inherited bound.
+        let cmp = NumericComparator { source: iam_source() };
+        let parent_bounds =
+            EvidenceBounds::from_iter_with([rev(iam_source(), 100)], &cmp);
+        let child_extra =
+            EvidenceBounds::from_iter_with([rev(rs_source(), 5)], &cmp);
+        let composed =
+            EvidenceBounds::compose(&parent_bounds, &child_extra, &cmp);
+        assert_eq!(composed.len(), 2);
+    }
+
+    #[test]
+    fn narrow_grant_inherits_parent_evidence_bounds_by_default() {
+        // Without an additional_bounds arg (the classic
+        // `attenuate` path), the child grant carries the
+        // parent's bounds verbatim.
+        let cmp = NumericComparator { source: iam_source() };
+        let mut parent = parent_grant();
+        parent.evidence_bounds = EvidenceBounds::from_iter_with(
+            [rev(iam_source(), 100), rev(rs_source(), 5)],
+            &cmp,
+        );
+        let child = narrow_grant(&parent, &[]).expect("identity narrowing ok");
+        let original: std::collections::HashSet<_> = parent.evidence_bounds.iter().collect();
+        let inherited: std::collections::HashSet<_> = child.evidence_bounds.iter().collect();
+        assert_eq!(original, inherited);
+    }
+
+    #[test]
+    fn attenuate_with_empty_bounds_matches_plain_attenuate_shape() {
+        // Passing an empty `additional_bounds` slice is documented
+        // to be equivalent to `attenuate`; validate that the
+        // composed bounds equal the parent's (identity).
+        let cmp = NumericComparator { source: iam_source() };
+        let mut parent = parent_grant();
+        parent.evidence_bounds =
+            EvidenceBounds::from_iter_with([rev(iam_source(), 100)], &cmp);
+        // A no-op call to compose (empty right-hand side) never
+        // touches the comparator — verify by passing a comparator
+        // that would panic if invoked.
+        struct PanickyComparator;
+        impl RevisionComparator for PanickyComparator {
+            fn compare(
+                &self,
+                _: &SourceId,
+                _: &[u8],
+                _: &[u8],
+            ) -> fc_evidence_bound::RevisionOrder {
+                panic!("comparator invoked for a no-op compose");
+            }
+        }
+        let composed = EvidenceBounds::compose(
+            &parent.evidence_bounds,
+            &EvidenceBounds::empty(),
+            &PanickyComparator,
+        );
+        assert_eq!(composed, parent.evidence_bounds);
     }
 }
