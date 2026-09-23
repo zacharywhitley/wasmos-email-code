@@ -18,23 +18,40 @@
 //! whichever helpers correspond to interfaces the reduced bindgen!
 //! world has excluded.
 //!
-//! # Slice ordering
+//! # Slice ordering (as executed 2026-09-23)
 //!
-//! - **Slice 4a (this file, landed 2026-09-23)** — helpers compile
-//!   as parallel infrastructure. Not called from the executor yet.
-//! - **Slice 4b** — reduce the bindgen! world to exclude grants,
-//!   registry, and signatures. Call
-//!   [`install_grants_via_wasmos`], [`install_registry_via_wasmos`],
-//!   and [`install_signatures_via_wasmos`] from the executor's
-//!   linker setup. Delete the three bindgen-generated `Host` trait
-//!   impls.
-//! - **Slice 4c** — reduce the bindgen! world further to exclude
-//!   `fortunecookie:types/context`. Call
-//!   [`install_context_via_wasmos`]. Delete the bindgen-generated
-//!   `HostCtx` + `Host` trait impls. Special care: the ctx resource
-//!   was previously wired through wasmtime's `ResourceTable`; the
-//!   wasmos path uses a per-instance side table inside `CtxHost`
-//!   with the resource-drop hook removing the entry.
+//! - **Slice 4a** (`6896cae9`, `fe21fcf7`) — helpers compiled as
+//!   parallel infrastructure and split into per-interface fns.
+//! - **Slice 4b** (`6dc7860c` → `ba26c1b4` → `3ff0d0d9`) — bindgen!
+//!   world switched to `verifier-runtime-lite`, retired the
+//!   `impl wit_registry::Host` and `impl wit_signatures::Host`
+//!   blocks + unused helpers, retired the corresponding WasmtimeHost
+//!   fields. Registry + signatures route through
+//!   [`install_registry_via_wasmos`] +
+//!   [`install_signatures_via_wasmos`].
+//! - **Slice 4d** (`5e50f3fb`, `d1a9c09c`) — grants also routes
+//!   through [`install_grants_via_wasmos`]. Enabled by refactoring
+//!   fc-runtime-host's `Constraint` variant to use single-field
+//!   tuple wrappers (`Case((K, V))`) which lift as
+//!   `Value::Variant { payload: Some(Value::Tuple([...])) }` and
+//!   pass the WIT canonical-ABI check. bindgen `wit_grants::Host`
+//!   kept as an `unreachable!()` stub because the authorizer
+//!   export's WIT `use grants.{...}` transitively requires the
+//!   trait; `linker.allow_shadowing(true)` lets the wasmos install
+//!   override at runtime.
+//! - **Slice 4c** (`7026a71f`) — [`install_context_via_wasmos`]
+//!   compiled and dry-run tested, but ctx methods DO NOT route
+//!   through the wasmos handler because wasmtime tracks
+//!   resource-method dispatch by ResourceType identity: bindgen
+//!   registers ctx methods under `ResourceType::host::<Ctx>()`
+//!   while `sync_bridge_resource` registers under
+//!   `ResourceType::host_dynamic(disc)`. `allow_shadowing(true)`
+//!   doesn't chain across different ResourceTypes. Retiring the
+//!   bindgen HostCtx path needs either (A) a `sync_bridge_resource`
+//!   extension that accepts a caller-provided ResourceType, or
+//!   (B) refactoring the guest-export invocation to raw
+//!   `Instance::get_typed_func` so `Resource<Ctx>` leaves the
+//!   surface entirely. Both are follow-on arcs.
 
 use std::sync::Arc;
 
