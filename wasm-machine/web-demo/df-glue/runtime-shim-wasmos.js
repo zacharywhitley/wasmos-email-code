@@ -40,6 +40,9 @@
 import {
   bootRuntimeGuestFromUrl,
   bootRuntimeGuest,
+  bootComponentGuest,
+  bootComponentGuestFromUrl,
+  readRuntimeGuestBytes,
 } from '@tegmentum/wasmos-browser'
 
 import {
@@ -94,8 +97,79 @@ export async function bootWasmosRuntime(opts = {}) {
 }
 
 /**
+ * Boot a component workload on top of the wasmos runtime-guest. Wraps
+ * `bootComponentGuest` (parse + instantiate in one call) with the same
+ * "runtimeGuest URL or bytes" ergonomics as `bootWasmosRuntime`.
+ *
+ * @param {object} opts
+ * @param {string} [opts.componentUrl] fetch component bytes from this URL.
+ * @param {Uint8Array} [opts.componentBytes] pre-fetched component bytes.
+ * @param {string} [opts.runtimeGuestUrl] runtime-guest URL (fresh boot).
+ * @param {Uint8Array} [opts.runtimeGuestBytes] pre-fetched runtime-guest bytes.
+ * @param {object} [opts.runtimeGuest] previously-booted bundle to reuse
+ *   (mutually exclusive with runtimeGuestUrl / runtimeGuestBytes).
+ * @param {Array<{interfaceName: string, providerHandle: number}>} [opts.imports]
+ *   Import bindings — see `bootComponentGuest` docstring in
+ *   `@tegmentum/wasmos-browser`.
+ * @param {object} [opts.hostJs] `configureHostJs` overrides.
+ *
+ * @returns {Promise<{
+ *   driver: object,
+ *   instanceHandle: number,
+ *   componentHandle: number,
+ *   component: Uint8Array,
+ *   ex: WebAssembly.Exports,
+ *   instance: WebAssembly.Instance,
+ *   memory: WebAssembly.Memory,
+ * }>}
+ *   Extended boot bundle. Use `driver.callExport(instanceHandle, "<export-name>", args)`.
+ */
+export async function bootWasmosComponent(opts = {}) {
+  if (!opts.componentUrl && !opts.componentBytes) {
+    throw new Error(
+      'bootWasmosComponent: pass exactly one of {componentUrl, componentBytes}',
+    )
+  }
+  if (opts.componentUrl && opts.componentBytes) {
+    throw new Error(
+      'bootWasmosComponent: {componentUrl, componentBytes} are mutually exclusive',
+    )
+  }
+  configureHostJs(opts.hostJs ?? {})
+
+  const bootOpts = { imports: opts.imports ?? [] }
+  if (opts.runtimeGuest) {
+    bootOpts.runtimeGuest = opts.runtimeGuest
+  } else if (opts.runtimeGuestBytes) {
+    bootOpts.runtimeGuestBytes = opts.runtimeGuestBytes
+  } else if (opts.runtimeGuestUrl) {
+    bootOpts.runtimeGuestBytes = await readRuntimeGuestBytes(opts.runtimeGuestUrl)
+  } else {
+    throw new Error(
+      'bootWasmosComponent: pass one of {runtimeGuestUrl, runtimeGuestBytes, runtimeGuest}',
+    )
+  }
+
+  return opts.componentUrl
+    ? await bootComponentGuestFromUrl(opts.componentUrl, bootOpts)
+    : await bootComponentGuest(opts.componentBytes, bootOpts)
+}
+
+/**
  * Re-export the host:js import-object builder so per-plugin slices can
  * layer their own cap grants without pulling the wasmos-host-js dep
  * into every plugin file.
  */
 export { makeHostJsImports }
+
+/**
+ * Re-export the wasmos-browser boot primitives so advanced consumers
+ * that need bare parseComponent / instantiateWithImports control can
+ * reach them without adding a second import declaration.
+ */
+export {
+  bootRuntimeGuest,
+  bootRuntimeGuestFromUrl,
+  bootComponentGuest,
+  bootComponentGuestFromUrl,
+}

@@ -9,16 +9,17 @@
 // which in turn drives `wasmcm_runtime_guest.wasm` — the wasmos target
 // runtime.
 //
-// # Prerequisites (blockers — Slice 2 stays a shape scaffold until these land)
+// # Prerequisites
 //
-// 1. **postgis-composed rebuilt as a wasm-cm component.** The current
-//    postgis-transpiled/ directory is jco output; wasmos wants the
-//    component itself. Separate work in the postgis-wasm repo:
-//    produce `postgis-cm.wasm` (a wasm-component-model artifact) and
-//    stage it beside this file's ASSET_BASE.
-// 2. **Runtime-guest URL wired at consumer boot.** Vite / bundler stamps
-//    the URL for `@tegmentum/wasmos-browser/runtime-guest.wasm`; consumer
-//    passes it through `loadPostgis(onProgress, { runtimeGuestUrl })`.
+// **Runtime-guest URL wired at consumer boot.** Vite / bundler stamps
+// the URL for `@tegmentum/wasmos-browser/runtime-guest.wasm`; consumer
+// passes it through `loadPostgis(onProgress, { runtimeGuestUrl })`.
+//
+// **Postgis component:** `~/git/postgis-wasm/postgis-composed.wasm` is
+// already a wasi-p2 component (wasm-cm-compatible, magic `\0asm 0x0d`).
+// No rebuild required — the wasmos runtime-guest loads any wasi-p2
+// component. The `postgis-wasm` repo does not need to change for this
+// port; only the runtime-side loader does.
 //
 // # Design invariant
 //
@@ -26,9 +27,12 @@
 // for postgis-plugin.js (root.postgisConstructors.stGeomFromWkb(wkb),
 // root.postgisPredicates.stDwithin(...), etc.). This keeps the FUNCS
 // map + makePostgisPlugin() bit-identical to the legacy file — the
-// only diff is how root gets built. Once wit-js-bindgen ships a typed
-// browser-side facade generator against postgis.wit, the hand-written
-// facade below (TODO(facade-generator)) collapses to a single import.
+// only diff is how root gets built.
+//
+// The hand-written facade below collapses to a single import once
+// `wit-js-bindgen`'s typed-client emitter (`src/emit/typed_client.rs`,
+// "D-003") is run against postgis's .wit files to produce a
+// `postgis.client.mjs`. See TODO(typed-client) below.
 //
 // The extras registry state (EXTRA + registerGeometryFns) IS shared with
 // the legacy postgis-plugin.js during the parallel-path phase (Slices 2–5),
@@ -37,17 +41,20 @@
 // run in the same process — but that's fine because the parallel path is
 // dev-only; production picks one.
 
-import { bootWasmosRuntime } from './runtime-shim-wasmos.js'
+import { bootWasmosComponent } from './runtime-shim-wasmos.js'
 // TODO(Slice 5): once Slice 5 ports the runtime-shim non-plugin exports,
 // import { registerJsPlugin } from './runtime-shim-wasmos.js' and drop the
 // legacy import below.
 import { registerJsPlugin } from './runtime-shim.js'
 
-// wasm-cm layout — NOT the jco `postgis-transpiled` directory. Once
-// postgis-wasm ships the wasm-cm artifact this will point at the file
-// staged beside the runtime-guest asset.
-let ASSET_BASE = './postgis-cm'
+// Component-model artifact. Default assumes it's staged as
+// `./postgis-composed.wasm` beside the demo's other assets; consumers
+// that stage it elsewhere (cesium demo, postgis-wasm repo) override
+// via setPostgisAssetBase.
+let ASSET_BASE = '.'
+let COMPONENT_FILE = 'postgis-composed.wasm'
 export function setPostgisAssetBase(base) { ASSET_BASE = base.replace(/\/$/, '') }
+export function setPostgisComponentFile(name) { COMPONENT_FILE = name }
 
 let root = null // the postgis facade — see loadPostgis for construction
 
@@ -65,72 +72,70 @@ let root = null // the postgis facade — see loadPostgis for construction
  */
 export async function loadPostgis(onProgress, opts = {}) {
   if (root) return root
-  onProgress?.('Booting wasmos runtime-guest…')
-  const { driver } = await bootWasmosRuntime({
+  onProgress?.('Booting wasmos runtime-guest + PostGIS component…')
+  const boot = await bootWasmosComponent({
+    componentBytes: opts.componentBytes,
+    componentUrl: opts.componentBytes ? undefined : `${ASSET_BASE}/${COMPONENT_FILE}`,
     runtimeGuestUrl: opts.runtimeGuestUrl,
     runtimeGuestBytes: opts.runtimeGuestBytes,
+    runtimeGuest: opts.runtimeGuest,
+    imports: opts.imports ?? [],
   })
-
-  onProgress?.('Loading PostGIS wasm-cm component…')
-  const componentBytes =
-    opts.componentBytes ??
-    new Uint8Array(await (await fetch(`${ASSET_BASE}/postgis-cm.wasm`)).arrayBuffer())
-
-  // TODO(driver-shape): the runtime-guest driver's exact API for
-  // parse+instantiate+call-export is finalised in wasmos-browser's
-  // wasmcm-runtime-guest-loader.mjs; the surface may be `driver.
-  // parseAndInstantiate(bytes)` returning a `RuntimeInstance` whose
-  // `.callExport(interface, fn, args)` runs an export. Confirm at
-  // first-boot integration; adjust the facade below without touching
-  // FUNCS / makePostgisPlugin.
-  const instance = await driver.parseAndInstantiate(componentBytes)
+  const { driver, instanceHandle } = boot
 
   // Facade: method-name-preserving proxy so the FUNCS map + makePostgisPlugin
   // below stay byte-identical to postgis-plugin.js. Each method delegates
-  // to instance.callExport with the corresponding WIT interface + kebab-cased
-  // function name. postgis.wit's export shape is:
-  //   interface constructors { st-geom-from-wkb: func(...) -> ... }
-  //   interface predicates   { st-dwithin: func(...) -> ... }
-  //   interface processing   { st-buffer: func(...) -> ... }
-  //   interface output       { st-as-binary: func(...) -> ... }
+  // to `driver.callExport(instanceHandle, exportName, args)`.
   //
-  // TODO(facade-generator): replace this hand-written facade with the
-  // wit-js-bindgen browser-facade generator output once available. The
-  // generator produces the same method-name shape from postgis.wit.
+  // The `exportName` string is the fully-qualified WIT export the postgis
+  // component publishes. Format: `<pkg:namespace/interface>#<fn>` for a
+  // named-interface export, or bare `<fn>` for a world-level function.
+  //
+  // TODO(export-names): interface names below are inferred from
+  // postgis-wasm's wit/*.wit filenames. Confirm at first-boot integration
+  // by reading the component's actual export table (wasm-tools component
+  // wit postgis-composed.wasm) — the package qualifier may differ.
+  // Adjustments here don't touch FUNCS / makePostgisPlugin.
+  //
+  // TODO(typed-client): replace this hand-written facade with the
+  // wit-js-bindgen typed-client emitter output. Run
+  // `wit-js-bindgen typed-client postgis-wasm/wit/ --world postgis`
+  // (or similar; see wit-js-bindgen src/emit/typed_client.rs) to
+  // produce `postgis.client.mjs`; import and drop this whole block.
   root = {
     postgisConstructors: {
       stGeomFromWkb: (wkb) =>
-        instance.callExport('postgis:cm/constructors', 'st-geom-from-wkb', [wkb]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-constructors#st-geom-from-wkb', [wkb]),
       stGeomFromText: (str) =>
-        instance.callExport('postgis:cm/constructors', 'st-geom-from-text', [str]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-constructors#st-geom-from-text', [str]),
       stMakeLineTwo: (g1, g2) =>
-        instance.callExport('postgis:cm/constructors', 'st-make-line-two', [g1, g2]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-constructors#st-make-line-two', [g1, g2]),
     },
     postgisPredicates: {
       stDwithin: (g1, g2, d) =>
-        instance.callExport('postgis:cm/predicates', 'st-dwithin', [g1, g2, d]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-predicates#st-dwithin', [g1, g2, d]),
       stIntersects: (g1, g2) =>
-        instance.callExport('postgis:cm/predicates', 'st-intersects', [g1, g2]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-predicates#st-intersects', [g1, g2]),
       stContains: (g1, g2) =>
-        instance.callExport('postgis:cm/predicates', 'st-contains', [g1, g2]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-predicates#st-contains', [g1, g2]),
     },
     postgisProcessing: {
       stBuffer: (g, d) =>
-        instance.callExport('postgis:cm/processing', 'st-buffer', [g, d]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-processing#st-buffer', [g, d]),
       stUnaryUnion: (g) =>
-        instance.callExport('postgis:cm/processing', 'st-unary-union', [g]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-processing#st-unary-union', [g]),
       stConvexHull: (g) =>
-        instance.callExport('postgis:cm/processing', 'st-convex-hull', [g]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-processing#st-convex-hull', [g]),
       stCentroid: (g) =>
-        instance.callExport('postgis:cm/processing', 'st-centroid', [g]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-processing#st-centroid', [g]),
     },
     postgisOutput: {
       stAsBinary: (g) =>
-        instance.callExport('postgis:cm/output', 'st-as-binary', [g]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-output#st-as-binary', [g]),
       stAsText: (g) =>
-        instance.callExport('postgis:cm/output', 'st-as-text', [g]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-output#st-as-text', [g]),
       stAsGeojson: (g) =>
-        instance.callExport('postgis:cm/output', 'st-as-geojson', [g]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-output#st-as-geojson', [g]),
     },
   }
   onProgress?.('PostGIS ready')
@@ -231,9 +236,17 @@ export async function registerPostgis(api, {
   onProgress,
   runtimeGuestUrl,
   runtimeGuestBytes,
+  runtimeGuest,
   componentBytes,
+  imports,
 } = {}) {
-  await loadPostgis(onProgress, { runtimeGuestUrl, runtimeGuestBytes, componentBytes })
+  await loadPostgis(onProgress, {
+    runtimeGuestUrl,
+    runtimeGuestBytes,
+    runtimeGuest,
+    componentBytes,
+    imports,
+  })
   const handlers = makePostgisPlugin()
   // TODO(Slice 5): swap for the wasmos-side registerJsPlugin once
   // runtime-shim-wasmos.js ports the runtime-shim non-plugin exports.
