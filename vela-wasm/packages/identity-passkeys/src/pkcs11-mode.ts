@@ -28,11 +28,16 @@
 //
 // If a consumer imports this module without also wiring the
 // polyfill's `webauthn-bridge` plugin in their build, the wasm
-// composition will fail at jco-instantiate time with a cryptic
+// composition will fail at instantiate time with a cryptic
 // missing-import error. This module surfaces a clearer message via
 // [`assertPkcs11Enabled`] — call it at import time in the consumer's
-// bootstrap so the failure is a readable exception, not a jco stack
-// trace.
+// bootstrap so the failure is a readable exception, not an opaque
+// linker-level stack trace.
+//
+// NOTE: `webauthn-bridge` lives in the upstream `@tegmentum/wasi-polyfill`
+// package. `@wasmos/wasi-plugins` does not (yet) port it — pkcs11-mode
+// consumers therefore retain a dependency on the upstream polyfill for
+// that specific plugin. Migrating the bridge is a separate arc.
 
 /**
  * Error thrown when a consumer imports `@vela/identity-passkeys/pkcs11-mode`

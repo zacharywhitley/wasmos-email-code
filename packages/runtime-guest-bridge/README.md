@@ -17,11 +17,11 @@ This package fills the two runtime gaps the emitter leaves open:
 
 1. **WASI byte-frame provider** — `buildWasiImpls(polyfill,
    interfaces)` converts a
-   [`@tegmentum/wasi-polyfill`](https://github.com/tegmentum/wasi-polyfill)
-   `Polyfill` instance's per-interface plugin implementations into
-   the `impls` shape the emitter's `registerHostProviders(driver,
-   impls)` expects: interface-string keys, `safeIdent`-cased
-   lowerCamelCase function keys, raw u32 resource handles.
+   [`@wasmos/wasi-plugins`](../wasi-plugins) `Polyfill` instance's
+   per-interface plugin implementations into the `impls` shape the
+   emitter's `registerHostProviders(driver, impls)` expects:
+   interface-string keys, `safeIdent`-cased lowerCamelCase function
+   keys, raw u32 resource handles.
 
 2. **Host-side resource handle table** — `createHandleTable<T>()`
    gives host providers that implement *imported* resource types a
@@ -50,7 +50,7 @@ conversion helpers (`safeIdent`, `parseWitFlatName`,
 ## Usage
 
 ```ts
-import { createPolyfill, createSafePolicy } from "@tegmentum/wasi-polyfill/wasip2";
+import { createPolyfill, createSafePolicy } from "@wasmos/wasi-plugins";
 import { bootRuntimeGuestFromUrl } from "@tegmentum/wasmos-browser";
 import runtimeGuestUrl from "@tegmentum/wasmos-browser/runtime-guest.wasm?url";
 import {
@@ -69,7 +69,7 @@ const componentBytes = new Uint8Array(
 );
 const componentHandle = driver.parseComponent(componentBytes);
 
-// 2. Bridge wasi-polyfill's plugins onto the byte-frame protocol.
+// 2. Bridge wasi-plugins's per-interface impls onto the byte-frame protocol.
 const polyfill = createPolyfill({ policy: createSafePolicy() });
 const { impls } = await buildWasiImpls(polyfill, [
   "wasi:cli/environment@0.2.6",

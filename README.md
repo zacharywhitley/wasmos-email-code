@@ -75,7 +75,7 @@ flowchart TB
   subgraph HOST["JS host (browser or workerd)"]
     HOSTJS["@tegmentum/wasmos-host-js<br/>host:js impl + caps + marshal + wasi-plumbing"]
     LOADERS["@tegmentum/wasmos-browser (wit-js-bindgen scaffold)<br/>+ wasm-continuity deploy examples (Workers, Deno)"]
-    POLYFILL["@tegmentum/wasi-polyfill<br/>WASI 0.2"]
+    POLYFILL["@wasmos/wasi-plugins<br/>WASI 0.2"]
     V8["V8 isolate<br/>(browser / workerd)"]
     LOADERS -- "consumes" --> HOSTJS
     HOSTJS -- "wasi:*" --> POLYFILL

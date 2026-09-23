@@ -60,7 +60,7 @@ flowchart TB
   subgraph HOST["JS host (browser or workerd)"]
     HOSTJS["@tegmentum/wasmos-host-js<br/>host:js impl + caps + marshal + wasi-plumbing"]
     LOADERS["@tegmentum/wasmbrowsers  ·  @tegmentum/wasmworkers"]
-    POLYFILL["@tegmentum/wasi-polyfill<br/>WASI 0.2"]
+    POLYFILL["@wasmos/wasi-plugins<br/>WASI 0.2"]
     V8["V8 isolate<br/>(browser / workerd)"]
     LOADERS -- "consumes" --> HOSTJS
     HOSTJS -- "wasi:*" --> POLYFILL
@@ -114,7 +114,7 @@ configureHostJs({
 })
 
 // 2. Build a FRESH WASI import bundle for the outer composed component.
-//    Each call yields a new wasi-polyfill instance — that's the
+//    Each call yields a new wasi-plugins Polyfill instance — that's the
 //    isolation boundary between outer and each nested guest.
 const outerWasi = await buildFreshWasi(DEFAULT_WASI_INTERFACES, 'dev')
 
@@ -548,8 +548,10 @@ package.
   browser loader that consumes this package.
 - [wasmworkers](https://github.com/tegmentum/wasmworkers) —
   Cloudflare Workers loader that consumes this package.
-- [wasi-polyfill](https://github.com/tegmentum/wasi-polyfill) —
-  WASI 0.2 for JS runtimes; this package's `wasi:*` provider.
+- [`@wasmos/wasi-plugins`](https://github.com/tegmentum/wasmos/tree/main/packages/wasi-plugins) —
+  in-repo WASI 0.2 plugin implementations for JS runtimes; this
+  package's `wasi:*` provider. Ported verbatim from
+  `@tegmentum/wasi-polyfill` (MIT).
 
 ## The tegmentum wasm ecosystem
 
