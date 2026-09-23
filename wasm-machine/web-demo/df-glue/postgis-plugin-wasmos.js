@@ -91,51 +91,55 @@ export async function loadPostgis(onProgress, opts = {}) {
   // component publishes. Format: `<pkg:namespace/interface>#<fn>` for a
   // named-interface export, or bare `<fn>` for a world-level function.
   //
-  // TODO(export-names): interface names below are inferred from
-  // postgis-wasm's wit/*.wit filenames. Confirm at first-boot integration
-  // by reading the component's actual export table (wasm-tools component
-  // wit postgis-composed.wasm) — the package qualifier may differ.
-  // Adjustments here don't touch FUNCS / makePostgisPlugin.
+  // Interface names verified against the real component export table:
+  //   $ wasm-tools component wit ~/git/postgis-wasm/postgis-composed.wasm
+  //   world root {
+  //     export postgis:wasm/postgis-constructors@0.1.0;
+  //     export postgis:wasm/postgis-predicates@0.1.0;
+  //     export postgis:wasm/postgis-processing@0.1.0;
+  //     export postgis:wasm/postgis-output@0.1.0;
+  //     ...
+  //   }
   //
   // TODO(typed-client): replace this hand-written facade with the
   // wit-js-bindgen typed-client emitter output. Run
-  // `wit-js-bindgen typed-client postgis-wasm/wit/ --world postgis`
-  // (or similar; see wit-js-bindgen src/emit/typed_client.rs) to
-  // produce `postgis.client.mjs`; import and drop this whole block.
+  //   wit-js-bindgen typed-client ~/git/postgis-wasm/wit/ --world root
+  // (see wit-js-bindgen src/emit/typed_client.rs) to produce
+  // postgis.client.mjs; import and drop this whole block.
   root = {
     postgisConstructors: {
       stGeomFromWkb: (wkb) =>
-        driver.callExport(instanceHandle, 'postgis:wasm/postgis-constructors#st-geom-from-wkb', [wkb]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-constructors@0.1.0#st-geom-from-wkb', [wkb]),
       stGeomFromText: (str) =>
-        driver.callExport(instanceHandle, 'postgis:wasm/postgis-constructors#st-geom-from-text', [str]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-constructors@0.1.0#st-geom-from-text', [str]),
       stMakeLineTwo: (g1, g2) =>
-        driver.callExport(instanceHandle, 'postgis:wasm/postgis-constructors#st-make-line-two', [g1, g2]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-constructors@0.1.0#st-make-line-two', [g1, g2]),
     },
     postgisPredicates: {
       stDwithin: (g1, g2, d) =>
-        driver.callExport(instanceHandle, 'postgis:wasm/postgis-predicates#st-dwithin', [g1, g2, d]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-predicates@0.1.0#st-dwithin', [g1, g2, d]),
       stIntersects: (g1, g2) =>
-        driver.callExport(instanceHandle, 'postgis:wasm/postgis-predicates#st-intersects', [g1, g2]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-predicates@0.1.0#st-intersects', [g1, g2]),
       stContains: (g1, g2) =>
-        driver.callExport(instanceHandle, 'postgis:wasm/postgis-predicates#st-contains', [g1, g2]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-predicates@0.1.0#st-contains', [g1, g2]),
     },
     postgisProcessing: {
       stBuffer: (g, d) =>
-        driver.callExport(instanceHandle, 'postgis:wasm/postgis-processing#st-buffer', [g, d]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-processing@0.1.0#st-buffer', [g, d]),
       stUnaryUnion: (g) =>
-        driver.callExport(instanceHandle, 'postgis:wasm/postgis-processing#st-unary-union', [g]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-processing@0.1.0#st-unary-union', [g]),
       stConvexHull: (g) =>
-        driver.callExport(instanceHandle, 'postgis:wasm/postgis-processing#st-convex-hull', [g]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-processing@0.1.0#st-convex-hull', [g]),
       stCentroid: (g) =>
-        driver.callExport(instanceHandle, 'postgis:wasm/postgis-processing#st-centroid', [g]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-processing@0.1.0#st-centroid', [g]),
     },
     postgisOutput: {
       stAsBinary: (g) =>
-        driver.callExport(instanceHandle, 'postgis:wasm/postgis-output#st-as-binary', [g]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-output@0.1.0#st-as-binary', [g]),
       stAsText: (g) =>
-        driver.callExport(instanceHandle, 'postgis:wasm/postgis-output#st-as-text', [g]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-output@0.1.0#st-as-text', [g]),
       stAsGeojson: (g) =>
-        driver.callExport(instanceHandle, 'postgis:wasm/postgis-output#st-as-geojson', [g]),
+        driver.callExport(instanceHandle, 'postgis:wasm/postgis-output@0.1.0#st-as-geojson', [g]),
     },
   }
   onProgress?.('PostGIS ready')
