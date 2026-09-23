@@ -20,7 +20,7 @@
  *
  * The narrowness proof is intentionally paranoid — a regression
  * that re-adds `export * from './host-js.js'` to the subpath entry
- * would pull the wasi-polyfill chunks straight back in, and the
+ * would pull the wasi-plugins chunks straight back in, and the
  * bundle-size guard in `scripts/measure-bundles.mjs` would fail.
  * This test catches the same regression at the test-suite layer.
  */

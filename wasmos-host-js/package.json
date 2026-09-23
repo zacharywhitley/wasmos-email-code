@@ -67,7 +67,7 @@
   "author": "Tegmentum",
   "license": "MIT",
   "dependencies": {
-    "@tegmentum/wasi-polyfill": "^0.1.1"
+    "@wasmos/wasi-plugins": "file:../packages/wasi-plugins"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

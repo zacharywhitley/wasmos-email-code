@@ -1,51 +1,44 @@
 /**
  * Shared WASI plumbing for both loader flavors (browser + workerd).
  *
- * Prior art: both loaders duplicated the same wasi-polyfill wiring —
- * the same 10-entry baseline interface list, the same 13-plugin
- * default polyfill, the same `forInterfaces` → strip-version → bare
- * import-bundle helper. This module consolidates all of that so the
- * loaders only have to differ where they actually need to
- * (browser fetches core modules; worker imports them via wrangler).
+ * Prior art: both loaders duplicated the same wiring — the same
+ * 10-entry baseline interface list, the same plugin registration,
+ * the same `forInterfaces` → strip-version → bare import-bundle
+ * helper. This module consolidates all of that so the loaders only
+ * have to differ where they actually need to (browser fetches core
+ * modules; worker imports them via wrangler).
+ *
+ * ## WASI source
+ *
+ * Backed by `@wasmos/wasi-plugins` — the in-repo WASI Preview 2
+ * implementation ported verbatim from `@tegmentum/wasi-polyfill`
+ * (MIT). Retiring the external dep collapses the runtime footprint
+ * (no jco resource-class bridge, no dynamic jco import shims in
+ * downstream builds) and gives us the same plumbing under a
+ * wasmos-owned surface. See `packages/wasi-plugins/ATTRIBUTION.md`.
  *
  * ## camelCase note
  *
  * We call `camelCaseMembers` unconditionally on every returned
- * interface. wasmbrowsers did this; wasmworkers did not — the
- * asymmetry was latent since our demo only hits WASI transitively
- * through Rust's std, which never destructures these members. jco
- * always emits camelCase destructures, so applying the rewrite
- * everywhere is the correct default; passing kebab-case through
- * would break the moment a guest actually called a `get-environment`
- * or `write-via-stream`.
+ * interface. wit-js-bindgen (and formerly jco) emit camelCase
+ * destructures (`getEnvironment`); wasi-plugins emits kebab-case
+ * per the WIT source-of-truth. Applying the rewrite everywhere is
+ * the correct default; passing kebab-case through would break the
+ * moment a guest actually called a `get-environment` or
+ * `write-via-stream`.
  */
 
 import {
   createPolyfill,
-  createDevPolyfill,
+  AllowAllPolicy,
+  createCliPlugin,
+  createClocksPlugin,
+  createFilesystemPlugin,
+  createIoPlugin,
+  createRandomPlugin,
+  type Policy,
   type Polyfill,
-} from '@tegmentum/wasi-polyfill/wasip2'
-import { randomPlugin } from '@tegmentum/wasi-polyfill/wasip2/plugins/random'
-import {
-  monotonicClockPlugin,
-  wallClockPlugin,
-} from '@tegmentum/wasi-polyfill/wasip2/plugins/clocks'
-import {
-  pollPlugin,
-  streamsPlugin,
-  errorPlugin,
-} from '@tegmentum/wasi-polyfill/wasip2/plugins/io'
-import {
-  environmentPlugin,
-  exitPlugin,
-  stdinPlugin,
-  stdoutPlugin,
-  stderrPlugin,
-} from '@tegmentum/wasi-polyfill/wasip2/plugins/cli'
-import {
-  filesystemTypesPlugin,
-  filesystemPreopensPlugin,
-} from '@tegmentum/wasi-polyfill/wasip2/plugins/filesystem'
+} from '@wasmos/wasi-plugins'
 
 export type { Polyfill }
 
@@ -76,32 +69,47 @@ export const DEFAULT_WASI_INTERFACES: readonly string[] = [
 ]
 
 /**
- * Build a wasi-polyfill Polyfill wired with the plugins the composed
- * component needs. `'dev'` enables everything (fine for MVP demos
- * where the guest doesn't actually exercise WASI); `'safe'` denies
- * by default and the caller registers what it needs.
+ * Register the plugins from a `PluginBundle` onto a polyfill.
+ * wasi-plugins ships its plugins as factory bundles (each bundle
+ * carries a `.plugins` array plus an optional `policyConfig` fragment
+ * the runtime-guest bridge merges); this crate composes a bundle by
+ * registering each `plugins` entry directly onto a shared Polyfill.
+ */
+function registerBundle(
+  polyfill: Polyfill,
+  bundle: { plugins: readonly unknown[] },
+): void {
+  // `plugins` is `WasiPlugin[]` — the type is elided here so we can
+  // register in one loop without threading the plugin type all the way
+  // through this file's public surface (which is intentionally
+  // polyfill-implementation-agnostic).
+  for (const plugin of bundle.plugins) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    polyfill.registerPlugin(plugin as any)
+  }
+}
+
+/**
+ * Build a Polyfill wired with the plugins the composed component
+ * needs. `'dev'` uses an allow-all policy (fine for MVP demos where
+ * the guest doesn't actually exercise WASI); `'safe'` denies by
+ * default and the caller registers what it needs.
  */
 export function buildDefaultPolyfill(mode: 'dev' | 'safe'): Polyfill {
-  const polyfill = mode === 'dev' ? createDevPolyfill() : createPolyfill()
-  polyfill.registerPlugin(randomPlugin)
-  polyfill.registerPlugin(monotonicClockPlugin)
-  polyfill.registerPlugin(wallClockPlugin)
-  polyfill.registerPlugin(errorPlugin)
-  polyfill.registerPlugin(pollPlugin)
-  polyfill.registerPlugin(streamsPlugin)
-  polyfill.registerPlugin(environmentPlugin)
-  polyfill.registerPlugin(exitPlugin)
-  polyfill.registerPlugin(stdinPlugin)
-  polyfill.registerPlugin(stdoutPlugin)
-  polyfill.registerPlugin(stderrPlugin)
-  polyfill.registerPlugin(filesystemTypesPlugin)
-  polyfill.registerPlugin(filesystemPreopensPlugin)
+  const policy: Policy | undefined =
+    mode === 'dev' ? new AllowAllPolicy() : undefined
+  const polyfill = createPolyfill(policy ? { policy } : undefined)
+  registerBundle(polyfill, createRandomPlugin())
+  registerBundle(polyfill, createClocksPlugin())
+  registerBundle(polyfill, createIoPlugin())
+  registerBundle(polyfill, createCliPlugin())
+  registerBundle(polyfill, createFilesystemPlugin())
   return polyfill
 }
 
 /**
  * Build a fresh WASI import bundle for one wasm consumer (outer or
- * one nested). Each call yields a NEW wasi-polyfill instance — that's
+ * one nested). Each call yields a NEW polyfill instance — that's
  * the isolation boundary: resource tables (open FDs, stream handles)
  * are per-polyfill, so nested consumers don't see outer state and
  * don't collide with each other.
@@ -123,11 +131,7 @@ export async function buildFreshWasi(
     typeof polyfillOrMode === 'string'
       ? buildDefaultPolyfill(polyfillOrMode)
       : polyfillOrMode
-  const { imports: raw } = await p.forInterfaces([...interfaces], {
-    // jcoCompat rekeys the flat bindgen shape (`[method]descriptor.
-    // read`) to jco's class shape (`Descriptor.prototype.read`).
-    jcoCompat: true,
-  })
+  const { imports: raw } = await p.forInterfaces([...interfaces])
   const bare: Record<string, Record<string, unknown>> = {}
   for (const [key, value] of Object.entries(
     raw as Record<string, Record<string, unknown>>,
@@ -142,16 +146,16 @@ export async function buildFreshWasi(
  * to camelCase (`getEnvironment`), preserving PascalCase entries
  * (resource class exports like `Descriptor`) unchanged.
  *
- * jco's transpiled code destructures with camelCase names; wasi-
- * polyfill emits kebab-case per the WIT source-of-truth. Applied
- * unconditionally in this shared helper — see the file header for
- * why the workers path was previously (incorrectly) skipping it.
+ * wit-js-bindgen (and, formerly, jco) destructure with camelCase
+ * names; wasi-plugins emits kebab-case per the WIT source-of-truth.
+ * Applied unconditionally in this shared helper.
  */
 export function camelCaseMembers(iface: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(iface)) {
     // PascalCase entries (class exports) are already in the right
-    // shape — jco emits `Descriptor` / `InputStream` unchanged.
+    // shape — resource type names like `Descriptor` / `InputStream`
+    // stay unchanged.
     if (/^[A-Z]/.test(key)) {
       out[key] = value
       continue

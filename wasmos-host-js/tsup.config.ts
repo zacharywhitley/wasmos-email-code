@@ -32,9 +32,9 @@ export default defineConfig({
   // + KV surface a nested-component embedder needs. Kept separate from
   // `./browser` because the full entry re-exports `ComponentLinker` and
   // friends from `host-js.ts`, which transitively pulls in `caps.ts` →
-  // `@tegmentum/wasi-polyfill` static imports (roughly 700 KB of dead
+  // `@wasmos/wasi-plugins` static imports (roughly 700 KB of dead
   // surface for embedders that only wire continuity + KV). Cutting the
-  // import chain here lets those embedders drop the entire wasi-polyfill
+  // import chain here lets those embedders drop the entire wasi-plugins
   // tree from their bundle.
   entry: [
     'src/index.ts',
@@ -57,5 +57,5 @@ export default defineConfig({
   splitting: true,
   sourcemap: true,
   target: 'es2022',
-  external: ['@tegmentum/wasi-polyfill', 'node:worker_threads'],
+  external: ['@wasmos/wasi-plugins', 'node:worker_threads'],
 })

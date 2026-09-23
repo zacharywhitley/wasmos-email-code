@@ -65,7 +65,7 @@ import {
   makeContinuityKvImports,
   setHttpFetchImpl,
   setWebsocketConnectionCls
-} from "./chunk-VYMKQ2FP.js";
+} from "./chunk-3JQWMNR3.js";
 import {
   ContinuityKvProtocol,
   FenceError,

@@ -1,6 +1,6 @@
 import {
   makeHostJsImports
-} from "./chunk-VYMKQ2FP.js";
+} from "./chunk-3JQWMNR3.js";
 
 // src/websocket-jspi.ts
 function makeJspiWebsocketOpen(options = {}) {
@@ -208,4 +208,4 @@ export {
   makeJspiWebsocketRecv,
   makeJspiWebsocketClose
 };
-//# sourceMappingURL=chunk-UKUNYG4A.js.map
+//# sourceMappingURL=chunk-SBZAPDIJ.js.map

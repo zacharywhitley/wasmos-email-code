@@ -6,13 +6,13 @@ import {
 } from "./chunk-Y2F37U4L.js";
 
 // src/caps.ts
-import { createPolyfill, createSafePolicy } from "@tegmentum/wasi-polyfill/wasip2";
-import { randomPlugin } from "@tegmentum/wasi-polyfill/wasip2/plugins/random";
 import {
-  monotonicClockPlugin,
-  wallClockPlugin
-} from "@tegmentum/wasi-polyfill/wasip2/plugins/clocks";
-import { pollPlugin, streamsPlugin, errorPlugin } from "@tegmentum/wasi-polyfill/wasip2/plugins/io";
+  createPolyfill,
+  createSafePolicy,
+  createClocksPlugin,
+  createIoPlugin,
+  createRandomPlugin
+} from "@wasmos/wasi-plugins";
 var ACCEPTED_CAPS = [
   "wasi",
   "wasi-p2",
@@ -27,12 +27,15 @@ function isAcceptedCap(name) {
 }
 async function buildImportsFromCaps(grants, interfaces) {
   const polyfill = createPolyfill({ policy: createSafePolicy() });
-  polyfill.registerPlugin(randomPlugin);
-  polyfill.registerPlugin(monotonicClockPlugin);
-  polyfill.registerPlugin(wallClockPlugin);
-  polyfill.registerPlugin(errorPlugin);
-  polyfill.registerPlugin(pollPlugin);
-  polyfill.registerPlugin(streamsPlugin);
+  for (const bundle of [
+    createRandomPlugin(),
+    createClocksPlugin(),
+    createIoPlugin()
+  ]) {
+    for (const plugin of bundle.plugins) {
+      polyfill.registerPlugin(plugin);
+    }
+  }
   const allowFull = grants.some((g) => g.name === "wasi" || g.name === "wasi-p2");
   const allowPure = grants.some((g) => g.name === "wasi-p2-pure");
   if (!allowFull && !allowPure) {
@@ -698,4 +701,4 @@ export {
   getContinuityKvProtocol,
   makeContinuityKvImports2 as makeContinuityKvImports
 };
-//# sourceMappingURL=chunk-VYMKQ2FP.js.map
+//# sourceMappingURL=chunk-3JQWMNR3.js.map

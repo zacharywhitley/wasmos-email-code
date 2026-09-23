@@ -4,11 +4,11 @@ import {
   makeJspiWebsocketOpen,
   makeJspiWebsocketRecv,
   makeJspiWebsocketSend
-} from "./chunk-UKUNYG4A.js";
+} from "./chunk-SBZAPDIJ.js";
 import {
   makeContinuityKvImports as makeContinuityKvImports2,
   makeHostJsImports
-} from "./chunk-VYMKQ2FP.js";
+} from "./chunk-3JQWMNR3.js";
 import {
   ContinuityKvProtocol,
   FenceError,

@@ -35,7 +35,7 @@ interface WasmosHostHttpResponse {
  * The adapter (adapter-js.wasm) imports these interfaces; the JS
  * host provides them. This module is the bridge from component-model
  * shapes (resources, results, options) to V8 primitives
- * (WebAssembly.instantiate) and the @tegmentum/wasi-polyfill
+ * (WebAssembly.instantiate) and the @wasmos/wasi-plugins
  * import bundles.
  *
  * ## Sync semantics
@@ -73,7 +73,7 @@ interface PreRegisteredNestedComponent {
     readonly coreModules: Record<string, WebAssembly.Module>;
     /**
      * WASI imports for this specific nested entry — pre-built at outer
-     * load time from a fresh wasi-polyfill instance, so this nested's
+     * load time from a fresh wasi-plugins instance, so this nested's
      * resource tables (open FDs, stream handles) are isolated from
      * both the outer host and every other nested entry.
      *

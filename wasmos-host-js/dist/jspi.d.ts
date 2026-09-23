@@ -1,5 +1,5 @@
-import { W as WasmosHostHttpRequest, a as WasmosHostHttpResponse } from './host-js-7Iy_qwvO.js';
-export { m as makeContinuityKvImports } from './host-js-7Iy_qwvO.js';
+import { W as WasmosHostHttpRequest, a as WasmosHostHttpResponse } from './host-js-DX4rSbo7.js';
+export { m as makeContinuityKvImports } from './host-js-DX4rSbo7.js';
 export { J as JspiConnection, W as WebsocketJspiOptions, e as enableWebsocketForJspi, m as makeJspiWebsocketClose, a as makeJspiWebsocketOpen, b as makeJspiWebsocketRecv, c as makeJspiWebsocketSend } from './websocket-jspi-BPrhmtLA.js';
 export { C as WsFrame } from './websocket-protocol-BHmCup1h.js';
 import { K as KvProtocol, W as WorkloadId, G as Generation, F as FenceGuard, S as SubstrateProtocol, C as ContinuityKvProtocol } from './continuity-protocol-Bp5l414y.js';

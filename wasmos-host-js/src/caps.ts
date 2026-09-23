@@ -16,13 +16,13 @@
  * internal sub-surface with no JS analogue.
  */
 
-import { createPolyfill, createSafePolicy } from '@tegmentum/wasi-polyfill/wasip2'
-import { randomPlugin } from '@tegmentum/wasi-polyfill/wasip2/plugins/random'
 import {
-  monotonicClockPlugin,
-  wallClockPlugin,
-} from '@tegmentum/wasi-polyfill/wasip2/plugins/clocks'
-import { pollPlugin, streamsPlugin, errorPlugin } from '@tegmentum/wasi-polyfill/wasip2/plugins/io'
+  createPolyfill,
+  createSafePolicy,
+  createClocksPlugin,
+  createIoPlugin,
+  createRandomPlugin,
+} from '@wasmos/wasi-plugins'
 
 export type CapName =
   | 'wasi'
@@ -50,8 +50,9 @@ export interface CapGrant {
  *    binding; wasmbrowsers rejects it via
  *    `HostJsOptions.deniedCapPrefixes = ['workers:']`.
  *  - `browser:{console,fetch,storage}` — browser-only. wasmbrowsers
- *    wires wasi-polyfill's browser import bundles; wasmworkers
- *    rejects via `HostJsOptions.deniedCapPrefixes = ['browser:']`.
+ *    wires the WASI baseline through `@wasmos/wasi-plugins`;
+ *    wasmworkers rejects via
+ *    `HostJsOptions.deniedCapPrefixes = ['browser:']`.
  *
  * See `ComponentLinker.grantCap` in host-js.ts for the two-stage
  * check.
@@ -88,14 +89,17 @@ export async function buildImportsFromCaps(
 ): Promise<Record<string, Record<string, unknown>>> {
   const polyfill = createPolyfill({ policy: createSafePolicy() })
 
-  // Baseline plugins every grant activates. wasi-polyfill's policy
+  // Baseline plugins every grant activates. wasi-plugins's policy
   // gates which of these actually flow through to the guest.
-  polyfill.registerPlugin(randomPlugin)
-  polyfill.registerPlugin(monotonicClockPlugin)
-  polyfill.registerPlugin(wallClockPlugin)
-  polyfill.registerPlugin(errorPlugin)
-  polyfill.registerPlugin(pollPlugin)
-  polyfill.registerPlugin(streamsPlugin)
+  for (const bundle of [
+    createRandomPlugin(),
+    createClocksPlugin(),
+    createIoPlugin(),
+  ]) {
+    for (const plugin of bundle.plugins) {
+      polyfill.registerPlugin(plugin)
+    }
+  }
 
   const allowFull = grants.some((g) => g.name === 'wasi' || g.name === 'wasi-p2')
   const allowPure = grants.some((g) => g.name === 'wasi-p2-pure')
@@ -107,7 +111,7 @@ export async function buildImportsFromCaps(
   }
 
   // TODO(phase-2): when allowFull, add filesystem/sockets/http/cli
-  // plugins from wasi-polyfill. MVP only wires the pure subset since
+  // plugins from wasi-plugins. MVP only wires the pure subset since
   // that's what guest-demo-portable exercises (nothing).
 
   const { imports } = await polyfill.forInterfaces([...interfaces])

@@ -6,9 +6,9 @@
  * The full `./browser` entry re-exports `ComponentLinker` and friends
  * through `host-js.ts`. `host-js.ts` transitively imports `caps.ts`
  * (for `ComponentLinker.grantCap`), and `caps.ts` statically imports
- * from `@tegmentum/wasi-polyfill/*`. Embedders that only need the
+ * from `@wasmos/wasi-plugins/*`. Embedders that only need the
  * continuity + KV surface can reach for `./browser/continuity-only`
- * instead and skip the wasi-polyfill chunk entirely.
+ * instead and skip the wasi-plugins chunk entirely.
  *
  * ## What "size" this script measures
  *
@@ -27,10 +27,10 @@
  *    fixture's downstream number further).
  *
  * The threshold is enforced against RAW INPUTS because the narrow
- * subpath's job is to keep the wasi-polyfill package OUT of the
+ * subpath's job is to keep the wasi-plugins package OUT of the
  * import graph — that's the number-of-bytes-loaded-into-memory
  * property, which a tree-shaker can't undo. If a regression adds
- * back the wasi-polyfill imports, the raw-inputs number jumps by
+ * back the wasi-plugins imports, the raw-inputs number jumps by
  * ~365 KiB immediately, well above the floor.
  *
  * Fails with exit-1 if the narrow entry's raw-input footprint is
@@ -48,10 +48,10 @@ const DIST_DIR = join(REPO_DIR, 'dist')
 // entry. Measured against the metafile's `inputs` map, which counts
 // every source file esbuild had to LOAD before tree-shaking.
 //
-// The full entry pulls in ~365 KiB of `@tegmentum/wasi-polyfill`
-// sources through the `caps.ts → wasi-polyfill/wasip2/*` static
+// The full entry pulls in ~365 KiB of `@wasmos/wasi-plugins`
+// sources through the `caps.ts → wasi-plugins/wasip2/*` static
 // import chain; the narrow entry drops all of that. 200 KiB is a
-// conservative floor because plugin content in wasi-polyfill's
+// conservative floor because plugin content in wasi-plugins's
 // filesystem index alone weighs 107 KiB — any regression that
 // re-adds even a partial slice of the polyfill surface would
 // obviously push the delta below the floor.
@@ -163,7 +163,7 @@ if (inputDelta < MIN_DELTA_BYTES) {
   console.error(
     'A regression here usually means the narrow entry started ' +
       'importing from `host-js.ts` or `caps.ts` (either directly ' +
-      'or transitively). Both pull in the `@tegmentum/wasi-polyfill` ' +
+      'or transitively). Both pull in the `@wasmos/wasi-plugins` ' +
       'chunk the narrow subpath is meant to skip.',
   )
   process.exit(1)
