@@ -51,15 +51,18 @@ the actual implementation session doesn't have to re-derive it.
   Either lands as its own slice — not "part of Slice 6". Until then,
   both `postgis-plugin-wasmos.js` and `worker-main-wasmos.mjs` keep
   their hand-written `driver.callExport` boundaries.
-- **Two-copy resolution — deferred to a dedicated cleanup slice.**
-  `~/git/datafission/tools/browser-host/` has 10+ callsites importing
-  from local `.js` paths (worker-main.js, verify-sort-spill.mjs,
-  check-spill.mjs, bench-*.mjs, q14-profile.mjs, postgis-harness.html,
-  kmeans-plugin.js). Collapsing to `@wasmos/df-glue` npm dep is real
-  refactor work that shouldn't ride on Slice 6. For now, `worker-main-
-  wasmos.mjs` uses local paths pointing at the datafission copies —
-  same drift-risk story as before, but bounded to the outer loader
-  file.
+- **Two-copy resolution — LANDED.** `datafission@22204542
+  refactor(browser-host): collapse df-glue duplicates to canonical
+  wasmos copy` deletes 8 duplicate files from
+  `~/git/datafission/tools/browser-host/` and rewires 23 consumers
+  (worker-main, benches, checks, plugin-* smokes, verify-*, HTML
+  harnesses) to import from
+  `../../../wasmos/wasm-machine/web-demo/df-glue/*.js`. Cross-repo
+  relative paths resolve in Workers, Node scripts, and HTML inline
+  imports without needing a bundler step. Diff was cosmetic-only
+  (bare-specifier vs. relative-path imports; one TODO comment) so no
+  semantic drift risk. Future changes to any df-glue module now land
+  once.
 
 ## Scope
 
