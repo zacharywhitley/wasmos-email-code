@@ -1459,3 +1459,89 @@ export function extensionFunctionBlobMulti(typeId, name, args) {
   try { return plugin.handlers.invokeBlob?.(name, args) ?? null; }
   catch (e) { console.error(`extensionFunctionBlobMulti(typeId=${typeId}, ${name})`, e); return null; }
 }
+
+// ============================================================================
+// Slice 6 — df:runtime/shim@0.1.0 wasmos router binding
+// ============================================================================
+//
+// registerDfRuntimeShim wires the 19 top-level function exports above into
+// wasmos-browser's per-boot router as `df:runtime/shim@0.1.0`. Consumers
+// pass a wasmos driver (from bootWasmosComponent) and get back the map of
+// {iface -> providerHandle} that goes into a subsequent
+// driver.instantiateWithImports call for the datafission browser-host.
+//
+// The generated file `_df-runtime-shim.gen.mjs` (produced by
+// `wit-js-bindgen datafission/crates/df-runtime/wit -w runtime -o . --role
+// runtime-guest`) does the byte-frame codec — it decodes argsFrame,
+// dispatches to the impls entry keyed by the camelCased WIT name, and
+// encodes the return value. Regenerate on any df-runtime WIT change.
+//
+// The world imports both `shim` and `spill-store`, so registerHostProviders
+// registers TWO provider handles. Consumers that don't want spill-store
+// omit the `spillStore` opt — its handlers still throw a clean error at
+// runtime if the guest actually tries to call them.
+
+import { registerHostProviders as _registerHostProviders } from './_df-runtime-shim.gen.mjs'
+
+/** Wrap a jco-style export (returns T or throws string) into a WIT
+ *  `result<T, string>`-shaped return the generated handler wants. */
+function _wrapResult(fn) {
+  return (...args) => {
+    try { return { tag: 'ok', val: fn(...args) } }
+    catch (e) { return { tag: 'err', val: String(e) } }
+  }
+}
+
+/**
+ * Bind the ported df:runtime/shim exports into a wasmos runtime-guest
+ * driver's router. Idempotent per-boot: mint the shim (and optionally
+ * spill-store) provider handles, install the routers, return the handle
+ * map to the caller for downstream `instantiateWithImports`.
+ *
+ * @param {object} driver — wasmos runtime-guest driver, from
+ *   `bootRuntimeGuest`/`bootWasmosRuntime`. Must expose
+ *   `.registerHostProvider(interfaceName, funcCount)` and
+ *   `.registerRouter(providerHandle, callback)`.
+ * @param {object} [opts]
+ * @param {object} [opts.shim] — override the shim impls bag. Default:
+ *   this file's top-level exports, adapted (throw -> tagged Result)
+ *   for the five Result-returning functions.
+ * @param {object} [opts.spillStore] — impls for the spill-store
+ *   interface. Omit to leave spill-store unbound (calls throw at
+ *   runtime); pass a bag with camelCased keys
+ *   {storeBlob, loadBlob, dropBlob, residentBytes, memoryBudget,
+ *   setBudget}. spill-store-memory.js provides the first four; the
+ *   remaining two live in spill-store.js.
+ *
+ * @returns {{[iface: string]: number}} — map from interface name to
+ *   providerHandle. Feed into `driver.instantiateWithImports(handle,
+ *   [{interfaceName, providerHandle}, ...])`.
+ */
+export function registerDfRuntimeShim(driver, opts = {}) {
+  const shimImpl = opts.shim ?? {
+    instantiate: _wrapResult(instantiate),
+    drop,
+    memorySize,
+    memoryRead,
+    memoryWrite: _wrapResult(memoryWrite),
+    memoryGrow: _wrapResult(memoryGrow),
+    reset,
+    cacheFunc: _wrapResult(cacheFunc),
+    callCached: _wrapResult(callCached),
+    dropCached,
+    extensionDisplay,
+    extensionHash,
+    extensionCompare,
+    extensionParse,
+    extensionFunctionI64,
+    extensionFunctionI64Multi,
+    extensionFunctionBlob,
+    extensionFunctionBlobMulti,
+    extensionFunctionReturnType,
+  }
+  const impls = { 'df:runtime/shim@0.1.0': shimImpl }
+  if (opts.spillStore) {
+    impls['df:runtime/spill-store@0.1.0'] = opts.spillStore
+  }
+  return _registerHostProviders(driver, impls)
+}

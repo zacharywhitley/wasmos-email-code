@@ -5,6 +5,19 @@ is the moment df-glue stops shipping two runtime backends and picks
 wasmos as the only one. This doc captures the shape before code so
 the actual implementation session doesn't have to re-derive it.
 
+## Landing status
+
+- **Slice 6a — wasmos-side router helper** — LANDED. `registerDfRuntimeShim`
+  in `runtime-shim-wasmos.js` (bottom of file). Codec Strategy B
+  (wit-js-bindgen runtime-guest emitter) confirmed working — the
+  generated file at `_df-runtime-shim.gen.mjs` (873 LOC) speaks the
+  byte-frame codec directly; my helper builds the impls bag from the
+  ported top-level functions with a throw → tagged Result adapter for
+  the five Result-returning WIT functions.
+- **Slice 6b — datafission browser-host rebuild** — still needs a
+  wasm-cm build in `~/git/datafission/crates/browser-host/`.
+- **Slice 6c — df-glue loader flip + legacy deletion** — waiting on 6b.
+
 ## Scope
 
 - Replace the jco-transpiled `browser-host` build in
