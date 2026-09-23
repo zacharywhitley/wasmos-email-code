@@ -1213,6 +1213,41 @@ mod tests {
     }
 
     #[test]
+    fn all_four_hosts_compose_into_a_hostimports() {
+        // Slice 4 pivot point: proves the crate is ready to be
+        // installed onto any wasmos runtime via chained
+        // `install_on(HostImports)` calls. The v48 adapter (and any
+        // future WAMR / browser adapter) then wires the resulting
+        // HostImports onto its linker at instantiate time.
+        let imports = HostImports::new();
+        let imports = GrantsHost::empty().install_on(imports);
+        let imports = RegistryHost::new(Arc::new(BrokerRegistry::new())).install_on(imports);
+        let imports = SignaturesHost::new(
+            SignatureTable {
+                entries: Vec::new(),
+                payload: Vec::new(),
+                body_protected_bytes: Vec::new(),
+            },
+            HashSet::new(),
+            HashSet::new(),
+            Vec::new(),
+        )
+        .install_on(imports);
+        let imports = CtxHost::new([0u8; 32], Vec::new(), 0, BTreeMap::new())
+            .install_on(imports);
+
+        // Each host registers exactly one interface. Verify the
+        // interface-name index has grown by 4 with the expected
+        // canonical strings.
+        let registered: Vec<&str> = imports.iter().map(|(name, _)| &name[..]).collect();
+        assert_eq!(registered.len(), 4);
+        assert!(registered.contains(&GRANTS_INTERFACE_NAME));
+        assert!(registered.contains(&REGISTRY_INTERFACE_NAME));
+        assert!(registered.contains(&SIGNATURES_INTERFACE_NAME));
+        assert!(registered.contains(&CONTEXT_INTERFACE_NAME));
+    }
+
+    #[test]
     fn render_principal_covers_the_four_fc_0003_schemes() {
         assert_eq!(
             render_principal(&BrokerPrincipal::DidWeb("host.example".into())),
