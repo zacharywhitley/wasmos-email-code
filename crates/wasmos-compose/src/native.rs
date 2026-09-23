@@ -4863,8 +4863,72 @@ struct InstanceScope {
     remap: std::collections::HashMap<u32, u32>,
 }
 
+/// User-error variant `RecursiveInliner` returns via
+/// `wasm_encoder::reencode::Error::UserError` when it can't resolve
+/// a `SubResource` outer-alias chain to a concrete top-level type
+/// slot. The synthesis caller (see
+/// `translate_instance_body_with_alias_inlining`) catches this and
+/// falls back to a strategy that doesn't need to bridge cross-source
+/// resource identity (see [[compose_wasi_io_streams_026_skew]]).
+///
+/// Kept as a concrete struct rather than a bare `String` so future
+/// call sites can branch on its identity without string-matching an
+/// error message.
+#[derive(Debug)]
+pub(crate) struct SubResourceOuterAlias {
+    /// Source-side type index at which the alias chain terminated.
+    pub source_index: u32,
+}
+
+impl std::fmt::Display for SubResourceOuterAlias {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "recursive alias inlining terminated at unresolved outer type index {} \
+             (typically a `SubResource` export in an imported instance body — \
+             the source's slot chain does not resolve to a concrete top-level type; \
+             the caller should fall back to a strategy that does not bridge \
+             cross-source resource identity)",
+            self.source_index,
+        )
+    }
+}
+
+impl std::error::Error for SubResourceOuterAlias {}
+
+/// Widen an `Error<Infallible>` (the default reencoder / helpers
+/// return this) into `Error<Box<dyn Error + Send + Sync>>` — the
+/// error type `RecursiveInliner` uses so it can bail out via
+/// `UserError(Box::new(SubResourceOuterAlias {..}))`. Since
+/// `Infallible` is uninhabited, the `UserError` arm is
+/// unreachable; every other Error variant carries no E-typed
+/// payload so translation is a straight re-tag.
+fn widen_reencode_error(
+    e: wasm_encoder::reencode::Error<std::convert::Infallible>,
+) -> wasm_encoder::reencode::Error<Box<dyn std::error::Error + Send + Sync + 'static>> {
+    use wasm_encoder::reencode::Error as RE;
+    match e {
+        RE::CanonicalizedHeapTypeReference => RE::CanonicalizedHeapTypeReference,
+        RE::InvalidConstExpr => RE::InvalidConstExpr,
+        RE::InvalidCodeSectionSize => RE::InvalidCodeSectionSize,
+        RE::UnexpectedNonCoreModuleSection => RE::UnexpectedNonCoreModuleSection,
+        RE::UnexpectedNonComponentSection => RE::UnexpectedNonComponentSection,
+        RE::UnsupportedCoreTypeInComponent => RE::UnsupportedCoreTypeInComponent,
+        RE::ParseError(pe) => RE::ParseError(pe),
+        // Infallible is uninhabited; this arm is unreachable at
+        // runtime. Kept as `match _never` so a future variant
+        // addition here is a compile error, not a silent panic.
+        RE::UserError(never) => match never {},
+    }
+}
+
 impl<'a> wasm_encoder::reencode::Reencode for RecursiveInliner<'a> {
-    type Error = std::convert::Infallible;
+    // Boxed dyn Error because a future `SubResource*` variant may
+    // land alongside `SubResourceOuterAlias`; `Box<dyn Error + Send
+    // + Sync + 'static>` satisfies the wasm_encoder::reencode::Error<E>
+    // bounds (Display + Error) without pinning us to one concrete
+    // variant.
+    type Error = Box<dyn std::error::Error + Send + Sync + 'static>;
 }
 
 impl<'a> wasm_encoder::reencode::ReencodeComponent for RecursiveInliner<'a> {
@@ -4966,7 +5030,8 @@ impl<'a> wasm_encoder::reencode::ReencodeComponent for RecursiveInliner<'a> {
                 if let Some(Some((target, scope))) = self.outer_types.get(*index as usize) {
                     let target = target.clone();
                     let scope = scope.clone();
-                    flatten_and_emit_target(instance, &target, &scope)?;
+                    flatten_and_emit_target(instance, &target, &scope)
+                        .map_err(widen_reencode_error)?;
                     if adds_type_slot {
                         let post = instance.type_count();
                         if let Some(frame) = self.scope_stack.last_mut() {
