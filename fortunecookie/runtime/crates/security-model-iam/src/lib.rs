@@ -54,7 +54,7 @@ pub use delegation::{
     verify_attenuation, AttenuationError, AttenuationSummary, AuthorityGrant, AuthoritySet,
     GrantBinding,
 };
-pub use eval::{evaluate, Decision, EvalError, NoHooks, RuleHooks};
+pub use eval::{evaluate, Decision, EvalError, IndeterminateReason, NoHooks, RuleHooks};
 pub use predicate::{
     NoPredicates, PredicateError, PredicateFn, PredicateInput, PredicateRegistry,
     ReferenceRegistry, RegistryHooks,

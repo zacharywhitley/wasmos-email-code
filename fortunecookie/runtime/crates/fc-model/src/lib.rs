@@ -32,6 +32,15 @@ pub enum ExitCode {
     /// tell "the input parsed but the policy said no" apart from
     /// "the input was malformed."
     Deny = 1,
+    /// Command completed but the evaluator could not determine
+    /// allow or deny — FC-0033 `INDETERMINATE`. Distinguished
+    /// from `Deny` so a shell pipeline can map it to a retryable
+    /// HTTP response (503, "please try again once evidence
+    /// catches up") rather than an explicit denial (403).
+    /// FC-0033 §24 pins that transport semantics are the
+    /// caller's choice; this exit code is the CLI's admission
+    /// of that distinction.
+    Indeterminate = 2,
     /// Input framing / JSON schema failure.
     Framing = 64,
     /// Configuration / file I/O failure.

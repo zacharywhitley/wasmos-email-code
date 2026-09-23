@@ -17,7 +17,27 @@ use security_model_core::{CompareOp, IssuanceRule, RuleLiteral};
 use crate::{AttributeValue, IssuanceContext};
 
 /// The evaluator's answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+///
+/// FC-0033 §15 enriches the earlier Boolean-only prototype with an
+/// explicit `Indeterminate` outcome — the evaluator could not
+/// determine `true` or `false` under the required evidence
+/// constraints. This crate remains the FC-0031 substrate; the
+/// `Indeterminate` case is defined here without pulling
+/// FortuneCookie (or `fc-evidence-bound`) in, so the
+/// architectural rule in `Cargo.toml` still holds. A higher layer
+/// (fc-authz-manager, or a bridge crate added by FC-0033 Slice 5)
+/// maps `fc_evidence_bound::UnavailableReason` values into
+/// [`IndeterminateReason::EvidenceUnavailable`].
+///
+/// # FC-0033 §25 Invariant 7
+///
+/// > Indeterminate never becomes implicit allow.
+///
+/// The compat surface below preserves that invariant by
+/// mapping both `Deny` and `Indeterminate` to `false`, and
+/// treating `Indeterminate` distinctly from `Deny` for every
+/// downstream code path that pattern-matches on the decision.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Decision {
     /// The rule evaluated to `true` — the caller MAY issue.
@@ -25,16 +45,106 @@ pub enum Decision {
     /// The rule evaluated to `false` — the caller MUST NOT issue on
     /// the strength of this rule alone.
     Deny,
+    /// The evaluator could not establish whether the rule
+    /// evaluates true or false under the required evidence
+    /// constraints (FC-0033 §15). MUST be treated as fail-closed
+    /// for access control (§25 Invariant 7) — the compat
+    /// projection maps it to `false` — but distinguishable from
+    /// `Deny` so orchestration (FC-0029) can choose whether to
+    /// wait, retry, escalate, or fail.
+    ///
+    /// # Wire form
+    ///
+    /// Serialized under serde's default externally-tagged shape so
+    /// the pre-FC-0033 bare-string wire form for `Allow` /
+    /// `Deny` (`"allow"` / `"deny"`) is preserved. The new
+    /// variant appears as
+    /// `{"indeterminate": {"reason": {...}}}` in JSON.
+    Indeterminate {
+        /// Structured reason so the caller can drive different
+        /// transport / retry responses (§24).
+        reason: IndeterminateReason,
+    },
+}
+
+/// Why the evaluator returned [`Decision::Indeterminate`]
+/// (FC-0033 §15).
+///
+/// Kept structurally parallel to
+/// `fc_evidence_bound::UnavailableReason` without importing that
+/// crate. A bridge in a higher layer (see the crate-level docs
+/// on [`Decision`]) translates.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IndeterminateReason {
+    /// Evidence required by the rule was unavailable — the
+    /// freshness bound could not be satisfied, the source was
+    /// unreachable, or the source could not honour the
+    /// requested consistency mode. `source` is the opaque
+    /// `namespace:name` identifier the resolver expected;
+    /// `detail` is a short human-readable diagnosis;
+    /// `observed_revision` is the source's current position as
+    /// opaque bytes when the source disclosed it (FC-0033 §16).
+    EvidenceUnavailable {
+        /// Opaque `namespace:name` string of the evidence source
+        /// that could not answer. Not compared or parsed by this
+        /// crate; only forwarded to logs / audit / orchestration.
+        source: String,
+        /// One-line diagnosis of the freshness/availability
+        /// failure.
+        detail: String,
+        /// Source-side consistency position observed at the time
+        /// of the failure, as opaque bytes. `None` when the
+        /// source declines to disclose.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        observed_revision: Option<Vec<u8>>,
+    },
+    /// An internal evaluation error — for example, a predicate
+    /// hook whose backend threw. Distinguished from
+    /// `EvidenceUnavailable` so an operator can tell "evidence
+    /// wasn't fresh enough" from "our evaluator broke."
+    EvaluationError {
+        /// Short human-readable diagnosis.
+        detail: String,
+    },
 }
 
 impl Decision {
-    /// Boolean projection for internal composition.
+    /// The FC-0033 §27 compatibility surface: `true` iff the
+    /// decision is `Allow`. Both `Deny` and `Indeterminate` map
+    /// to `false` — §25 Invariant 7 means an
+    /// `Indeterminate` outcome MUST fail closed here.
     #[inline]
-    fn as_bool(self) -> bool {
+    pub fn is_allow(&self) -> bool {
         matches!(self, Decision::Allow)
     }
 
-    /// Lift a `bool` into a [`Decision`].
+    /// `true` iff the decision is `Deny`. Useful when a caller
+    /// needs to distinguish an *explicit* denial from an
+    /// `Indeterminate` outcome that should trigger a wait / retry
+    /// path.
+    #[inline]
+    pub fn is_deny(&self) -> bool {
+        matches!(self, Decision::Deny)
+    }
+
+    /// `true` iff the decision is `Indeterminate`.
+    #[inline]
+    pub fn is_indeterminate(&self) -> bool {
+        matches!(self, Decision::Indeterminate { .. })
+    }
+
+    /// The FC-0033 §27 Boolean-facing compat projection. Alias
+    /// of [`Self::is_allow`] — provided so the old internal
+    /// `as_bool` callsites within this crate stay readable.
+    #[inline]
+    pub fn as_bool(&self) -> bool {
+        self.is_allow()
+    }
+
+    /// Lift a `bool` into a two-valued [`Decision`]. Never
+    /// produces `Indeterminate` — used only by evaluation paths
+    /// that have already resolved every mutable input.
     #[inline]
     fn from_bool(b: bool) -> Self {
         if b {
@@ -104,6 +214,25 @@ impl RuleHooks for NoHooks {
 /// Evaluate `rule` against `context`, using `hooks` for predicate
 /// and approval nodes. See [`NoHooks`] for the "phases 6/9 not yet
 /// wired" convenience.
+///
+/// # Kleene three-valued semantics (FC-0033 §15)
+///
+/// FC-0033 §15 extends the earlier Boolean evaluator with an
+/// `Indeterminate` outcome. Combinators follow Kleene's strong
+/// three-valued logic:
+///
+/// | rule        | rule semantics                                         |
+/// |-------------|--------------------------------------------------------|
+/// | `all`       | `Deny` wins (short-circuit). Otherwise, any `Indeterminate` yields `Indeterminate`; else `Allow`. |
+/// | `any`       | `Allow` wins (short-circuit). Otherwise, any `Indeterminate` yields `Indeterminate`; else `Deny`. |
+/// | `not(x)`    | `Allow ↔ Deny`; `not(Indeterminate) = Indeterminate` (§25 Invariant 7). |
+///
+/// The "definite" outcome always wins over the "unknown" one —
+/// so a rule with a broken evidence source can still be denied
+/// by an unrelated `Deny` sibling, and a rule with a broken
+/// evidence source can still be allowed by an unrelated `Allow`
+/// sibling. This preserves policy semantics under partial
+/// evidence availability.
 pub fn evaluate(
     rule: &IssuanceRule,
     context: &IssuanceContext<'_>,
@@ -111,27 +240,61 @@ pub fn evaluate(
 ) -> Result<Decision, EvalError> {
     match rule {
         IssuanceRule::All { children } => {
+            let mut pending_indeterminate: Option<IndeterminateReason> = None;
             for child in children {
-                if !evaluate(child, context, hooks)?.as_bool() {
-                    return Ok(Decision::Deny);
+                match evaluate(child, context, hooks)? {
+                    Decision::Deny => return Ok(Decision::Deny),
+                    Decision::Indeterminate { reason } => {
+                        // Remember the FIRST reason so callers can
+                        // point at the child that started it; keep
+                        // scanning in case a later child produces a
+                        // Deny (which would win under Kleene).
+                        if pending_indeterminate.is_none() {
+                            pending_indeterminate = Some(reason);
+                        }
+                    }
+                    Decision::Allow => { /* keep scanning */ }
                 }
             }
-            Ok(Decision::Allow)
+            match pending_indeterminate {
+                Some(reason) => Ok(Decision::Indeterminate { reason }),
+                None => Ok(Decision::Allow),
+            }
         }
         IssuanceRule::Any { children } => {
+            let mut pending_indeterminate: Option<IndeterminateReason> = None;
             for child in children {
-                if evaluate(child, context, hooks)?.as_bool() {
-                    return Ok(Decision::Allow);
+                match evaluate(child, context, hooks)? {
+                    Decision::Allow => return Ok(Decision::Allow),
+                    Decision::Indeterminate { reason } => {
+                        if pending_indeterminate.is_none() {
+                            pending_indeterminate = Some(reason);
+                        }
+                    }
+                    Decision::Deny => { /* keep scanning */ }
                 }
             }
-            // Empty `any` denies — the disjunction over an empty set
-            // is false. Callers that want unconditional allow can
-            // use `all { }`.
-            Ok(Decision::Deny)
+            match pending_indeterminate {
+                // Empty `any` denies — the disjunction over an
+                // empty set is false. Callers that want
+                // unconditional allow can use `all { }`.
+                Some(reason) => Ok(Decision::Indeterminate { reason }),
+                None => Ok(Decision::Deny),
+            }
         }
         IssuanceRule::Not { rule } => {
             let inner = evaluate(rule, context, hooks)?;
-            Ok(Decision::from_bool(!inner.as_bool()))
+            Ok(match inner {
+                Decision::Allow => Decision::Deny,
+                Decision::Deny => Decision::Allow,
+                // §25 Invariant 7: not(unknown) = unknown; the
+                // evaluator MUST NOT collapse the reason. If we
+                // flipped Indeterminate to Allow here we would
+                // effectively let a missing evidence source
+                // permit access — the exact failure mode the
+                // invariant forbids.
+                Decision::Indeterminate { reason } => Decision::Indeterminate { reason },
+            })
         }
         IssuanceRule::Attribute {
             attribute,
@@ -665,5 +828,321 @@ mod tests {
             ],
         };
         assert_eq!(evaluate(&rule, &ctx, &hooks).unwrap(), Decision::Allow);
+    }
+
+    // ── FC-0033 Slice 3: Kleene 3-valued logic + compat surface ─
+
+    /// A hook that returns a pre-programmed Decision for every
+    /// predicate/approval — including `Indeterminate` — so the
+    /// combinator tests can drive Kleene inputs deterministically.
+    struct KleeneHook {
+        pred: Decision,
+        appr: Decision,
+    }
+    impl RuleHooks for KleeneHook {
+        fn evaluate_predicate(
+            &self,
+            _: &str,
+            _: &IssuanceContext<'_>,
+        ) -> Result<Decision, EvalError> {
+            Ok(self.pred.clone())
+        }
+        fn evaluate_approval(
+            &self,
+            _: &str,
+            _: &IssuanceContext<'_>,
+        ) -> Result<Decision, EvalError> {
+            Ok(self.appr.clone())
+        }
+    }
+
+    fn indeterminate(source: &str, detail: &str) -> Decision {
+        Decision::Indeterminate {
+            reason: IndeterminateReason::EvidenceUnavailable {
+                source: source.to_string(),
+                detail: detail.to_string(),
+                observed_revision: None,
+            },
+        }
+    }
+
+    fn pred(id: &str) -> IssuanceRule {
+        IssuanceRule::Predicate { id: id.to_string() }
+    }
+
+    // ── compat surface (§27) ────────────────────────────────────
+
+    #[test]
+    fn is_allow_is_true_only_for_allow() {
+        assert!(Decision::Allow.is_allow());
+        assert!(!Decision::Deny.is_allow());
+        assert!(!indeterminate("s", "d").is_allow());
+    }
+
+    #[test]
+    fn is_deny_is_true_only_for_deny() {
+        assert!(!Decision::Allow.is_deny());
+        assert!(Decision::Deny.is_deny());
+        // §25 Invariant 7: an indeterminate outcome MUST NOT
+        // be indistinguishable from an explicit deny.
+        assert!(!indeterminate("s", "d").is_deny());
+    }
+
+    #[test]
+    fn is_indeterminate_is_true_only_for_indeterminate() {
+        assert!(!Decision::Allow.is_indeterminate());
+        assert!(!Decision::Deny.is_indeterminate());
+        assert!(indeterminate("s", "d").is_indeterminate());
+    }
+
+    #[test]
+    fn as_bool_is_the_slice_3_compat_projection() {
+        // FC-0033 §27: both Deny and Indeterminate map to false
+        // at the Boolean-facing compat surface.
+        assert!(Decision::Allow.as_bool());
+        assert!(!Decision::Deny.as_bool());
+        assert!(!indeterminate("s", "d").as_bool());
+    }
+
+    // ── Kleene: `not` ───────────────────────────────────────────
+
+    #[test]
+    fn not_indeterminate_is_indeterminate_invariant_7() {
+        // §25 Invariant 7: indeterminate never becomes implicit
+        // allow. `not(Indeterminate) = Indeterminate` — flipping
+        // an unknown MUST NOT produce allow.
+        let model = build_model();
+        let ctx = context(&model);
+        let ind = indeterminate("tegmentum:iam", "stale");
+        let hooks = KleeneHook {
+            pred: ind.clone(),
+            appr: Decision::Deny,
+        };
+        let rule = pred("risk-score").not();
+        let out = evaluate(&rule, &ctx, &hooks).unwrap();
+        assert!(
+            out.is_indeterminate(),
+            "invariant 7 violated: not(Indeterminate) produced {:?}",
+            out
+        );
+    }
+
+    // ── Kleene: `all` (conjunction) ─────────────────────────────
+
+    #[test]
+    fn all_with_definite_deny_beats_indeterminate_sibling() {
+        // §15: Deny wins over Indeterminate in a conjunction —
+        // the "definite" outcome dominates. This is Kleene's
+        // "definite outcome wins" property; it also gives the
+        // valuable operational property that a broken evidence
+        // source can still be denied by an unrelated policy
+        // failure.
+        let model = build_model();
+        let ctx = context(&model);
+        let ind = indeterminate("tegmentum:iam", "stale");
+        let hooks = KleeneHook {
+            pred: ind,
+            appr: Decision::Deny,
+        };
+        let rule = IssuanceRule::All {
+            children: vec![
+                pred("risk-score"),
+                IssuanceRule::Approval {
+                    id: "sec-team".into(),
+                },
+            ],
+        };
+        assert_eq!(evaluate(&rule, &ctx, &hooks).unwrap(), Decision::Deny);
+    }
+
+    #[test]
+    fn all_with_only_allow_and_indeterminate_is_indeterminate() {
+        // No Deny sibling → the pending Indeterminate wins, MUST
+        // NOT become Allow (§25 Invariant 7).
+        let model = build_model();
+        let ctx = context(&model);
+        let ind = indeterminate("tegmentum:iam", "stale");
+        let hooks = KleeneHook {
+            pred: ind.clone(),
+            appr: Decision::Allow,
+        };
+        let rule = IssuanceRule::All {
+            children: vec![
+                IssuanceRule::attr_eq("verified", RuleLiteral::Bool(true)),
+                pred("risk-score"),
+                IssuanceRule::Approval {
+                    id: "sec-team".into(),
+                },
+            ],
+        };
+        assert!(evaluate(&rule, &ctx, &hooks).unwrap().is_indeterminate());
+    }
+
+    #[test]
+    fn all_all_allow_is_allow() {
+        let model = build_model();
+        let ctx = context(&model);
+        let hooks = KleeneHook {
+            pred: Decision::Allow,
+            appr: Decision::Allow,
+        };
+        let rule = IssuanceRule::All {
+            children: vec![
+                IssuanceRule::attr_eq("verified", RuleLiteral::Bool(true)),
+                pred("risk-score"),
+            ],
+        };
+        assert_eq!(evaluate(&rule, &ctx, &hooks).unwrap(), Decision::Allow);
+    }
+
+    // ── Kleene: `any` (disjunction) ─────────────────────────────
+
+    #[test]
+    fn any_with_definite_allow_beats_indeterminate_sibling() {
+        // §15 mirror of the `all` case: Allow wins over
+        // Indeterminate in a disjunction.
+        let model = build_model();
+        let ctx = context(&model);
+        let ind = indeterminate("tegmentum:iam", "stale");
+        let hooks = KleeneHook {
+            pred: ind,
+            appr: Decision::Allow,
+        };
+        let rule = IssuanceRule::Any {
+            children: vec![
+                pred("risk-score"),
+                IssuanceRule::Approval {
+                    id: "sec-team".into(),
+                },
+            ],
+        };
+        assert_eq!(evaluate(&rule, &ctx, &hooks).unwrap(), Decision::Allow);
+    }
+
+    #[test]
+    fn any_with_only_deny_and_indeterminate_is_indeterminate() {
+        // No Allow sibling → the pending Indeterminate wins.
+        // MUST NOT collapse to Allow.
+        let model = build_model();
+        let ctx = context(&model);
+        let ind = indeterminate("tegmentum:iam", "stale");
+        let hooks = KleeneHook {
+            pred: ind,
+            appr: Decision::Deny,
+        };
+        let rule = IssuanceRule::Any {
+            children: vec![
+                pred("risk-score"),
+                IssuanceRule::Approval {
+                    id: "sec-team".into(),
+                },
+            ],
+        };
+        assert!(evaluate(&rule, &ctx, &hooks).unwrap().is_indeterminate());
+    }
+
+    #[test]
+    fn any_all_deny_is_deny() {
+        let model = build_model();
+        let ctx = context(&model);
+        let hooks = KleeneHook {
+            pred: Decision::Deny,
+            appr: Decision::Deny,
+        };
+        let rule = IssuanceRule::Any {
+            children: vec![
+                pred("risk-score"),
+                IssuanceRule::Approval {
+                    id: "sec-team".into(),
+                },
+            ],
+        };
+        assert_eq!(evaluate(&rule, &ctx, &hooks).unwrap(), Decision::Deny);
+    }
+
+    // ── Reason preservation ─────────────────────────────────────
+
+    #[test]
+    fn all_preserves_first_indeterminate_reason() {
+        // The reason from the first Indeterminate child MUST
+        // survive to the combinator's result so orchestration
+        // (FC-0029) can back off intelligently on the actual
+        // failing source.
+        let model = build_model();
+        let ctx = context(&model);
+        let ind = indeterminate("tegmentum:iam", "stale-at-revision-497");
+        let hooks = KleeneHook {
+            pred: ind,
+            appr: Decision::Allow,
+        };
+        let rule = IssuanceRule::All {
+            children: vec![
+                pred("risk-score"),
+                IssuanceRule::Approval {
+                    id: "sec-team".into(),
+                },
+            ],
+        };
+        match evaluate(&rule, &ctx, &hooks).unwrap() {
+            Decision::Indeterminate { reason } => match reason {
+                IndeterminateReason::EvidenceUnavailable { source, detail, .. } => {
+                    assert_eq!(source, "tegmentum:iam");
+                    assert!(detail.contains("stale-at-revision-497"));
+                }
+                other => panic!("expected EvidenceUnavailable, got {other:?}"),
+            },
+            other => panic!("expected Indeterminate, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn empty_all_still_allows_and_empty_any_still_denies() {
+        // Pre-FC-0033 vacuous-truth semantics must not shift
+        // just because Indeterminate now exists.
+        let model = build_model();
+        let ctx = context(&model);
+        assert_eq!(
+            evaluate(
+                &IssuanceRule::All { children: vec![] },
+                &ctx,
+                &NoHooks
+            )
+            .unwrap(),
+            Decision::Allow,
+        );
+        assert_eq!(
+            evaluate(
+                &IssuanceRule::Any { children: vec![] },
+                &ctx,
+                &NoHooks
+            )
+            .unwrap(),
+            Decision::Deny,
+        );
+    }
+
+    // ── Wire form (backward compat) ─────────────────────────────
+
+    #[test]
+    fn allow_and_deny_serialize_as_bare_strings_unchanged() {
+        // FC-0033 §15 must not shift the pre-FC-0033 wire form
+        // for the existing cases — downstream consumers assert
+        // on `"allow"` / `"deny"` bare strings.
+        assert_eq!(
+            serde_json::to_value(&Decision::Allow).unwrap(),
+            serde_json::json!("allow")
+        );
+        assert_eq!(
+            serde_json::to_value(&Decision::Deny).unwrap(),
+            serde_json::json!("deny")
+        );
+    }
+
+    #[test]
+    fn allow_and_deny_deserialize_from_bare_strings_unchanged() {
+        let a: Decision = serde_json::from_value(serde_json::json!("allow")).unwrap();
+        let d: Decision = serde_json::from_value(serde_json::json!("deny")).unwrap();
+        assert_eq!(a, Decision::Allow);
+        assert_eq!(d, Decision::Deny);
     }
 }

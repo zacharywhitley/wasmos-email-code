@@ -16,3 +16,6 @@ publish = false
 security-model-core = { path = "../security-model-core" }
 serde.workspace     = true
 thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

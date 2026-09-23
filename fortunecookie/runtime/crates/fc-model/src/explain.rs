@@ -86,7 +86,7 @@ pub fn run(args: &ExplainArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) -
         let decided = decision;
         predicates.register(
             PredicateSpec::pure(id.clone(), PredicateContentHash([0u8; 32])),
-            Arc::new(move |_| Ok(decided)),
+            Arc::new(move |_| Ok(decided.clone())),
         );
     }
     let mut approvals = MemoryApprovalRegistry::new();
@@ -119,7 +119,7 @@ pub fn run(args: &ExplainArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) -
         }
     };
     let report = Report {
-        decision,
+        decision: decision.clone(),
         model_id: model.id.to_string(),
         trace,
     };
@@ -142,6 +142,7 @@ pub fn run(args: &ExplainArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) -
     match decision {
         Decision::Allow => ExitCode::Allow,
         Decision::Deny => ExitCode::Deny,
+        Decision::Indeterminate { .. } => ExitCode::Indeterminate,
     }
 }
 
@@ -164,9 +165,10 @@ fn write_human(w: &mut dyn Write, r: &Report) -> std::io::Result<()> {
     writeln!(
         w,
         "decision  : {}",
-        match r.decision {
+        match &r.decision {
             Decision::Allow => "allow",
             Decision::Deny => "deny",
+            Decision::Indeterminate { .. } => "indeterminate",
         }
     )?;
     writeln!(w, "model-id  : {}", r.model_id)?;
@@ -176,9 +178,13 @@ fn write_human(w: &mut dyn Write, r: &Report) -> std::io::Result<()> {
 
 fn render_step(w: &mut dyn Write, step: &Step, depth: usize) -> std::io::Result<()> {
     let indent = "  ".repeat(depth);
-    let bullet = match step.decision {
+    let bullet = match &step.decision {
         Decision::Allow => "+",
         Decision::Deny => "-",
+        // "?" mirrors the SMT tradition — the decision is
+        // "unknown" (FC-0033 §15). Operators reading a rendered
+        // trace can spot indeterminate branches at a glance.
+        Decision::Indeterminate { .. } => "?",
     };
     writeln!(
         w,

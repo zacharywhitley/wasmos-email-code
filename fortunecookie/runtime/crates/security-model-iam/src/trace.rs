@@ -84,7 +84,7 @@ pub fn evaluate_traced(
     hooks: &impl RuleHooks,
 ) -> Result<(Decision, Trace), EvalError> {
     let root = eval_step(rule, context, hooks)?;
-    Ok((root.decision, Trace { root }))
+    Ok((root.decision.clone(), Trace { root }))
 }
 
 fn eval_step(
@@ -95,74 +95,133 @@ fn eval_step(
     match rule {
         IssuanceRule::All { children } => {
             let mut visited: Vec<Step> = Vec::new();
+            // Track the FIRST Indeterminate reason so the traced
+            // evaluator preserves Kleene's "definite outcome
+            // wins" behaviour (FC-0033 §15): a later Deny
+            // sibling short-circuits over an earlier Indeterminate,
+            // but if no Deny appears the combinator settles on
+            // Indeterminate rather than Allow (§25 Invariant 7).
+            let mut pending_indeterminate: Option<super::eval::IndeterminateReason> = None;
             for child in children {
                 let step = eval_step(child, context, hooks)?;
-                let denied = matches!(step.decision, Decision::Deny);
+                match &step.decision {
+                    Decision::Deny => {
+                        visited.push(step);
+                        return Ok(Step {
+                            kind: StepKind::All,
+                            decision: Decision::Deny,
+                            reason: format!(
+                                "all: short-circuit at child {} of {}",
+                                visited.len(),
+                                children.len()
+                            ),
+                            children: visited,
+                        });
+                    }
+                    Decision::Indeterminate { reason } => {
+                        if pending_indeterminate.is_none() {
+                            pending_indeterminate = Some(reason.clone());
+                        }
+                    }
+                    Decision::Allow => { /* keep scanning */ }
+                }
                 visited.push(step);
-                if denied {
-                    return Ok(Step {
-                        kind: StepKind::All,
-                        decision: Decision::Deny,
-                        reason: format!(
-                            "all: short-circuit at child {} of {}",
+            }
+            Ok(match pending_indeterminate {
+                Some(reason) => Step {
+                    kind: StepKind::All,
+                    decision: Decision::Indeterminate { reason },
+                    reason: format!(
+                        "all: {} of {} children indeterminate (no explicit deny)",
+                        visited.iter().filter(|s| s.decision.is_indeterminate()).count(),
+                        visited.len()
+                    ),
+                    children: visited,
+                },
+                None => Step {
+                    kind: StepKind::All,
+                    decision: Decision::Allow,
+                    reason: if children.is_empty() {
+                        "all: no children (vacuously allow)".into()
+                    } else {
+                        format!(
+                            "all: {} of {} children allow",
                             visited.len(),
                             children.len()
-                        ),
-                        children: visited,
-                    });
-                }
-            }
-            Ok(Step {
-                kind: StepKind::All,
-                decision: Decision::Allow,
-                reason: if children.is_empty() {
-                    "all: no children (vacuously allow)".into()
-                } else {
-                    format!("all: {} of {} children allow", visited.len(), children.len())
+                        )
+                    },
+                    children: visited,
                 },
-                children: visited,
             })
         }
         IssuanceRule::Any { children } => {
             let mut visited: Vec<Step> = Vec::new();
+            let mut pending_indeterminate: Option<super::eval::IndeterminateReason> = None;
             for child in children {
                 let step = eval_step(child, context, hooks)?;
-                let allowed = matches!(step.decision, Decision::Allow);
-                visited.push(step);
-                if allowed {
-                    return Ok(Step {
-                        kind: StepKind::Any,
-                        decision: Decision::Allow,
-                        reason: format!(
-                            "any: short-circuit at child {} of {}",
-                            visited.len(),
-                            children.len()
-                        ),
-                        children: visited,
-                    });
+                match &step.decision {
+                    Decision::Allow => {
+                        visited.push(step);
+                        return Ok(Step {
+                            kind: StepKind::Any,
+                            decision: Decision::Allow,
+                            reason: format!(
+                                "any: short-circuit at child {} of {}",
+                                visited.len(),
+                                children.len()
+                            ),
+                            children: visited,
+                        });
+                    }
+                    Decision::Indeterminate { reason } => {
+                        if pending_indeterminate.is_none() {
+                            pending_indeterminate = Some(reason.clone());
+                        }
+                    }
+                    Decision::Deny => { /* keep scanning */ }
                 }
+                visited.push(step);
             }
-            Ok(Step {
-                kind: StepKind::Any,
-                decision: Decision::Deny,
-                reason: if children.is_empty() {
-                    "any: no children (vacuously deny)".into()
-                } else {
-                    format!("any: all {} children denied", visited.len())
+            Ok(match pending_indeterminate {
+                Some(reason) => Step {
+                    kind: StepKind::Any,
+                    decision: Decision::Indeterminate { reason },
+                    reason: format!(
+                        "any: {} of {} children indeterminate (no explicit allow)",
+                        visited.iter().filter(|s| s.decision.is_indeterminate()).count(),
+                        visited.len()
+                    ),
+                    children: visited,
                 },
-                children: visited,
+                None => Step {
+                    kind: StepKind::Any,
+                    decision: Decision::Deny,
+                    reason: if children.is_empty() {
+                        "any: no children (vacuously deny)".into()
+                    } else {
+                        format!("any: all {} children denied", visited.len())
+                    },
+                    children: visited,
+                },
             })
         }
         IssuanceRule::Not { rule: inner } => {
             let child = eval_step(inner, context, hooks)?;
-            let flipped = match child.decision {
+            // FC-0033 §25 Invariant 7: not(Indeterminate) =
+            // Indeterminate. The evaluator MUST NOT collapse the
+            // reason — an unknown negated is still unknown.
+            let flipped = match &child.decision {
                 Decision::Allow => Decision::Deny,
                 Decision::Deny => Decision::Allow,
+                Decision::Indeterminate { reason } => Decision::Indeterminate {
+                    reason: reason.clone(),
+                },
             };
+            let reason = format!("not: flipped {:?} to {:?}", child.decision, flipped);
             Ok(Step {
                 kind: StepKind::Not,
                 decision: flipped,
-                reason: format!("not: flipped {:?} to {:?}", child.decision, flipped),
+                reason,
                 children: vec![child],
             })
         }
@@ -212,19 +271,21 @@ fn eval_step(
         }
         IssuanceRule::Predicate { id } => {
             let decision = hooks.evaluate_predicate(id, context)?;
+            let reason = format!("predicate `{id}` -> {decision:?}");
             Ok(Step {
                 kind: StepKind::Predicate,
                 decision,
-                reason: format!("predicate `{id}` -> {decision:?}"),
+                reason,
                 children: Vec::new(),
             })
         }
         IssuanceRule::Approval { id } => {
             let decision = hooks.evaluate_approval(id, context)?;
+            let reason = format!("approval `{id}` -> {decision:?}");
             Ok(Step {
                 kind: StepKind::Approval,
                 decision,
-                reason: format!("approval `{id}` -> {decision:?}"),
+                reason,
                 children: Vec::new(),
             })
         }
@@ -441,5 +502,98 @@ mod tests {
         let (d, trace) = evaluate_traced(&rule, &c, &NoHooks).unwrap();
         assert_eq!(d, Decision::Deny);
         assert!(trace.root.reason.contains("not in identity"));
+    }
+
+    // ── FC-0033 Slice 3: Kleene 3-valued in the traced path ────
+
+    struct IndeterminateHook;
+    impl RuleHooks for IndeterminateHook {
+        fn evaluate_predicate(
+            &self,
+            _: &str,
+            _: &IssuanceContext<'_>,
+        ) -> Result<Decision, EvalError> {
+            Ok(Decision::Indeterminate {
+                reason: crate::eval::IndeterminateReason::EvidenceUnavailable {
+                    source: "tegmentum:iam".into(),
+                    detail: "stale".into(),
+                    observed_revision: None,
+                },
+            })
+        }
+        fn evaluate_approval(
+            &self,
+            _: &str,
+            _: &IssuanceContext<'_>,
+        ) -> Result<Decision, EvalError> {
+            Ok(Decision::Deny)
+        }
+    }
+
+    #[test]
+    fn traced_not_of_indeterminate_stays_indeterminate() {
+        // §25 Invariant 7: not(Indeterminate) MUST NOT become
+        // Allow — even in the traced evaluator whose short-circuit
+        // and reason bookkeeping is separately implemented.
+        let model = build_model();
+        let ctx = ctx(&model);
+        let rule = IssuanceRule::Predicate {
+            id: "risk-score".into(),
+        }
+        .not();
+        let (d, trace) = evaluate_traced(&rule, &ctx, &IndeterminateHook).unwrap();
+        assert!(
+            d.is_indeterminate(),
+            "invariant 7 violated in traced eval: not(Indeterminate) produced {:?}",
+            d
+        );
+        // The child of the Not step must also record Indeterminate
+        // — otherwise a downstream reader would see "Not flipped
+        // Deny→Allow" which is wrong.
+        assert!(trace.root.children[0].decision.is_indeterminate());
+    }
+
+    #[test]
+    fn traced_all_short_circuits_on_deny_before_indeterminate() {
+        // A Deny sibling must still short-circuit even when a
+        // later child would return Indeterminate — the Kleene
+        // rule "definite outcome wins" survives short-circuit.
+        let model = build_model();
+        let ctx = ctx(&model);
+        let rule = IssuanceRule::All {
+            children: vec![
+                IssuanceRule::attr_eq("verified", RuleLiteral::Bool(false)),
+                IssuanceRule::Predicate {
+                    id: "risk-score".into(),
+                },
+            ],
+        };
+        let (d, trace) = evaluate_traced(&rule, &ctx, &IndeterminateHook).unwrap();
+        assert_eq!(d, Decision::Deny);
+        assert_eq!(
+            trace.root.children.len(),
+            1,
+            "trace must show the short-circuit — the predicate step MUST NOT appear"
+        );
+    }
+
+    #[test]
+    fn traced_all_reports_indeterminate_when_no_deny_appears() {
+        // No Deny in the tree, one Indeterminate sibling → the
+        // root Step must be Indeterminate (not Allow).
+        let model = build_model();
+        let ctx = ctx(&model);
+        let rule = IssuanceRule::All {
+            children: vec![
+                IssuanceRule::attr_eq("verified", RuleLiteral::Bool(true)),
+                IssuanceRule::Predicate {
+                    id: "risk-score".into(),
+                },
+            ],
+        };
+        let (d, trace) = evaluate_traced(&rule, &ctx, &IndeterminateHook).unwrap();
+        assert!(d.is_indeterminate());
+        // Every child was visited — no short-circuit.
+        assert_eq!(trace.root.children.len(), 2);
     }
 }

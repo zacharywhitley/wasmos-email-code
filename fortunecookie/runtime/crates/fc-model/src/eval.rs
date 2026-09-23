@@ -60,13 +60,25 @@ pub struct Report {
 /// Wire form of a [`Decision`]. Kept as its own type so consumers
 /// of the JSON output can pattern-match without pulling the enum
 /// in-tree.
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+///
+/// FC-0033 §15 added the [`DecisionRepr::Indeterminate`] variant;
+/// the existing `"allow"` / `"deny"` wire strings are unchanged
+/// for backward compatibility.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum DecisionRepr {
     /// [`Decision::Allow`].
     Allow,
     /// [`Decision::Deny`].
     Deny,
+    /// [`Decision::Indeterminate`]. A short human-readable
+    /// diagnosis is inlined so JSON consumers can display "why"
+    /// without pulling the full evaluator surface in.
+    Indeterminate {
+        /// Short diagnosis lifted from the evaluator's
+        /// [`security_model_iam::IndeterminateReason`].
+        detail: String,
+    },
 }
 
 impl From<Decision> for DecisionRepr {
@@ -74,6 +86,18 @@ impl From<Decision> for DecisionRepr {
         match d {
             Decision::Allow => DecisionRepr::Allow,
             Decision::Deny => DecisionRepr::Deny,
+            Decision::Indeterminate { reason } => DecisionRepr::Indeterminate {
+                detail: match reason {
+                    security_model_iam::IndeterminateReason::EvidenceUnavailable {
+                        source,
+                        detail,
+                        ..
+                    } => format!("evidence from `{source}` unavailable: {detail}"),
+                    security_model_iam::IndeterminateReason::EvaluationError { detail } => {
+                        format!("evaluation error: {detail}")
+                    }
+                },
+            },
         }
     }
 }
@@ -107,7 +131,7 @@ pub fn run(args: &EvalArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) -> E
         let decided = decision;
         predicates.register(
             PredicateSpec::pure(id.clone(), PredicateContentHash([0u8; 32])),
-            Arc::new(move |_| Ok(decided)),
+            Arc::new(move |_| Ok(decided.clone())),
         );
     }
     let mut approvals = MemoryApprovalRegistry::new();
@@ -140,7 +164,7 @@ pub fn run(args: &EvalArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) -> E
         }
     };
     let report = Report {
-        decision: decision.into(),
+        decision: decision.clone().into(),
         model_id: model.id.to_string(),
         rule_kind: rule_kind(&rule),
     };
@@ -159,6 +183,11 @@ pub fn run(args: &EvalArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) -> E
     match decision {
         Decision::Allow => ExitCode::Allow,
         Decision::Deny => ExitCode::Deny,
+        // FC-0033 §24 + §27: Indeterminate is fail-closed for
+        // access control (mapped to `false` by the Boolean-facing
+        // compat surface) but distinguished at the CLI so a
+        // pipeline can retry vs. treat as final denial.
+        Decision::Indeterminate { .. } => ExitCode::Indeterminate,
     }
 }
 
@@ -224,9 +253,10 @@ fn write_human(w: &mut dyn Write, r: &Report) -> std::io::Result<()> {
     writeln!(
         w,
         "decision  : {}",
-        match r.decision {
+        match &r.decision {
             DecisionRepr::Allow => "allow",
             DecisionRepr::Deny => "deny",
+            DecisionRepr::Indeterminate { .. } => "indeterminate",
         }
     )?;
     writeln!(w, "model-id  : {}", r.model_id)?;
