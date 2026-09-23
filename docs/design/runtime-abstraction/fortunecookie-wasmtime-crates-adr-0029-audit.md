@@ -35,6 +35,7 @@ symbol occurrences matching
 | Crate | src LOC | wasmtime touchpoints | `bindgen!` sites | Depth | External consumers |
 |-------|---------|----------------------|------------------|-------|--------------------|
 | `fc-runtime-wasmtime` | 4875 | 65 | 1 (large surface) | **deep** — full verifier executor + linker install + resource wiring | fc-cli-daemon, fc-admission-component-tests, phase6_exports tests |
+| _(re-audit 2026-09-23)_ | | | | The `-wasmtime` suffix is **legitimate** here — analogous to `wasmos-runtime-wasmtime-v48`, this crate IS the wasmtime adapter for FortuneCookie's runtime-neutral `fc-runtime`. Its rename target is NOT `fc-runtime` (that name is already taken by the neutral crate). The ADR-0029 work is: extract the FC-0004 verifier host traits + FC-0009 authorization host traits + FC-0015 broker registry host trait + FC-0006 signatures host trait + shared types/context host trait into `#[host_iface]` crates, then fc-runtime-wasmtime uses `HostImports::register_sync` for each. Full arc also requires wasmos-runtime-api to gain WASI baseline host-iface analogs (random, clocks, io/poll). Multi-session. | |
 | `fc-broker-http-wasmtime` | 2956 | 24 | 1 (large surface) | **substantive** — depends on `wasmtime-wasi-http` for outbound HTTP handler | **PARTIAL 2026-09-23**: narrow FC-0011 facade migrated to `fc-broker-http-host` (ADR-0029 compliant); wasi:http/types variant (`wasi_http.rs`, 857 LOC) retained in `fc-broker-http-wasmtime` pending wasi:http host-iface analog in `wasmos-runtime-api`. Example `broker-http-wasi-cookie` now imports `refuse_all_transport()` from the new -host crate. |
 | ~~`fc-broker-fs-wasmtime`~~ | ~~2116~~ | ~~2 (src) + tests~~ | ~~1 (small surface)~~ | **LANDED 2026-09-23** as `fc-broker-fs-host` (resource marshaling via `#[derive(HostResourceType)]` + side table); old crate removed | ~~none in-tree~~ |
 | ~~`fc-broker-attenuation-wasmtime`~~ | ~~891~~ | ~~2 (src) + tests~~ | ~~1 (small surface)~~ | ~~**thin bindings**~~ — **PILOT LANDED 2026-09-23** as `fc-broker-attenuation-host`; old crate removed | ~~**none in-tree**~~ |
@@ -128,7 +129,7 @@ actually leaves.
 
 | Current | After migration | Rationale |
 |---------|-----------------|-----------|
-| `fc-runtime-wasmtime` | `fc-runtime` | The neutral name — this crate runs FortuneCookie verifier components regardless of engine. |
+| `fc-runtime-wasmtime` | **KEEP `-wasmtime`** | Re-analysis 2026-09-23: `fc-runtime` already exists as the runtime-neutral crate. `fc-runtime-wasmtime` IS the wasmtime executor adapter, analogous to `wasmos-runtime-wasmtime-v48`; the `-wasmtime` suffix is honest, not a violation-hiding label. The ADR-0029 work here is removing the `bindgen!` invocation (which produces wasmtime-typed host trait signatures for the FC-0004 verifier ABI + FortuneCookie sibling packages), not renaming the crate. |
 | `fc-broker-attenuation-wasmtime` | `fc-broker-attenuation-host` | Distinguishes the host binding from the pure-Rust `fc-broker-attenuation`. `-host` is the wasmos convention (see `wasmos-artifact-service-host`). |
 | `fc-broker-fs-wasmtime` | `fc-broker-fs-host` | Same convention. |
 | `fc-broker-http-wasmtime` | `fc-broker-http-host` | Same convention. |
@@ -176,6 +177,41 @@ smallest surface first:
 4. **`fc-runtime-wasmtime`** (4875 LOC, 65 touchpoints). Last —
    the largest surface, includes the full FC-0004 verifier
    executor. Depends on lessons from the first three.
+
+   **Re-analysis 2026-09-23:** rename step is NOT applicable
+   here (see "Target names" above — the crate keeps its
+   `-wasmtime` suffix as the wasmtime executor adapter). The
+   `bindgen!` invocation replaces the FC-0004 verifier host
+   traits + five sibling package host traits
+   (`fortunecookie:authorization/grants`,
+   `fortunecookie:broker/registry`,
+   `fortunecookie:evidence/signatures`,
+   `fortunecookie:core/types`, `fortunecookie:types/context`)
+   plus a WASI baseline (`wasi:random/random`,
+   `wasi:clocks/{wall-clock,monotonic-clock}`, `wasi:io/poll`).
+   Migration path:
+
+   1. Extract each FortuneCookie sibling package's host trait
+      into a runtime-neutral crate using `#[host_iface(sync)]`
+      + `WitRecord`/`WitVariant`/`HostResourceType` derives —
+      one crate per package (5–6 crates).
+   2. Add WASI baseline host-iface analogs to
+      `wasmos-runtime-api` OR keep those aliased through the
+      wasmos-runtime-wasmtime-v48 adapter's WASI wiring (the
+      wasmos-cm precedent leaned on adapter-level WASI wiring
+      rather than migrating the wasi:* interfaces themselves —
+      that path is probably right here too).
+   3. Replace the `bindgen!` invocation with per-interface
+      `HostImports::register_sync(INTERFACE_NAME, host)` calls
+      inside the wasmtime adapter shim in
+      `fc-runtime-wasmtime`, keeping the executor's own
+      wasmtime primitives (`Engine`, `Store`, `Component`,
+      `Linker`, `InstancePre`, `ResourceTable`) as-is — those
+      ARE the wasmtime coupling this crate legitimately owns.
+
+   Estimated 5–6 sessions, one per extracted host trait crate
+   plus a final adapter-refactor session. This is its own
+   multi-session arc and does not fit in a single turn.
 
 ## Multi-session cadence for the pilot
 
