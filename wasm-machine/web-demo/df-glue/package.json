@@ -8,6 +8,7 @@
     ".": "./runtime-shim.js",
     "./wasmos": "./runtime-shim-wasmos.js",
     "./postgis": "./postgis-plugin.js",
+    "./postgis-wasmos": "./postgis-plugin-wasmos.js",
     "./route": "./route-plugin.js",
     "./kmeans": "./kmeans-direct-plugin.js",
     "./geometry-wkb": "./geometry-wkb.js",
