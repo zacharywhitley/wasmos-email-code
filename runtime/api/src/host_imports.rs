@@ -612,6 +612,28 @@ impl HostImports {
     /// keeps the LAST registration — no error, deliberate silent
     /// override so a caller can build up an environment with a
     /// generic default handler and override specific interfaces.
+    ///
+    /// # Contract under `RuntimeConfig::sync_dispatch`
+    ///
+    /// Handlers registered via `register` are POLLED FROM SYNC CONTEXT
+    /// when the runtime's `sync_dispatch` config knob is on: the
+    /// adapter drives them via `now_or_never` (see the v48 adapter's
+    /// `poll_sync_handler`), NOT via a tokio or `futures::executor`
+    /// runtime. Under sync_dispatch, a handler MUST be Ready on first
+    /// poll — either register a genuinely-sync body via
+    /// [`Self::register_sync`] (recommended: `SyncHostCallAdapter`
+    /// guarantees Ready-on-first-poll) or ensure any `.await` your
+    /// async handler contains yields Ready synchronously (e.g. an
+    /// already-set `tokio::sync::Mutex` that can lock without waking
+    /// the reactor). A handler that returns `Poll::Pending` under
+    /// sync_dispatch will panic loudly at dispatch time — the sync
+    /// facade cannot drive a genuinely-async body without engaging
+    /// an executor, and nesting `futures::executor::block_on` under
+    /// a callback chain (wasm → host → wasm → host) is refused with
+    /// "cannot execute LocalPool from within another executor".
+    ///
+    /// Prefer [`Self::register_sync`] for handlers that don't need
+    /// to `.await` — it makes the contract obvious at the call site.
     pub fn register(mut self, iface: impl Into<String>, handler: Arc<dyn HostCall>) -> Self {
         self.interfaces.insert(iface.into(), handler);
         self
@@ -626,6 +648,12 @@ impl HostImports {
     ///
     /// Same silent-override semantics as [`Self::register`] on
     /// duplicate interface registration.
+    ///
+    /// This is the preferred registration path under
+    /// `RuntimeConfig::sync_dispatch`: `SyncHostCallAdapter`
+    /// guarantees `Poll::Ready` on first poll, matching the
+    /// no-executor sync dispatch expectation. See [`Self::register`]
+    /// for the sync_dispatch contract in detail.
     pub fn register_sync<S: SyncHostCall>(mut self, iface: impl Into<String>, handler: S) -> Self {
         self.interfaces.insert(
             iface.into(),

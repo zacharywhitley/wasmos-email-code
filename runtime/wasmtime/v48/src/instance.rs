@@ -90,16 +90,14 @@ pub(crate) struct WasmtimeInstance {
     /// `wasmtime_wasi_http::p2::bindings::sync::Proxy` (see
     /// `command_sync` for the rationale). Note that
     /// [`Self::call_wasi_http_incoming_handler`] currently only
-    /// supports the async proxy — the sync path is populated for
-    /// future use, but the streaming/response-outparam plumbing
-    /// hasn't been mirrored on the sync side yet. Consumers who
-    /// declare `sync_dispatch` and drive http workflows should
-    /// bring the same tokio+select! shape onto the sync path first
-    /// (or drive the raw exports directly).
-    #[allow(dead_code, reason = "reserved for the sync-dispatch http proxy path — \
-        `call_wasi_http_incoming_handler` still runs on the async proxy \
-        even when sync_dispatch is on; a follow-up will mirror its \
-        streaming shape onto the sync side")]
+    /// supports the async proxy — the sync path is populated so
+    /// the http entry point can distinguish "guest doesn't export
+    /// proxy at all" (both `proxy` and `proxy_sync` are None →
+    /// MissingImport) from "guest DOES export proxy but sync
+    /// dispatch hasn't wired the streaming shape yet" (`proxy` is
+    /// None because sync_dispatch is on, `proxy_sync` is Some →
+    /// clean "not-yet-supported" error). A follow-up will mirror
+    /// the tokio+select! streaming shape onto the sync path.
     pub(crate) proxy_sync: Option<ProxySync>,
     /// Phase 6.10 D1 Session 2 — the `(module, name)` yield-import
     /// pair the adapter bound at instantiate time. `Some((m, n))`
@@ -216,6 +214,32 @@ impl InstanceImpl for WasmtimeInstance {
         &mut self,
         request: HttpRequest,
     ) -> RuntimeResult<HttpResponse> {
+        // sync_dispatch: `proxy` is None regardless of whether the
+        // guest exports wasi:http/proxy; the sync variant lives on
+        // `proxy_sync` instead. The http path's streaming +
+        // response-outparam plumbing — `tokio::select!` between
+        // `call_handle` and the response `oneshot::Receiver`,
+        // `tokio::join!` for body-drain vs. handle completion — has
+        // not yet been mirrored onto the sync proxy binding. When
+        // the guest DOES export the proxy world, surface an explicit
+        // "sync_dispatch + http not supported" error instead of the
+        // misleading `MissingImport("wasi:http/incoming-handler")`
+        // that a None `proxy` would otherwise produce. A guest that
+        // doesn't export proxy at all still gets the MissingImport
+        // (proxy_sync is None too), which is the correct signal.
+        // Follow-up: port the streaming shape onto `proxy_sync` and
+        // dispatch based on `self.sync_dispatch`.
+        if self.sync_dispatch && self.proxy_sync.is_some() {
+            return Err(RuntimeError::msg(
+                "wasi:http/incoming-handler.handle: sync_dispatch is on but the \
+                 sync wasi:http/proxy dispatch shape has not been implemented \
+                 (the streaming/response-outparam plumbing on `proxy` still \
+                 uses tokio, and its sync mirror is not yet wired). Consumers \
+                 running http workflows must construct the runtime without \
+                 sync_dispatch (or with sync_dispatch selectively disabled \
+                 for the http-bearing instance) until this is ported.",
+            ));
+        }
         // Guest must have been an http/proxy component. If not,
         // surface the same MissingImport shape call_wasi_command
         // does — the caller gets a clean signal that the world's
