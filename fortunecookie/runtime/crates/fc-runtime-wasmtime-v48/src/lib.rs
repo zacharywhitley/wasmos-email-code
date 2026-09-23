@@ -325,58 +325,27 @@ pub struct WasmtimeHost {
     /// `fc.cookie.issuer`. Surfaced to the guest through `ctx.get()`
     /// and `ctx.all()`.
     attributes: std::collections::BTreeMap<String, fc_context::AttributeValue>,
-    /// The FC-0006 signature table parsed at admission — surfaced to
-    /// guests through `fortunecookie:evidence/signatures`. Each entry's
-    /// position in [`SignatureTable::entries`] doubles as its
-    /// `signature-id.index`.
-    signatures: SignatureTable,
-    /// Indices into [`Self::signatures`] whose principal matched a
-    /// trusted signer (structural equality against the verifier's
-    /// trust list) — surfaced to the guest through
-    /// `fortunecookie:evidence/signatures.is-trusted(id)`.
-    trusted_signers: Vec<usize>,
-    /// Indices into [`Self::signatures`] whose signature verified
-    /// cryptographically at admission time — surfaced to the guest as
-    /// an evidence entry with `kind = "fc.verified"` and through
-    /// `fortunecookie:evidence/signatures.is-verified(id)`.
-    verified_signatures: Vec<usize>,
-    /// COSE external-AAD bytes for the artifact's envelope version.
-    /// Returned to guests through
-    /// `fortunecookie:evidence/signatures.get-external-aad`.
-    external_aad: Vec<u8>,
     /// Effective grants materialised for this verification — surfaced
     /// to guests through `fortunecookie:authorization/grants`.
+    /// Retires alongside the `impl wit_grants::Host` block in Slice 4d.
     grants: Vec<EffectiveGrant>,
-    /// FC-0015 broker registry — the interface-id → broker index the
-    /// runtime uses to discover the concrete broker owning an
-    /// [`EffectiveGrant`]'s interface. Stored on the wasmtime `Store`
-    /// host state so future Host impls (e.g. a dynamic-acquisition
-    /// interface) can look brokers up by interface-id without threading
-    /// them through the call site.
-    ///
-    /// Every host carries the executor's configured
-    /// [`Arc<BrokerRegistry>`]; the default is an empty registry so
-    /// callers that never registered a broker still get a valid handle.
-    /// The registry is intentionally shared — [`BrokerRegistry`] is
-    /// immutable after start-up (FC-0015 § Threading), so cloning the
-    /// [`Arc`] is cheap and safe across concurrent Verify invocations.
-    broker_registry: Arc<BrokerRegistry>,
 }
 
 impl WasmtimeHost {
     /// Construct a fresh host state for one Verify invocation.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// ADR-0029 §Slice-4b state audit: only the fields the remaining
+    /// bindgen `Host` impls actually read live on this struct. The
+    /// signature table + trust bookkeeping + external AAD + broker
+    /// registry all moved to `fc-runtime-host` (`SignaturesHost` /
+    /// `RegistryHost`); the executor passes those directly into the
+    /// wasmos install path in `prepare_pre`.
     fn new(
         cookie_id: [u8; 32],
         delegation_chain: Vec<[u8; 32]>,
         now: i64,
         attributes: std::collections::BTreeMap<String, fc_context::AttributeValue>,
-        signatures: SignatureTable,
-        trusted_signers: Vec<usize>,
-        verified_signatures: Vec<usize>,
-        external_aad: Vec<u8>,
         grants: Vec<EffectiveGrant>,
-        broker_registry: Arc<BrokerRegistry>,
     ) -> Self {
         Self {
             table: ResourceTable::new(),
@@ -385,27 +354,8 @@ impl WasmtimeHost {
             delegation_chain,
             now,
             attributes,
-            signatures,
-            trusted_signers,
-            verified_signatures,
-            external_aad,
             grants,
-            broker_registry,
         }
-    }
-
-    /// The broker registry threaded into this store's host state.
-    ///
-    /// Consumed by the guest-visible reflection surface
-    /// (`fortunecookie:broker/registry` — see the `wit_registry::Host`
-    /// impl below) and by future dynamic-acquisition Host impls that
-    /// need to look up the concrete broker owning an
-    /// [`EffectiveGrant`]'s interface. The accessor is `pub(crate)`
-    /// because the surface is only meant to be consumed by Host impls
-    /// in this crate; embedders reach the registry through their
-    /// configured [`Arc<BrokerRegistry>`] handle directly.
-    pub(crate) fn broker_registry(&self) -> &Arc<BrokerRegistry> {
-        &self.broker_registry
     }
 }
 
@@ -1944,38 +1894,26 @@ impl WasmtimeExecutor {
         let component = Component::new(&self.engine, bytes)
             .map_err(|e| WasmtimeExecutorError::ComponentParse(e.to_string()))?;
 
-        // ADR-0029 §Slice-4b partial cutover — clone the per-
-        // verification state the wasmos-native hosts need. Each of the
-        // three stateless hosts (grants, registry, signatures) below is
-        // constructed with the same data the bindgen path is about to
-        // capture in `WasmtimeHost`. The two paths coexist for now:
-        // bindgen registers via `Verifier::add_to_linker`, then the
-        // wasmos-native install fns re-register the three interfaces
-        // under the same names. `linker.allow_shadowing(true)` (set
-        // below) lets the second registration win, so the runtime
-        // routes those three interfaces through the fc-runtime-host
-        // impls at guest-call time. Slice 4c retires the bindgen impls
-        // (and their now-duplicative state on WasmtimeHost) once the
-        // ctx-resource path also cuts over.
+        // ADR-0029 §Slice-4b-remainder — signatures/trust
+        // bookkeeping/external-AAD/broker-registry state moved to
+        // `fc-runtime-host`'s `SignaturesHost` + `RegistryHost` and
+        // the executor now hands those directly to the wasmos install
+        // path below. `WasmtimeHost` only carries what the remaining
+        // bindgen `HostCtx` + `wit_grants::Host` impls still read
+        // (cookie_id, delegation_chain, now, attributes, grants) —
+        // itself further pruned once Slice 4c/4d retires those.
+        //
+        // `grants` is still cloned because the bindgen `wit_grants::Host`
+        // impl reads from `WasmtimeHost.grants` at guest-call time;
+        // once Slice 4d retires that impl, the clone here drops too.
         let grants_for_wasmos = grants.clone();
-        let signatures_for_wasmos = signatures.clone();
-        let trusted_for_wasmos: std::collections::HashSet<usize> =
-            trusted_signers.iter().copied().collect();
-        let verified_for_wasmos: std::collections::HashSet<usize> =
-            verified_signatures.iter().copied().collect();
-        let external_aad_for_wasmos = external_aad.clone();
 
         let host = WasmtimeHost::new(
             cookie_id,
             delegation_chain,
             self.now,
             framing,
-            signatures,
-            trusted_signers,
-            verified_signatures,
-            external_aad,
             grants,
-            Arc::clone(&self.broker_registry),
         );
         let mut store = Store::new(&self.engine, host);
 
@@ -2036,9 +1974,8 @@ impl WasmtimeExecutor {
         use crate::wasmos_install::{
             install_registry_via_wasmos, install_signatures_via_wasmos,
         };
-        // `grants_for_wasmos` is retained even though we don't install
-        // it — Slice 4c uses the cloned data once the grants variant
-        // shape is resolved. Silence the unused-var warning until then.
+        // `grants_for_wasmos` is retained for Slice 4d once WitVariant
+        // tuple support lands (see prepare_pre's clone rationale above).
         let _ = grants_for_wasmos;
         install_registry_via_wasmos(
             &self.engine,
@@ -2052,10 +1989,10 @@ impl WasmtimeExecutor {
             &mut linker,
             &component,
             fc_runtime_host::SignaturesHost::new(
-                signatures_for_wasmos,
-                verified_for_wasmos,
-                trusted_for_wasmos,
-                external_aad_for_wasmos,
+                signatures,
+                verified_signatures.into_iter().collect(),
+                trusted_signers.into_iter().collect(),
+                external_aad,
             ),
         )
         .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
