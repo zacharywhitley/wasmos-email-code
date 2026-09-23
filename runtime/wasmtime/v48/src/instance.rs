@@ -95,14 +95,95 @@ pub(crate) struct WasmtimeInstance {
     /// synchronously — no tokio runtime is entered on the call
     /// path (wasmtime-wasi's sync path uses `in_tokio` internally
     /// with a fresh mini-runtime when there is no ambient tokio).
-    /// The streaming shape (guest sets response early and keeps
-    /// writing body after handle returns) is NOT supported on the
-    /// sync path — the sync `call_handle` returns only after the
-    /// guest's `handle` finishes, so buffered handlers that call
-    /// `set-response(outparam, resp)` and `finish` before returning
-    /// are what works. Streaming under sync_dispatch would need a
-    /// second thread draining the body in parallel, which is out of
-    /// scope for the sync-dispatch config knob.
+    ///
+    /// # What works on this path
+    ///
+    /// The BUFFERED response pattern only: the guest fully writes
+    /// and `finish`es its response body BEFORE returning from
+    /// `handle`. Under that shape, by the time the sync
+    /// `call_handle` returns, the internal
+    /// `tokio::sync::mpsc<Bytes>` between the guest's
+    /// outgoing-body write stream and the response body handed to
+    /// the host is CLOSED with all frames queued, so
+    /// [`http_body_util::BodyExt::collect`] is Ready on first poll
+    /// (`.now_or_never()` observes the closed receiver as
+    /// `Poll::Ready(None)` after draining queued frames) — no
+    /// runtime required to finish the drain.
+    ///
+    /// # Why streaming is not supported here
+    ///
+    /// The STREAMING pattern (guest calls `set-response-outparam`
+    /// early, then keeps writing body chunks until much later, or
+    /// until it hits backpressure and yields via
+    /// `blocking-write-and-flush` → `subscribe` → `poll`) is not
+    /// supported. The mechanics are:
+    ///
+    /// - Guest writes go through
+    ///   `wasmtime_wasi_http::p2::body::BodyWriteStream::write`,
+    ///   which does `mpsc::Sender::try_send`. Once the channel
+    ///   fills (`buffer_chunks + 1` slots) `check_write` returns
+    ///   0 and the guest waits on the write-stream's `Pollable`.
+    /// - The pollable's `ready()` is `writer.reserve().await`.
+    ///   Under the sync http binding, wasmtime-wasi drives that
+    ///   `await` via `in_tokio`, which enters wasmtime-wasi's
+    ///   process-global `LazyLock<tokio::runtime::Runtime>` and
+    ///   `block_on`s the reserve future on the guest thread.
+    /// - The reserve future only wakes when the corresponding
+    ///   `mpsc::Receiver` is drained (a frame is `recv`'d,
+    ///   freeing one slot). The receiver lives inside the
+    ///   `HyperOutgoingBody` we get through the response
+    ///   oneshot, and NOTHING on the sync-dispatch call path
+    ///   drains it while `call_handle` is running — the guest
+    ///   thread is inside `in_tokio.block_on(reserve)` and the
+    ///   host has not yet reached its `body.collect()` step
+    ///   (that happens only after `call_handle` returns).
+    /// - Result: the guest thread parks forever waiting for
+    ///   capacity that will never open.
+    ///
+    /// # Routes considered
+    ///
+    /// - **(a) Concurrent body-drain on the sync call path.**
+    ///   Technically implementable via
+    ///   `wasmtime_wasi::runtime::spawn(async move {
+    ///   body.collect().await })` before `call_handle`,
+    ///   piggy-backing on wasmtime-wasi's global runtime for
+    ///   both the drain task and the guest's `reserve()`
+    ///   waits — mpsc wakers propagate cross-thread. Adds a
+    ///   persistent per-request spawned task, plus the cross-
+    ///   thread coordination between the drain task on the
+    ///   RUNTIME's workers and the guest thread's `in_tokio`
+    ///   block_on. Fundamentally shifts the sync-dispatch call
+    ///   shape from "pure synchronous drive with transient
+    ///   per-call `in_tokio`" to "synchronous drive plus a
+    ///   call-lifetime background task", and requires the
+    ///   response body to be `Send + 'static` (which
+    ///   `HyperIncomingBody = UnsyncBoxBody<Bytes, Error>` is,
+    ///   but that guarantee is not part of the wasmtime-wasi-http
+    ///   public contract). Out of scope for the sync-dispatch
+    ///   config knob as of 2026-09-23 — sync_dispatch consumers
+    ///   almost universally use buffered handlers, and the
+    ///   escape hatch below is clean.
+    ///
+    /// - **(b) A sync body-reader API from wasmtime-wasi-http.**
+    ///   Not on the horizon. `HyperOutgoingBody`'s `BodyImpl`
+    ///   polls `mpsc::Receiver::poll_recv`, which for streaming
+    ///   returns `Pending` waiting for a wake that only fires
+    ///   when the sender's task on a live tokio runtime runs.
+    ///   No pending upstream API change would let a body be
+    ///   drained synchronously.
+    ///
+    /// # Escape hatch
+    ///
+    /// Consumers that need HTTP streaming should build the
+    /// runtime WITHOUT `RuntimeConfig::sync_dispatch(true)`.
+    /// The async path in [`Self::call_wasi_http_incoming_handler`]
+    /// already handles both buffered and streaming patterns
+    /// cleanly via same-task concurrency (`tokio::select!` for
+    /// the response arrival + `tokio::join!` on
+    /// `call_handle` and `body.collect()` for the drain).
+    /// `&mut Store<'_>: !Send` rules out cross-thread fan-out
+    /// there, so same-task multiplexing is the pattern the async
+    /// path is built around.
     pub(crate) proxy_sync: Option<ProxySync>,
     /// Phase 6.10 D1 Session 2 — the `(module, name)` yield-import
     /// pair the adapter bound at instantiate time. `Some((m, n))`
@@ -294,9 +375,12 @@ impl InstanceImpl for WasmtimeInstance {
             // `set-response-outparam(outparam, resp)` and finishes the
             // body before returning from handle. Streaming (guest
             // sets response early and keeps writing after handle
-            // returns) needs a parallel body-drain, which requires
-            // tokio+select! — not available on the sync-dispatch call
-            // path.
+            // returns) is INTENTIONALLY not supported here — see the
+            // `proxy_sync` doc-comment on `WasmtimeInstance` for the
+            // mechanism breakdown, the two routes considered, and the
+            // escape hatch (drop sync_dispatch for streaming
+            // workloads; the async path below handles both patterns
+            // via tokio::select! + tokio::join!).
             let proxy_sync = self
                 .proxy_sync
                 .as_ref()
@@ -368,13 +452,40 @@ impl InstanceImpl for WasmtimeInstance {
             let (parts, body) = response.into_parts();
             let collect_result = body.collect().now_or_never().ok_or_else(|| {
                 RuntimeError::msg(
-                    "wasi:http/incoming-handler.handle: sync_dispatch requires the \
-                     guest to fully write and finish its response body BEFORE \
-                     returning from handle (buffered pattern); the body stream was \
-                     still Pending after handle completed. Streaming responses \
-                     under sync_dispatch would require parallel body-drain, which \
-                     the sync-dispatch call path does not support — build the \
-                     runtime without sync_dispatch for streaming http workloads.",
+                    "wasi:http/incoming-handler.handle: the response body future \
+                     was still Pending after `handle` returned on the sync-dispatch \
+                     call path. \
+                     \
+                     `RuntimeConfig::sync_dispatch(true)` supports the BUFFERED \
+                     response pattern only: the guest must fully write and \
+                     `finish` its response body BEFORE returning from \
+                     `handle`. Under buffered mode the internal \
+                     tokio::sync::mpsc between the guest's outgoing-body write \
+                     stream and the host-side response body is closed with all \
+                     frames queued by the time `call_handle` returns, so \
+                     `body.collect()` is Ready on first poll and no async \
+                     drain is required. \
+                     \
+                     Reaching this error means the guest EITHER set the \
+                     response outparam and kept writing body chunks after \
+                     handle returned (streaming shape — the mpsc is still \
+                     open at this point) OR left the mpsc non-empty with the \
+                     sender still alive for some other reason. Streaming \
+                     under sync_dispatch is intentionally not supported: it \
+                     would require draining the mpsc concurrently with the \
+                     guest's `handle` execution (so the guest's \
+                     `blocking-write-and-flush` can make progress past \
+                     backpressure), which is same-task async concurrency the \
+                     sync-dispatch call path does not enter. \
+                     \
+                     Fix: build the runtime WITHOUT sync_dispatch for \
+                     streaming HTTP workloads. The async path in \
+                     `WasmtimeInstance::call_wasi_http_incoming_handler` \
+                     already handles both buffered and streaming patterns \
+                     cleanly via tokio::select! + tokio::join!. See the \
+                     `proxy_sync` doc-comment on `WasmtimeInstance` for the \
+                     full mechanism breakdown and the two routes considered \
+                     for supporting streaming under sync_dispatch.",
                 )
             })?;
             let bytes = collect_result
