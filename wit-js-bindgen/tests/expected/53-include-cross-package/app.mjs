@@ -671,9 +671,10 @@ export async function instantiate(module, imports = {}, extraImports = {}) {
         return ((_instance.exports["tick"]()) >>> 0);
     };
     _exports["foo"] = (...args) => {
-        const _retPtr = _realloc(0, 0, _align_prim_string, _size_prim_string);
-        _instance.exports["foo"](_retPtr);
-        return _lift_prim_string(_memory, _retPtr);
+        const _retPtr = _instance.exports["foo"]();
+        const _r = _lift_prim_string(_memory, _retPtr);
+        _instance.exports["cabi_post_foo"]?.(_retPtr);
+        return _r;
     };
     Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;

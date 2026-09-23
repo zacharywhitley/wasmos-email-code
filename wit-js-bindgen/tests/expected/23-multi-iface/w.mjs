@@ -675,9 +675,10 @@ export async function instantiate(module, imports = {}, extraImports = {}) {
     const _exports = {};
     _exports["local:demo/health"] = {};
     _exports["local:demo/health"]["status"] = (...args) => {
-        const _retPtr = _realloc(0, 0, _align_prim_string, _size_prim_string);
-        _instance.exports["local:demo/health#status"](_retPtr);
-        return _lift_prim_string(_memory, _retPtr);
+        const _retPtr = _instance.exports["local:demo/health#status"]();
+        const _r = _lift_prim_string(_memory, _retPtr);
+        _instance.exports["cabi_post_local:demo/health#status"]?.(_retPtr);
+        return _r;
     };
     _exports["local:demo/metrics"] = {};
     _exports["local:demo/metrics"]["incr"] = (...args) => {

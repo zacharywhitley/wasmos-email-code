@@ -678,9 +678,10 @@ export async function instantiate(module, imports = {}, extraImports = {}) {
     _realloc = _instance.exports.cabi_realloc || _instance.exports.realloc;
     const _exports = {};
     _exports["translate"] = (...args) => {
-        const _retPtr = _realloc(0, 0, _align_Point, _size_Point);
-        _instance.exports["translate"](+((args[0]).x), +((args[0]).y), _retPtr);
-        return _lift_Point(_memory, _retPtr);
+        const _retPtr = _instance.exports["translate"](+((args[0]).x), +((args[0]).y));
+        const _r = _lift_Point(_memory, _retPtr);
+        _instance.exports["cabi_post_translate"]?.(_retPtr);
+        return _r;
     };
     Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;

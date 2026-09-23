@@ -797,21 +797,24 @@ export async function instantiate(module, imports = {}, extraImports = {}) {
         callExport(...args) {
             const _s0 = _writeString(_memory, _realloc, args[0]);
             const _l1 = _writeList(_memory, _realloc, args[1], _elemSize_anon0, _elemAlign_anon0, _writeElem_anon0);
-            const _retPtr = _realloc(0, 0, _align_anon11, _size_anon11);
-            _instance.exports["[method]instance.call-export"](this._handle, _s0[0], _s0[1], _l1[0], _l1[1], _retPtr);
-            return _lift_anon11(_memory, _retPtr);
+            const _retPtr = _instance.exports["[method]instance.call-export"](this._handle, _s0[0], _s0[1], _l1[0], _l1[1]);
+            const _r = _lift_anon11(_memory, _retPtr);
+            _instance.exports["cabi_post_[method]instance.call-export"]?.(_retPtr);
+            return _r;
         }
         introspect(...args) {
-            const _retPtr = _realloc(0, 0, _align_prim_string, _size_prim_string);
-            _instance.exports["[method]instance.introspect"](this._handle, _retPtr);
-            return _lift_prim_string(_memory, _retPtr);
+            const _retPtr = _instance.exports["[method]instance.introspect"](this._handle);
+            const _r = _lift_prim_string(_memory, _retPtr);
+            _instance.exports["cabi_post_[method]instance.introspect"]?.(_retPtr);
+            return _r;
         }
         static instantiate(...args) {
             const _l0 = _writeList(_memory, _realloc, args[0], _elemSize_anon0, _elemAlign_anon0, _writeElem_anon0);
             const _l1 = _writeList(_memory, _realloc, args[1], _elemSize_anon7, _elemAlign_anon7, _writeElem_anon7);
-            const _retPtr = _realloc(0, 0, _align_anon9, _size_anon9);
-            _instance.exports["[static]instance.instantiate"](_l0[0], _l0[1], _l1[0], _l1[1], _retPtr);
-            return _lift_anon9(_memory, _retPtr);
+            const _retPtr = _instance.exports["[static]instance.instantiate"](_l0[0], _l0[1], _l1[0], _l1[1]);
+            const _r = _lift_anon9(_memory, _retPtr);
+            _instance.exports["cabi_post_[static]instance.instantiate"]?.(_retPtr);
+            return _r;
         }
         drop() {
             if (this._handle === 0) return;

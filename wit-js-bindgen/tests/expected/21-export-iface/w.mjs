@@ -670,9 +670,10 @@ export async function instantiate(module, imports = {}, extraImports = {}) {
     _exports["local:demo/greeter"] = {};
     _exports["local:demo/greeter"]["greet"] = (...args) => {
         const _s0 = _writeString(_memory, _realloc, args[0]);
-        const _retPtr = _realloc(0, 0, _align_prim_string, _size_prim_string);
-        _instance.exports["local:demo/greeter#greet"](_s0[0], _s0[1], _retPtr);
-        return _lift_prim_string(_memory, _retPtr);
+        const _retPtr = _instance.exports["local:demo/greeter#greet"](_s0[0], _s0[1]);
+        const _r = _lift_prim_string(_memory, _retPtr);
+        _instance.exports["cabi_post_local:demo/greeter#greet"]?.(_retPtr);
+        return _r;
     };
     Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;

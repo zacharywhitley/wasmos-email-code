@@ -677,9 +677,10 @@ export async function instantiate(module, imports = {}, extraImports = {}) {
             return new Token({ __wrap: _wrapToken, handle });
         }
         read(...args) {
-            const _retPtr = _realloc(0, 0, _align_prim_string, _size_prim_string);
-            _instance.exports["local:demo/tokens#[method]token.read"](this._handle, _retPtr);
-            return _lift_prim_string(_memory, _retPtr);
+            const _retPtr = _instance.exports["local:demo/tokens#[method]token.read"](this._handle);
+            const _r = _lift_prim_string(_memory, _retPtr);
+            _instance.exports["cabi_post_local:demo/tokens#[method]token.read"]?.(_retPtr);
+            return _r;
         }
         drop() {
             if (this._handle === 0) return;
@@ -695,9 +696,10 @@ export async function instantiate(module, imports = {}, extraImports = {}) {
         return ((_instance.exports["local:demo/tokens#lend"]((args[0])._handle)) >>> 0);
     };
     _exports["local:demo/tokens"]["claim"] = (...args) => {
-        const _retPtr = _realloc(0, 0, _align_prim_string, _size_prim_string);
-        _instance.exports["local:demo/tokens#claim"]((args[0])._handle, _retPtr);
-        return _lift_prim_string(_memory, _retPtr);
+        const _retPtr = _instance.exports["local:demo/tokens#claim"]((args[0])._handle);
+        const _r = _lift_prim_string(_memory, _retPtr);
+        _instance.exports["cabi_post_local:demo/tokens#claim"]?.(_retPtr);
+        return _r;
     };
     Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;

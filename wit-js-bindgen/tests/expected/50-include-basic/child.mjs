@@ -668,14 +668,16 @@ export async function instantiate(module, imports = {}, extraImports = {}) {
     _realloc = _instance.exports.cabi_realloc || _instance.exports.realloc;
     const _exports = {};
     _exports["pong"] = (...args) => {
-        const _retPtr = _realloc(0, 0, _align_prim_string, _size_prim_string);
-        _instance.exports["pong"](_retPtr);
-        return _lift_prim_string(_memory, _retPtr);
+        const _retPtr = _instance.exports["pong"]();
+        const _r = _lift_prim_string(_memory, _retPtr);
+        _instance.exports["cabi_post_pong"]?.(_retPtr);
+        return _r;
     };
     _exports["ping"] = (...args) => {
-        const _retPtr = _realloc(0, 0, _align_prim_string, _size_prim_string);
-        _instance.exports["ping"](_retPtr);
-        return _lift_prim_string(_memory, _retPtr);
+        const _retPtr = _instance.exports["ping"]();
+        const _r = _lift_prim_string(_memory, _retPtr);
+        _instance.exports["cabi_post_ping"]?.(_retPtr);
+        return _r;
     };
     Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;

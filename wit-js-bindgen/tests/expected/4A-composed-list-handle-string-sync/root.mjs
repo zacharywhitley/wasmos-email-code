@@ -790,7 +790,7 @@ export async function instantiate(imports = {}) {
     // Phase 2h — alias `_scopeMem["root"]` to the module-scope primary so top-level export trampolines can source from root.
     _scopeMem["root"] = _memory;
     _scopeRealloc["root"] = _realloc;
-    _instance.exports["do-work"] = (function(..._a) {
+    _instance.exports["do-work"] = (_instance.exports["cabi_post_do-work"] = (ptr) => { _scopeRealloc["root"](ptr, _size_anon3, _align_anon3, 0); }, (function(..._a) {
         // Phase 2h cross-scope trampoline: root -> c1 :: do-work
         const srcMem = _scopeMem["root"];
         const srcRealloc = _scopeRealloc["root"];
@@ -799,15 +799,18 @@ export async function instantiate(imports = {}) {
         const _target = _instances[3]["do-work"];
         const _cabiPost = _instances[3]["cabi_post_do-work"];
         const _dstRetPtr = _target();
+        const _srcRetPtr = srcRealloc(0, 0, _align_anon3, _size_anon3);
         const _retVal = _lift_anon3(dstMem, _dstRetPtr);
-        _lower_anon3(srcMem, srcRealloc, _a[0], _retVal);
+        _lower_anon3(srcMem, srcRealloc, _srcRetPtr, _retVal);
         if (_cabiPost) _cabiPost(_dstRetPtr);
-    });
+        return _srcRetPtr;
+    }));
     const _exports = {};
     _exports["do-work"] = (...args) => {
-        const _retPtr = _realloc(0, 0, _align_anon3, _size_anon3);
-        _instance.exports["do-work"](_retPtr);
-        return _lift_anon3(_memory, _retPtr);
+        const _retPtr = _instance.exports["do-work"]();
+        const _r = _lift_anon3(_memory, _retPtr);
+        _instance.exports["cabi_post_do-work"]?.(_retPtr);
+        return _r;
     };
     Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     Object.defineProperty(_exports, "_instances", { value: _instances, enumerable: false });

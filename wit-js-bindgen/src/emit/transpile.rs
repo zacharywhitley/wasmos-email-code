@@ -908,6 +908,42 @@ pub(crate) enum WitPrimType {
     },
 }
 
+/// (size, align) of the OUTER return-area buffer for a cross-scope
+/// trampoline's guest-allocates path. Called only for `indirect_return`
+/// return types; returns the size + align that `srcRealloc` needs to
+/// allocate a src-side ret area big enough for the arm below to write
+/// into via `{src_ret_area}`. Values mirror the canonical-ABI wire
+/// layout for each `WitPrimType` (list/string headers are 8 bytes at
+/// align 4; compound types carry their own resolved layout; the
+/// aggregate/scalar fallbacks match the historic 8/4 `_copyBytes` used
+/// by their arms).
+fn outer_ret_area_layout(prim: &WitPrimType) -> (u32, u32) {
+    match prim {
+        WitPrimType::RecordPod { size, align, .. } => (*size, *align),
+        WitPrimType::RecordAggregate { size, align } => (*size, *align),
+        WitPrimType::Variant { size, align, .. } => (*size, *align),
+        WitPrimType::Flags { size, align } => (*size, *align),
+        WitPrimType::Enum { size, align, .. } => (*size, *align),
+        WitPrimType::ResultListErr { size, align, .. } => (*size, *align),
+        // (ptr, len) headers — the payload bytes live at pointer-linked
+        // addresses that srcRealloc allocates inline inside the arm.
+        WitPrimType::String
+        | WitPrimType::ListPod { .. }
+        | WitPrimType::ListOfString
+        | WitPrimType::ListOfStringStringTuple
+        | WitPrimType::ListOfHandleStringTuple { .. }
+        | WitPrimType::ListOfErrorContext => (8, 4),
+        WitPrimType::ErrorContext => (4, 4),
+        WitPrimType::Scalar { byte_size, byte_align, .. } => (*byte_size, *byte_align),
+        WitPrimType::Handle { .. } => (4, 4),
+        // Aggregate / Endpoint fall through to the historic 8/4 narrowed
+        // fallback the arm bodies already assume. Endpoint's indirect-
+        // return path is handled by a separate `endpoint_ret_ptr_name`
+        // slot so this branch is inert for it.
+        WitPrimType::Aggregate | WitPrimType::Endpoint { .. } => (8, 4),
+    }
+}
+
 /// Phase C C6d — the four `_bridgeEndpoint` `side` string literals as
 /// a typed enum. Keeps the WitPrimType::Endpoint arm from accidentally
 /// carrying a typo'd side string that would silently invert the pump
@@ -10191,15 +10227,30 @@ fn emit_cross_scope_trampoline_body(
     }
 
     // The trailing arg — if the caller lowered with a return-area
-    // pointer — occupies one extra src slot. Detect: indirect return &&
-    // src_cursor still less than total incoming args, we treat the last
-    // slot as return-area-ptr.
+    // pointer — occupies one extra src slot. Two conventions in play:
+    //   * INNER trampoline (wasm caller via canon-lower): the caller
+    //     wasm appends a return-area pointer to the flat args per the
+    //     canonical ABI; the trampoline writes results into that
+    //     caller-supplied buffer.
+    //   * OUTER trampoline (JS caller from the top-level export
+    //     wrapper): follows the guest-allocates convention — the
+    //     trampoline allocates its own src-side buffer via
+    //     `srcRealloc` and returns the pointer as the function's
+    //     return value. Matches wit-component's convention for
+    //     direct top-level exports, so `emit_export_body_wrapped`
+    //     can use one code path for both direct exports and
+    //     trampolined ones.
+    // `src_scope_path.is_empty()` = OUTER trampoline (root scope);
+    // `!empty` = INNER trampoline (some other scope's wasm is the caller).
     let mut src_ret_area_name: Option<String> = None;
+    let outer_trampoline = src_scope_path.is_empty();
     if indirect_return {
-        // The return-area pointer lives at src_cursor (caller's
-        // canon-lower appended it after the params' flat slots).
-        src_ret_area_name = Some(format!("_a{}", src_cursor));
-        src_cursor += 1;
+        if outer_trampoline {
+            src_ret_area_name = Some("_srcRetPtr".to_string());
+        } else {
+            src_ret_area_name = Some(format!("_a{}", src_cursor));
+            src_cursor += 1;
+        }
     }
     // Phase C C8-runtime-fixup-6 — canon lower(async) callee return-area
     // slot. When an async-lifted callee (Endpoint return) is invoked
@@ -10241,6 +10292,21 @@ fn emit_cross_scope_trampoline_body(
                     translated_arg_names.join(", ")
                 )?;
                 let src_ret_area = src_ret_area_name.as_deref().unwrap_or("0");
+                // OUTER trampolines (guest-allocates) need a src-side ret
+                // buffer up front — the arms below write results into it
+                // via the `{src_ret_area}` interpolation, and the
+                // trailing `return _srcRetPtr;` hands the pointer back to
+                // the JS export wrapper, which then optional-chains a
+                // `cabi_post_<name>` release. INNER trampolines skip this
+                // because the caller wasm supplies the buffer via canon-
+                // lower's extra flat slot.
+                if outer_trampoline {
+                    let (ret_size, ret_align) = outer_ret_area_layout(prim);
+                    writeln!(
+                        &mut return_stmts,
+                        "        const _srcRetPtr = srcRealloc(0, 0, {ret_align}, {ret_size});"
+                    )?;
+                }
                 match prim {
                     WitPrimType::String => {
                         writeln!(
@@ -10602,6 +10668,14 @@ fn emit_cross_scope_trampoline_body(
                     &mut return_stmts,
                     "        if (_cabiPost) _cabiPost({ret_ptr});"
                 )?;
+                // Guest-allocates convention for OUTER trampolines — hand
+                // the src-side pointer back so the JS export wrapper can
+                // lift and (optional-chain) release it via
+                // `cabi_post_<name>`. INNER trampolines wrote into the
+                // caller wasm's supplied ret area and return nothing.
+                if outer_trampoline {
+                    writeln!(&mut return_stmts, "        return _srcRetPtr;")?;
+                }
             } else {
                 match prim {
                     WitPrimType::Endpoint { side, payload_prim } => {
@@ -10734,6 +10808,28 @@ fn emit_cross_scope_trampoline_body(
     // populated. Deferring the lookups to call time makes construction
     // order irrelevant.
     let mut out = String::new();
+    // For OUTER indirect-return trampolines (guest-allocates convention),
+    // install a paired `cabi_post_<name>` shim on the root instance's
+    // exports so the outer JS export wrapper's optional-chained release
+    // frees the src-side buffer we allocate inside the trampoline. Wrap
+    // the trampoline function expression in a parenthesised comma so the
+    // side-effect assignment happens once at load time, then the function
+    // value flows out to `_instance.exports[NAME] = ...`.
+    let install_cabi_post_shim = outer_trampoline
+        && indirect_return
+        && result
+            .as_ref()
+            .map(|p| !matches!(p, WitPrimType::Endpoint { .. }))
+            .unwrap_or(false);
+    if install_cabi_post_shim {
+        let (ret_size, ret_align) = outer_ret_area_layout(result.as_ref().unwrap());
+        write!(
+            &mut out,
+            "(_instance.exports[{k}] = (ptr) => {{ _scopeRealloc[{sk}](ptr, {ret_size}, {ret_align}, 0); }}, ",
+            k = js_string(&format!("cabi_post_{boundary_name}")),
+            sk = js_string(&src_key),
+        )?;
+    }
     writeln!(&mut out, "(function({}) {{", outer_params.join(", "))?;
     writeln!(
         &mut out,
@@ -10772,6 +10868,9 @@ fn emit_cross_scope_trampoline_body(
     out.push_str(&lift_lower_stmts);
     out.push_str(&return_stmts);
     write!(&mut out, "    }})")?;
+    if install_cabi_post_shim {
+        write!(&mut out, ")")?;
+    }
     Ok(out)
 }
 
@@ -11324,11 +11423,24 @@ fn emit_cross_scope_trampoline_body_ctx(
     }
 
     // The trailing arg — if the caller lowered with a return-area
-    // pointer — occupies one extra src slot.
+    // pointer — occupies one extra src slot. Two conventions in play
+    // (see the sig-form emitter for the full rationale):
+    //   * INNER trampoline (wasm caller): caller supplies the ret-area
+    //     pointer as an extra flat slot per canon-lower.
+    //   * OUTER trampoline (JS caller from the top-level export
+    //     wrapper): guest-allocates — the trampoline mints a src-side
+    //     buffer via `srcRealloc` and returns its pointer, letting the
+    //     outer export wrapper use one code path for both direct
+    //     wit-component exports and trampolined ones.
+    let outer_trampoline = src_scope_path.is_empty();
     let mut src_ret_area_name: Option<String> = None;
     if indirect_return {
-        src_ret_area_name = Some(format!("_a[{}]", src_cursor));
-        src_cursor += 1;
+        if outer_trampoline {
+            src_ret_area_name = Some("_srcRetPtr".to_string());
+        } else {
+            src_ret_area_name = Some(format!("_a[{}]", src_cursor));
+            src_cursor += 1;
+        }
     }
     // Phase C C8-runtime-fixup-6 — canon lower(async) callee return-area
     // slot for an Endpoint result. See sig-form Touch-point A for the
@@ -11353,15 +11465,22 @@ fn emit_cross_scope_trampoline_body_ctx(
             if indirect_return {
                 // The target is canon-lifted on the dst side: it returns
                 // a pointer into dstMem that carries the flat return
-                // slots. The caller (src) provided its own return-area
-                // pointer as the trailing flat arg — we lift the compound
-                // value from `dstMem[_dstRetPtr]` into a JS value and
-                // then lower into `srcMem[src_ret_area]`.
+                // slots. INNER trampolines write results into the
+                // caller wasm's supplied ret area; OUTER trampolines
+                // allocate a src-side buffer up front and return its
+                // pointer (guest-allocates convention).
                 writeln!(
                     &mut return_stmts,
                     "        const _dstRetPtr = _target({});",
                     translated_arg_exprs.join(", ")
                 )?;
+                if outer_trampoline {
+                    let name = js::type_slug_ty_pub(ctx, ret);
+                    writeln!(
+                        &mut return_stmts,
+                        "        const _srcRetPtr = srcRealloc(0, 0, _align_{name}, _size_{name});"
+                    )?;
+                }
                 let src_ret_area = src_ret_area_name.as_deref().unwrap_or("0");
                 let lift_e = js::lift_expr_at(ctx, ret, "dstMem", "_dstRetPtr");
                 let lower_stmt =
@@ -11372,6 +11491,9 @@ fn emit_cross_scope_trampoline_body_ctx(
                     &mut return_stmts,
                     "        if (_cabiPost) _cabiPost(_dstRetPtr);"
                 )?;
+                if outer_trampoline {
+                    writeln!(&mut return_stmts, "        return _srcRetPtr;")?;
+                }
             } else if let Some((side, payload_prim)) =
                 try_endpoint_from_wit_type(ctx, ret)
             {
@@ -11493,7 +11615,30 @@ fn emit_cross_scope_trampoline_body_ctx(
 
     // Assemble the trampoline. Outer signature uses rest args so
     // `_a[cursor]` in lifter output is a valid array-index expression.
+    //
+    // For OUTER indirect-return trampolines, install a paired
+    // `cabi_post_<name>` shim on the root instance's exports so the outer
+    // JS wrapper's optional-chained release frees the src-side ret area.
+    // Wrapped in a parenthesised comma so the side-effect assignment
+    // happens once at load time, then the function value flows out to
+    // `_instance.exports[NAME] = ...`. Endpoint-returning trampolines
+    // are excluded because they hand out a bridged handle, not a
+    // srcRealloc'd buffer.
+    let install_cabi_post_shim = outer_trampoline
+        && indirect_return
+        && result_ty
+            .map(|t| try_endpoint_from_wit_type(ctx, t).is_none())
+            .unwrap_or(false);
     let mut out = String::new();
+    if install_cabi_post_shim {
+        let slug = js::type_slug_ty_pub(ctx, result_ty.unwrap());
+        write!(
+            &mut out,
+            "(_instance.exports[{k}] = (ptr) => {{ _scopeRealloc[{sk}](ptr, _size_{slug}, _align_{slug}, 0); }}, ",
+            k = js_string(&format!("cabi_post_{boundary_name}")),
+            sk = js_string(&src_key),
+        )?;
+    }
     writeln!(&mut out, "(function(..._a) {{")?;
     writeln!(
         &mut out,
@@ -11535,6 +11680,9 @@ fn emit_cross_scope_trampoline_body_ctx(
     out.push_str(&prelude);
     out.push_str(&return_stmts);
     write!(&mut out, "    }})")?;
+    if install_cabi_post_shim {
+        write!(&mut out, ")")?;
+    }
     Ok(out)
 }
 

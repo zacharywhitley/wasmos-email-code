@@ -692,9 +692,10 @@ export async function instantiate(module, imports = {}, extraImports = {}) {
     const _exports = {};
     _exports["swap"] = (...args) => {
         const _s0 = _writeString(_memory, _realloc, (args[0])[1]);
-        const _retPtr = _realloc(0, 0, _align_anon1, _size_anon1);
-        _instance.exports["swap"](((args[0])[0]) | 0, _s0[0], _s0[1], _retPtr);
-        return _lift_anon1(_memory, _retPtr);
+        const _retPtr = _instance.exports["swap"](((args[0])[0]) | 0, _s0[0], _s0[1]);
+        const _r = _lift_anon1(_memory, _retPtr);
+        _instance.exports["cabi_post_swap"]?.(_retPtr);
+        return _r;
     };
     Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;

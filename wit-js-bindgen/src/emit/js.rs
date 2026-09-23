@@ -1705,15 +1705,13 @@ fn emit_resource_method(
             &mut fresh,
         )?;
     }
+    // Resource methods are guest-exported (JS calls into wasm), so
+    // indirect-return uses the same guest-allocates + `cabi_post_*`
+    // convention as freestanding exports — see the note in
+    // `emit_export_body_wrapped`.
     let ret_ty_name = if indirect_result {
         let ret_ty = f.result.as_ref().unwrap();
-        let name = type_slug_ty(ctx, ret_ty);
-        writeln!(
-            prelude,
-            "{indent}const _retPtr = _realloc(0, 0, _align_{name}, _size_{name});"
-        )?;
-        arg_exprs.push("_retPtr".into());
-        Some(name)
+        Some(type_slug_ty(ctx, ret_ty))
     } else {
         None
     };
@@ -1727,8 +1725,18 @@ fn emit_resource_method(
         (None, _) => writeln!(out, "{indent}{call};")?,
         (Some(_), true) => {
             let name = ret_ty_name.unwrap();
-            writeln!(out, "{indent}{call};")?;
-            writeln!(out, "{indent}return _lift_{name}(_memory, _retPtr);")?;
+            let post_name = format!("cabi_post_{core_name}");
+            writeln!(out, "{indent}const _retPtr = {call};")?;
+            writeln!(
+                out,
+                "{indent}const _r = _lift_{name}(_memory, _retPtr);"
+            )?;
+            writeln!(
+                out,
+                "{indent}_instance.exports[{}]?.(_retPtr);",
+                js_string(&post_name)
+            )?;
+            writeln!(out, "{indent}return _r;")?;
         }
         (Some(ty), false) => {
             let lifted = lift_flat_scalar_with_ctx(ctx, ty, &call);
@@ -2137,15 +2145,22 @@ pub(crate) fn emit_export_body_wrapped(
             arg_exprs.push(ptr_var);
         }
     }
+    // Canonical-ABI: EXPORTS with an indirect return use the "guest-
+    // allocates" convention — the wasm allocates its own result buffer
+    // and returns the pointer as the core function's i32 return value;
+    // the host reads the result and then calls the paired
+    // `cabi_post_<core_name>` export to release the memory. Distinct from
+    // the import side (`emit_import_body`), where the caller (guest)
+    // allocates the buffer via its own realloc and passes the pointer as
+    // a first arg — no cabi_post is emitted or needed on that path.
+    // wit-js-bindgen's own Phase 2h cross-scope trampolines converge onto
+    // this same convention (see `emit_cross_scope_trampoline_body`): the
+    // trampoline allocates a src-side buffer via `srcRealloc`, writes the
+    // result, and returns the pointer, so the wrapper here doesn't need
+    // to distinguish direct exports from trampolined ones.
     let ret_var = if indirect_result {
         let ret_ty = f.result.as_ref().unwrap();
-        let name = type_slug_ty(ctx, ret_ty);
-        writeln!(
-            prelude,
-            "{indent}const _retPtr = _realloc(0, 0, _align_{name}, _size_{name});"
-        )?;
-        arg_exprs.push("_retPtr".into());
-        Some(name)
+        Some(type_slug_ty(ctx, ret_ty))
     } else {
         None
     };
@@ -2167,12 +2182,22 @@ pub(crate) fn emit_export_body_wrapped(
         }
         (Some(_), true) => {
             let name = ret_var.unwrap();
+            let post_name = format!("cabi_post_{core_name}");
             if awaits {
-                writeln!(out, "{indent}await {call};")?;
+                writeln!(out, "{indent}const _retPtr = await {call};")?;
             } else {
-                writeln!(out, "{indent}{call};")?;
+                writeln!(out, "{indent}const _retPtr = {call};")?;
             }
-            writeln!(out, "{indent}return _lift_{name}(_memory, _retPtr);")?;
+            writeln!(
+                out,
+                "{indent}const _r = _lift_{name}(_memory, _retPtr);"
+            )?;
+            writeln!(
+                out,
+                "{indent}_instance.exports[{}]?.(_retPtr);",
+                js_string(&post_name)
+            )?;
+            writeln!(out, "{indent}return _r;")?;
         }
         (Some(ty), false) => {
             if awaits {
@@ -3895,6 +3920,15 @@ fn type_slug_ty(ctx: &Ctx<'_>, ty: &Type) -> String {
         Type::Id(id) => type_slug(ctx, *id),
         _ => format!("prim_{}", scalar_slug(ty)),
     }
+}
+
+/// Cross-module accessor for `type_slug_ty` — needed by the transpile
+/// module's cross-scope trampoline emitter so it can reference the same
+/// `_align_<slug>` / `_size_<slug>` constants the direct-export wrapper
+/// uses when allocating the src-side ret area under the guest-allocates
+/// convention.
+pub(crate) fn type_slug_ty_pub(ctx: &Ctx<'_>, ty: &Type) -> String {
+    type_slug_ty(ctx, ty)
 }
 
 fn scalar_slug(ty: &Type) -> &'static str {
