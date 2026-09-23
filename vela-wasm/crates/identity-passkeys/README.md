@@ -71,7 +71,7 @@ documents and helps wire the browser-tier composition path:
     ↓ pkcs11:host
   pkcs11-webauthn-adapter                (Layer 4, sibling wasm component)
     ↓ tegmentum:webauthn-bridge
-  @tegmentum/wasi-polyfill webauthn-bridge plugin
+  @wasmos/wasi-plugins webauthn-bridge plugin
     ↓
   navigator.credentials.{create, get}
     ↓
@@ -88,7 +88,7 @@ documents and helps wire the browser-tier composition path:
   file" error naming the sibling path if the checkout is missing.
 - A `wasm32-wasip2` toolchain for building the sibling adapter
   itself (the sibling's own README covers this).
-- The `@tegmentum/wasi-polyfill` `webauthn-bridge` plugin wired into
+- The `@wasmos/wasi-plugins` `webauthn-bridge` plugin wired into
   the consumer's browser bundle; see
   [`packages/identity-passkeys/README.md`](../../packages/identity-passkeys/README.md)
   §"PKCS#11-mode" for the JS-side wiring.

@@ -19,6 +19,10 @@ Ported subtrees:
   (`impl-opfs.ts`, `impl-idb.ts`, `impl-overlay.ts` are not brought over —
   the vela-wasm runtime-guest lane exercises only the in-memory backend)
 - `src/wasip2/plugins/random/{index,plugin,impl-crypto,impl-insecure,impl-seeded}.ts`
+- `src/wasip2/plugins/webauthn-bridge/{index,plugin,adapter}.ts` (added
+  2026-09-23 for the `@vela/identity-passkeys/pkcs11-mode` consumer,
+  which previously reached upstream `@tegmentum/wasi-polyfill` for
+  this plugin only)
 - `src/wasip2/plugins/plugin-base.ts`
 - `src/wasip2/core/{types,plugin-registry,resource-context,policy}.ts`
 - `src/wasip2/core/polyfill.ts` (trimmed: jco-compat resource-class bridge

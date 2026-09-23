@@ -14,7 +14,7 @@
 //! (`cdylib`, target `wasm32-wasip2`). It exports a subset of the
 //! `pkcs11:host` WIT surface and imports `tegmentum:webauthn-bridge/bridge`
 //! — the bridge is satisfied at jco-instantiate time by the
-//! `@tegmentum/wasi-polyfill` `webauthn-bridge` plugin, which calls
+//! `@wasmos/wasi-plugins` `webauthn-bridge` plugin, which calls
 //! `navigator.credentials.{create, get}` in the browser.
 //!
 //! **The sibling is not a host-side Rust library.** Its guest-side
@@ -62,7 +62,7 @@
 //!     ↓ pkcs11:host
 //!   pkcs11-webauthn-adapter                (Layer 4, sibling wasm component)
 //!     ↓ tegmentum:webauthn-bridge
-//!   @tegmentum/wasi-polyfill webauthn-bridge plugin
+//!   @wasmos/wasi-plugins webauthn-bridge plugin
 //!     ↓
 //!   navigator.credentials.{create, get}
 //!     ↓

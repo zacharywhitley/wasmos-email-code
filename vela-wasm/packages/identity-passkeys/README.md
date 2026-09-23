@@ -16,7 +16,7 @@ README covers the two modes a consumer picks between.
 | Ceremony runs at | Server (axum, `webauthn-rs`) | Browser (wasm component + polyfill) |
 | Consumer shape | Any browser talking HTTP | Wasm component consuming `pkcs11:host` |
 | Cargo feature on the Rust side | *(always available)* | `--features pkcs11-webauthn` |
-| Additional runtime dep | none | `@tegmentum/wasi-polyfill` `webauthn-bridge` plugin |
+| Additional runtime dep | none | `@wasmos/wasi-plugins` `webauthn-bridge` plugin |
 | Sibling checkout required (Rust) | `passkey-server` | + `pkcs11-webauthn-adapter` |
 | Public entry point | `createPasskeyProvider(...)` | `assertPkcs11Enabled()`, `pkcs11WiringDescriptor(...)` |
 | Shipped | 2026-08-06 (PR 4) | 2026-08-08 (opt-in subpath) |
@@ -53,7 +53,7 @@ halves make in lockstep.
 ## PKCS#11-mode (opt-in)
 
 Enabled by importing `@vela/identity-passkeys/pkcs11-mode` and
-wiring the `@tegmentum/wasi-polyfill` `webauthn-bridge` plugin into
+wiring the `@wasmos/wasi-plugins` `webauthn-bridge` plugin into
 the consumer's browser bundle. Rare — most consumers don't need
 it. Meaningful only for wasm components that consume the
 `pkcs11:host` WIT interface (typically because they depend on
@@ -64,7 +64,7 @@ it. Meaningful only for wasm components that consume the
 - Rust side of the adapter built with `--features pkcs11-webauthn`
   (see the [Rust README](../../crates/identity-passkeys/README.md)).
 - Sibling checkout of the `pkcs11-webauthn-adapter` wasm component.
-- `@tegmentum/wasi-polyfill` installed and its `webauthn-bridge`
+- `@wasmos/wasi-plugins` installed and its `webauthn-bridge`
   plugin wired into your bundle. The plugin exposes a global
   runtime record at `globalThis.__VELA_PKCS11_MODE__`.
 
@@ -88,7 +88,7 @@ import {
 import { assertPkcs11Enabled, pkcs11WiringDescriptor } from
   "@vela/identity-passkeys/pkcs11-mode";
 
-// The @tegmentum/wasi-polyfill `webauthn-bridge` plugin's
+// The @wasmos/wasi-plugins `webauthn-bridge` plugin's
 // installer runs before this file loads (via a bundler entry
 // point / a `<script>` tag / etc). Once installed, the plugin
 // exposes:

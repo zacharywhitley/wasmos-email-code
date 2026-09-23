@@ -17,7 +17,7 @@
 // | Ceremony runs at | Server (axum, `webauthn-rs`) | Browser (wasm component + polyfill) |
 // | Consumer shape | Any browser talking HTTP | Wasm component consuming `pkcs11:host` |
 // | Cargo feature on the Rust side | (always available) | `--features pkcs11-webauthn` |
-// | Additional runtime dep | none | `@tegmentum/wasi-polyfill` `webauthn-bridge` plugin |
+// | Additional runtime dep | none | `@wasmos/wasi-plugins` `webauthn-bridge` plugin |
 //
 // The two modes are SIBLING options, not alternatives — a consumer
 // that wants both wires both. See
@@ -34,10 +34,11 @@
 // bootstrap so the failure is a readable exception, not an opaque
 // linker-level stack trace.
 //
-// NOTE: `webauthn-bridge` lives in the upstream `@tegmentum/wasi-polyfill`
-// package. `@wasmos/wasi-plugins` does not (yet) port it — pkcs11-mode
-// consumers therefore retain a dependency on the upstream polyfill for
-// that specific plugin. Migrating the bridge is a separate arc.
+// The `webauthn-bridge` plugin now ships in `@wasmos/wasi-plugins`
+// (ported from upstream `@tegmentum/wasi-polyfill` 2026-09-23, see
+// that package's `ATTRIBUTION.md`). Consumers wire it through
+// `createWebauthnBridgePlugin({ rpId })` from `@wasmos/wasi-plugins`
+// like the other plugin families.
 
 /**
  * Error thrown when a consumer imports `@vela/identity-passkeys/pkcs11-mode`
@@ -106,7 +107,7 @@ export function assertPkcs11Enabled(): Pkcs11BridgeRuntime {
   if (!rt) {
     throw new Pkcs11ModeNotEnabledError(
       "globalThis.__VELA_PKCS11_MODE__ is not set — wire the " +
-        "`@tegmentum/wasi-polyfill` `webauthn-bridge` plugin before " +
+        "`@wasmos/wasi-plugins` `webauthn-bridge` plugin before " +
         "importing @vela/identity-passkeys/pkcs11-mode",
     );
   }

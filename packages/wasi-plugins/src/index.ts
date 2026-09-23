@@ -42,6 +42,7 @@ import { clocksPlugins } from './plugins/clocks/index.js'
 import { filesystemPlugins } from './plugins/filesystem/index.js'
 import { ioPlugins } from './plugins/io/index.js'
 import { randomPlugins } from './plugins/random/index.js'
+import { webauthnBridgePlugins } from './plugins/webauthn-bridge/index.js'
 
 // ---------------------------------------------------------------------------
 // Public core / shell exports — mirrors the surface `@tegmentum/wasi-polyfill`
@@ -283,4 +284,56 @@ export function createFilesystemPlugin(
  */
 export function createRandomPlugin(): PluginBundle {
   return { plugins: randomPlugins }
+}
+
+/**
+ * Options for {@link createWebauthnBridgePlugin}.
+ */
+export interface CreateWebauthnBridgePluginOptions {
+  /**
+   * Relying-party id passed to `navigator.credentials.create/get`.
+   * Defaults to `window.location.hostname` inside the browser and
+   * `"localhost"` in non-browser contexts. Override this for
+   * cross-origin scenarios.
+   */
+  rpId?: string
+}
+
+/**
+ * Build the `tegmentum:webauthn-bridge` plugin family (single
+ * interface, browser-only). Pair with the `pkcs11-webauthn-adapter`
+ * wasm component (see `@vela/identity-passkeys/pkcs11-mode`).
+ *
+ * The bundle's `policyConfig.options` carries `rpId` into
+ * `ConfigurablePolicy.configure` so a `WebauthnBridgeInstance`
+ * constructed at `getOrCreateInstance` time picks it up. Consumers
+ * that don't build through `ConfigurablePolicy` can construct the
+ * plugin directly and pass `{ options: { rpId } }` to `create()`.
+ *
+ * IndexedDB availability: the plugin persists the credential roster
+ * across page reloads through IndexedDB — pointless in a worker
+ * context, so this plugin is intended for the top-level document.
+ */
+export function createWebauthnBridgePlugin(
+  options?: CreateWebauthnBridgePluginOptions,
+): PluginBundle {
+  const policyConfig: PolicyConfig | undefined =
+    options?.rpId !== undefined
+      ? {
+          overrides: [
+            {
+              interface: {
+                package: 'tegmentum:webauthn-bridge',
+                name: 'bridge',
+                version: '0.1.0',
+              },
+              options: { rpId: options.rpId },
+            },
+          ],
+        }
+      : undefined
+  return {
+    plugins: webauthnBridgePlugins,
+    policyConfig,
+  }
 }

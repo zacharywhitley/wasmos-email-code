@@ -8,7 +8,7 @@
     "dev": "vite",
     "test:e2e": "playwright test",
     "build:fixture": "bash scripts/build-fixture.sh",
-    "codegen": "cargo run --release --manifest-path=../../wit-js-bindgen/Cargo.toml -- ../wit/actor.wit --world turn-actor --role runtime-guest --out ./src/gen && cargo run --release --manifest-path=../../wit-js-bindgen/Cargo.toml -- ../wit/actor.wit --world loop-actor --role runtime-guest --out ./src/gen && cargo run --release --manifest-path=../../wit-js-bindgen/Cargo.toml -- ../wit-control/control.wit --world control --role runtime-guest --out ./src/gen"
+    "codegen": "cargo run --release --manifest-path=../../wit-js-bindgen/Cargo.toml -- ../wit/actor.wit --world turn-actor --role runtime-guest --out ./src/gen && cargo run --release --manifest-path=../../wit-js-bindgen/Cargo.toml -- ../wit/actor.wit --world loop-actor --role runtime-guest --out ./src/gen && cargo run --release --manifest-path=../../wit-js-bindgen/Cargo.toml -- ../wit-control --world control --role runtime-guest --out ./src/gen"
   },
   "dependencies": {
     "@tegmentum/wasmos-browser": "file:../../wit-js-bindgen/examples/wasmos-browser"
