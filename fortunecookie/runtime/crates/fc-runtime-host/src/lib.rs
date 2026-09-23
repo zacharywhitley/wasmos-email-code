@@ -44,14 +44,19 @@
 
 use std::sync::Arc;
 
+use std::collections::HashSet;
+
 use fc_broker::{
     Constraint as BrokerConstraint, EffectiveGrant as BrokerEffectiveGrant,
     GrantProvenance as BrokerProvenance, InterfaceId as BrokerInterfaceId,
     SignerRef as BrokerSignerRef,
 };
 use fc_broker_registry::BrokerRegistry;
+use fc_signature::{Algorithm, Principal as BrokerPrincipal, SignatureTable};
+use sha2::{Digest, Sha256, Sha384, Sha512};
+use sha3::{Sha3_256, Sha3_384, Sha3_512};
 use wasmos_runtime_api::{
-    host_iface, HostCallContext, HostImports, RuntimeResult, WitRecord, WitVariant,
+    host_iface, HostCallContext, HostImports, RuntimeError, RuntimeResult, WitRecord, WitVariant,
 };
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -405,6 +410,317 @@ impl RegistryHost {
     }
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// fortunecookie:evidence/signatures@0.1.0
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// Canonical wasmos interface identity — matches the FC-0006 WIT
+/// interface path with the version tag.
+pub const SIGNATURES_INTERFACE_NAME: &str = "fortunecookie:evidence/signatures@0.1.0";
+
+/// Custom evidence `kind` marker set by the host to indicate an entry
+/// that verified cryptographically at admission time. The `data` byte
+/// is `0x01` for verified, `0x00` for structural-only trust.
+const EVIDENCE_KIND_VERIFIED: &str = "fc.verified";
+
+/// Human-readable enumeration of the IANA hash names
+/// [`SignaturesHost::get_signed_digest`] recognises. Used verbatim
+/// in the error message so guests receiving `Err` can enumerate the
+/// supported set without a separate discovery call.
+const SUPPORTED_HASH_NAMES: &str =
+    "sha-256, sha-384, sha-512, sha3-256, sha3-384, sha3-512";
+
+/// Opaque handle to a signature entry, keyed by wire order.
+#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
+pub struct SignatureId {
+    /// Zero-based index into the signature table.
+    pub index: u32,
+}
+
+/// Short descriptor of a single signature entry.
+#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
+pub struct SignatureInfo {
+    /// FC-0003 principal, rendered as text (`did:web:host`,
+    /// `did:key:…`, `spiffe://…`, `opaque:…`).
+    pub signer: String,
+    /// COSE algorithm identifier, e.g. `EdDSA` / `ES256`.
+    pub algorithm: String,
+    /// The `kid` protected-header value, if present.
+    pub kid: Option<Vec<u8>>,
+    /// Signer-supplied POSIX time, if present.
+    pub issued_at: Option<i64>,
+}
+
+/// One entry in a signature's evidence list.
+#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
+pub struct EvidenceEntry {
+    /// Slug identifying the evidence class, e.g. `cert-chain`,
+    /// `rekor-inclusion`, `tpm-attestation`, `fc.verified`, or
+    /// `cose-header-<N>` for unrecognised numeric labels.
+    pub kind: String,
+    /// CBOR-encoded evidence payload (or `[0x01]` / `[0x00]` for the
+    /// `fc.verified` marker).
+    pub data: Vec<u8>,
+}
+
+/// Host-side state for the `signatures` interface. Wraps the
+/// [`SignatureTable`] parsed by `fc-verify`, together with the
+/// verifier-side trust decision (which entries verified against a
+/// configured key vs. matched structurally only) and the external
+/// AAD used during verification.
+#[derive(Debug, Clone)]
+pub struct SignaturesHost {
+    table: SignatureTable,
+    verified: HashSet<usize>,
+    trusted: HashSet<usize>,
+    external_aad: Vec<u8>,
+}
+
+impl SignaturesHost {
+    /// Wrap the freshly-verified table + verifier trust decision +
+    /// external AAD in a fresh host.
+    #[must_use]
+    pub fn new(
+        table: SignatureTable,
+        verified: HashSet<usize>,
+        trusted: HashSet<usize>,
+        external_aad: Vec<u8>,
+    ) -> Self {
+        Self {
+            table,
+            verified,
+            trusted,
+            external_aad,
+        }
+    }
+
+    /// Register `self` on `imports` under
+    /// [`SIGNATURES_INTERFACE_NAME`].
+    #[must_use]
+    pub fn install_on(self, imports: HostImports) -> HostImports {
+        imports.register_sync(SIGNATURES_INTERFACE_NAME, self)
+    }
+
+    fn entry(&self, id: &SignatureId) -> Result<&fc_signature::SignatureEntry, RuntimeError> {
+        self.table
+            .entries
+            .get(id.index as usize)
+            .ok_or_else(|| out_of_range_signature(id.index))
+    }
+}
+
+fn out_of_range_signature(index: u32) -> RuntimeError {
+    RuntimeError::msg(format!(
+        "fortunecookie:evidence/signatures: signature-id.index {index} is out of range for \
+         the current signature table"
+    ))
+}
+
+fn algorithm_name(alg: Algorithm) -> &'static str {
+    match alg {
+        Algorithm::EdDSA => "EdDSA",
+        Algorithm::ES256 => "ES256",
+        Algorithm::ES384 => "ES384",
+        Algorithm::PS256 => "PS256",
+    }
+}
+
+fn render_principal(p: &BrokerPrincipal) -> String {
+    match p {
+        BrokerPrincipal::DidWeb(s) => format!("did:web:{s}"),
+        BrokerPrincipal::DidKey(s) => format!("did:key:{s}"),
+        BrokerPrincipal::Spiffe(s) => format!("spiffe:{s}"),
+        BrokerPrincipal::Opaque(s) => format!("opaque:{s}"),
+    }
+}
+
+#[host_iface(sync)]
+impl SignaturesHost {
+    /// `list() -> list<signature-id>`.
+    #[method("list")]
+    fn list(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Vec<SignatureId>> {
+        Ok(self
+            .table
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(i, _)| SignatureId { index: i as u32 })
+            .collect())
+    }
+
+    /// `info(id: signature-id) -> signature-info`.
+    #[method("info")]
+    fn info(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        id: SignatureId,
+    ) -> RuntimeResult<SignatureInfo> {
+        let entry = self.entry(&id)?;
+        Ok(SignatureInfo {
+            signer: render_principal(&entry.signer),
+            algorithm: algorithm_name(entry.algorithm).to_string(),
+            kid: entry.kid.clone(),
+            issued_at: entry.issued_at,
+        })
+    }
+
+    /// `get-signature(id: signature-id) -> list<u8>`.
+    #[method("get-signature")]
+    fn get_signature(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        id: SignatureId,
+    ) -> RuntimeResult<Vec<u8>> {
+        Ok(self.entry(&id)?.signature.clone())
+    }
+
+    /// `get-protected-header(id: signature-id) -> list<u8>`.
+    #[method("get-protected-header")]
+    fn get_protected_header(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        id: SignatureId,
+    ) -> RuntimeResult<Vec<u8>> {
+        Ok(self.entry(&id)?.protected_header_bytes.clone())
+    }
+
+    /// `get-signed-payload() -> list<u8>`.
+    #[method("get-signed-payload")]
+    fn get_signed_payload(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+    ) -> RuntimeResult<Vec<u8>> {
+        Ok(self.table.payload.clone())
+    }
+
+    /// `get-signed-digest(algorithm: string) -> list<u8>`.
+    #[method("get-signed-digest")]
+    fn get_signed_digest(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        algorithm: String,
+    ) -> RuntimeResult<Vec<u8>> {
+        // IANA hash-name comparison is case-insensitive per the IANA
+        // registry; normalising to lower-case gives us that. The
+        // dashed form (`sha-256`, `sha-384`, `sha-512`) is the
+        // canonical IANA registry key (RFC 6920 §5); the un-dashed
+        // alias (`sha256`, `sha384`, `sha512`) is accepted for
+        // signers that follow the OpenSSL / JOSE convention. SHA-3
+        // names are already dashed on the wire (`sha3-256`, …) so
+        // there is no alias to accept.
+        let normalised = algorithm.to_ascii_lowercase();
+        let payload = &self.table.payload;
+        match normalised.as_str() {
+            "sha-256" | "sha256" => {
+                let mut hasher = Sha256::new();
+                hasher.update(payload);
+                Ok(hasher.finalize().to_vec())
+            }
+            "sha-384" | "sha384" => {
+                let mut hasher = Sha384::new();
+                hasher.update(payload);
+                Ok(hasher.finalize().to_vec())
+            }
+            "sha-512" | "sha512" => {
+                let mut hasher = Sha512::new();
+                hasher.update(payload);
+                Ok(hasher.finalize().to_vec())
+            }
+            "sha3-256" => {
+                let mut hasher = Sha3_256::new();
+                hasher.update(payload);
+                Ok(hasher.finalize().to_vec())
+            }
+            "sha3-384" => {
+                let mut hasher = Sha3_384::new();
+                hasher.update(payload);
+                Ok(hasher.finalize().to_vec())
+            }
+            "sha3-512" => {
+                let mut hasher = Sha3_512::new();
+                hasher.update(payload);
+                Ok(hasher.finalize().to_vec())
+            }
+            other => Err(RuntimeError::msg(format!(
+                "fortunecookie:evidence/signatures.get-signed-digest: unsupported hash \
+                 name {other:?} (supported: {SUPPORTED_HASH_NAMES})"
+            ))),
+        }
+    }
+
+    /// `get-evidence(id: signature-id) -> list<evidence-entry>`.
+    ///
+    /// Two-part surface, emitted in this exact order (FC-0006 §
+    /// Registered evidence labels):
+    ///
+    /// 1. A host-generated `fc.verified` tag — always first —
+    ///    recording whether this entry verified cryptographically at
+    ///    admission. The `data` byte is `0x01` for verified, `0x00`
+    ///    for structural-only trust.
+    /// 2. Every [`fc_signature::EvidenceEntry`] parsed off this
+    ///    `COSE_Signature` protected header, in the exact wire order
+    ///    fc-signature preserved.
+    #[method("get-evidence")]
+    fn get_evidence(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        id: SignatureId,
+    ) -> RuntimeResult<Vec<EvidenceEntry>> {
+        let entry = self.entry(&id)?;
+        let idx = id.index as usize;
+        let verified = self.verified.contains(&idx);
+        let mut out: Vec<EvidenceEntry> = Vec::with_capacity(1 + entry.evidence.len());
+        out.push(EvidenceEntry {
+            kind: EVIDENCE_KIND_VERIFIED.to_string(),
+            data: vec![u8::from(verified)],
+        });
+        for extra in &entry.evidence {
+            out.push(EvidenceEntry {
+                kind: extra.kind.clone(),
+                data: extra.data.clone(),
+            });
+        }
+        Ok(out)
+    }
+
+    /// `get-external-aad() -> list<u8>`.
+    #[method("get-external-aad")]
+    fn get_external_aad(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+    ) -> RuntimeResult<Vec<u8>> {
+        Ok(self.external_aad.clone())
+    }
+
+    /// `is-trusted(id: signature-id) -> bool`.
+    #[method("is-trusted")]
+    fn is_trusted(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        id: SignatureId,
+    ) -> RuntimeResult<bool> {
+        let idx = id.index as usize;
+        if idx >= self.table.entries.len() {
+            return Err(out_of_range_signature(id.index));
+        }
+        Ok(self.trusted.contains(&idx))
+    }
+
+    /// `is-verified(id: signature-id) -> bool`.
+    #[method("is-verified")]
+    fn is_verified(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        id: SignatureId,
+    ) -> RuntimeResult<bool> {
+        let idx = id.index as usize;
+        if idx >= self.table.entries.len() {
+            return Err(out_of_range_signature(id.index));
+        }
+        Ok(self.verified.contains(&idx))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,5 +775,60 @@ mod tests {
         assert_eq!(wit.package, "filesystem");
         let back = wit.to_broker();
         assert_eq!(back.canonical(), "wasi:filesystem/types@0.2.6");
+    }
+
+    #[test]
+    fn signatures_interface_name_pins_the_fc_0006_version() {
+        assert_eq!(
+            SIGNATURES_INTERFACE_NAME,
+            "fortunecookie:evidence/signatures@0.1.0"
+        );
+    }
+
+    #[test]
+    fn signatures_host_reads_an_empty_table() {
+        let host = SignaturesHost::new(
+            SignatureTable {
+                entries: Vec::new(),
+                payload: Vec::new(),
+                body_protected_bytes: Vec::new(),
+            },
+            HashSet::new(),
+            HashSet::new(),
+            Vec::new(),
+        );
+        // Table with no entries — list() returns empty, payload
+        // + external AAD are trivially empty.
+        assert!(host.table.entries.is_empty());
+        assert!(host.table.payload.is_empty());
+        assert!(host.external_aad.is_empty());
+    }
+
+    #[test]
+    fn algorithm_name_renders_the_four_fc_0006_algorithms() {
+        assert_eq!(algorithm_name(Algorithm::EdDSA), "EdDSA");
+        assert_eq!(algorithm_name(Algorithm::ES256), "ES256");
+        assert_eq!(algorithm_name(Algorithm::ES384), "ES384");
+        assert_eq!(algorithm_name(Algorithm::PS256), "PS256");
+    }
+
+    #[test]
+    fn render_principal_covers_the_four_fc_0003_schemes() {
+        assert_eq!(
+            render_principal(&BrokerPrincipal::DidWeb("host.example".into())),
+            "did:web:host.example"
+        );
+        assert_eq!(
+            render_principal(&BrokerPrincipal::DidKey("z6M...".into())),
+            "did:key:z6M..."
+        );
+        assert_eq!(
+            render_principal(&BrokerPrincipal::Spiffe("//svc/id".into())),
+            "spiffe://svc/id"
+        );
+        assert_eq!(
+            render_principal(&BrokerPrincipal::Opaque("literal".into())),
+            "opaque:literal"
+        );
     }
 }

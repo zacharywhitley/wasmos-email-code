@@ -2275,6 +2275,8 @@ dependencies = [
  "fc-broker-registry",
  "fc-manifest",
  "fc-signature",
+ "sha2",
+ "sha3",
  "thiserror 2.0.19",
  "wasmos-runtime-api",
 ]

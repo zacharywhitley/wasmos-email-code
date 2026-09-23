@@ -589,17 +589,39 @@ impl InstanceImpl for WasmtimeInstance {
             }
         };
 
-        // Step 2: drive body.collect. If handle hasn't finished
-        // yet (streaming case), join it with collect so the guest
-        // can keep writing while we read — no deadlock. If handle
-        // is already done (buffered case), just collect.
+        // Step 2: drive body.collect.
+        //
+        // If handle is already done (buffered case), just collect —
+        // the mpsc is closed with all frames queued.
+        //
+        // If handle hasn't finished yet, we CANNOT drive collect +
+        // handle in the same task via `tokio::join!`: the guest's
+        // `blocking-write-and-flush` (called inside handle when the
+        // body doesn't fit in the mpsc in one shot) reaches
+        // wasmtime-wasi's `in_tokio(pollable.ready())` which does
+        // `Handle::current().block_on`. On multi-thread runtimes
+        // that synchronously blocks the CURRENT worker thread — the
+        // same one polling our co-scheduled `collect_fut`, which
+        // therefore can't advance to drain the mpsc, and the
+        // guest's `reserve()` never wakes. Deadlock at ~2 KB (once
+        // the mpsc's `buffer_chunks + 1` slot budget is exhausted).
+        //
+        // Spawn `collect` on wasmtime-wasi's ambient runtime instead
+        // (a SEPARATE runtime from our private tokio_rt, so blocking
+        // one worker doesn't block the other). mpsc wakers cross
+        // threads freely. `HyperOutgoingBody = UnsyncBoxBody<Bytes,
+        // Error>` is Send + 'static, satisfying the `spawn` bounds.
         let (parts, body) = response.into_parts();
-        let collect_fut = body.collect();
         let (handle_result, collect_result) = if handle_done.is_some() {
-            let cr = collect_fut.await;
+            let cr = body.collect().await;
             (handle_done.take().unwrap(), cr)
         } else {
-            tokio::join!(&mut handle_fut, collect_fut)
+            let collect_handle = wasmtime_wasi::runtime::spawn(async move {
+                body.collect().await
+            });
+            let handle_result = (&mut handle_fut).await;
+            let collect_result = collect_handle.await;
+            (handle_result, collect_result)
         };
         if let Err(e) = handle_result {
             return Err(internal(e, Some("wasi:http call_handle post-response")));
