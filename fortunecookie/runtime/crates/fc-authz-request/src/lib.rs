@@ -399,6 +399,22 @@ pub struct AuthorizationRequest {
     /// Bump on every event append so an ETag-style consumer can
     /// short-circuit on unchanged snapshots.
     pub updated_at: i64,
+    /// FC-0029 §47 — monotonic optimistic-concurrency version.
+    /// Starts at `0` on `create`; each store mutation
+    /// (`submit_value`, `set_state`, `add_requirement`) bumps it
+    /// by one. A concurrent writer holding an outdated version
+    /// fails `compare_and_set_state` with
+    /// `StoreError::VersionMismatch` — the version never rolls
+    /// back and never repeats within a single request's
+    /// lifetime.
+    ///
+    /// Additive via `#[serde(default)]` so pre-FC-0029-Phase-2
+    /// wire snapshots (in-flight during a live upgrade) decode
+    /// with `version = 0` — a Continuity restore that predates
+    /// this field observes fresh writes bumping from 0 the
+    /// same way a new request would.
+    #[serde(default)]
+    pub version: u64,
 }
 
 /// FC-0029 §7 — read-only snapshot returned from `manager.get()` /

@@ -117,6 +117,47 @@ pub trait AuthorizationStore: Send + Sync {
         requirement: Requirement,
         at: i64,
     ) -> Result<(), StoreError>;
+
+    /// FC-0029 §47 — atomic compare-and-set state transition.
+    ///
+    /// Like [`Self::set_state`] but rejects the write when the
+    /// stored request's `version` does not equal
+    /// `expected_version`, guarding against lost updates when
+    /// two writers race to terminate the same request. On
+    /// success, the request's version bumps by one.
+    ///
+    /// The default implementation reads the current version via
+    /// [`Self::get`] and then delegates to [`Self::set_state`];
+    /// backends whose native store supports atomic
+    /// compare-and-swap (Continuity, a real database) SHOULD
+    /// override with a true single-round-trip implementation.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::VersionMismatch`] when the stored
+    ///   version does not equal `expected_version`. The stored
+    ///   state is left unchanged.
+    /// - Every error [`Self::set_state`] returns for the
+    ///   underlying transition (unknown request, illegal
+    ///   transition, outcome-shape mismatch).
+    fn compare_and_set_state(
+        &self,
+        request_id: &RequestId,
+        expected_version: u64,
+        new_state: RequestState,
+        outcome: Option<AuthorizationOutcome>,
+        now: i64,
+    ) -> Result<RequestSnapshot, StoreError> {
+        let current = self.get(request_id)?;
+        if current.version != expected_version {
+            return Err(StoreError::VersionMismatch {
+                request_id: request_id.clone(),
+                expected: expected_version,
+                actual: current.version,
+            });
+        }
+        self.set_state(request_id, new_state, outcome, now)
+    }
 }
 
 /// FC-0029 §45 error surface. Every store impl produces the same
@@ -139,6 +180,26 @@ pub enum StoreError {
     /// on a corrupt or version-mismatched buffer.
     #[error("store deserialisation failed: {0}")]
     Deserialise(String),
+    /// FC-0029 §47 — a compare-and-set operation observed a
+    /// stored `version` different from the caller's expected
+    /// value. The write is rejected; the stored state is
+    /// unchanged. The caller SHOULD re-read the request and
+    /// re-issue with the fresh version if the intended
+    /// transition still applies.
+    #[error(
+        "request {request_id} version mismatch: expected {expected}, actual {actual}"
+    )]
+    VersionMismatch {
+        /// The request that observed the mismatch.
+        request_id: RequestId,
+        /// Version the caller passed in.
+        expected: u64,
+        /// Version currently stored — always strictly greater
+        /// than `expected` when a concurrent writer moved the
+        /// request forward, or strictly less if the caller
+        /// invented a version that never existed.
+        actual: u64,
+    },
 }
 
 /// FC-0029 §45 reference implementation. Everything lives in an
@@ -266,6 +327,8 @@ impl AuthorizationStore for MemoryAuthorizationStore {
             requirements,
             created_at: now,
             updated_at: now,
+            // FC-0029 §47 — every request starts at version 0.
+            version: 0,
         };
         inner.requests.insert(id.clone(), request);
         inner.events.insert(
@@ -331,6 +394,8 @@ impl AuthorizationStore for MemoryAuthorizationStore {
         req.satisfied = Some(value);
         req.provenance = Some(provenance);
         request.updated_at = now;
+        // FC-0029 §47 — every mutation bumps the version.
+        request.version = request.version.saturating_add(1);
 
         // Append the event so `events()` reflects the mutation.
         let seq = inner
@@ -407,6 +472,8 @@ impl AuthorizationStore for MemoryAuthorizationStore {
         request.state = new_state;
         request.outcome = outcome.clone();
         request.updated_at = now;
+        // FC-0029 §47 — every mutation bumps the version.
+        request.version = request.version.saturating_add(1);
 
         let seq = inner
             .events
@@ -479,6 +546,8 @@ impl AuthorizationStore for MemoryAuthorizationStore {
         let requirement_id = requirement.id.clone();
         request.requirements.push(requirement);
         request.updated_at = at;
+        // FC-0029 §47 — every mutation bumps the version.
+        request.version = request.version.saturating_add(1);
 
         let seq = inner
             .events
@@ -496,6 +565,113 @@ impl AuthorizationStore for MemoryAuthorizationStore {
                 kind: AuthorizationEventKind::RequirementAdded { requirement_id },
             });
         Ok(())
+    }
+
+    /// Atomic compare-and-set override: the version check and
+    /// state transition run under the SAME mutex acquisition, so
+    /// a concurrent writer cannot slip in between the read and
+    /// the write. The default trait impl does two separate
+    /// `get` + `set_state` calls which is not race-safe.
+    fn compare_and_set_state(
+        &self,
+        request_id: &RequestId,
+        expected_version: u64,
+        new_state: RequestState,
+        outcome: Option<AuthorizationOutcome>,
+        now: i64,
+    ) -> Result<RequestSnapshot, StoreError> {
+        // Check version and set_state under one lock so the two
+        // operations are indivisible for other writers on this
+        // store. We inline the same validation set_state runs so
+        // the version check happens BEFORE any state-machine
+        // gate — mismatch surfaces as VersionMismatch even for a
+        // request that would otherwise be rejected as
+        // terminal / bad-shape.
+        let mut inner = self.inner.lock().expect("MemoryStore mutex poisoned");
+        let request = inner
+            .requests
+            .get_mut(request_id)
+            .ok_or_else(|| StoreError::Request(AuthzRequestError::NotFound(request_id.clone())))?;
+        if request.version != expected_version {
+            return Err(StoreError::VersionMismatch {
+                request_id: request_id.clone(),
+                expected: expected_version,
+                actual: request.version,
+            });
+        }
+        if request.state.is_terminal() {
+            return Err(StoreError::Request(AuthzRequestError::IllegalTransition(
+                format!(
+                    "cannot transition terminal request {} (state={:?})",
+                    request_id, request.state
+                ),
+            )));
+        }
+        if !new_state.is_terminal() {
+            return Err(StoreError::Request(AuthzRequestError::IllegalTransition(
+                format!(
+                    "compare_and_set_state only accepts terminal states; got {:?}",
+                    new_state
+                ),
+            )));
+        }
+        let outcome_ok = match (&new_state, &outcome) {
+            (RequestState::Allowed, Some(AuthorizationOutcome::Allowed(_))) => true,
+            (RequestState::Denied, Some(AuthorizationOutcome::Denied(_))) => true,
+            (RequestState::Expired, None) => true,
+            (RequestState::Cancelled, None) => true,
+            _ => false,
+        };
+        if !outcome_ok {
+            return Err(StoreError::Request(AuthzRequestError::IllegalTransition(
+                format!(
+                    "outcome shape does not match state: state={:?}, outcome_present={}",
+                    new_state,
+                    outcome.is_some()
+                ),
+            )));
+        }
+
+        request.state = new_state;
+        request.outcome = outcome.clone();
+        request.updated_at = now;
+        request.version = request.version.saturating_add(1);
+
+        let seq = inner
+            .events
+            .get(request_id)
+            .map(|v| v.len() as u64)
+            .unwrap_or(0);
+        let event_kind = match (&new_state, &outcome) {
+            (RequestState::Allowed, _) => AuthorizationEventKind::DecisionAllowed,
+            (RequestState::Denied, Some(AuthorizationOutcome::Denied(denial))) => {
+                AuthorizationEventKind::DecisionDenied {
+                    code: denial.code.clone(),
+                }
+            }
+            (RequestState::Denied, _) => AuthorizationEventKind::DecisionDenied {
+                code: "fc.authz.denied".to_string(),
+            },
+            _ => AuthorizationEventKind::DecisionDenied {
+                code: format!("fc.authz.{:?}", new_state).to_ascii_lowercase(),
+            },
+        };
+        inner
+            .events
+            .entry(request_id.clone())
+            .or_default()
+            .push(AuthorizationEvent {
+                request_id: request_id.clone(),
+                sequence: seq,
+                at: now,
+                kind: event_kind,
+            });
+
+        Ok(inner
+            .requests
+            .get(request_id)
+            .cloned()
+            .expect("just-mutated request is present"))
     }
 }
 
@@ -749,5 +925,271 @@ mod tests {
             err,
             StoreError::Request(AuthzRequestError::IllegalTransition(_))
         ));
+    }
+
+    // ── FC-0029 §47 — optimistic-concurrency version ───────────
+
+    fn allowed_outcome() -> AuthorizationOutcome {
+        AuthorizationOutcome::Allowed(CapabilityReference {
+            id: "cap-test".into(),
+            operation_hash: OperationHash(vec![1]),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn fresh_request_starts_at_version_zero() {
+        let store = MemoryAuthorizationStore::new();
+        let id = store
+            .create(OperationHash(vec![1]), vec![sample_requirement()], 100)
+            .unwrap();
+        assert_eq!(store.get(&id).unwrap().version, 0);
+    }
+
+    #[test]
+    fn submit_value_bumps_version() {
+        let store = MemoryAuthorizationStore::new();
+        let id = store
+            .create(OperationHash(vec![1]), vec![sample_requirement()], 100)
+            .unwrap();
+        store
+            .submit_value(
+                &id,
+                &RequirementId::new("R1"),
+                SatisfiedValue::Boolean(true),
+                Provenance {
+                    resolver_kind: "test".into(),
+                    authenticated_principal: None,
+                    at: 101,
+                },
+                101,
+            )
+            .unwrap();
+        assert_eq!(store.get(&id).unwrap().version, 1);
+    }
+
+    #[test]
+    fn set_state_bumps_version() {
+        let store = MemoryAuthorizationStore::new();
+        let id = store
+            .create(OperationHash(vec![1]), vec![sample_requirement()], 100)
+            .unwrap();
+        store
+            .set_state(&id, RequestState::Cancelled, None, 101)
+            .unwrap();
+        assert_eq!(store.get(&id).unwrap().version, 1);
+    }
+
+    #[test]
+    fn add_requirement_bumps_version() {
+        let store = MemoryAuthorizationStore::new();
+        let id = store
+            .create(OperationHash(vec![1]), vec![sample_requirement()], 100)
+            .unwrap();
+        let extra = Requirement {
+            id: RequirementId::new("R2"),
+            resolver_kind: "deterministic".into(),
+            attribute: "policy.approved".into(),
+            details: None,
+            satisfied: None,
+            provenance: None,
+            target_principal: None,
+        };
+        store.add_requirement(&id, extra, 102).unwrap();
+        assert_eq!(store.get(&id).unwrap().version, 1);
+    }
+
+    #[test]
+    fn versions_accumulate_across_mixed_mutations() {
+        let store = MemoryAuthorizationStore::new();
+        let id = store
+            .create(OperationHash(vec![1]), vec![sample_requirement()], 100)
+            .unwrap();
+        // submit_value → v=1
+        store
+            .submit_value(
+                &id,
+                &RequirementId::new("R1"),
+                SatisfiedValue::Boolean(true),
+                Provenance {
+                    resolver_kind: "test".into(),
+                    authenticated_principal: None,
+                    at: 101,
+                },
+                101,
+            )
+            .unwrap();
+        // add_requirement → v=2
+        let extra = Requirement {
+            id: RequirementId::new("R2"),
+            resolver_kind: "test".into(),
+            attribute: "policy.approved".into(),
+            details: None,
+            satisfied: None,
+            provenance: None,
+            target_principal: None,
+        };
+        store.add_requirement(&id, extra, 102).unwrap();
+        // set_state → v=3
+        store
+            .set_state(
+                &id,
+                RequestState::Allowed,
+                Some(allowed_outcome()),
+                103,
+            )
+            .unwrap();
+        assert_eq!(store.get(&id).unwrap().version, 3);
+    }
+
+    #[test]
+    fn compare_and_set_state_succeeds_at_expected_version() {
+        let store = MemoryAuthorizationStore::new();
+        let id = store
+            .create(OperationHash(vec![1]), vec![sample_requirement()], 100)
+            .unwrap();
+        let outcome = store
+            .compare_and_set_state(
+                &id,
+                0, // fresh request is at version 0
+                RequestState::Cancelled,
+                None,
+                101,
+            )
+            .unwrap();
+        assert_eq!(outcome.state, RequestState::Cancelled);
+        assert_eq!(outcome.version, 1);
+    }
+
+    #[test]
+    fn compare_and_set_state_rejects_stale_expected() {
+        let store = MemoryAuthorizationStore::new();
+        let id = store
+            .create(OperationHash(vec![1]), vec![sample_requirement()], 100)
+            .unwrap();
+        // Bump version by one via a submit — now v=1.
+        store
+            .submit_value(
+                &id,
+                &RequirementId::new("R1"),
+                SatisfiedValue::Boolean(true),
+                Provenance {
+                    resolver_kind: "test".into(),
+                    authenticated_principal: None,
+                    at: 101,
+                },
+                101,
+            )
+            .unwrap();
+        // A caller that read at v=0 tries to CAS with expected=0.
+        let err = store
+            .compare_and_set_state(
+                &id,
+                0,
+                RequestState::Cancelled,
+                None,
+                102,
+            )
+            .unwrap_err();
+        assert!(matches!(err, StoreError::VersionMismatch { .. }));
+        // State + version unchanged after the rejection.
+        let snap = store.get(&id).unwrap();
+        assert_eq!(snap.state, RequestState::Waiting);
+        assert_eq!(snap.version, 1);
+    }
+
+    #[test]
+    fn compare_and_set_state_version_mismatch_carries_both_values() {
+        let store = MemoryAuthorizationStore::new();
+        let id = store
+            .create(OperationHash(vec![1]), vec![sample_requirement()], 100)
+            .unwrap();
+        store
+            .submit_value(
+                &id,
+                &RequirementId::new("R1"),
+                SatisfiedValue::Boolean(true),
+                Provenance {
+                    resolver_kind: "test".into(),
+                    authenticated_principal: None,
+                    at: 101,
+                },
+                101,
+            )
+            .unwrap();
+        let err = store
+            .compare_and_set_state(&id, 42, RequestState::Cancelled, None, 102)
+            .unwrap_err();
+        match err {
+            StoreError::VersionMismatch {
+                request_id,
+                expected,
+                actual,
+            } => {
+                assert_eq!(request_id, id);
+                assert_eq!(expected, 42);
+                assert_eq!(actual, 1);
+            }
+            other => panic!("expected VersionMismatch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn snapshot_round_trip_preserves_version() {
+        let store = MemoryAuthorizationStore::new();
+        let id = store
+            .create(OperationHash(vec![1]), vec![sample_requirement()], 100)
+            .unwrap();
+        store
+            .submit_value(
+                &id,
+                &RequirementId::new("R1"),
+                SatisfiedValue::Boolean(true),
+                Provenance {
+                    resolver_kind: "test".into(),
+                    authenticated_principal: None,
+                    at: 101,
+                },
+                101,
+            )
+            .unwrap();
+        let bytes = store.to_bytes();
+        let restored = MemoryAuthorizationStore::from_bytes(&bytes).unwrap();
+        assert_eq!(restored.get(&id).unwrap().version, 1);
+    }
+
+    #[test]
+    fn pre_phase_2_snapshots_decode_with_version_zero() {
+        // A hand-crafted MVP snapshot that predates the `version`
+        // field — the additive `#[serde(default)]` on
+        // AuthorizationRequest.version must fill in `0` so
+        // Continuity restores from the wire form still work.
+        let raw = br#"{
+            "format_version": 1,
+            "next_request_seq": 1,
+            "requests": {
+                "FC-1": {
+                    "id": "FC-1",
+                    "operation_hash": [1],
+                    "state": "waiting",
+                    "outcome": null,
+                    "requirements": [],
+                    "created_at": 100,
+                    "updated_at": 100
+                }
+            },
+            "events": {
+                "FC-1": [
+                    {"request_id": "FC-1", "sequence": 0, "at": 100,
+                     "kind": {"kind": "created"}}
+                ]
+            }
+        }"#;
+        let restored = MemoryAuthorizationStore::from_bytes(raw).unwrap();
+        let snap = restored.get(&RequestId::new("FC-1")).unwrap();
+        assert_eq!(
+            snap.version, 0,
+            "pre-Phase-2 snapshot must decode with version=0 for a live upgrade"
+        );
     }
 }
