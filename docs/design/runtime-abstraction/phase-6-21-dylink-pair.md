@@ -265,10 +265,11 @@ design changes:
     resolve at instantiate time. A future slice can grow a
     re-entrancy-safe callback path if a workload asks.
   * **`memory_view` on shared-store instances returns
-    `CapabilityUnavailable`.** The borrow-scoped `MemoryView`
-    can't carry the async mutex guard through the sync trait
-    signature. Consumers use the async `read_memory` /
-    `write_memory` methods, which lock the mutex internally.
+    `CapabilityUnavailable(wasmos:memory-view)`.** The borrow-
+    scoped `MemoryView` can't carry the async mutex guard
+    through the sync trait signature. Consumers use the async
+    `read_memory` / `write_memory` methods, which lock the
+    mutex internally.
 
 The impl also enforces two hard resource ceilings on the
 planned shared layout so a corrupted `dylink.0` payload can't
@@ -279,6 +280,76 @@ allocate unbounded memory or table entries:
 
 Both ceilings are documented in `dylink_pair.rs`; a
 legitimate wasi-sdk PIC pair lands well below both.
+
+## Follow-ons landed (2026-09-17)
+
+Three of the four v48-adapter follow-ons from BACKLOG.md
+landed as one pass:
+
+### `resolve_gots` — full GOT.func / GOT.mem pass
+
+Every wasi-sdk PIC module emits an import for each cross-
+module function pointer as `GOT.func.<name>` (a mutable i32
+holding the shared-table slot the funcref lives at) and each
+cross-module data symbol as `GOT.mem.<name>` (a mutable i32
+holding the shared-memory offset). Before this landing, both
+kinds of imports were caught by the linker's
+`define_unknown_imports_as_traps` sweep — the guest could
+instantiate, but any indirect call through a GOT.func slot
+would trap on a null funcref.
+
+`instantiate_pic_side` now walks each module's imports for
+`GOT.func.*` / `GOT.mem.*` (both must be typed as mutable i32
+globals) and creates a fresh placeholder global with initial
+value 0 for each. The per-side `GotBindings` map is threaded
+back up to `instantiate_dylink_pair_impl`. After both sides
+instantiate but BEFORE `_initialize` / `__wasm_call_ctors`
+fires, `resolve_gots` walks each side's bindings:
+
+  * For each `GOT.func.<name>`, look up `<name>` as a
+    function export on peer (first) or guest (second). On
+    hit, grow the shared table by 1 with the funcref and
+    write the new slot index into the placeholder global.
+  * For each `GOT.mem.<name>`, look up `<name>` as an
+    exported i32 global on either side (wasi-sdk emits data-
+    symbol addresses that way) and copy the exporter's
+    current value into the placeholder global.
+
+A symbol with no exporter is left at zero — the guest still
+traps if it dereferences it, but the trap fires from actual
+guest code rather than link setup. Two smoke tests
+(`resolve_gots_wires_got_func_to_peer_export`,
+`resolve_gots_wires_got_mem_to_peer_exported_global`) exercise
+both resolution kinds against a hand-crafted PIC pair.
+
+### Host-side JIT-install removed (see security-posture.md Finding #2)
+
+The sibling `WasmtimeModuleInstance::compile_module_and_install_into_table`
+was removed on 2026-09-17 — no consumer wired it, and any
+shared-store variant would have been speculative. The
+callback-scope variant on `CoreImportContext` covers the
+guest-initiated JIT-install pattern and stays. If a
+consumer ever surfaces the host-side / drain-loop shape,
+this section can be revisited alongside re-adding the parent
+primitive.
+
+### Strict host-import registration opt-in
+
+Closes the long-standing
+`TODO(phase-3, workload=strict-registration)` on v48 + edge
+`host_imports.rs` by making it a per-instance flag on
+`ExecutionContext` rather than a global policy. Default
+remains permissive (a shared `HostImports` set can be reused
+across components without breaking). Opt in with
+`ExecutionContext::with_strict_host_registration(true)`; the
+adapter then errors at instantiate time with
+`RuntimeError::MissingImport` naming the first registered
+interface that the component doesn't import.
+
+Two tests
+(`unused_host_registration_is_silently_ignored_by_default`
+and `strict_host_registration_rejects_unused_interface`) pin
+both branches.
 
 ## Related
 

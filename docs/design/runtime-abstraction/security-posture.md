@@ -172,16 +172,21 @@ elsewhere.
 
 ### Finding #2 (MEDIUM) — JIT-install-into-table docs + capability location
 
-`compile_module_and_install_into_table` (host-side +
-callback-scope) is dynamic wasm-code loading. Capability
-was constructed inline via `CapabilityId::from(...)` and
-docs didn't flag it as code-injection. **Fix**
-(`eac16b3c`): moved capability to
-`well_known::WASMOS_JIT_INSTALL_INTO_TABLE`; both method
-docs now have "Security posture" sections explaining the
-trust model, why the primitive is safe under the caller-
-owns-`&mut ModuleInstance` model, and what adapter
-implementers must enforce for callback-scope invocations.
+`compile_module_and_install_into_table` (callback-scope, in
+`CoreImportContext`) is dynamic wasm-code loading. Capability
+was constructed inline via `CapabilityId::from(...)` and docs
+didn't flag it as code-injection. **Fix** (`eac16b3c`): moved
+capability to `well_known::WASMOS_JIT_INSTALL_INTO_TABLE`;
+the method's docs carry a "Security posture" section
+explaining the trust model and what adapter implementers must
+enforce for callback-scope invocations.
+
+**2026-09-17 follow-up:** the sibling host-side variant on
+`ModuleInstance` was removed. No consumer wired it, and the
+callback-scope variant covers the guest-initiated JIT-install
+pattern. The capability slug survives (still gates the
+callback-scope variant); the trait method + `CallerExportImport`
+type are gone from the API surface.
 
 ### Finding #3 (MEDIUM) — ExportHandle cross-instance defense-in-depth
 
