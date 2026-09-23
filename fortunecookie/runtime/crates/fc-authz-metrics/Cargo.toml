@@ -1,0 +1,12 @@
+[package]
+name        = "fc-authz-metrics"
+version     = "0.1.0"
+description = "FortuneCookie authorization-request metrics substrate (FC-0029 Phase 8 §59). AuditSink that counts every FC-0029 lifecycle event class; a prometheus / OpenTelemetry / statsd bridge builds on top."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-audit         = { path = "../fc-audit" }
