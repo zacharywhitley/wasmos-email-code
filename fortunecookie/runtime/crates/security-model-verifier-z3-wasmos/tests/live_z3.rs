@@ -290,6 +290,133 @@ async fn live_z3_string_theory_v1_verified_when_grant_prefix_subset_of_envelope_
     );
 }
 
+// ─── Phase 4d V4: string-theory encoding for DenyInvariants ───
+
+/// V4 StringTheory verified case: a grant scoped to
+/// `Prefix("foo/")` with no relevant deny invariant. z3 finds
+/// no witness for `active ∧ deny-invariant` → UNSAT → Verified.
+#[tokio::test]
+async fn live_z3_string_theory_v4_verified_when_no_invariant_matches() {
+    use security_model_verifier::DenyInvariant;
+    let Some(runner) = build_runner().await else {
+        return;
+    };
+    use security_model_authority::{grant::GrantBuilder, resource::ResourceSelector};
+    let g = GrantBuilder::new()
+        .subject(PrincipalSelector::Component { name: "agent".into() })
+        .capability(cap(0x11))
+        .actions(ActionSet::from_iter_impl(["read"]))
+        .resources(ResourceSelector::single(ResourcePattern::prefix("foo/")))
+        .delegation(DelegationPolicy::forbidden())
+        .validity(ValidityInterval::open())
+        .provenance(Provenance::single(
+            ProvenanceOrigin::MachineRoot { machine_id: "m".into() },
+            0,
+        ))
+        .build()
+        .unwrap();
+    let input = compile_solver_input(
+        AuthoritySet::from_iter_canonical([g]),
+        AuthorityEnvelope::new("agent"),
+        None,
+        vec![DenyInvariant {
+            label: "no-bar-danger".into(),
+            capability: cap(0x11),
+            action: Some("read".into()),
+            // Invariant targets "bar/danger" — outside the grant's foo/ prefix.
+            resource: Some("bar/danger".into()),
+        }],
+        None,
+    )
+    .unwrap();
+    let encoded = encode_with_mode(
+        &input,
+        &VerificationProperty::DenyInvariants,
+        EncodingMode::StringTheory,
+    )
+    .expect("encode");
+    let raw = runner
+        .run_async(&encoded.script, Duration::from_secs(60))
+        .await
+        .expect("run z3");
+    let decoded =
+        security_model_verifier_z3_wasmos::decode_output(&raw, &encoded.metadata).expect("decode");
+    assert_eq!(
+        decoded,
+        SolverResult::Verified,
+        "grant on `foo/` cannot reach invariant on `bar/danger`; raw z3 output: {raw}"
+    );
+}
+
+/// V4 StringTheory violated case: a grant scoped to
+/// `Prefix("foo/")` overlaps a deny invariant on `foo/secret`.
+/// z3 finds `r = "foo/secret"` satisfies both `active` and
+/// `deny-invariant` → SAT → Violated, with the concrete witness
+/// projected onto the counterexample.
+#[tokio::test]
+async fn live_z3_string_theory_v4_violated_when_grant_prefix_reaches_invariant() {
+    use security_model_verifier::{Counterexample, DenyInvariant};
+    let Some(runner) = build_runner().await else {
+        return;
+    };
+    use security_model_authority::{grant::GrantBuilder, resource::ResourceSelector};
+    let g = GrantBuilder::new()
+        .subject(PrincipalSelector::Component { name: "agent".into() })
+        .capability(cap(0x11))
+        .actions(ActionSet::from_iter_impl(["read"]))
+        .resources(ResourceSelector::single(ResourcePattern::prefix("foo/")))
+        .delegation(DelegationPolicy::forbidden())
+        .validity(ValidityInterval::open())
+        .provenance(Provenance::single(
+            ProvenanceOrigin::MachineRoot { machine_id: "m".into() },
+            0,
+        ))
+        .build()
+        .unwrap();
+    let input = compile_solver_input(
+        AuthoritySet::from_iter_canonical([g]),
+        AuthorityEnvelope::new("agent"),
+        None,
+        vec![DenyInvariant {
+            label: "no-foo-secret".into(),
+            capability: cap(0x11),
+            action: Some("read".into()),
+            resource: Some("foo/secret".into()),
+        }],
+        None,
+    )
+    .unwrap();
+    let encoded = encode_with_mode(
+        &input,
+        &VerificationProperty::DenyInvariants,
+        EncodingMode::StringTheory,
+    )
+    .expect("encode");
+    let raw = runner
+        .run_async(&encoded.script, Duration::from_secs(60))
+        .await
+        .expect("run z3");
+    let decoded =
+        security_model_verifier_z3_wasmos::decode_output(&raw, &encoded.metadata).expect("decode");
+    match decoded {
+        SolverResult::Violated {
+            counterexample: Counterexample::DenyInvariantReached { invariant, .. },
+        } => {
+            // z3 must pin the concrete witness "foo/secret" onto
+            // the counterexample — that's the whole point of
+            // Phase 4d's `(get-value (r))` pipeline.
+            assert_eq!(
+                invariant.resource.as_deref(),
+                Some("foo/secret"),
+                "expected z3 to return the exact invariant resource as witness; raw: {raw}"
+            );
+        }
+        other => panic!(
+            "expected DenyInvariantReached, got {other:?}. raw z3 output: {raw}"
+        ),
+    }
+}
+
 /// Grant scoped to `Prefix("foo/")` but envelope only allows
 /// `Prefix("bar/")`. z3's string theory recognises that "foo/…"
 /// strings are not prefixed by "bar/" and reports SAT with a

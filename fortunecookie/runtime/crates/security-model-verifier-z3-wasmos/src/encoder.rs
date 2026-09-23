@@ -92,11 +92,55 @@
 //! solver isn't complete — is surfaced faithfully per FC-0032
 //! §9.
 //!
-//! StringTheory currently applies only to
-//! `VerificationProperty::AuthorityContainment`. V2 (delegation
-//! containment) and V4 (deny invariants) fall back to the
-//! propositional encoding: neither exercises pattern-vs-pattern
-//! reasoning in a way string theory would improve.
+//! StringTheory applies to `VerificationProperty::AuthorityContainment`
+//! (V1) and `VerificationProperty::DenyInvariants` (V4). V4 uses
+//! the same string-typed `active` predicate as V1; instead of
+//! `envelope-allow` / `envelope-deny`, V4 emits a
+//! `deny-invariant(c, a, r)` predicate — one clause per invariant,
+//! with an `(= r "exact")` guard when the invariant carries a
+//! specific resource and `true` when it carries `None` (invariant
+//! applies to every resource). The check-sat query is
+//! `∃ (c, a, r). active ∧ deny-invariant`, symmetric to V1's
+//! `active ∧ (¬allow ∨ deny)`.
+//!
+//! V2 (delegation containment) still falls back to the
+//! propositional encoding — its z3 shape is `(cap, action)`-pair
+//! subsumption with no resource dimension, so string theory
+//! introduces nothing to gain.
+//!
+//! # Phase 4c coverage across properties
+//!
+//! Phase 4c is witness-driven propositional encoding for
+//! Prefix / Glob patterns: `expand_pattern_to_witnesses` on every
+//! input pattern seeds the interned resource domain, then each
+//! `(grant, action)` iterates the domain calling
+//! `ResourceSelector::matches(witness)` to fill the truth
+//! tables. z3 then reduces the violation query on the closed
+//! world.
+//!
+//! Per-property status:
+//!
+//! - **V1 (AuthorityContainment)** — full Phase 4c coverage.
+//!   Grants + envelope allow/deny rules all run the witness
+//!   loop. Handles grant-Prefix × envelope-Prefix,
+//!   grant-Glob × envelope-Glob, and every pattern combo where
+//!   the witness set shows the actual (in)containment.
+//! - **V4 (DenyInvariants)** — full Phase 4c coverage. The
+//!   grant side runs the same witness loop as V1; the invariant
+//!   side uses its plain-string `resource` (interned into the
+//!   witness set at `collect_metadata` time) so a grant whose
+//!   pattern matches the invariant's exact resource produces a
+//!   shared `(cap, action, resource)` triple across `active` +
+//!   `deny-invariant`, which z3 then declares SAT.
+//! - **V2 (DelegationContainment)** — Phase 4c does not apply.
+//!   V2's z3 encoding is a `(cap, action)`-pair subsumption
+//!   check with no resource dimension: added grants must be
+//!   subsumed by held `(cap, action)` pairs. There is no
+//!   pattern-vs-pattern reasoning to close. Note this is
+//!   deliberately lossier than the reference solver, which uses
+//!   grant-id containment; growing V2's z3 encoding to
+//!   resource-aware pattern subsumption is a separate design
+//!   decision, gated on a workload asking.
 //!
 //! # What this crate does NOT encode
 //!
@@ -124,9 +168,10 @@ use security_model_verifier::{property::VerificationProperty, SolverInput};
 ///   z3's built-in `String` sort; patterns become string /
 ///   regex predicates. z3 reasons about pattern-vs-pattern
 ///   containment even when no shared representative witness
-///   exists. Applies only to
-///   `VerificationProperty::AuthorityContainment` today —
-///   V2 / V4 fall back to Propositional.
+///   exists. Applies to V1 (`AuthorityContainment`) and V4
+///   (`DenyInvariants`); V2 (`DelegationContainment`) falls
+///   back to Propositional (its z3 shape has no resource
+///   dimension).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum EncodingMode {
     /// Closed-world propositional check-sat (Phase 4b + 4c).
@@ -258,12 +303,14 @@ pub fn encode_with_mode(
     mode: EncodingMode,
 ) -> Result<EncodedProblem, EncodeError> {
     let effective_mode = match (mode, property) {
-        // StringTheory only implemented for V1 today; every other
-        // property silently downgrades to Propositional so
-        // consumers who set a global mode don't get surprises.
-        (EncodingMode::StringTheory, VerificationProperty::AuthorityContainment) => {
-            EncodingMode::StringTheory
-        }
+        // StringTheory implemented for V1 + V4 (Phase 4d). V2's
+        // z3 encoding is (cap, action)-pair subsumption with no
+        // resource dimension, so string theory doesn't apply —
+        // it silently downgrades to Propositional.
+        (
+            EncodingMode::StringTheory,
+            VerificationProperty::AuthorityContainment | VerificationProperty::DenyInvariants,
+        ) => EncodingMode::StringTheory,
         _ => EncodingMode::Propositional,
     };
     let mut meta = EncodingMetadata::for_property_and_mode(property.clone(), effective_mode);
@@ -275,6 +322,12 @@ pub fn encode_with_mode(
     let script = match (effective_mode, property) {
         (EncodingMode::StringTheory, VerificationProperty::AuthorityContainment) => {
             encode_v1_string_theory(input, &mut meta)
+        }
+        (EncodingMode::StringTheory, VerificationProperty::DenyInvariants) => {
+            if input.deny_invariants.is_empty() {
+                return Err(EncodeError::NoInvariants);
+            }
+            encode_v4_string_theory(input, &mut meta)
         }
         (_, VerificationProperty::AuthorityContainment) => encode_v1(input, &mut meta),
         (_, VerificationProperty::DelegationContainment) => {
@@ -842,6 +895,125 @@ fn encode_v1_string_theory(input: &SolverInput, meta: &mut EncodingMetadata) -> 
     s
 }
 
+/// Encode a V4 (DenyInvariants) problem using SMT-LIB2 strings +
+/// regex. Mirror of [`encode_v1_string_theory`] with `deny-
+/// invariant` in place of `envelope-allow`/`envelope-deny`.
+///
+/// # Predicate shape
+///
+/// - `active(c, a, r)` — the grant covers `(cap, action,
+///   resource)`. Each grant contributes one clause per pattern,
+///   using [`pattern_predicate`] to lower the pattern into
+///   `str.prefixof` / `str.in_re` / equality against `r`.
+/// - `deny-invariant(c, a, r)` — the invariant forbids
+///   `(cap, action, resource)`. An invariant with `resource:
+///   Some(exact)` becomes a `(= r "exact")` guard; `resource:
+///   None` drops the guard (invariant applies to every `r`).
+///   `action: Some(a)` matches on the specific action; `None`
+///   matches on any interned action.
+///
+/// # Violation query
+///
+/// `∃ (c, a, r). active(c, a, r) ∧ deny-invariant(c, a, r)`.
+/// z3 picks a concrete `r` on `sat`; the decoder projects it
+/// back to a `Counterexample::DenyInvariantReached`.
+fn encode_v4_string_theory(input: &SolverInput, meta: &mut EncodingMetadata) -> String {
+    let mut s = String::new();
+    s.push_str(";; FC-0032 verifier — z3-wasm encoded problem (Phase 4d string-theory, V4)\n");
+    s.push_str(&format!(";; property : {:?}\n", meta.property));
+    s.push_str(&format!(
+        ";; caps={} actions={}\n",
+        meta.capabilities.len(),
+        meta.actions.len(),
+    ));
+    s.push_str("(set-logic ALL)\n");
+    s.push_str("(declare-sort Cap 0)\n");
+    s.push_str("(declare-sort Action 0)\n");
+    for k in meta.capabilities.keys() {
+        s.push_str(&format!("(declare-const cap-{k} Cap)\n"));
+    }
+    for k in meta.actions.keys() {
+        s.push_str(&format!("(declare-const act-{k} Action)\n"));
+    }
+    if meta.capabilities.len() >= 2 {
+        let terms: Vec<String> = meta.capabilities.keys().map(|k| format!("cap-{k}")).collect();
+        s.push_str(&format!("(assert (distinct {}))\n", terms.join(" ")));
+    }
+    if meta.actions.len() >= 2 {
+        let terms: Vec<String> = meta.actions.keys().map(|k| format!("act-{k}")).collect();
+        s.push_str(&format!("(assert (distinct {}))\n", terms.join(" ")));
+    }
+
+    // active: grant patterns lowered to (cap ∧ action ∧ pattern-on-r).
+    let mut active_clauses: Vec<String> = Vec::new();
+    for g in input.active.iter() {
+        let ci = resolve_cap(meta, g.capability).expect("cap interned");
+        for a in g.actions.iter() {
+            let ai = resolve_act(meta, a.as_str()).expect("action interned");
+            for pat in &g.resources.patterns {
+                let pred = pattern_predicate(pat, "r");
+                active_clauses.push(format!("(and (= c cap-{ci}) (= a act-{ai}) {pred})"));
+            }
+        }
+    }
+    s.push_str(&format!(
+        "(define-fun active ((c Cap) (a Action) (r String)) Bool {})\n",
+        or_body(active_clauses)
+    ));
+
+    // deny-invariant: one clause per invariant, with optional
+    // action + optional exact-resource guard.
+    let mut inv_clauses: Vec<String> = Vec::new();
+    for inv in &input.deny_invariants {
+        let ci = match resolve_cap(meta, inv.capability) {
+            Some(ci) => ci,
+            None => continue,
+        };
+        let action_ids: Vec<u32> = match &inv.action {
+            Some(a) => match resolve_act(meta, a) {
+                Some(id) => vec![id],
+                // Action named on the invariant but never interned
+                // → the invariant can't fire against any active
+                // triple, drop the clause.
+                None => continue,
+            },
+            None => meta.actions.keys().copied().collect(),
+        };
+        let resource_pred = match &inv.resource {
+            Some(exact) => format!("(= r \"{}\")", smt_escape(exact)),
+            None => "true".into(),
+        };
+        for ai in action_ids {
+            inv_clauses.push(format!(
+                "(and (= c cap-{ci}) (= a act-{ai}) {resource_pred})"
+            ));
+        }
+    }
+    s.push_str(&format!(
+        "(define-fun deny-invariant ((c Cap) (a Action) (r String)) Bool {})\n",
+        or_body(inv_clauses)
+    ));
+
+    // Symbolic resource. z3 picks the concrete witness.
+    s.push_str("(declare-const r String)\n");
+    let mut violation: Vec<String> = Vec::new();
+    for (&ci, _) in &meta.capabilities {
+        for (&ai, _) in &meta.actions {
+            violation.push(format!(
+                "(and (active cap-{ci} act-{ai} r) (deny-invariant cap-{ci} act-{ai} r))"
+            ));
+        }
+    }
+    if violation.is_empty() {
+        s.push_str("(check-sat)\n");
+        return s;
+    }
+    s.push_str(&format!("(assert {})\n", or_body(violation)));
+    s.push_str("(check-sat)\n");
+    s.push_str("(get-value (r))\n");
+    s
+}
+
 fn envelope_clauses<'a, I: Iterator<Item = &'a EnvelopeRule>>(
     rules: I,
     meta: &EncodingMetadata,
@@ -1144,6 +1316,203 @@ mod tests {
         assert!(!p.metadata.invariant_triples.is_empty());
     }
 
+    // ─── Phase 4c on V4: Prefix/Glob grants reach the invariant ──
+
+    /// Phase 4c on V4: a grant with a `Prefix` resource selector
+    /// reaches a deny invariant whose exact resource is under the
+    /// prefix. The encoder must include the invariant's resource
+    /// in the interned witness set (`collect_metadata` calls
+    /// `intern_res` on `inv.resource`), then in `encode_v4` the
+    /// grant's `matches(w)` iteration produces a shared
+    /// `(cap, action, resource)` triple across `active` +
+    /// `deny-invariant`.
+    #[test]
+    fn v4_grant_prefix_reaches_deny_invariant_under_prefix() {
+        // Grant covers `bar/**` (Prefix pattern); invariant is
+        // "bar/danger". `Prefix("bar/")` matches "bar/danger",
+        // so both truth-tables must carry the same triple.
+        let g = read_grant(0x11, ResourcePattern::prefix("bar/"));
+        let input = compile_solver_input(
+            AuthoritySet::from_iter_canonical([g]),
+            AuthorityEnvelope::new("agent"),
+            None,
+            vec![DenyInvariant {
+                label: "no-bar-danger".into(),
+                capability: cap(0x11),
+                action: Some("read".into()),
+                resource: Some("bar/danger".into()),
+            }],
+            None,
+        )
+        .unwrap();
+        let p = encode_solver_input(&input, &VerificationProperty::DenyInvariants).unwrap();
+
+        // The invariant's resource is interned so the encoder can
+        // fill the truth table against it.
+        let danger_id = p
+            .metadata
+            .resources
+            .iter()
+            .find(|(_, v)| *v == "bar/danger")
+            .map(|(k, _)| *k)
+            .expect("bar/danger interned");
+        let cap_id = *p.metadata.capabilities.keys().next().unwrap();
+        let act_id = *p.metadata.actions.keys().next().unwrap();
+
+        // Grant's Prefix matches "bar/danger" → active_triples
+        // contains (cap, action, danger).
+        assert!(
+            p.metadata
+                .active_triples
+                .contains(&(cap_id, act_id, danger_id)),
+            "grant prefix should reach the invariant's exact witness"
+        );
+        // Invariant carries the exact resource → invariant_triples
+        // contains the same triple.
+        assert!(
+            p.metadata
+                .invariant_triples
+                .contains(&(cap_id, act_id, danger_id)),
+            "invariant should populate the exact-resource triple"
+        );
+    }
+
+    /// Phase 4c on V4: a grant with a `Glob` resource selector
+    /// reaches a deny invariant whose exact resource is matched
+    /// by the glob.
+    #[test]
+    fn v4_grant_glob_reaches_deny_invariant_under_glob() {
+        // Grant covers `/data/**`; invariant is "/data/keys/x".
+        let g = read_grant(0x11, ResourcePattern::glob("/data/**"));
+        let input = compile_solver_input(
+            AuthoritySet::from_iter_canonical([g]),
+            AuthorityEnvelope::new("agent"),
+            None,
+            vec![DenyInvariant {
+                label: "no-data-keys".into(),
+                capability: cap(0x11),
+                action: Some("read".into()),
+                resource: Some("/data/keys/x".into()),
+            }],
+            None,
+        )
+        .unwrap();
+        let p = encode_solver_input(&input, &VerificationProperty::DenyInvariants).unwrap();
+
+        let key_id = p
+            .metadata
+            .resources
+            .iter()
+            .find(|(_, v)| *v == "/data/keys/x")
+            .map(|(k, _)| *k)
+            .expect("/data/keys/x interned");
+        let cap_id = *p.metadata.capabilities.keys().next().unwrap();
+        let act_id = *p.metadata.actions.keys().next().unwrap();
+
+        assert!(
+            p.metadata
+                .active_triples
+                .contains(&(cap_id, act_id, key_id)),
+            "grant glob should reach the invariant's exact witness"
+        );
+        assert!(
+            p.metadata
+                .invariant_triples
+                .contains(&(cap_id, act_id, key_id)),
+            "invariant should populate the exact-resource triple"
+        );
+    }
+
+    /// Phase 4c on V4: a grant whose pattern does NOT cover the
+    /// invariant's resource must NOT produce a shared triple.
+    /// This is the sound-negative case — an over-eager encoder
+    /// that pretended every grant reaches every invariant would
+    /// break here.
+    #[test]
+    fn v4_grant_prefix_disjoint_from_invariant_produces_no_shared_triple() {
+        // Grant covers `unrelated/**`; invariant is
+        // "/data/keys/x". Prefix("unrelated/") does NOT match
+        // "/data/keys/x".
+        let g = read_grant(0x11, ResourcePattern::prefix("unrelated/"));
+        let input = compile_solver_input(
+            AuthoritySet::from_iter_canonical([g]),
+            AuthorityEnvelope::new("agent"),
+            None,
+            vec![DenyInvariant {
+                label: "no-data-keys".into(),
+                capability: cap(0x11),
+                action: Some("read".into()),
+                resource: Some("/data/keys/x".into()),
+            }],
+            None,
+        )
+        .unwrap();
+        let p = encode_solver_input(&input, &VerificationProperty::DenyInvariants).unwrap();
+
+        let key_id = p
+            .metadata
+            .resources
+            .iter()
+            .find(|(_, v)| *v == "/data/keys/x")
+            .map(|(k, _)| *k)
+            .expect("/data/keys/x interned");
+        let cap_id = *p.metadata.capabilities.keys().next().unwrap();
+        let act_id = *p.metadata.actions.keys().next().unwrap();
+
+        // Invariant still populates its own triple…
+        assert!(
+            p.metadata
+                .invariant_triples
+                .contains(&(cap_id, act_id, key_id)),
+            "invariant should populate its exact-resource triple regardless of grant coverage"
+        );
+        // …but the grant's Prefix does NOT match /data/keys/x, so
+        // active_triples has no triple with that resource id.
+        assert!(
+            !p.metadata
+                .active_triples
+                .contains(&(cap_id, act_id, key_id)),
+            "grant prefix disjoint from invariant must not populate a shared violation triple"
+        );
+    }
+
+    /// Phase 4c on V4: an invariant with `resource: None`
+    /// (protecting every resource) matched against a grant with
+    /// a Prefix pattern still produces at least one shared
+    /// triple — the grant's own prefix witnesses. The invariant
+    /// covers every interned resource, so any grant with any
+    /// non-empty witness set collides.
+    #[test]
+    fn v4_invariant_all_resources_intersects_prefix_grant_witnesses() {
+        let g = read_grant(0x11, ResourcePattern::prefix("bar/"));
+        let input = compile_solver_input(
+            AuthoritySet::from_iter_canonical([g]),
+            AuthorityEnvelope::new("agent"),
+            None,
+            vec![DenyInvariant {
+                label: "no-cap-at-all".into(),
+                capability: cap(0x11),
+                action: Some("read".into()),
+                resource: None, // any resource
+            }],
+            None,
+        )
+        .unwrap();
+        let p = encode_solver_input(&input, &VerificationProperty::DenyInvariants).unwrap();
+
+        // The grant's Prefix intern witnesses "bar/" +
+        // "bar/wc-under". Both are covered by the resource=None
+        // invariant, so the intersection is non-empty for every
+        // grant witness.
+        assert!(!p.metadata.active_triples.is_empty());
+        for triple in &p.metadata.active_triples {
+            assert!(
+                p.metadata.invariant_triples.contains(triple),
+                "resource=None invariant must cover every grant-witness triple: {triple:?}"
+            );
+        }
+    }
+
     #[test]
     fn v1_wildcard_grant_against_empty_envelope_decides_violated() {
         // Phase 4c: a grant with ResourcePattern::Glob("/**")
@@ -1400,6 +1769,131 @@ mod tests {
         );
     }
 
+    // ─── Phase 4d V4: string-theory encoding for DenyInvariants ──
+
+    /// V4 StringTheory: `active` predicate carries the grant's
+    /// pattern lowered onto a symbolic `r`; `deny-invariant`
+    /// mirrors it with an equality guard for exact-resource
+    /// invariants (or `true` for `resource: None`); the
+    /// violation query is `∃ (c, a, r). active ∧ deny-invariant`.
+    #[test]
+    fn string_theory_v4_uses_string_sort_and_defines_deny_invariant() {
+        let g = read_grant(0x11, ResourcePattern::glob("dir/**"));
+        let input = compile_solver_input(
+            AuthoritySet::from_iter_canonical([g]),
+            AuthorityEnvelope::new("agent"),
+            None,
+            vec![DenyInvariant {
+                label: "no-dir".into(),
+                capability: cap(0x11),
+                action: Some("read".into()),
+                resource: Some("dir/danger".into()),
+            }],
+            None,
+        )
+        .unwrap();
+        let p = encode_with_mode(
+            &input,
+            &VerificationProperty::DenyInvariants,
+            EncodingMode::StringTheory,
+        )
+        .unwrap();
+        assert_eq!(p.metadata.mode, EncodingMode::StringTheory);
+        assert!(p.script.contains("(set-logic ALL)"));
+        assert!(!p.script.contains("(declare-sort Resource"));
+        assert!(p.script.contains("(define-fun active ((c Cap) (a Action) (r String))"));
+        assert!(p.script.contains("(define-fun deny-invariant ((c Cap) (a Action) (r String))"));
+        assert!(p.script.contains("(declare-const r String)"));
+        assert!(p.script.contains("(get-value (r))"));
+    }
+
+    /// The glob grant lowers to `(str.in_re r <regex>)`; the
+    /// exact-resource invariant lowers to `(= r "dir/danger")`.
+    #[test]
+    fn string_theory_v4_glob_grant_and_exact_invariant_lower_correctly() {
+        let g = read_grant(0x11, ResourcePattern::glob("dir/**"));
+        let input = compile_solver_input(
+            AuthoritySet::from_iter_canonical([g]),
+            AuthorityEnvelope::new("agent"),
+            None,
+            vec![DenyInvariant {
+                label: "no-dir-danger".into(),
+                capability: cap(0x11),
+                action: Some("read".into()),
+                resource: Some("dir/danger".into()),
+            }],
+            None,
+        )
+        .unwrap();
+        let p = encode_with_mode(
+            &input,
+            &VerificationProperty::DenyInvariants,
+            EncodingMode::StringTheory,
+        )
+        .unwrap();
+        assert!(
+            p.script.contains("(str.in_re r"),
+            "expected glob-shaped predicate: {}",
+            p.script
+        );
+        assert!(p.script.contains("(re.* re.allchar)"));
+        assert!(
+            p.script.contains("(= r \"dir/danger\")"),
+            "expected exact-resource guard on the invariant: {}",
+            p.script
+        );
+    }
+
+    /// An invariant with `resource: None` (protecting every
+    /// resource) drops the equality guard and becomes `true` —
+    /// the `deny-invariant` clause matches whenever the (cap,
+    /// action) pair does.
+    #[test]
+    fn string_theory_v4_invariant_all_resources_drops_r_guard() {
+        let g = read_grant(0x11, ResourcePattern::any());
+        let input = compile_solver_input(
+            AuthoritySet::from_iter_canonical([g]),
+            AuthorityEnvelope::new("agent"),
+            None,
+            vec![DenyInvariant {
+                label: "no-cap-11".into(),
+                capability: cap(0x11),
+                action: Some("read".into()),
+                resource: None,
+            }],
+            None,
+        )
+        .unwrap();
+        let p = encode_with_mode(
+            &input,
+            &VerificationProperty::DenyInvariants,
+            EncodingMode::StringTheory,
+        )
+        .unwrap();
+        // The deny-invariant clause must contain a bare `true`
+        // as the resource predicate — no `(= r ...)` clause.
+        // Grep the substring conservatively so any incidental
+        // "true" elsewhere doesn't confuse the check.
+        assert!(
+            p.script.contains("(define-fun deny-invariant"),
+            "deny-invariant not emitted: {}",
+            p.script
+        );
+        // No exact-resource guard means the deny-invariant body
+        // has no `(= r "..."` for the invariant capability.
+        // A simpler check: assert that the body contains a
+        // `true` clause per-action-per-cap.
+        assert!(
+            p.script.contains(" true)"),
+            "expected a 'true' predicate for the all-resources invariant: {}",
+            p.script
+        );
+    }
+
+    /// V2 keeps falling back to Propositional even now that
+    /// V4 has a StringTheory path. This test pins that
+    /// behaviour so a future encoder mistake that would silently
+    /// enable a broken V2 string-theory path fails loudly.
     #[test]
     fn string_theory_falls_back_to_propositional_for_v2() {
         use security_model_authority::AuthorityDelta;

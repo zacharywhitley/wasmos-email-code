@@ -52,3 +52,9 @@ pub mod wasmos_runner;
 
 #[cfg(feature = "wasmos-runtime")]
 pub use wasmos_runner::{WasmosZ3Runner, WasmosZ3Config};
+
+#[cfg(feature = "wasmos-runtime")]
+pub mod composite;
+
+#[cfg(feature = "wasmos-runtime")]
+pub use composite::{check_via_z3, composite_check_with_z3, DEFAULT_Z3_TIMEOUT};

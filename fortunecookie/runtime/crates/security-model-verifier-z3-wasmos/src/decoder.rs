@@ -179,6 +179,9 @@ fn build_counterexample(
             })
         }
         VerificationProperty::DenyInvariants => {
+            if metadata.mode == EncodingMode::StringTheory {
+                return build_string_theory_v4_counterexample(output, metadata);
+            }
             // Find any (c, a, r) that is both active AND named
             // by some deny-invariant.
             let (ci, ai, ri) = metadata
@@ -201,6 +204,32 @@ fn build_counterexample(
             })
         }
     }
+}
+
+/// Phase 4d V4: extract the concrete `r` witness from z3's
+/// `(get-value (r))` output and stamp it as the DenyInvariant
+/// counterexample's resource. Symmetric to
+/// [`build_string_theory_v1_counterexample`] — the encoder
+/// declared a single symbolic `r`, z3 picked a concrete value,
+/// and the decoder pins that value onto the resulting
+/// [`Counterexample::DenyInvariantReached`].
+fn build_string_theory_v4_counterexample(
+    output: &str,
+    metadata: &EncodingMetadata,
+) -> Option<Counterexample> {
+    let resource = extract_r_value(output).unwrap_or_else(|| "<unparsed>".into());
+    let (_ci, cap) = metadata.capabilities.iter().next()?;
+    let (_ai, action) = metadata.actions.iter().next()?;
+    let grant_id = grant_matching(metadata, *cap);
+    Some(Counterexample::DenyInvariantReached {
+        invariant: DenyInvariant {
+            label: "z3-witness".into(),
+            capability: *cap,
+            action: Some(action.clone()),
+            resource: Some(resource),
+        },
+        grant_id,
+    })
 }
 
 /// Phase 4d: extract the concrete `r` witness from z3's
@@ -537,6 +566,72 @@ mod tests {
         );
         m.capabilities.insert(0, CapabilityId([0x11; ENTITY_ID_LEN]));
         m.actions.insert(0, "read".into());
+        let decoded = decode_output("unsat\n", &m).unwrap();
+        assert_eq!(decoded, SolverResult::Verified);
+    }
+
+    // ─── Phase 4d V4 (DenyInvariants) string-theory decoding ────
+
+    #[test]
+    fn string_theory_v4_sat_produces_deny_invariant_witness_with_z3_value() {
+        use security_model_core::{CapabilityId, ENTITY_ID_LEN};
+        let mut m = EncodingMetadata::for_property_and_mode(
+            VerificationProperty::DenyInvariants,
+            EncodingMode::StringTheory,
+        );
+        m.capabilities.insert(0, CapabilityId([0x11; ENTITY_ID_LEN]));
+        m.actions.insert(0, "connect".into());
+        m.grants_by_id.insert("abc".into(), fake_grant());
+
+        // z3 picked "outbound://danger" as the witness `r`.
+        let out = "sat\n((r \"outbound://danger\"))\n";
+        let decoded = decode_output(out, &m).unwrap();
+        match decoded {
+            SolverResult::Violated {
+                counterexample: Counterexample::DenyInvariantReached { invariant, grant_id },
+            } => {
+                assert_eq!(invariant.resource.as_deref(), Some("outbound://danger"));
+                assert_eq!(invariant.action.as_deref(), Some("connect"));
+                assert_eq!(grant_id, "abc");
+            }
+            other => panic!("expected DenyInvariantReached, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn string_theory_v4_sat_without_r_value_falls_back_to_unparsed_resource() {
+        use security_model_core::{CapabilityId, ENTITY_ID_LEN};
+        let mut m = EncodingMetadata::for_property_and_mode(
+            VerificationProperty::DenyInvariants,
+            EncodingMode::StringTheory,
+        );
+        m.capabilities.insert(0, CapabilityId([0x11; ENTITY_ID_LEN]));
+        m.actions.insert(0, "connect".into());
+        m.grants_by_id.insert("abc".into(), fake_grant());
+        // sat but no get-value line — the decoder should still
+        // produce a DenyInvariantReached (with the unparsed
+        // marker) rather than falling all the way through to the
+        // generic-WidensDelegation catch-all.
+        let decoded = decode_output("sat\n", &m).unwrap();
+        match decoded {
+            SolverResult::Violated {
+                counterexample: Counterexample::DenyInvariantReached { invariant, .. },
+            } => {
+                assert_eq!(invariant.resource.as_deref(), Some("<unparsed>"));
+            }
+            other => panic!("expected DenyInvariantReached, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn string_theory_v4_unsat_still_maps_to_verified() {
+        use security_model_core::{CapabilityId, ENTITY_ID_LEN};
+        let mut m = EncodingMetadata::for_property_and_mode(
+            VerificationProperty::DenyInvariants,
+            EncodingMode::StringTheory,
+        );
+        m.capabilities.insert(0, CapabilityId([0x11; ENTITY_ID_LEN]));
+        m.actions.insert(0, "connect".into());
         let decoded = decode_output("unsat\n", &m).unwrap();
         assert_eq!(decoded, SolverResult::Verified);
     }
