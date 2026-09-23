@@ -1,0 +1,22 @@
+{
+  "name": "@wasmos/df-glue",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Browser-side glue for datafission's SQL engine: WIT runtime-shim + extension-type plugins (PostGIS / OR-Tools / kmeans). Historically hosted jco-transpiled components under wasi-polyfill; the *-wasmos.js siblings hold the parallel port to wit-js-bindgen + wasmos-host-js (wasi-polyfill is deprecated). See runtime-shim-wasmos.js for the port progression.",
+  "exports": {
+    ".": "./runtime-shim.js",
+    "./wasmos": "./runtime-shim-wasmos.js",
+    "./postgis": "./postgis-plugin.js",
+    "./route": "./route-plugin.js",
+    "./kmeans": "./kmeans-direct-plugin.js",
+    "./geometry-wkb": "./geometry-wkb.js",
+    "./spill-store": "./spill-store.js",
+    "./spill-store-memory": "./spill-store-memory.js",
+    "./sqlite-stub": "./sqlite-stub.js"
+  },
+  "dependencies": {
+    "@tegmentum/wasmos-browser": "file:../../../wit-js-bindgen/examples/wasmos-browser",
+    "@tegmentum/wasmos-host-js": "file:../../../wasmos-host-js"
+  }
+}
