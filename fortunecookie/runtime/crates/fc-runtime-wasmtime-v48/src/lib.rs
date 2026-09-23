@@ -124,17 +124,12 @@
 
 use std::sync::Arc;
 
-use fc_broker::{Constraint, EffectiveGrant, InterfaceId, RequestedGrant};
+use fc_broker::{EffectiveGrant, RequestedGrant};
 use fc_broker_registry::BrokerRegistry;
-use fc_context::{
-    aggregate_decision, Attribute, AttributeValue, Decision, DenyReason, Explanation,
-    ExplanationDetail, Severity,
-};
+use fc_context::{aggregate_decision, Attribute, Decision, Explanation};
 use fc_manifest::{ComponentDecl, ComponentRole, Manifest, Principal};
 use fc_principal_resolver::PrincipalResolverRegistry;
-use fc_runtime::{
-    ConfigOverride, DelegationResult, EmptyGrantProvider, GrantProvider, RuntimeResult, ScopeHint,
-};
+use fc_runtime::{DelegationResult, EmptyGrantProvider, GrantProvider, RuntimeResult};
 use fc_signature::SignatureTable;
 use fc_verify::Verification;
 // ADR-0029 §Slice-4b — sha2/sha3 hashing for get-signed-digest and
@@ -235,11 +230,12 @@ mod generated {
     });
 }
 
-use generated::exports::fortunecookie::authorization::authorizer as wit_authorizer_export;
-use generated::exports::fortunecookie::core::delegate as wit_delegate_export;
-use generated::exports::fortunecookie::core::explain as wit_explain_export;
-use generated::exports::fortunecookie::core::produce as wit_produce_export;
-use generated::exports::fortunecookie::core::verify as wit_verify_export;
+// ADR-0029 §Slice-5 — the five `wit_*_export` aliases (verify, produce,
+// explain, delegate, authorizer) previously named bindgen's typed guest
+// wrappers; every role call now goes through raw
+// `Instance::get_export` + `Func::call` (see `call_role_via_val` and the
+// per-role invocation sites) and lifts return values via
+// `crate::values`, so the aliases are gone with the wrappers.
 use generated::fortunecookie::authorization::grants as wit_grants;
 use generated::fortunecookie::core::{context as wit_context, types as wit_types};
 // ADR-0029 §Slice-4b — `wit_registry` and `wit_signatures` were the
@@ -269,15 +265,6 @@ use generated::fortunecookie::types::types as wit_shared_types;
 // it back to `Verifier` so the rest of this crate (add_to_linker
 // call, tests) reads unchanged.
 use generated::VerifierRuntimeLite as Verifier;
-
-/// Internal alias for the bindgen-generated delegation-result shape
-/// returned across the guest ABI. The public
-/// [`WasmtimeExecutor::execute_delegate`] and the
-/// [`fc_runtime::RuntimeResult::delegations`] surface both project this
-/// through [`delegation_result_from_wit`] into the native
-/// [`fc_runtime::DelegationResult`], so callers never observe the
-/// bindgen type directly.
-type WitDelegationResult = wit_delegate_export::DelegationResult;
 
 /// Host-owned state for a single `fortunecookie:core/context.ctx`
 /// resource handle. The runtime constructs one per Verify invocation and
@@ -794,39 +781,6 @@ fn config_value_to_wit(v: &fc_manifest::ConfigValue) -> Option<wit_types::Attrib
             Some(wit_types::AttributeValue::ListString(strings))
         }
         fc_manifest::MetadataValue::Null | fc_manifest::MetadataValue::Map(_) => None,
-    }
-}
-
-fn decision_from_wit(d: wit_types::Decision) -> Decision {
-    match d {
-        wit_types::Decision::Allow => Decision::Allow,
-        wit_types::Decision::Deny(r) => Decision::Deny(DenyReason {
-            code: r.code,
-            message: r.message,
-        }),
-        wit_types::Decision::Abstain => Decision::Abstain,
-        wit_types::Decision::Challenge(c) => Decision::Challenge(fc_context::ChallengeRequest {
-            code: c.code,
-            message: c.message,
-            params: c
-                .params
-                .into_iter()
-                .map(|a| fc_context::Attribute {
-                    key: a.key,
-                    value: wit_to_attribute(a.value),
-                })
-                .collect(),
-        }),
-    }
-}
-
-fn wit_to_attribute(v: wit_types::AttributeValue) -> fc_context::AttributeValue {
-    match v {
-        wit_types::AttributeValue::Boolean(b) => fc_context::AttributeValue::Boolean(b),
-        wit_types::AttributeValue::Integer(i) => fc_context::AttributeValue::Integer(i),
-        wit_types::AttributeValue::String(s) => fc_context::AttributeValue::String(s),
-        wit_types::AttributeValue::Bytes(b) => fc_context::AttributeValue::Bytes(b),
-        wit_types::AttributeValue::ListString(v) => fc_context::AttributeValue::ListString(v),
     }
 }
 
@@ -1456,9 +1410,6 @@ impl WasmtimeExecutor {
                 &mut returns,
             )
             .map_err(classify_wasmtime_error)?;
-        verify_func
-            .post_return(&mut store)
-            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
 
         let decision = crate::values::lift_decision(&returns[0])?;
         Ok(decision)
@@ -2186,8 +2137,6 @@ fn call_role_via_val<T>(
         &mut returns,
     )
     .map_err(classify_wasmtime_error)?;
-    func.post_return(&mut *store)
-        .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
     Ok(Some(lift_return(&returns[0])?))
 }
 
@@ -2208,269 +2157,6 @@ fn classify_wasmtime_error(e: wasmtime::Error) -> WasmtimeExecutorError {
         WasmtimeExecutorError::Trap(rendered)
     } else {
         WasmtimeExecutorError::Wasmtime(rendered)
-    }
-}
-
-/// Lift a bindgen-generated [`wit_shared_types::Attribute`] back into
-/// the Rust-native [`fc_context::Attribute`]. Symmetric to
-/// [`attribute_to_wit`] up top, which lowers in the other direction.
-fn attribute_from_wit(a: wit_shared_types::Attribute) -> Attribute {
-    Attribute {
-        key: a.key,
-        value: attribute_value_from_wit(a.value),
-    }
-}
-
-/// Lift a bindgen-generated `attribute-value` variant into the
-/// Rust-native [`fc_context::AttributeValue`]. Mirror of the internal
-/// [`wit_to_attribute`] helper (which uses the exports-scoped alias);
-/// kept public within this crate so the Phase 6 role-export methods
-/// can convert the values the guest returned.
-fn attribute_value_from_wit(v: wit_shared_types::AttributeValue) -> AttributeValue {
-    match v {
-        wit_shared_types::AttributeValue::Boolean(b) => AttributeValue::Boolean(b),
-        wit_shared_types::AttributeValue::Integer(i) => AttributeValue::Integer(i),
-        wit_shared_types::AttributeValue::String(s) => AttributeValue::String(s),
-        wit_shared_types::AttributeValue::Bytes(b) => AttributeValue::Bytes(b),
-        wit_shared_types::AttributeValue::ListString(v) => AttributeValue::ListString(v),
-    }
-}
-
-/// Lift a bindgen-generated [`wit_shared_types::Explanation`] back into
-/// the Rust-native [`fc_context::Explanation`], recursively converting
-/// each [`wit_shared_types::ExplanationDetail`].
-fn explanation_from_wit(e: wit_shared_types::Explanation) -> Explanation {
-    Explanation {
-        summary: e.summary,
-        details: e
-            .details
-            .into_iter()
-            .map(explanation_detail_from_wit)
-            .collect(),
-    }
-}
-
-fn explanation_detail_from_wit(d: wit_shared_types::ExplanationDetail) -> ExplanationDetail {
-    ExplanationDetail {
-        component: d.component,
-        severity: severity_from_wit(d.severity),
-        message: d.message,
-    }
-}
-
-fn severity_from_wit(s: wit_shared_types::Severity) -> Severity {
-    match s {
-        wit_shared_types::Severity::Info => Severity::Info,
-        wit_shared_types::Severity::Warning => Severity::Warning,
-        wit_shared_types::Severity::Error => Severity::Error,
-    }
-}
-
-/// Lift the bindgen-generated `delegation-result` record into the
-/// native [`fc_runtime::DelegationResult`]. Every field is projected
-/// 1:1; the child variants (`principal`, `constraint`, `scope-hint`)
-/// pass through their own `*_from_wit` helpers.
-///
-/// This runs on every guest that opts into the `delegate` role so its
-/// output can land in [`fc_runtime::RuntimeResult::delegations`]
-/// without callers needing to reach into this crate's bindgen tree.
-///
-/// # Errors
-///
-/// [`WasmtimeExecutorError::ComponentIdMismatch`] if any
-/// `additional-components` entry is not exactly
-/// [`COMPONENT_ID_LEN`] bytes long. Delegate guests speak SHA-256-shaped
-/// ids (FC-0002 § Component id length); a shorter or longer id would
-/// erase provenance.
-fn delegation_result_from_wit(
-    dr: WitDelegationResult,
-) -> Result<DelegationResult, WasmtimeExecutorError> {
-    let additional_components = dr
-        .additional_components
-        .into_iter()
-        .map(|id| component_id_from_wit(id, "delegate.additional-components"))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(DelegationResult {
-        permitted_signers: dr
-            .permitted_signers
-            .into_iter()
-            .map(delegate_principal_from_wit)
-            .collect(),
-        permitted_constraint_additions: dr
-            .permitted_constraint_additions
-            .into_iter()
-            .map(delegate_constraint_from_wit)
-            .collect(),
-        permitted_depth: dr.permitted_depth,
-        permitted_scope_hints: dr
-            .permitted_scope_hints
-            .into_iter()
-            .map(scope_hint_from_wit)
-            .collect(),
-        additional_components,
-        config_overrides: dr
-            .config_overrides
-            .into_iter()
-            .map(config_override_from_wit)
-            .collect(),
-        expires_at: dr.expires_at,
-    })
-}
-
-fn delegate_principal_from_wit(p: wit_delegate_export::Principal) -> Principal {
-    // The WIT `principal` variant still enumerates the four FC-0003
-    // shapes because the guest ABI is frozen; map each arm to the
-    // matching FC-0021 open-scheme constructor.
-    match p {
-        wit_delegate_export::Principal::DidWeb(s) => Principal::did_web(s),
-        wit_delegate_export::Principal::DidKey(s) => Principal::did_key(s),
-        wit_delegate_export::Principal::Spiffe(s) => Principal::spiffe(s),
-        wit_delegate_export::Principal::Opaque(s) => Principal::opaque(s),
-    }
-}
-
-fn delegate_constraint_from_wit(c: wit_delegate_export::Constraint) -> Constraint {
-    match c {
-        wit_delegate_export::Constraint::StringValue((k, v)) => Constraint::StringValue(k, v),
-        wit_delegate_export::Constraint::BytesValue((k, v)) => Constraint::BytesValue(k, v),
-        wit_delegate_export::Constraint::IntegerValue((k, v)) => Constraint::IntegerValue(k, v),
-        wit_delegate_export::Constraint::BooleanValue((k, v)) => Constraint::BooleanValue(k, v),
-        wit_delegate_export::Constraint::ListStringValue((k, v)) => {
-            Constraint::ListStringValue(k, v)
-        }
-    }
-}
-
-fn scope_hint_from_wit(h: wit_delegate_export::ScopeHint) -> ScopeHint {
-    match h {
-        wit_delegate_export::ScopeHint::InGraph => ScopeHint::InGraph,
-        wit_delegate_export::ScopeHint::SameHost => ScopeHint::SameHost,
-        wit_delegate_export::ScopeHint::CrossHost => ScopeHint::CrossHost,
-        wit_delegate_export::ScopeHint::Offline => ScopeHint::Offline,
-    }
-}
-
-/// FC-0002 canonical component-id length in bytes.
-///
-/// Guests hand ids back as `list<u8>` (see the WIT layer, which cannot
-/// declare a fixed-length byte sequence today). FC-0002 pins the
-/// canonical shape at exactly 32 bytes — the SHA-256 of the
-/// component's canonical envelope. [`component_id_from_wit`] enforces
-/// the length; anything shorter or longer surfaces as a
-/// [`WasmtimeExecutorError::ComponentIdMismatch`] rather than being
-/// silently reshaped.
-const COMPONENT_ID_LEN: usize = 32;
-
-/// Lift a bindgen-generated `component-id` (a `list<u8>` alias) into
-/// the runtime's fixed-size 32-byte SHA-256 form.
-///
-/// # Errors
-///
-/// [`WasmtimeExecutorError::ComponentIdMismatch`] if `id.len()` is not
-/// exactly [`COMPONENT_ID_LEN`]. The `role` argument names the guest
-/// export that produced the malformed id so the caller-facing error
-/// message points at the exact contract violation. Previously this
-/// helper silently truncated or zero-padded — a footgun documented in
-/// wave 9 and closed here.
-fn component_id_from_wit(
-    id: Vec<u8>,
-    role: &'static str,
-) -> Result<[u8; 32], WasmtimeExecutorError> {
-    if id.len() != COMPONENT_ID_LEN {
-        return Err(WasmtimeExecutorError::ComponentIdMismatch {
-            expected: COMPONENT_ID_LEN,
-            actual: id.len(),
-            role,
-        });
-    }
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&id);
-    Ok(out)
-}
-
-fn config_override_from_wit(co: wit_delegate_export::ConfigOverride) -> ConfigOverride {
-    ConfigOverride {
-        component: co.component,
-        key: co.key,
-        value: attribute_value_from_wit(co.value),
-    }
-}
-
-/// Project a bindgen-generated `authorize-result` into either a native
-/// [`Vec<RequestedGrant>`] (the `ok` branch) or a
-/// [`WasmtimeExecutorError::GuestExplanation`] (the `deny` branch).
-///
-/// FC-0009 § Authorize dispatch treats `deny(explanation)` symmetrically
-/// with the produce/explain/delegate `result::err` shape — it appends
-/// to `RuntimeResult.explanations` without disturbing the aggregated
-/// verify decision. This helper produces the same
-/// [`WasmtimeExecutorError::GuestExplanation`] error variant so the
-/// [`Self::execute`] pipeline can classify authorize failures
-/// alongside the other Phase 6 roles.
-fn authorize_result_to_native(
-    r: wit_authorizer_export::AuthorizeResult,
-) -> Result<Vec<RequestedGrant>, WasmtimeExecutorError> {
-    match r {
-        wit_authorizer_export::AuthorizeResult::Ok(grants) => grants
-            .into_iter()
-            .map(requested_grant_from_wit)
-            .collect::<Result<Vec<_>, _>>(),
-        wit_authorizer_export::AuthorizeResult::Deny(exp) => Err(
-            WasmtimeExecutorError::GuestExplanation(explanation_from_wit(exp)),
-        ),
-    }
-}
-
-/// Lift a bindgen-generated [`wit_authorizer_export::RequestedGrant`]
-/// into the crate-native [`fc_broker::RequestedGrant`] the runtime and
-/// audit surfaces speak. Every field is projected 1:1; the child
-/// records (`interface-id`, `constraint`) delegate to their own
-/// `*_from_wit` helpers.
-///
-/// # Errors
-///
-/// [`WasmtimeExecutorError::ComponentIdMismatch`] if the `component-id`
-/// field the guest returns is not exactly [`COMPONENT_ID_LEN`] bytes.
-/// Mirrors the wave-10 guard the delegate export applies to
-/// `additional-components`; the FC-0002 § Component id length invariant
-/// is enforced identically on every path so silent truncation cannot
-/// erase provenance.
-fn requested_grant_from_wit(
-    g: wit_authorizer_export::RequestedGrant,
-) -> Result<RequestedGrant, WasmtimeExecutorError> {
-    let component = component_id_from_wit(g.component_id, "authorize.component-id")?;
-    Ok(RequestedGrant {
-        component,
-        interface: interface_id_from_wit(g.interface),
-        resource: g.resource,
-        operations: g.operations,
-        constraints: g
-            .constraints
-            .into_iter()
-            .map(authorize_constraint_from_wit)
-            .collect(),
-        expires_at: g.expires_at,
-    })
-}
-
-fn interface_id_from_wit(iface: wit_authorizer_export::InterfaceId) -> InterfaceId {
-    InterfaceId {
-        namespace: iface.namespace,
-        package: iface.package,
-        interface: iface.interface,
-        version: iface.version,
-    }
-}
-
-fn authorize_constraint_from_wit(c: wit_authorizer_export::Constraint) -> Constraint {
-    match c {
-        wit_authorizer_export::Constraint::StringValue((k, v)) => Constraint::StringValue(k, v),
-        wit_authorizer_export::Constraint::BytesValue((k, v)) => Constraint::BytesValue(k, v),
-        wit_authorizer_export::Constraint::IntegerValue((k, v)) => Constraint::IntegerValue(k, v),
-        wit_authorizer_export::Constraint::BooleanValue((k, v)) => Constraint::BooleanValue(k, v),
-        wit_authorizer_export::Constraint::ListStringValue((k, v)) => {
-            Constraint::ListStringValue(k, v)
-        }
     }
 }
 
