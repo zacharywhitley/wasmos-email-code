@@ -433,6 +433,12 @@ impl AuthorizationRequestManager {
             resolver_kind: resolver_kind.to_owned(),
             authenticated_principal: None,
             at: now,
+            // FC-0029 §26 — the MVP submit_fact entry does not
+            // stamp a response-id today; resolvers that need
+            // idempotent redelivery will thread one through
+            // once the resolver-side API gains a delivery-id
+            // slot (Phase 2 §26 follow-up).
+            response_id: None,
         };
         self.store
             .submit_value(request_id, requirement_id, value, provenance, now)?;
@@ -494,6 +500,8 @@ impl AuthorizationRequestManager {
                         resolver_kind: req.resolver_kind.clone(),
                         authenticated_principal: None,
                         at: now,
+                        // §26 stub — see the submit_fact site above.
+                        response_id: None,
                     };
                     self.store
                         .submit_value(request_id, &req.id, value, provenance, now)?;

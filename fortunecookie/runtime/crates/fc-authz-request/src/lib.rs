@@ -227,6 +227,30 @@ pub struct Provenance {
     /// Stamped by the manager, not the resolver — same rationale as
     /// [`fc_audit::AuditEvent::at`].
     pub at: i64,
+    /// FC-0029 §26 — optional response id for idempotent
+    /// submission. A resolver whose delivery mechanism can
+    /// double-fire (an HTTP retry, a WebSocket reconnect, an
+    /// operator re-issuing the same challenge) stamps a stable
+    /// id here so `submit_value` can de-duplicate: a repeat call
+    /// with the same `(request_id, response_id, requirement_id,
+    /// value)` tuple is an idempotent no-op that returns the
+    /// current snapshot; a repeat with the same `response_id`
+    /// but a divergent `(requirement_id, value)` surfaces as
+    /// [`StoreError::ResponseIdConflict`].
+    ///
+    /// Absent (`None`) — no dedup happens and `submit_value`
+    /// keeps its pre-Phase-2 single-shot behaviour, so pre-§26
+    /// callers see no shape change.
+    ///
+    /// Additive on the wire via `#[serde(default,
+    /// skip_serializing_if)]` — legacy Provenance snapshots
+    /// (e.g. Continuity restores predating §26) decode with
+    /// `response_id = None`.
+    ///
+    /// [`StoreError::ResponseIdConflict`]:
+    ///   `fc_authz_store::StoreError::ResponseIdConflict`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_id: Option<String>,
 }
 
 /// A concrete value a resolver produced to satisfy a

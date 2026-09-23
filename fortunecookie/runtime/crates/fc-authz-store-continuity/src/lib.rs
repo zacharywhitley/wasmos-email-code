@@ -768,6 +768,7 @@ mod tests {
                         resolver_kind: "deterministic".into(),
                         authenticated_principal: None,
                         at: 101,
+                        response_id: None,
                     },
                     101,
                 )
@@ -868,6 +869,7 @@ mod tests {
                         resolver_kind: "deterministic".into(),
                         authenticated_principal: None,
                         at: 101,
+                        response_id: None,
                     },
                     101,
                 )
@@ -921,6 +923,7 @@ mod tests {
                     resolver_kind: "deterministic".into(),
                     authenticated_principal: None,
                     at: 101,
+                    response_id: None,
                 },
                 101,
             )

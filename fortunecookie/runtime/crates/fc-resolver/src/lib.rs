@@ -218,6 +218,7 @@ pub fn apply_satisfied_value(
             resolver_kind: resolver_kind.to_owned(),
             authenticated_principal: None,
             at: now,
+            response_id: None,
         },
     )
 }

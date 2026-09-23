@@ -200,6 +200,26 @@ pub enum StoreError {
         /// invented a version that never existed.
         actual: u64,
     },
+    /// FC-0029 §26 — a `submit_value` call arrived with a
+    /// `response_id` the store has already recorded for the
+    /// same request, but the accompanying `(requirement_id,
+    /// value)` pair does not match the previously-recorded
+    /// one. Redelivery of an identical value is an idempotent
+    /// no-op; a divergent value under the same response id is
+    /// a caller / resolver bug.
+    #[error(
+        "response id `{response_id}` for request {request_id} was previously \
+         recorded for requirement `{prior_requirement}`; a divergent \
+         requirement or value cannot be resubmitted under the same response id"
+    )]
+    ResponseIdConflict {
+        /// The request that observed the conflict.
+        request_id: RequestId,
+        /// The offending response id.
+        response_id: String,
+        /// The requirement id the prior submit satisfied.
+        prior_requirement: RequirementId,
+    },
 }
 
 /// FC-0029 §45 reference implementation. Everything lives in an
@@ -239,6 +259,33 @@ struct MemoryStoreInner {
     requests: BTreeMap<RequestId, AuthorizationRequest>,
     /// Per-request event log. Same `BTreeMap` rationale.
     events: BTreeMap<RequestId, Vec<AuthorizationEvent>>,
+    /// FC-0029 §26 — response-id dedup index, as a flat `Vec`
+    /// (not a `BTreeMap`) so the JSON wire form doesn't hit
+    /// serde_json's "map keys must be strings" restriction. A
+    /// production Continuity backend can pick a shape with
+    /// better lookup complexity; the memory reference impl
+    /// keeps this trivial. Entries are appended once per
+    /// unique response id per request; lookup is a linear
+    /// scan over per-request response ids, which stays small
+    /// in practice.
+    ///
+    /// Additive via `#[serde(default)]` so pre-§26 wire
+    /// snapshots decode with an empty index.
+    #[serde(default)]
+    responses: Vec<ResponseEntry>,
+}
+
+/// One entry in the [`MemoryStoreInner::responses`] dedup
+/// index. Carries the `(request_id, response_id)` key inline
+/// alongside the recorded `(requirement_id, value)` so the
+/// pair round-trips through JSON without a map-key
+/// restriction.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct ResponseEntry {
+    request_id: RequestId,
+    response_id: String,
+    requirement_id: RequirementId,
+    value: SatisfiedValue,
 }
 
 /// Wire-format-version constant. See
@@ -361,6 +408,39 @@ impl AuthorizationStore for MemoryAuthorizationStore {
         now: i64,
     ) -> Result<RequestSnapshot, StoreError> {
         let mut inner = self.inner.lock().expect("MemoryStore mutex poisoned");
+        // FC-0029 §26 — response-id dedup. Checked BEFORE any
+        // state-machine gate so a redelivery on an
+        // already-satisfied requirement (which is the normal
+        // Phase-2 shape) is an idempotent no-op rather than
+        // `IllegalTransition("already satisfied")`. A divergent
+        // resubmit under the same response id surfaces as a
+        // dedicated `ResponseIdConflict` error so a
+        // resolver / caller bug is diagnosable.
+        if let Some(rid) = provenance.response_id.as_deref() {
+            if let Some(prior) = inner.responses.iter().find(|e| {
+                e.request_id == *request_id && e.response_id == rid
+            }) {
+                if &prior.requirement_id == requirement_id && prior.value == value {
+                    // Identical redelivery — return the current
+                    // snapshot without mutating anything (no
+                    // version bump, no new event).
+                    return Ok(inner
+                        .requests
+                        .get(request_id)
+                        .cloned()
+                        .ok_or_else(|| {
+                            StoreError::Request(AuthzRequestError::NotFound(
+                                request_id.clone(),
+                            ))
+                        })?);
+                }
+                return Err(StoreError::ResponseIdConflict {
+                    request_id: request_id.clone(),
+                    response_id: rid.to_owned(),
+                    prior_requirement: prior.requirement_id.clone(),
+                });
+            }
+        }
         let request = inner
             .requests
             .get_mut(request_id)
@@ -391,6 +471,28 @@ impl AuthorizationStore for MemoryAuthorizationStore {
                 ),
             )));
         }
+        // Cache the (requirement, value) pair BEFORE moving them
+        // into the request record so a subsequent redelivery can
+        // check for divergence. Only stamped when a response id
+        // is present — no response id = no dedup, and the
+        // responses index stays empty for pre-§26 callers.
+        if let Some(rid) = provenance.response_id.as_deref() {
+            inner.responses.push(ResponseEntry {
+                request_id: request_id.clone(),
+                response_id: rid.to_owned(),
+                requirement_id: requirement_id.clone(),
+                value: value.clone(),
+            });
+        }
+        let request = inner
+            .requests
+            .get_mut(request_id)
+            .expect("request re-lookup for mutation");
+        let req = request
+            .requirements
+            .iter_mut()
+            .find(|r| &r.id == requirement_id)
+            .expect("requirement re-lookup for mutation");
         req.satisfied = Some(value);
         req.provenance = Some(provenance);
         request.updated_at = now;
@@ -719,6 +821,7 @@ mod tests {
                     resolver_kind: "deterministic".into(),
                     authenticated_principal: None,
                     at: 101,
+                    response_id: None,
                 },
                 101,
             )
@@ -820,6 +923,7 @@ mod tests {
                     resolver_kind: "deterministic".into(),
                     authenticated_principal: None,
                     at: 101,
+                    response_id: None,
                 },
                 101,
             )
@@ -961,6 +1065,7 @@ mod tests {
                     resolver_kind: "test".into(),
                     authenticated_principal: None,
                     at: 101,
+                    response_id: None,
                 },
                 101,
             )
@@ -1015,6 +1120,7 @@ mod tests {
                     resolver_kind: "test".into(),
                     authenticated_principal: None,
                     at: 101,
+                    response_id: None,
                 },
                 101,
             )
@@ -1077,6 +1183,7 @@ mod tests {
                     resolver_kind: "test".into(),
                     authenticated_principal: None,
                     at: 101,
+                    response_id: None,
                 },
                 101,
             )
@@ -1113,6 +1220,7 @@ mod tests {
                     resolver_kind: "test".into(),
                     authenticated_principal: None,
                     at: 101,
+                    response_id: None,
                 },
                 101,
             )
@@ -1149,6 +1257,7 @@ mod tests {
                     resolver_kind: "test".into(),
                     authenticated_principal: None,
                     at: 101,
+                    response_id: None,
                 },
                 101,
             )
@@ -1156,6 +1265,249 @@ mod tests {
         let bytes = store.to_bytes();
         let restored = MemoryAuthorizationStore::from_bytes(&bytes).unwrap();
         assert_eq!(restored.get(&id).unwrap().version, 1);
+    }
+
+    // ── FC-0029 §26 — idempotent response submission ────────────
+
+    fn provenance_with(response_id: Option<&str>) -> Provenance {
+        Provenance {
+            resolver_kind: "test".into(),
+            authenticated_principal: None,
+            at: 101,
+            response_id: response_id.map(String::from),
+        }
+    }
+
+    #[test]
+    fn submit_without_response_id_keeps_single_shot_behavior() {
+        // Pre-§26 compat — two submits without a response_id still
+        // hit the "already satisfied" gate.
+        let store = MemoryAuthorizationStore::new();
+        let id = store
+            .create(OperationHash(vec![1]), vec![sample_requirement()], 100)
+            .unwrap();
+        store
+            .submit_value(
+                &id,
+                &RequirementId::new("R1"),
+                SatisfiedValue::Boolean(true),
+                provenance_with(None),
+                101,
+            )
+            .unwrap();
+        let err = store
+            .submit_value(
+                &id,
+                &RequirementId::new("R1"),
+                SatisfiedValue::Boolean(true),
+                provenance_with(None),
+                102,
+            )
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            StoreError::Request(AuthzRequestError::IllegalTransition(_))
+        ));
+    }
+
+    #[test]
+    fn identical_redelivery_under_same_response_id_is_idempotent() {
+        // Second submit with same response_id + requirement + value
+        // returns the current snapshot as a no-op — version does
+        // NOT bump again.
+        let store = MemoryAuthorizationStore::new();
+        let id = store
+            .create(OperationHash(vec![1]), vec![sample_requirement()], 100)
+            .unwrap();
+        let first = store
+            .submit_value(
+                &id,
+                &RequirementId::new("R1"),
+                SatisfiedValue::Boolean(true),
+                provenance_with(Some("delivery-42")),
+                101,
+            )
+            .unwrap();
+        assert_eq!(first.version, 1);
+        // Same response_id + same (requirement, value) → no-op.
+        let second = store
+            .submit_value(
+                &id,
+                &RequirementId::new("R1"),
+                SatisfiedValue::Boolean(true),
+                provenance_with(Some("delivery-42")),
+                999,
+            )
+            .unwrap();
+        assert_eq!(
+            second.version, 1,
+            "redelivery MUST NOT bump the version"
+        );
+        assert_eq!(
+            second.updated_at, first.updated_at,
+            "redelivery MUST NOT re-stamp updated_at"
+        );
+    }
+
+    #[test]
+    fn divergent_value_under_same_response_id_is_a_conflict() {
+        let store = MemoryAuthorizationStore::new();
+        let id = store
+            .create(OperationHash(vec![1]), vec![sample_requirement()], 100)
+            .unwrap();
+        store
+            .submit_value(
+                &id,
+                &RequirementId::new("R1"),
+                SatisfiedValue::Boolean(true),
+                provenance_with(Some("delivery-42")),
+                101,
+            )
+            .unwrap();
+        let err = store
+            .submit_value(
+                &id,
+                &RequirementId::new("R1"),
+                SatisfiedValue::Boolean(false), // divergent
+                provenance_with(Some("delivery-42")),
+                102,
+            )
+            .unwrap_err();
+        match err {
+            StoreError::ResponseIdConflict {
+                request_id,
+                response_id,
+                prior_requirement,
+            } => {
+                assert_eq!(request_id, id);
+                assert_eq!(response_id, "delivery-42");
+                assert_eq!(prior_requirement, RequirementId::new("R1"));
+            }
+            other => panic!("expected ResponseIdConflict, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn divergent_requirement_under_same_response_id_is_a_conflict() {
+        // Add a second requirement so the redelivery can name a
+        // different one under the same response id.
+        let store = MemoryAuthorizationStore::new();
+        let id = store
+            .create(
+                OperationHash(vec![1]),
+                vec![
+                    sample_requirement(),
+                    Requirement {
+                        id: RequirementId::new("R2"),
+                        resolver_kind: "test".into(),
+                        attribute: "policy.approved".into(),
+                        details: None,
+                        satisfied: None,
+                        provenance: None,
+                        target_principal: None,
+                    },
+                ],
+                100,
+            )
+            .unwrap();
+        store
+            .submit_value(
+                &id,
+                &RequirementId::new("R1"),
+                SatisfiedValue::Boolean(true),
+                provenance_with(Some("delivery-42")),
+                101,
+            )
+            .unwrap();
+        let err = store
+            .submit_value(
+                &id,
+                &RequirementId::new("R2"), // divergent requirement
+                SatisfiedValue::Boolean(true),
+                provenance_with(Some("delivery-42")),
+                102,
+            )
+            .unwrap_err();
+        assert!(matches!(err, StoreError::ResponseIdConflict { .. }));
+    }
+
+    #[test]
+    fn distinct_response_ids_can_satisfy_distinct_requirements() {
+        // Two different resolvers, each with its own response id,
+        // satisfying two different requirements on the same
+        // request. Both must succeed.
+        let store = MemoryAuthorizationStore::new();
+        let id = store
+            .create(
+                OperationHash(vec![1]),
+                vec![
+                    sample_requirement(),
+                    Requirement {
+                        id: RequirementId::new("R2"),
+                        resolver_kind: "test".into(),
+                        attribute: "policy.approved".into(),
+                        details: None,
+                        satisfied: None,
+                        provenance: None,
+                        target_principal: None,
+                    },
+                ],
+                100,
+            )
+            .unwrap();
+        store
+            .submit_value(
+                &id,
+                &RequirementId::new("R1"),
+                SatisfiedValue::Boolean(true),
+                provenance_with(Some("d-1")),
+                101,
+            )
+            .unwrap();
+        let snap = store
+            .submit_value(
+                &id,
+                &RequirementId::new("R2"),
+                SatisfiedValue::Boolean(true),
+                provenance_with(Some("d-2")),
+                102,
+            )
+            .unwrap();
+        assert_eq!(snap.version, 2);
+        assert!(snap.requirements.iter().all(|r| r.satisfied.is_some()));
+    }
+
+    #[test]
+    fn snapshot_round_trip_preserves_response_index() {
+        // The dedup index must round-trip so a Continuity restore
+        // sees the same conflict semantics as the pre-restart
+        // instance.
+        let store = MemoryAuthorizationStore::new();
+        let id = store
+            .create(OperationHash(vec![1]), vec![sample_requirement()], 100)
+            .unwrap();
+        store
+            .submit_value(
+                &id,
+                &RequirementId::new("R1"),
+                SatisfiedValue::Boolean(true),
+                provenance_with(Some("delivery-42")),
+                101,
+            )
+            .unwrap();
+        let bytes = store.to_bytes();
+        let restored = MemoryAuthorizationStore::from_bytes(&bytes).unwrap();
+        // A divergent redelivery still gets the ResponseIdConflict.
+        let err = restored
+            .submit_value(
+                &id,
+                &RequirementId::new("R1"),
+                SatisfiedValue::Boolean(false),
+                provenance_with(Some("delivery-42")),
+                102,
+            )
+            .unwrap_err();
+        assert!(matches!(err, StoreError::ResponseIdConflict { .. }));
     }
 
     #[test]
