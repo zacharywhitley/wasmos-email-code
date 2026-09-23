@@ -2342,9 +2342,11 @@ fn emit_outer_import_wrapper_component(
     // pre-existing actionable diagnostic — the operator sees which
     // name blocked synthesis and why. This lets partial synthesis
     // still surface a good error rather than emit an invalid wrapper.
-    let synthesized_unions: HashMap<String, wasm_encoder::InstanceType> =
-        match try_synthesize_all_shared_unions(&source_shapes, &plan_order, blob_bytes) {
-            Ok(m) => m,
+    let (synthesized_unions, soft_refused_union_names): (
+        HashMap<String, wasm_encoder::InstanceType>,
+        Vec<String>,
+    ) = match try_synthesize_all_shared_unions(&source_shapes, &plan_order, blob_bytes) {
+            Ok(pair) => pair,
             Err(unsynthesizable) => {
                 // Fall back to the pre-existing diagnostic — it
                 // enumerates per-source missing exports the operator
@@ -3098,6 +3100,35 @@ fn emit_outer_import_wrapper_component(
         while let Some(s) = src {
             let _ = write!(msg, " — {s}");
             src = s.source();
+        }
+        // Augment: when the failure follows a soft-refused union
+        // synthesis, the operator's actionable next step is to
+        // pre-compose each source with a wasi-stack (or equivalent)
+        // subcomponent that satisfies the disjoint-method-set import
+        // before including them in the outer compose.  Without this
+        // hint the wasmparser message "missing expected export
+        // [method]X" reads as a mysterious internal invariant
+        // violation.
+        if !soft_refused_union_names.is_empty()
+            && msg.contains("type mismatch for import")
+        {
+            let _ = write!(
+                msg,
+                "\n\nhint: union synthesis soft-refused {} — the wrapper's declared \
+                 import comes from first-emit-wins, so any method a later source \
+                 declares but the first-emitter doesn't shows up here as a \
+                 type-mismatch missing-export.  Workaround: pre-compose each \
+                 source with a subcomponent that satisfies the disjoint methods \
+                 (e.g. plug a wasi-stack that provides the union method set) \
+                 before including it in the outer compose.  See \
+                 [[compose_wasi_io_streams_026_skew]] for the design-level fix \
+                 (rename+rewire) that supersedes this workaround.",
+                soft_refused_union_names
+                    .iter()
+                    .map(|n| format!("{n:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
         }
         return Err(Error::new(ErrorCode::EmitCompositionFailed, msg));
     }
@@ -4247,11 +4278,16 @@ impl std::fmt::Display for SynthesisError {
 /// returned map (the pre-existing canonical machinery handles those
 /// correctly). All-equal-shape names also do not appear (no
 /// synthesis needed; first-emit-wins is safe).
+/// Returns `(synthesized_unions, soft_refused_names)`.  The second
+/// tuple element carries names for which union-synth soft-refused
+/// (SubResource-unbridgeable) so downstream first-emit-wins can take
+/// over; the compose emitter records these for the wasmparser
+/// diagnostic augmentation path (see `augment_pass4_error`).
 fn try_synthesize_all_shared_unions(
     source_shapes: &HashMap<String, HashMap<String, HashSet<String>>>,
     plan_order: &[String],
     blob_bytes: &HashMap<String, Vec<u8>>,
-) -> Result<HashMap<String, wasm_encoder::InstanceType>, String> {
+) -> Result<(HashMap<String, wasm_encoder::InstanceType>, Vec<String>), String> {
     // Enumerate names that are shared across ≥2 sources AND have no
     // strict-superset canonical (the "mixed-shape" case from
     // select_canonical_sources' doc).
@@ -4284,6 +4320,7 @@ fn try_synthesize_all_shared_unions(
     mixed_shape_names.sort();
 
     let mut out: HashMap<String, wasm_encoder::InstanceType> = HashMap::new();
+    let mut soft_refused: Vec<String> = Vec::new();
     for name in mixed_shape_names {
         // Load each source's InstanceTypeDeclaration list for this
         // import name in one bytes-owning scope so the borrowed
@@ -4355,13 +4392,19 @@ fn try_synthesize_all_shared_unions(
                 //
                 // The trace hint is emitted to stderr under an env
                 // gate so operators can see what's being soft-refused
-                // without hunting for it in a diagnostic dump.
+                // without hunting for it in a diagnostic dump.  The
+                // name is also recorded in `soft_refused` so if the
+                // wrapper subsequently fails wasmparser validation
+                // for a disjoint-method-set reason, the diagnostic
+                // knows to augment its message with the concrete
+                // workaround.
                 if std::env::var_os("WASMOS_COMPOSE_TRACE").is_some() {
                     eprintln!(
                         "wasmos-compose: soft-refuse union {name:?} \
                          (subresource-unbridgeable) — first-emit-wins takes over"
                     );
                 }
+                soft_refused.push(name.clone());
                 continue;
             }
             Err(_) => {
@@ -4375,7 +4418,7 @@ fn try_synthesize_all_shared_unions(
             }
         }
     }
-    Ok(out)
+    Ok((out, soft_refused))
 }
 
 /// Walk `bytes` and return the top-level `ComponentType::Instance`
