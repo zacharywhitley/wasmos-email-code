@@ -151,3 +151,55 @@ world verifier-verify-only {
     // of the world's surface.
     export verify;
 }
+
+/// The `verifier-runtime-lite` world is what
+/// `fc-runtime-wasmtime-v48`'s `wasmtime::component::bindgen!`
+/// invocation binds against, once ADR-0029 Slice 4b has moved
+/// `fortunecookie:authorization/grants@0.1.0`,
+/// `fortunecookie:broker/registry@0.1.0`, and
+/// `fortunecookie:evidence/signatures@0.1.0` off the bindgen! path
+/// and onto the wasmos-native install helpers in
+/// `fc-runtime-wasmtime-v48/src/wasmos_install.rs`.
+///
+/// # What differs from `verifier`
+///
+/// The wide `verifier` world (above) declares every import + export
+/// the runtime can wire onto a guest. This narrower world drops the
+/// three FortuneCookie sibling-package imports the wasmos path now
+/// installs directly on the linker; keeping them in bindgen! would
+/// double-register the interface at instantiate time (wasmtime trips
+/// on the duplicate).
+///
+/// Guests still target the wide `verifier` world (their WIT metadata
+/// declares imports from those three interfaces); the linker
+/// satisfies the guest's imports through the wasmos install path
+/// instead of through the bindgen-generated `add_to_linker`.
+///
+/// Follow-on Slice 4c drops `import context` too and installs the
+/// `fortunecookie:types/context@0.1.0` interface (with its `ctx`
+/// resource) through the wasmos resource-aware sync bridge; the wide
+/// `verifier` world stays the guest-facing target throughout.
+///
+/// Normative reference: FC-0004 § World; ADR-0029 § Slice 4.
+world verifier-runtime-lite {
+    // FortuneCookie context and shared types. Kept on bindgen! for
+    // now — Slice 4c retires them by installing
+    // `fortunecookie:types/context@0.1.0` via the resource-aware
+    // wasmos bridge.
+    import types;
+    import context;
+
+    // FC-0004 § World WASI baseline. Same subset the wide `verifier`
+    // world imports; installed through `wasmtime_wasi::p2::add_to_linker_sync`
+    // at the executor.
+    import wasi:clocks/wall-clock@0.2.6;
+    import wasi:clocks/monotonic-clock@0.2.6;
+    import wasi:random/random@0.2.6;
+
+    // Guest exports — identical to the wide `verifier` world.
+    export verify;
+    export produce;
+    export explain;
+    export delegate;
+    export fortunecookie:authorization/authorizer@0.1.0;
+}
