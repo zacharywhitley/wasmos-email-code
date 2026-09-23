@@ -384,6 +384,12 @@ mod continuity_impl {
                 requirements,
                 created_at: now,
                 updated_at: now,
+                // FC-0029 §47 — fresh requests start at version 0.
+                // The continuity backend's mutating paths (submit_value,
+                // set_state, add_requirement) MUST bump this counter
+                // on every commit; the reference MemoryStore's tests
+                // are the shape-spec continuity should mirror.
+                version: 0,
             };
             let events = vec![AuthorizationEvent {
                 request_id: id.clone(),

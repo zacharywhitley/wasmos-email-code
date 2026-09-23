@@ -1557,6 +1557,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-authz-metrics"
+version = "0.1.0"
+dependencies = [
+ "fc-audit",
+]
+
+[[package]]
 name = "fc-authz-request"
 version = "0.1.0"
 dependencies = [
@@ -2198,6 +2205,30 @@ dependencies = [
  "fc-authz-request",
  "serde",
  "thiserror 2.0.19",
+]
+
+[[package]]
+name = "fc-resolver-attestation"
+version = "0.1.0"
+dependencies = [
+ "fc-authz-request",
+ "fc-resolver",
+]
+
+[[package]]
+name = "fc-resolver-credential"
+version = "0.1.0"
+dependencies = [
+ "fc-authz-request",
+ "fc-resolver",
+]
+
+[[package]]
+name = "fc-resolver-external"
+version = "0.1.0"
+dependencies = [
+ "fc-authz-request",
+ "fc-resolver",
 ]
 
 [[package]]
