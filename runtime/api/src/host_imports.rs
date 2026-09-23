@@ -572,6 +572,36 @@ pub trait HostCall: Send + Sync + 'static {
     ) -> RuntimeResult<()> {
         Ok(())
     }
+
+    /// Belt-and-suspenders marker so adapters can detect at wire time
+    /// whether an [`Arc<dyn HostCall>`] was actually a
+    /// [`SyncHostCallAdapter`]-wrapped [`SyncHostCall`] (registered via
+    /// [`HostImports::register_sync`]) rather than a generic async
+    /// impl (registered via [`HostImports::register`]).
+    ///
+    /// Under [`crate::RuntimeConfig::sync_dispatch`], the adapter
+    /// polls host handlers via `now_or_never` with no executor. A
+    /// generic async impl whose body contains a real `.await` on a
+    /// wakeable primitive will return `Poll::Pending` on first poll
+    /// and panic at dispatch time. The `register` docstring above
+    /// spells this contract out, but there is no compile-time way to
+    /// enforce it — `register` takes `Arc<dyn HostCall>` and can't
+    /// tell a Ready-on-first-poll async body from a genuinely-async
+    /// one.
+    ///
+    /// `is_sync` is the runtime hook adapters use to surface a
+    /// diagnostic at wire time when the sync_dispatch + async-register
+    /// combo shows up. Default returns `false` (async), matching the
+    /// async-by-default trait shape.
+    /// [`SyncHostCallAdapter`] overrides to return `true`.
+    ///
+    /// The method deliberately takes `&self` rather than a `Self`
+    /// generic so it dispatches through the vtable on `dyn HostCall`
+    /// — the adapter iterates `HostImports::iter()` and calls this on
+    /// the trait object directly, without knowing the concrete type.
+    fn is_sync(&self) -> bool {
+        false
+    }
 }
 
 /// The set of host interfaces a caller is registering for a specific
@@ -1105,6 +1135,16 @@ impl<S: SyncHostCall> HostCall for SyncHostCallAdapter<S> {
         // no-op without any per-consumer boilerplate.
         self.inner.on_resource_drop(ctx, resource_name, rep)
     }
+
+    /// Override the trait default: a [`SyncHostCallAdapter`] wraps
+    /// a genuine [`SyncHostCall`], so it is guaranteed
+    /// Ready-on-first-poll under `sync_dispatch`. Consumers who reach
+    /// this path via [`HostImports::register_sync`] therefore never
+    /// trigger the adapter's `sync_dispatch + async-register`
+    /// diagnostic.
+    fn is_sync(&self) -> bool {
+        true
+    }
 }
 
 /// Builder that assembles per-method sync handlers into a single
@@ -1269,6 +1309,18 @@ impl HostCall for BuiltSyncHostCall {
                 )))
             }
         }
+    }
+
+    /// Override the trait default: every registered handler in a
+    /// [`SyncHostCallBuilder`] is a [`SyncMethodHandler`] or
+    /// [`SyncTypedMethodHandler`] — the `async fn call` body above
+    /// returns `Ready` on first poll, so this builder's output is
+    /// safe under `sync_dispatch`. Consumers registering the resulting
+    /// `Arc<dyn HostCall>` via [`HostImports::register`] (rather than
+    /// `register_sync`) therefore don't trigger the adapter's
+    /// diagnostic.
+    fn is_sync(&self) -> bool {
+        true
     }
 }
 
@@ -2307,5 +2359,114 @@ mod reentry_tests {
             .call_export_sync("some:iface/thing#exec", &[])
             .expect("stub returns Ok");
         assert_eq!(result, vec![Value::U32(200)]);
+    }
+}
+
+#[cfg(test)]
+mod is_sync_tests {
+    //! `HostCall::is_sync` is the runtime hook adapters use under
+    //! `RuntimeConfig::sync_dispatch` to surface an async-registration
+    //! diagnostic at wire time (v48 adapter's `wire_host_imports`
+    //! emits the warning). These tests lock the trait-default `false`
+    //! + `SyncHostCallAdapter`-override `true` shape so an adapter's
+    //! belt-and-suspenders check stays load-bearing.
+    use super::*;
+    use async_trait::async_trait;
+
+    struct AsyncStub;
+    #[async_trait]
+    impl HostCall for AsyncStub {
+        async fn call(
+            &self,
+            _ctx: &mut HostCallContext<'_>,
+            _method: &str,
+            _args: Vec<Value>,
+        ) -> RuntimeResult<Vec<Value>> {
+            Ok(Vec::new())
+        }
+    }
+
+    struct SyncStub;
+    impl SyncHostCall for SyncStub {
+        fn call(
+            &self,
+            _ctx: &mut HostCallContext<'_>,
+            _method: &str,
+            _args: Vec<Value>,
+        ) -> RuntimeResult<Vec<Value>> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn async_hostcall_reports_is_sync_false() {
+        let handler: Arc<dyn HostCall> = Arc::new(AsyncStub);
+        assert!(
+            !handler.is_sync(),
+            "the trait default is_sync should return false for a plain async HostCall"
+        );
+    }
+
+    #[test]
+    fn sync_hostcall_adapter_reports_is_sync_true() {
+        let handler: Arc<dyn HostCall> = Arc::new(SyncHostCallAdapter::new(SyncStub));
+        assert!(
+            handler.is_sync(),
+            "SyncHostCallAdapter must override is_sync to return true — this is what \
+             the v48 adapter's sync_dispatch diagnostic keys on to skip the warning"
+        );
+    }
+
+    #[test]
+    fn register_sync_produces_is_sync_true_entry() {
+        let imports = HostImports::new().register_sync("example:host/iface", SyncStub);
+        let (_, handler) = imports.iter().next().expect("one registration");
+        assert!(
+            handler.is_sync(),
+            "register_sync wraps in SyncHostCallAdapter, so the stored Arc<dyn HostCall> \
+             must report is_sync == true"
+        );
+    }
+
+    #[test]
+    fn register_async_produces_is_sync_false_entry() {
+        let imports =
+            HostImports::new().register("example:host/iface", Arc::new(AsyncStub) as _);
+        let (_, handler) = imports.iter().next().expect("one registration");
+        assert!(
+            !handler.is_sync(),
+            "register accepts a raw Arc<dyn HostCall>; a plain async handler must report \
+             is_sync == false so the v48 adapter surfaces its diagnostic under sync_dispatch"
+        );
+    }
+
+    #[test]
+    fn sync_hostcall_builder_reports_is_sync_true() {
+        let handler = SyncHostCallBuilder::new()
+            .method(
+                "noop",
+                sync_method_handler!(|_ctx, _args| Ok(Vec::new())),
+            )
+            .build();
+        assert!(
+            handler.is_sync(),
+            "BuiltSyncHostCall's `async fn call` body is a synchronous dispatch — its \
+             future returns Ready on first poll, so is_sync is true"
+        );
+    }
+
+    #[test]
+    fn host_call_builder_reports_is_sync_false() {
+        let handler = HostCallBuilder::new()
+            .method(
+                "noop",
+                method_handler!(|_ctx, _args| async move { Ok(Vec::new()) }),
+            )
+            .build();
+        assert!(
+            !handler.is_sync(),
+            "BuiltHostCall's methods are genuinely async (MethodFuture), so is_sync stays \
+             at the trait default false"
+        );
     }
 }

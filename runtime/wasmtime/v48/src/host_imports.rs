@@ -285,6 +285,39 @@ pub(crate) fn wire_host_imports(
         return Ok(());
     }
 
+    // Belt-and-suspenders diagnostic (2026-09-23): under
+    // `sync_dispatch = true`, every registered handler MUST be
+    // Ready-on-first-poll — the sync wire polls handlers via
+    // `now_or_never` with no executor, and a genuinely async body
+    // returning `Poll::Pending` panics at dispatch time (see
+    // `poll_sync_handler` above). The contract is spelled out in
+    // `HostImports::register`'s docstring, but `register` accepts
+    // `Arc<dyn HostCall>` and can't enforce it at compile time.
+    //
+    // `HostCall::is_sync` is the runtime hook: `SyncHostCallAdapter`
+    // (constructed by `register_sync`) overrides to return `true`;
+    // the trait's default `false` covers any generic `HostCall` impl
+    // registered via `register`. Iterate the registrations and warn
+    // for each async handler under sync_dispatch — consumers who KNOW
+    // their async body is Ready-on-first-poll (e.g. a hand-written
+    // `impl HostCall` that just wraps a sync backend without an
+    // `.await`) may still run; the diagnostic surfaces the mismatch
+    // so the migration to `register_sync` is visible in the log.
+    if sync_dispatch {
+        for (iface_name, handler) in imports.iter() {
+            if !handler.is_sync() {
+                eprintln!(
+                    "[wasmos:sync_dispatch] warning: interface `{iface_name}` was registered via\n\
+                     `HostImports::register` with an async handler. Under sync_dispatch, handlers\n\
+                     are polled via `now_or_never` — any real `.await` on a wakeable primitive\n\
+                     will PANIC at dispatch time. Migrate this handler to `register_sync` (with\n\
+                     a `SyncHostCall` impl) to make the contract visible at the type level.\n\
+                     See `HostImports::register` docstring for the full contract."
+                );
+            }
+        }
+    }
+
     // Cross-interface resource-type deduplication. A WIT `use
     // runtime.{cast-callback};` in `catalog` means `catalog`'s
     // cast-callback IS the same type as `runtime`'s cast-callback,
