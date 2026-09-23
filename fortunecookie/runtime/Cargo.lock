@@ -2268,6 +2268,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-runtime-host"
+version = "0.1.0"
+dependencies = [
+ "fc-broker",
+ "fc-broker-registry",
+ "fc-manifest",
+ "fc-signature",
+ "thiserror 2.0.19",
+ "wasmos-runtime-api",
+]
+
+[[package]]
 name = "fc-runtime-wasmtime-v48"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,24 @@
+[package]
+name        = "fc-runtime-host"
+version     = "0.1.0"
+description = "ADR-0029 wasmos-native host binding for the FortuneCookie sibling packages the FC-0004 verifier world imports (fortunecookie:authorization/grants, fortunecookie:broker/registry, fortunecookie:evidence/signatures, and the ctx-carrying fortunecookie:types/context). Successor arc to the bindgen! invocation in fc-runtime-wasmtime-v48."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# fc-runtime-host is the runtime-neutral home for the FortuneCookie
+# sibling-package host trait impls. Callers wire the collection into
+# any wasmos runtime (v48, edge, WAMR, browser) by chaining each
+# `install_on(HostImports)` — no wasmtime types appear in the trait
+# signatures. The wasmtime executor at fc-runtime-wasmtime-v48 will
+# migrate onto these paths, retiring its bindgen! invocation, over
+# the multi-session arc documented in the audit doc.
+[dependencies]
+fc-broker          = { path = "../fc-broker" }
+fc-broker-registry = { path = "../fc-broker-registry" }
+fc-manifest        = { path = "../fc-manifest" }
+fc-signature       = { path = "../fc-signature" }
+wasmos-runtime-api = { path = "../../../../runtime/api" }
+thiserror.workspace          = true
