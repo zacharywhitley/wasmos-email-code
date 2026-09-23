@@ -43,6 +43,19 @@ wasmtime-lts = ["dep:wasmos-runtime-wasmtime-v48"]
 # shipped; bumps first when 49+ lands.
 wasmtime-edge = ["dep:wasmos-runtime-wasmtime-edge"]
 
+# Sync-facade wrappers. Opt-in for consumers whose entire surface is
+# sync (e.g. `Lookup` traits, axum handlers, CLI dispatch) — routes
+# them through the selected adapter's `SyncRuntime` / `SyncInstance`
+# block-on wrappers so they don't need to name the adapter crate
+# directly. Only meaningful for async-native adapters that expose a
+# sync facade; sync-native adapters (WAMR) will re-export their
+# native handles under the same names to preserve the abstraction.
+#
+# Today only the wasmtime-lts adapter carries a sync facade — mixing
+# `sync-facade` with an adapter that lacks it is caught at build
+# time by the compile_error alternation in src/lib.rs.
+sync-facade = ["wasmos-runtime-wasmtime-v48?/sync-facade"]
+
 # Future feature flags corresponding to future adapters:
 #
 # wamr    = ["dep:wasmos-runtime-wamr"]     # WAMR adapter
