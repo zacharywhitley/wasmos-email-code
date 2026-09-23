@@ -58,6 +58,102 @@ use std::sync::Arc;
 
 use futures::future::FutureExt;
 use tokio::runtime::Runtime as TokioRuntime;
+
+/// Construct the private tokio multi-thread runtime `SyncRuntime`
+/// wraps.
+///
+/// `TokioRuntime::new()` calls `Runtime::new` which builds a
+/// multi-thread scheduler. When the CALLER thread is already inside
+/// another tokio runtime (`#[tokio::test]`, an axum handler, any
+/// async context), constructing the new runtime panics with
+/// `Cannot start a runtime from within a runtime.`. That panic
+/// blocks every `SyncRuntime::new` call made from within an outer
+/// runtime — which is the natural pattern for test setup and any
+/// consumer that mixes sync + async in the same process.
+///
+/// Fix: build the runtime on a dedicated OS thread via
+/// `std::thread::scope`. That thread is never inside a tokio
+/// scheduler, so `Runtime::new` runs unconditionally safely; scope
+/// joins before returning, so no reference to the caller-context
+/// leaks into the child thread. The constructed `TokioRuntime` is
+/// still usable from any thread once returned.
+fn build_private_tokio_runtime(caller: &'static str) -> RuntimeResult<TokioRuntime> {
+    let mut slot: Option<Result<TokioRuntime, std::io::Error>> = None;
+    let slot_ref = &mut slot;
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            *slot_ref = Some(TokioRuntime::new());
+        });
+    });
+    slot.expect("std::thread::scope joined").map_err(|e| {
+        RuntimeError::msg(format!(
+            "{caller}: build private tokio runtime: {e}"
+        ))
+    })
+}
+
+/// Block on `fut` using `tokio_rt`, isolating from any outer tokio
+/// runtime the caller might already be inside.
+///
+/// The naive `tokio_rt.block_on(fut)` panics with
+/// `Cannot start a runtime from within a runtime.` when the caller
+/// thread is already driving a tokio runtime — the exact scenario
+/// every sync-over-async facade hits when consumers mix async code
+/// (axum handlers, `#[tokio::test]`) with sync code (this facade,
+/// `Lookup`, `NpiCatalog`, `#[host_iface(sync)]`-style host bindings).
+///
+/// Isolation strategy depends on the outer runtime's flavor:
+///
+/// - **Multi-thread outer runtime**: use
+///   [`tokio::task::block_in_place`] to move the current thread
+///   aside from the outer scheduler while we `block_on` our private
+///   runtime. Cheap — no extra thread.
+///
+/// - **Current-thread outer runtime** (or no runtime at all): use
+///   a scoped OS thread via [`std::thread::scope`]. The child thread
+///   has no runtime context, so `block_on` is safe there.
+///
+/// The choice is made at each call site by asking the outer runtime
+/// directly (via a `try_current().and_then(Handle::runtime_flavor)`
+/// probe — falls back to the OS-thread path on error).
+fn safe_block_on<F: std::future::Future + Send>(
+    tokio_rt: &TokioRuntime,
+    fut: F,
+) -> F::Output
+where
+    F::Output: Send,
+{
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle)
+            if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread =>
+        {
+            tokio::task::block_in_place(|| tokio_rt.block_on(fut))
+        }
+        Ok(_) => {
+            // Current-thread outer runtime — block_in_place would
+            // panic. Detach to a fresh OS thread instead.
+            block_on_via_scoped_thread(tokio_rt, fut)
+        }
+        Err(_) => tokio_rt.block_on(fut),
+    }
+}
+
+fn block_on_via_scoped_thread<F: std::future::Future + Send>(
+    tokio_rt: &TokioRuntime,
+    fut: F,
+) -> F::Output
+where
+    F::Output: Send,
+{
+    let mut slot: Option<F::Output> = None;
+    let slot_ref = &mut slot;
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            *slot_ref = Some(tokio_rt.block_on(fut));
+        });
+    });
+    slot.expect("std::thread::scope joined")
+}
 use wasmos_runtime_api::{
     CompileOptions, CompiledComponent, ComponentSource, ExecutionContext, HttpRequest,
     HttpResponse, Instance, RuntimeConfig, RuntimeError, RuntimeMetadata, RuntimeResult, Value,
@@ -110,11 +206,7 @@ impl SyncRuntime {
     /// [`SyncInstance`] it produces — dropped when the last
     /// reference goes away.
     pub fn new(config: RuntimeConfig) -> RuntimeResult<Self> {
-        let tokio_rt = TokioRuntime::new().map_err(|e| {
-            RuntimeError::msg(format!(
-                "SyncRuntime::new: build private tokio runtime: {e}"
-            ))
-        })?;
+        let tokio_rt = build_private_tokio_runtime("SyncRuntime::new")?;
         let inner = WasmtimeV48Runtime::new(config)?;
         Ok(Self {
             inner,
@@ -126,11 +218,7 @@ impl SyncRuntime {
     /// consumer wants to configure the adapter directly and then
     /// hand it to the sync facade.
     pub fn from_runtime(inner: WasmtimeV48Runtime) -> RuntimeResult<Self> {
-        let tokio_rt = TokioRuntime::new().map_err(|e| {
-            RuntimeError::msg(format!(
-                "SyncRuntime::from_runtime: build private tokio runtime: {e}"
-            ))
-        })?;
+        let tokio_rt = build_private_tokio_runtime("SyncRuntime::from_runtime")?;
         Ok(Self {
             inner,
             tokio_rt: Arc::new(tokio_rt),
@@ -148,8 +236,10 @@ impl SyncRuntime {
         source: ComponentSource,
         options: CompileOptions,
     ) -> RuntimeResult<CompiledComponent> {
-        self.tokio_rt
-            .block_on(self.inner.compile_component(source, options))
+        safe_block_on(
+            &self.tokio_rt,
+            self.inner.compile_component(source, options),
+        )
     }
 
     /// Sync mirror of [`Runtime::instantiate`]. Returns a
@@ -159,9 +249,7 @@ impl SyncRuntime {
         component: &CompiledComponent,
         context: ExecutionContext,
     ) -> RuntimeResult<SyncInstance> {
-        let inst = self
-            .tokio_rt
-            .block_on(self.inner.instantiate(component, context))?;
+        let inst = safe_block_on(&self.tokio_rt, self.inner.instantiate(component, context))?;
         Ok(SyncInstance {
             inner: inst,
             tokio_rt: Arc::clone(&self.tokio_rt),
@@ -217,7 +305,7 @@ impl SyncInstance {
         if self.sync_dispatch {
             sync_dispatch_now_or_never(self.inner.call_export(name, args), "call_export")
         } else {
-            self.tokio_rt.block_on(self.inner.call_export(name, args))
+            safe_block_on(&self.tokio_rt, self.inner.call_export(name, args))
         }
     }
 
@@ -228,7 +316,7 @@ impl SyncInstance {
         if self.sync_dispatch {
             sync_dispatch_now_or_never(self.inner.call_wasi_command(), "call_wasi_command")
         } else {
-            self.tokio_rt.block_on(self.inner.call_wasi_command())
+            safe_block_on(&self.tokio_rt, self.inner.call_wasi_command())
         }
     }
 
@@ -260,8 +348,10 @@ impl SyncInstance {
                 "call_wasi_http_incoming_handler",
             )
         } else {
-            self.tokio_rt
-                .block_on(self.inner.call_wasi_http_incoming_handler(request))
+            safe_block_on(
+                &self.tokio_rt,
+                self.inner.call_wasi_http_incoming_handler(request),
+            )
         }
     }
 
