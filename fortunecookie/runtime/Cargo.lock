@@ -1708,26 +1708,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fc-broker-http-wasmtime"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "fc-broker",
- "fc-broker-http",
- "http 1.4.2",
- "http-body-util",
- "hyper",
- "tempfile",
- "thiserror 2.0.19",
- "wasmtime",
- "wasmtime-wasi",
- "wasmtime-wasi-http",
- "wat",
- "wit-component 0.251.0",
- "wit-parser 0.251.0",
-]
-
-[[package]]
 name = "fc-broker-registry"
 version = "0.1.0"
 dependencies = [
