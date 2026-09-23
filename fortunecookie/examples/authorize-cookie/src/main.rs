@@ -72,7 +72,7 @@ use fc_broker_fs::{
 };
 use fc_context::{Decision, Explanation, Severity};
 use fc_manifest::{ComponentRole, Principal};
-use fc_runtime_wasmtime::WasmtimeExecutor;
+use fc_runtime_wasmtime_v48::WasmtimeExecutor;
 use fc_signer_software::Ed25519Signer;
 use fc_testing::{
     GuestConstraint, InterfaceIdSpec, ManifestBuilder, Phase6GuestBuilder, RequestedGrantSpec,

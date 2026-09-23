@@ -110,8 +110,8 @@ Every step prints a heading. Numbers below match the console output.
    [`fc_context::Decision::Allow`] iff both checks succeeded. The
    guest is wrapped into a Component-Model component through the
    same `wit-component` embed / encode pipeline
-   `fc-runtime-wasmtime`'s own reflection guest tests use, then run
-   through [`fc_runtime_wasmtime::WasmtimeExecutor::with_broker_registry`].
+   `fc-runtime-wasmtime-v48`'s own reflection guest tests use, then run
+   through [`fc_runtime_wasmtime_v48::WasmtimeExecutor::with_broker_registry`].
    The demo asserts the returned decision is `Allow`.
 
 6. **Guest reflection: `has(wasi:clocks/wall-clock@0.2.6)`.** Same
@@ -120,7 +120,7 @@ Every step prints a heading. Numbers below match the console output.
    returns [`fc_context::Decision::Abstain`]. This step proves the
    reflection surface is a real membership check — not a hard-coded
    "yes" — and mirrors the third reflection guest test in
-   `runtime/crates/fc-runtime-wasmtime/src/tests.rs`.
+   `runtime/crates/fc-runtime-wasmtime-v48/src/tests.rs`.
 
 7. **Dynamic host materialisation via registry lookup.** The guest
    picked an interface by reflection; the host now resolves the same
@@ -136,8 +136,8 @@ Every step prints a heading. Numbers below match the console output.
 The guest is a real WAT-authored core module wrapped into a real
 Component-Model component — no `build.rs`, no external `.wasm`
 fixtures. It matches the exact canonical-ABI lowering the
-`fc-runtime-wasmtime` crate's own `reflection_guest` builder uses
-(see `runtime/crates/fc-runtime-wasmtime/src/tests.rs`), reproduced
+`fc-runtime-wasmtime-v48` crate's own `reflection_guest` builder uses
+(see `runtime/crates/fc-runtime-wasmtime-v48/src/tests.rs`), reproduced
 inline in `src/main.rs` so a reader can see the whole guest without
 chasing external tests:
 
@@ -244,7 +244,7 @@ versions and the deterministic Ed25519 seed. On macOS
   not add it to `runtime/Cargo.toml`'s `members`; the `crates/*` glob
   is reserved for reference-runtime crates.
 
-- **`fc-runtime-wasmtime` is owned by another agent this wave.** The
+- **`fc-runtime-wasmtime-v48` is owned by another agent this wave.** The
   demo does not modify that crate; it drives the shipped
   `WasmtimeExecutor` unchanged and only calls
   `with_broker_registry(...)` to hand the executor the

@@ -776,11 +776,11 @@ impl DelegateChain {
 /// [`WasmFixture::verifier_wat`] and every pre-built verifier fixture.
 ///
 /// This constant is a *copy* of the LOCAL WIT tree that lives under
-/// `runtime/crates/fc-runtime-wasmtime/wit/` (`types.wit`, `context.wit`,
+/// `runtime/crates/fc-runtime-wasmtime-v48/wit/` (`types.wit`, `context.wit`,
 /// `verify.wit`, and `world.wit` — the FC-0004 slice trimmed down to
 /// what the scaffold executor supports). Keeping the copy in-crate is
-/// deliberate: `fc-testing` must not depend on `fc-runtime-wasmtime`
-/// (that would create a `fc-testing → fc-runtime-wasmtime → fc-testing`
+/// deliberate: `fc-testing` must not depend on `fc-runtime-wasmtime-v48`
+/// (that would create a `fc-testing → fc-runtime-wasmtime-v48 → fc-testing`
 /// cycle via dev-deps) and must stay wasmtime-free so downstream tests
 /// without any wasm-execution need do not pay wasmtime's compile cost.
 ///
@@ -875,7 +875,7 @@ pub(crate) const WIT_CORE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../.
 ///
 /// # Why this exists
 ///
-/// Every wasm-consuming test in the workspace — in `fc-runtime-wasmtime`,
+/// Every wasm-consuming test in the workspace — in `fc-runtime-wasmtime-v48`,
 /// `fc-broker-fs-host`, and `examples/wasm-cookie` — currently
 /// re-implements the same ~40-line scaffold:
 ///
@@ -1119,7 +1119,7 @@ impl WasmFixture {
     /// The two `(pointer, length)` string slots that the canonical ABI
     /// expects for the `deny-reason` payload are left at their
     /// zero-initialised default values, which lift to `""` on the host
-    /// side. See `runtime/crates/fc-runtime-wasmtime/src/tests.rs`
+    /// side. See `runtime/crates/fc-runtime-wasmtime-v48/src/tests.rs`
     /// (`deny_component`) for the payload layout in full.
     pub fn deny_empty() -> Result<Self, TestingError> {
         Self::verifier_wat(
@@ -1132,7 +1132,7 @@ impl WasmFixture {
 
     /// Pre-built verifier fixture whose `verify` export traps
     /// immediately via `unreachable`. Wasmtime surfaces this as a
-    /// `Trap`; `fc-runtime-wasmtime` in turn wraps it as
+    /// `Trap`; `fc-runtime-wasmtime-v48` in turn wraps it as
     /// `WasmtimeExecutorError::Trap`.
     pub fn trap() -> Result<Self, TestingError> {
         Self::verifier_wat("    unreachable")
@@ -1157,7 +1157,7 @@ impl WasmFixture {
 /// FC-0005 Phase 6 guest fixture builder.
 ///
 /// Consolidates the WAT + `wit-component` embed / encode pipeline that
-/// `runtime/crates/fc-runtime-wasmtime/tests/phase6_exports.rs`
+/// `runtime/crates/fc-runtime-wasmtime-v48/tests/phase6_exports.rs`
 /// currently hand-rolls into a single, argument-parameterised API.
 /// Every helper returns owned `Vec<u8>` component bytes — the same
 /// shape a wit-bindgen-authored guest would produce — so callers can
@@ -1206,7 +1206,7 @@ impl WasmFixture {
 ///
 /// * `Phase6GuestBuilder` does not link, instantiate, or otherwise
 ///   execute the components it emits — those steps live in
-///   `fc-runtime-wasmtime`. See this crate's
+///   `fc-runtime-wasmtime-v48`. See this crate's
 ///   `tests/phase6_integration.rs` for an end-to-end example that
 ///   drives a produce guest through the runtime.
 /// * It does not vendor a `DelegationResult`-mirror conversion into
@@ -1299,7 +1299,7 @@ impl Phase6GuestBuilder {
 
     /// Emit a component that exports `delegate` and returns
     /// `Err(explanation)`. Mirrors the `delegate_guest_err` fixture
-    /// `runtime/crates/fc-runtime-wasmtime/tests/phase6_exports.rs`
+    /// `runtime/crates/fc-runtime-wasmtime-v48/tests/phase6_exports.rs`
     /// currently hand-rolls.
     pub fn delegate_err(explanation: Explanation) -> Result<Vec<u8>, TestingError> {
         let layout = wat_templates::delegate_err_layout(&explanation);
@@ -1370,7 +1370,7 @@ impl Phase6GuestBuilder {
     ///   world.
     ///
     /// Reach for `verify_wide_allow` instead when the caller drives the
-    /// guest through `fc_runtime_wasmtime::WasmtimeExecutor::execute`
+    /// guest through `fc_runtime_wasmtime_v48::WasmtimeExecutor::execute`
     /// or the native `fc_runtime::Executor` with a wide-world manifest
     /// — those entry points select the wide `verifier` world by name
     /// (see the runtime crate's bindgen invocation) and cannot lift a
@@ -1525,7 +1525,7 @@ impl Phase6GuestBuilder {
     /// field's only role in this helper is as an "expected" value the
     /// caller can assert on: build the fixture against a canned 32-byte
     /// id, drive the guest through
-    /// [`fc_runtime_wasmtime::WasmtimeExecutor::execute`], and check
+    /// [`fc_runtime_wasmtime_v48::WasmtimeExecutor::execute`], and check
     /// that `RuntimeResult.grants[0].component` equals the envelope's
     /// cookie id.
     ///

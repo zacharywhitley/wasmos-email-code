@@ -22,15 +22,15 @@ fc-broker-fs-wasmtime   = { path = "../../runtime/crates/fc-broker-fs-wasmtime" 
 # ahead of materialising, matching the runtime start-up sequence
 # FC-0015 § Migration path describes.
 fc-broker-registry      = { path = "../../runtime/crates/fc-broker-registry" }
-fc-runtime-wasmtime     = { path = "../../runtime/crates/fc-runtime-wasmtime" }
-# Drive wasmtime directly — fc-runtime-wasmtime does not yet expose a
+fc-runtime-wasmtime-v48     = { path = "../../runtime/crates/fc-runtime-wasmtime-v48" }
+# Drive wasmtime directly — fc-runtime-wasmtime-v48 does not yet expose a
 # per-Store hook for broker composition, so this example instantiates
 # the fusion component through wasmtime itself. The pin matches the
 # workspace's exact-pinned wasmtime version.
 wasmtime                = "=46.0.1"
 # Inline WAT -> core-module bytes at runtime + wrap them into a real
 # Component-Model component using the same embed / encode pipeline
-# `fc-runtime-wasmtime` and `fc-broker-fs-wasmtime` use in their tests.
+# `fc-runtime-wasmtime-v48` and `fc-broker-fs-wasmtime` use in their tests.
 wat                     = "1"
 wit-component           = "0.251"
 wit-parser              = "0.251"

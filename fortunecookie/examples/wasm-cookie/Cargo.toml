@@ -3,7 +3,7 @@ name        = "wasm-cookie"
 version     = "0.1.0"
 edition     = "2021"
 publish     = false
-description = "End-to-end demo: build a WebAssembly component targeting FC-0004, sign it, verify it, and execute it through fc-runtime-wasmtime."
+description = "End-to-end demo: build a WebAssembly component targeting FC-0004, sign it, verify it, and execute it through fc-runtime-wasmtime-v48."
 
 [dependencies]
 fc-manifest         = { path = "../../runtime/crates/fc-manifest" }
@@ -15,9 +15,9 @@ fc-testing          = { path = "../../runtime/crates/fc-testing" }
 fc-verify           = { path = "../../runtime/crates/fc-verify" }
 fc-context          = { path = "../../runtime/crates/fc-context" }
 fc-runtime          = { path = "../../runtime/crates/fc-runtime" }
-fc-runtime-wasmtime = { path = "../../runtime/crates/fc-runtime-wasmtime" }
+fc-runtime-wasmtime-v48 = { path = "../../runtime/crates/fc-runtime-wasmtime-v48" }
 # Inline WAT -> core-module bytes at runtime. The `wat` and `wit-component`
-# versions are pinned to the same series that `fc-runtime-wasmtime`'s
+# versions are pinned to the same series that `fc-runtime-wasmtime-v48`'s
 # dev-dependencies use, so component-encoder output stays byte-consistent
 # between this example and the runtime's own tests.
 wat                 = "1"

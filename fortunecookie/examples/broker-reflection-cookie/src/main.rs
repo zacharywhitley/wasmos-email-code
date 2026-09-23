@@ -27,7 +27,7 @@
 //!
 //! The guest is a small WAT-authored core module wrapped into a real
 //! Component-Model component through `wit-component`'s embed / encode
-//! pipeline — the same shape `fc-runtime-wasmtime`'s own reflection
+//! pipeline — the same shape `fc-runtime-wasmtime-v48`'s own reflection
 //! guest tests use, kept inline so a reader can see the entire wire
 //! path from `data` section to `has(...)` call.
 //!
@@ -52,7 +52,7 @@
 //!    Signature is a real Ed25519, keyed-trust verifier — matching
 //!    every other broker example in the tree.
 //! 5. Execute a WAT guest under
-//!    [`fc_runtime_wasmtime::WasmtimeExecutor`] that imports
+//!    [`fc_runtime_wasmtime_v48::WasmtimeExecutor`] that imports
 //!    `fortunecookie:broker/registry` and calls
 //!    `list-interfaces()` + `has(wasi:filesystem/types@0.2.6)`. Assert
 //!    the guest returned [`fc_context::Decision::Allow`], confirming
@@ -75,12 +75,12 @@
 //! `list-interfaces` and `has`, calls each, and encodes the result into
 //! a `Decision` discriminant at return-area byte offset 64. The
 //! canonical-ABI lowering matches the pattern in
-//! `runtime/crates/fc-runtime-wasmtime/src/tests.rs::reflection_guest`
+//! `runtime/crates/fc-runtime-wasmtime-v48/src/tests.rs::reflection_guest`
 //! (the same reference test suite FC-0016's Host impl is verified
-//! against). Because we cannot modify `fc-runtime-wasmtime` this wave,
+//! against). Because we cannot modify `fc-runtime-wasmtime-v48` this wave,
 //! we drive the guest through the shipped `WasmtimeExecutor` unchanged
 //! and only pass an `Arc<BrokerRegistry>` via
-//! [`fc_runtime_wasmtime::WasmtimeExecutor::with_broker_registry`].
+//! [`fc_runtime_wasmtime_v48::WasmtimeExecutor::with_broker_registry`].
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -103,7 +103,7 @@ use fc_broker_http::{
 use fc_broker_registry::{Broker, BrokerRegistry, RegistryError};
 use fc_context::Decision;
 use fc_manifest::{ComponentRole, Principal};
-use fc_runtime_wasmtime::WasmtimeExecutor;
+use fc_runtime_wasmtime_v48::WasmtimeExecutor;
 use fc_signer_software::Ed25519Signer;
 use fc_testing::ManifestBuilder;
 use fc_verify::{MemoryParentSource, Verifier};
@@ -298,7 +298,7 @@ fn make_attenuation_broker() -> Arc<AttenuationBroker> {
 //   fortunecookie:broker@0.1.0    -> registry.{list-interfaces, has}
 //   fortunecookie:authorization@0.1.0 -> grants.{interface-id, ...}
 //
-// The WIT text below is the same shape `fc-runtime-wasmtime`'s own
+// The WIT text below is the same shape `fc-runtime-wasmtime-v48`'s own
 // reflection guest tests embed — kept in-source so a reader sees the
 // whole guest without chasing external fixtures.
 // ---------------------------------------------------------------------------
@@ -604,7 +604,7 @@ fn reflection_guest(
 // ---------------------------------------------------------------------------
 
 /// Issue and verify a cookie whose sole component is the given
-/// pre-encoded guest bytes, run through `fc_runtime_wasmtime`'s
+/// pre-encoded guest bytes, run through `fc_runtime_wasmtime_v48`'s
 /// executor with the supplied broker registry, and return the final
 /// [`Decision`]. `component_name` names the guest inside the manifest.
 fn run_reflection_guest(
@@ -809,7 +809,7 @@ fn main() {
     // The WAT guest imports `fortunecookie:broker/registry` and calls
     // both `list-interfaces` and `has` before deciding. Passing the
     // registry through `with_broker_registry` is the only host-side
-    // wire needed — the FC-0016 Host impl in `fc-runtime-wasmtime`
+    // wire needed — the FC-0016 Host impl in `fc-runtime-wasmtime-v48`
     // does the rest (see the guest tests in that crate for coverage
     // of the same shape).
     println!("## 5. guest reflection: has(wasi:filesystem/types@0.2.6)");

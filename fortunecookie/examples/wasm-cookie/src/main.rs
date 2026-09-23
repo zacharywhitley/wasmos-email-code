@@ -1,6 +1,6 @@
 //! End-to-end demo: build a REAL WebAssembly Component from WAT, ship
 //! it through the FortuneCookie sign/verify pipeline, then execute it
-//! under `fc-runtime-wasmtime`.
+//! under `fc-runtime-wasmtime-v48`.
 //!
 //! Unlike `hello-cookie` / `delegated-cookie` / `audit-cookie` — which
 //! all drive `fc-runtime`'s native (closure) executor in Phase 6 —
@@ -35,7 +35,7 @@ use std::collections::BTreeMap;
 use fc_artifact::component_id;
 use fc_context::{Decision, DenyReason};
 use fc_manifest::{ComponentRole, Principal};
-use fc_runtime_wasmtime::{WasmtimeExecutor, WasmtimeExecutorError};
+use fc_runtime_wasmtime_v48::{WasmtimeExecutor, WasmtimeExecutorError};
 use fc_signer_software::Ed25519Signer;
 use fc_testing::ManifestBuilder;
 use fc_verify::Verifier;
@@ -75,7 +75,7 @@ fn signer_principal() -> Principal {
 
 // -------------------------------------------------------------------------
 // WIT embedded into every guest. Deliberately narrower than the WIT that
-// `fc-runtime-wasmtime` itself bindgens against — the guests here do not
+// `fc-runtime-wasmtime-v48` itself bindgens against — the guests here do not
 // use `wasi:random` and the FC-0004 world in this crate's own `wit/`
 // directory does not import it either. Keeping this in sync with the
 // runtime's local WIT ensures the encoder's world-selection matches the
@@ -144,8 +144,8 @@ world verifier {
 "#;
 
 /// Wrap a core-module WAT string into a WebAssembly Component targeting
-/// the FC-0004 `verifier` world. This mirrors `fc-runtime-wasmtime`'s
-/// own test scaffolding (see `runtime/crates/fc-runtime-wasmtime/src/tests.rs`)
+/// the FC-0004 `verifier` world. This mirrors `fc-runtime-wasmtime-v48`'s
+/// own test scaffolding (see `runtime/crates/fc-runtime-wasmtime-v48/src/tests.rs`)
 /// so the produced bytes are byte-identical to what the runtime tests
 /// themselves consume.
 fn wrap_verify_module(core_wat: &str) -> Vec<u8> {
@@ -291,7 +291,7 @@ enum ExecuteOutcome {
 
 /// Run one full pipeline: build a component, embed it in a manifest,
 /// sign with a real Ed25519 key, verify with real crypto, then execute
-/// under `fc-runtime-wasmtime`.
+/// under `fc-runtime-wasmtime-v48`.
 fn run_step(step: &Step<'_>) -> StepOutcome {
     // 1. Build the component bytes.
     let bytes = wrap_verify_module(step.core_wat);

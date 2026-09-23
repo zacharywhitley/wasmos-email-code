@@ -5,12 +5,12 @@
 //! tests in `fc-testing/src/lib.rs` — bytes parse cleanly as a wasm
 //! component, and the emitted world matches the intent. This test
 //! closes the loop by handing a `produce` guest to
-//! `fc_runtime_wasmtime::WasmtimeExecutor::execute_produce` and
+//! `fc_runtime_wasmtime_v48::WasmtimeExecutor::execute_produce` and
 //! asserting the attribute list the guest emitted round-trips verbatim
 //! through the canonical-ABI lift path.
 //!
-//! `fc-testing` depends on `fc-runtime-wasmtime` as a dev-dep purely
-//! to drive this test. `fc-runtime-wasmtime` already depends on
+//! `fc-testing` depends on `fc-runtime-wasmtime-v48` as a dev-dep purely
+//! to drive this test. `fc-runtime-wasmtime-v48` already depends on
 //! `fc-testing` as a dev-dep; dev-dependency cycles are permitted by
 //! cargo (they never participate in the library build graph) so both
 //! coexist cleanly.
@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 
 use fc_context::AttributeValue;
 use fc_manifest::{ComponentDecl, ComponentRole, ComponentSource, Principal};
-use fc_runtime_wasmtime::{WasmtimeExecutor, WasmtimeExecutorError};
+use fc_runtime_wasmtime_v48::{WasmtimeExecutor, WasmtimeExecutorError};
 use fc_testing::{
     build_signed_envelope, DelegationResult, GuestPrincipal, InterfaceIdSpec, ManifestBuilder,
     Phase6GuestBuilder, RequestedGrantSpec, RequestedGrantSpecRaw, StubSigner,
@@ -61,7 +61,7 @@ fn produce_guest_round_trips_attribute_list_through_execute_produce() {
 #[test]
 fn delegate_err_guest_round_trips_explanation_through_execute_delegate() {
     // The delegate role's err() branch is what
-    // `runtime/crates/fc-runtime-wasmtime/tests/phase6_exports.rs`
+    // `runtime/crates/fc-runtime-wasmtime-v48/tests/phase6_exports.rs`
     // (`delegate_guest_err`) hand-rolls today. Driving the fc-testing
     // helper through the same execute_delegate entry point confirms
     // the byte layout `delegate_err_layout` writes matches the shape
@@ -164,7 +164,7 @@ fn authorize_ok_guest_round_trips_grant_through_execute_authorize() {
     // `execute_authorize` confirms the fc-testing layout writer emits
     // bytes wit-bindgen's lift path recovers — the same round-trip the
     // hand-rolled `authorize_guest_ok_one_grant` fixture in
-    // `fc-runtime-wasmtime`'s phase6_exports.rs test asserts, but via
+    // `fc-runtime-wasmtime-v48`'s phase6_exports.rs test asserts, but via
     // the shared fc-testing helper.
     let spec = RequestedGrantSpec {
         component_id: [0xA5u8; 32],

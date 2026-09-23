@@ -7,7 +7,7 @@
 //!
 //! # Why is this a separate example?
 //!
-//! The [`fc_runtime_wasmtime::WasmtimeExecutor`] scaffolding only wires
+//! The [`fc_runtime_wasmtime_v48::WasmtimeExecutor`] scaffolding only wires
 //! the FC-0004 verifier world and the WASI baseline — it does not yet
 //! accept a per-`Store` hook for FC-0010 capability-broker composition.
 //! Wiring the `fortunecookie:broker-fs/fs` import requires calling
@@ -16,7 +16,7 @@
 //! There is no public helper on `WasmtimeExecutor` that lets a caller
 //! reach that `Linker`, so this example drives wasmtime directly.
 //!
-//! A future revision of `fc-runtime-wasmtime` that accepts a
+//! A future revision of `fc-runtime-wasmtime-v48` that accepts a
 //! `Fn(&mut Linker<T>)` broker-composition callback would collapse the
 //! bulk of this file down to a few lines. Until then this demo is the
 //! integration point.
@@ -468,7 +468,7 @@ fn wrap_fusion_component(core_wat: &str) -> Vec<u8> {
 //
 //   * `fortunecookie:core/{types, context}` — the FC-0004 verifier
 //     imports. We regenerate bindings for these here rather than
-//     reaching into `fc-runtime-wasmtime`'s private `generated` module.
+//     reaching into `fc-runtime-wasmtime-v48`'s private `generated` module.
 //   * `fortunecookie:broker-fs/fs` — the fs interface. We reuse
 //     `fc-broker-fs-wasmtime`'s public `add_to_linker`, so those
 //     bindings live in that crate and we do not re-bindgen them.
@@ -523,7 +523,7 @@ mod bindings {
         world: "verifier",
         path: "wit",
         with: {
-            // Same key shape `fc-runtime-wasmtime` uses:
+            // Same key shape `fc-runtime-wasmtime-v48` uses:
             //   "<ns>:<pkg>/<interface>[@<version>].<resource>"
             "fortunecookie:core/context@0.1.0.ctx": super::Ctx,
         },
@@ -588,7 +588,7 @@ impl wit_context::HostCtx for FusionHost {
         _severity: wit_types::Severity,
         _message: String,
     ) -> wasmtime::Result<()> {
-        // Advisory sink — matches fc-runtime-wasmtime's current
+        // Advisory sink — matches fc-runtime-wasmtime-v48's current
         // "discard everything" policy while the audit routing is
         // still being designed.
         Ok(())
@@ -756,28 +756,28 @@ fn run_verify(
     Ok(decision_from_wit(decision_wit))
 }
 
-/// Framing attribute bag — matches `fc-runtime-wasmtime`'s shape so a
+/// Framing attribute bag — matches `fc-runtime-wasmtime-v48`'s shape so a
 /// guest that later branches on framing keys sees the same values.
 fn framing(cookie_id: [u8; 32]) -> BTreeMap<String, fc_context::AttributeValue> {
     let mut out = BTreeMap::new();
     out.insert(
-        fc_runtime_wasmtime_framing_cookie_id().to_string(),
+        fc_runtime_wasmtime_v48_framing_cookie_id().to_string(),
         fc_context::AttributeValue::String(hex::encode(cookie_id)),
     );
     out.insert(
-        fc_runtime_wasmtime_framing_issuer().to_string(),
+        fc_runtime_wasmtime_v48_framing_issuer().to_string(),
         fc_context::AttributeValue::String(render_principal(&issuer_principal())),
     );
     out
 }
 
 /// Framing key surfaced through `ctx.get("fc.cookie.id")`.
-fn fc_runtime_wasmtime_framing_cookie_id() -> &'static str {
+fn fc_runtime_wasmtime_v48_framing_cookie_id() -> &'static str {
     "fc.cookie.id"
 }
 
 /// Framing key surfaced through `ctx.get("fc.cookie.issuer")`.
-fn fc_runtime_wasmtime_framing_issuer() -> &'static str {
+fn fc_runtime_wasmtime_v48_framing_issuer() -> &'static str {
     "fc.cookie.issuer"
 }
 

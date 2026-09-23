@@ -44,7 +44,7 @@ signature     = "2"
 [dev-dependencies]
 # Reference-impl integration test — the shipping wasmtime runtime driven
 # against every fixture in spec/conformance/fixtures/.
-fc-runtime-wasmtime = { path = "../fc-runtime-wasmtime" }
+fc-runtime-wasmtime-v48 = { path = "../fc-runtime-wasmtime-v48" }
 # Same deterministic-key helpers as the signatures generator, needed by
 # the verify_crypto sanity test.
 sha2         = "0.10"

@@ -26,12 +26,12 @@ fc-broker-http          = { path = "../../runtime/crates/fc-broker-http" }
 fc-broker-attenuation   = { path = "../../runtime/crates/fc-broker-attenuation" }
 fc-context              = { path = "../../runtime/crates/fc-context" }
 fc-runtime              = { path = "../../runtime/crates/fc-runtime" }
-fc-runtime-wasmtime     = { path = "../../runtime/crates/fc-runtime-wasmtime" }
+fc-runtime-wasmtime-v48     = { path = "../../runtime/crates/fc-runtime-wasmtime-v48" }
 tempfile                = "3"
 hex                     = "0.4"
 # Inline WAT -> core-module bytes at runtime. The `wat` and
 # `wit-component` versions are pinned to the same series that
-# `fc-runtime-wasmtime`'s dev-dependencies use, so the component-encoder
+# `fc-runtime-wasmtime-v48`'s dev-dependencies use, so the component-encoder
 # output stays byte-consistent between this example and the runtime's
 # own reflection guest tests.
 wat                     = "1"

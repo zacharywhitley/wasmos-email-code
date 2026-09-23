@@ -22,11 +22,11 @@ thiserror.workspace = true
 fc-testing = { path = "../fc-testing" }
 fc-issuer  = { path = "../fc-issuer" }
 ciborium.workspace = true
-# `fc-runtime-wasmtime` is a dev-dep purely for the cross-executor
+# `fc-runtime-wasmtime-v48` is a dev-dep purely for the cross-executor
 # parity smoke test in `tests/parity.rs`. It normal-depends on
 # `fc-runtime`, so this dev-dep closes a dev-only edge back — the
 # library build graph itself stays acyclic (dev-deps never participate
 # in a downstream crate's library build). Only the fc-runtime test
 # target reaches for it; production callers of `fc-runtime` pay no
 # wasmtime cost.
-fc-runtime-wasmtime = { path = "../fc-runtime-wasmtime" }
+fc-runtime-wasmtime-v48 = { path = "../fc-runtime-wasmtime-v48" }

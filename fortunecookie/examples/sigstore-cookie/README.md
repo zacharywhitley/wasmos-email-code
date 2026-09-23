@@ -190,7 +190,7 @@ because its Ed25519 seed is a compiled-in constant.
 ## Not exercised
 
 - **No component execution.** The manifest declares no components,
-  so `fc-runtime-wasmtime` is not in the pipeline. See
+  so `fc-runtime-wasmtime-v48` is not in the pipeline. See
   `wasm-cookie` for an end-to-end example that includes wasmtime
   execution — a sigstore-signed cookie with executable components
   is a straightforward composition of the two examples.

@@ -2,14 +2,14 @@
 //! native [`fc_runtime::Executor`].
 //!
 //! These tests exercise the per-role parity story with
-//! [`fc_runtime_wasmtime::WasmtimeExecutor`]:
+//! [`fc_runtime_wasmtime_v48::WasmtimeExecutor`]:
 //!
 //! * `single_produce_closure_round_trips_into_produced_attributes` — a
 //!   registered [`ComponentBehaviour::Produce`] closure's output lands
 //!   on [`RuntimeResult::produced_attributes`]. Framing attributes are
 //!   surfaced to the closure through [`HostCtx`] but never leaked onto
 //!   the runtime result (mirrors
-//!   [`fc_runtime_wasmtime::WasmtimeExecutor`]).
+//!   [`fc_runtime_wasmtime_v48::WasmtimeExecutor`]).
 //! * `single_explain_closure_round_trips_into_explanations` — an
 //!   [`ComponentBehaviour::Explain`] closure's [`Explanation`] appends
 //!   to [`RuntimeResult::explanations`] (in addition to collapsing into

@@ -16,7 +16,7 @@
 //!   Every Phase 6 helper wraps its emitted core module under one of
 //!   these worlds. Keeping the WIT in-crate matches the choice already
 //!   made for [`crate::VERIFIER_WIT`]: fc-testing must not depend on
-//!   `fc-runtime-wasmtime` (that would create a dev-dep cycle at test
+//!   `fc-runtime-wasmtime-v48` (that would create a dev-dep cycle at test
 //!   time) and must stay wasmtime-free.
 //! * [`MemLayout`] — an internal allocator that materialises canonical
 //!   ABI bytes into a linear-memory image. Every field, string, list,
@@ -29,7 +29,7 @@
 //!   [`GuestConfigOverride`]) — Rust-native mirrors of the WIT
 //!   `delegation-result` record. Owned by fc-testing so `delegate_ok`
 //!   has a stable public input type without pulling
-//!   `fc-runtime-wasmtime` into the dependency graph.
+//!   `fc-runtime-wasmtime-v48` into the dependency graph.
 //!
 //! # ABI conventions
 //!
@@ -63,7 +63,7 @@ pub(crate) const RETURN_AREA_BASE: usize = 64;
 
 /// Self-contained WIT declaring the FC-0004 vocabulary plus narrow
 /// single-role worlds so each Phase 6 guest opts into exactly one
-/// export (or none). Mirrors the shape `runtime/crates/fc-runtime-wasmtime/tests/phase6_exports.rs`
+/// export (or none). Mirrors the shape `runtime/crates/fc-runtime-wasmtime-v48/tests/phase6_exports.rs`
 /// hand-rolled inline; consolidating it here removes the boilerplate
 /// from every downstream fixture author who wants to build a Phase 6
 /// guest.
@@ -214,7 +214,7 @@ world no-role-guest {
 /// exported interface directly — which wit-component rejects at
 /// guest-embed time — or (b) closing a `fortunecookie:core →
 /// fortunecookie:authorization → fortunecookie:core` cycle. This mirrors
-/// the pattern `runtime/crates/fc-runtime-wasmtime/tests/phase6_exports.rs`
+/// the pattern `runtime/crates/fc-runtime-wasmtime-v48/tests/phase6_exports.rs`
 /// uses for its own inline authorize-guest world.
 world authorize-guest {
     import types;
@@ -510,7 +510,7 @@ impl Default for RequestedGrantSpecRaw {
 ///
 /// This is a Rust-native mirror of the WIT record in [`PHASE6_WIT`]'s
 /// `delegate` interface; every field maps one-to-one. Owning the type
-/// in fc-testing avoids a dev-dep cycle to `fc-runtime-wasmtime`.
+/// in fc-testing avoids a dev-dep cycle to `fc-runtime-wasmtime-v48`.
 ///
 /// # Defaults
 ///
@@ -921,7 +921,7 @@ fn write_config_override(mem: &mut MemLayout, off: u32, o: &GuestConfigOverride)
 ///
 /// This exact set of offsets matches the ground-truth layout the
 /// runtime's bindgen lift path expects, cross-checked against
-/// `runtime/crates/fc-runtime-wasmtime/tests/phase6_exports.rs`'s
+/// `runtime/crates/fc-runtime-wasmtime-v48/tests/phase6_exports.rs`'s
 /// `delegate_guest_bad_component_id` fixture (which drops the outer
 /// `additional-components` list header at offset `64 + 8 + 28` = `100`
 /// — i.e. `RETURN_AREA_BASE + result_payload_offset + 28`).

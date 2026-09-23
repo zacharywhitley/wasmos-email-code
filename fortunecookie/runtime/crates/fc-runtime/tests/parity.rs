@@ -3,7 +3,7 @@
 //! Executes a Phase 6 manifest carrying one `verify(allow)` and one
 //! `produce(ok)` component through both the native
 //! [`fc_runtime::Executor`] and the wasmtime-backed
-//! [`fc_runtime_wasmtime::WasmtimeExecutor`], then asserts that the
+//! [`fc_runtime_wasmtime_v48::WasmtimeExecutor`], then asserts that the
 //! two [`fc_runtime::RuntimeResult`]s agree on every field both
 //! executors populate.
 //!
@@ -13,7 +13,7 @@
 //! write producer outputs into a legacy flat `attributes` bag in
 //! addition to the per-role
 //! [`fc_runtime::RuntimeResult::produced_attributes`] surface, while
-//! [`fc_runtime_wasmtime::WasmtimeExecutor`] only wrote to
+//! [`fc_runtime_wasmtime_v48::WasmtimeExecutor`] only wrote to
 //! `produced_attributes` — has been closed. Both executors now only
 //! project producer output onto `produced_attributes`; framing
 //! attributes are surfaced to guests through `HostCtx` / the
@@ -26,7 +26,7 @@ use fc_artifact::component_id;
 use fc_context::{Attribute, AttributeValue, Attributes, Decision};
 use fc_manifest::{ComponentRole, Principal};
 use fc_runtime::{ComponentBehaviour, ComponentRegistry, Executor};
-use fc_runtime_wasmtime::WasmtimeExecutor;
+use fc_runtime_wasmtime_v48::WasmtimeExecutor;
 use fc_testing::{build_signed_envelope, ManifestBuilder, Phase6GuestBuilder, StubSigner};
 
 const NOW: i64 = 1_800_000_100;

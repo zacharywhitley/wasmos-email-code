@@ -12,7 +12,7 @@ for the wasmtime layer:
 
 | Crate                       | Purpose in this demo                                      |
 |-----------------------------|-----------------------------------------------------------|
-| `fc-runtime-wasmtime`       | Reference for the FC-0004 verifier binding pattern.       |
+| `fc-runtime-wasmtime-v48`       | Reference for the FC-0004 verifier binding pattern.       |
 | `fc-broker-fs-wasmtime`     | Wired directly — `add_to_linker` attaches the fs import.  |
 | `fc-broker-fs`              | Materialises the `RestrictedDirectory` template.          |
 | `fc-issuer` / `fc-verify`   | Sign + verify the envelope with real Ed25519 crypto.      |
@@ -78,7 +78,7 @@ for the wasmtime layer:
 
 ## Why not `WasmtimeExecutor::execute`?
 
-`fc-runtime-wasmtime`'s `WasmtimeExecutor` does not yet expose a
+`fc-runtime-wasmtime-v48`'s `WasmtimeExecutor` does not yet expose a
 per-`Store` hook for FC-0010 capability-broker composition. Wiring the
 `fortunecookie:broker-fs/fs` import requires calling
 `fc_broker_fs_wasmtime::add_to_linker` on the same

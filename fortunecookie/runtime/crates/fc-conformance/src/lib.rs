@@ -31,7 +31,7 @@
 //!   fail entries.
 //!
 //! The runner deliberately owns no wasmtime dependency: the reference
-//! `fc-runtime-wasmtime` integration lives in its own crate and adds
+//! `fc-runtime-wasmtime-v48` integration lives in its own crate and adds
 //! wasmtime as a dev-dep of that binding. Keeping the runner
 //! wasmtime-free means CI can spin up alternate implementations
 //! (interpreters, remote hosts, mocks) against the same fixture pack.

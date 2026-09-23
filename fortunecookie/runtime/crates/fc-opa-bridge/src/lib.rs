@@ -210,7 +210,7 @@ fn project_signatures() -> serde_json::Value {
     for id in ids {
         let info = sigs::info(id);
         // The FC-0003 principal renders as `"<scheme>:<value>"` per
-        // fc-runtime-wasmtime's `render_principal`. Split on the
+        // fc-runtime-wasmtime-v48's `render_principal`. Split on the
         // last colon to accommodate schemes that themselves contain
         // one (`did:web`, `did:key`). Anything without a colon
         // separator falls back to `{scheme: "opaque", value: raw}`

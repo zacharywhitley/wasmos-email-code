@@ -162,7 +162,7 @@ impl Harness {
         // HasSelf<_> tells the linker that the store's state IS the
         // host data — the closure's return type is `&mut HostState`
         // (a reborrow of the store state). Same pattern used by
-        // fc-runtime-wasmtime for its Verifier world.
+        // fc-runtime-wasmtime-v48 for its Verifier world.
         bindings::FcAdmission::add_to_linker::<_, wasmtime::component::HasSelf<_>>(
             &mut linker,
             |s: &mut HostState| s,

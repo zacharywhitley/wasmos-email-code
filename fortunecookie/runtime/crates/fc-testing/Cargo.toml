@@ -34,7 +34,7 @@ thiserror.workspace = true
 # pipeline downstream tests were hand-authoring: parse a core-module
 # WAT, embed a WIT world, encode into a component. `wit-component` /
 # `wit-parser` are pinned to the same 0.251 line the wasmtime = 46.0.1
-# release series already tracks (see `fc-runtime-wasmtime`). Regular
+# release series already tracks (see `fc-runtime-wasmtime-v48`). Regular
 # deps (not dev-deps) because both fixture types ship as public API.
 wit-component = "0.251"
 wit-parser    = "0.251"
@@ -47,14 +47,14 @@ wat           = "1"
 # as `wit-component` / `wit-parser` so a single wasmparser is unified
 # in the workspace lockfile.
 wasmparser = "0.251"
-# `fc-runtime-wasmtime` is a dev-dep purely for the
+# `fc-runtime-wasmtime-v48` is a dev-dep purely for the
 # `tests/phase6_integration.rs` end-to-end test that drives a
 # fc-testing-built produce guest through the runtime executor. Only the
 # dev-target reaches for it; production callers pay no wasmtime cost.
 # Dev-deps do not participate in library-build cycles, so
-# fc-runtime-wasmtime → fc-testing (dev-dep) and fc-testing →
-# fc-runtime-wasmtime (dev-dep) coexist cleanly.
-fc-runtime-wasmtime = { path = "../fc-runtime-wasmtime" }
+# fc-runtime-wasmtime-v48 → fc-testing (dev-dep) and fc-testing →
+# fc-runtime-wasmtime-v48 (dev-dep) coexist cleanly.
+fc-runtime-wasmtime-v48 = { path = "../fc-runtime-wasmtime-v48" }
 # `fc-verify` is a dev-dep for the
 # `authorize_ok_uses_cookie_id_drives_through_execute_and_lands_on_grants`
 # integration test, which builds a signed envelope through the issuer,

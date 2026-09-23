@@ -2,7 +2,7 @@
 //!
 //! This module is the fixture-side companion to
 //! [`fc_principal_resolver`]. Downstream crates that need a
-//! resolver-shaped seam under test — `fc-verify`, `fc-runtime-wasmtime`,
+//! resolver-shaped seam under test — `fc-verify`, `fc-runtime-wasmtime-v48`,
 //! `fc-cli`, any bespoke integration harness — should reach for the
 //! helpers here instead of re-implementing "build a fake resolver that
 //! returns canned responses" scaffolding per test module.

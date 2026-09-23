@@ -1,7 +1,7 @@
 package fortunecookie:core@0.1.0;
 
 /// Core value types used by the FortuneCookie verifier ABI.
-/// Copy of `wit/core/types.wit` trimmed to what `fc-runtime-wasmtime`'s
+/// Copy of `wit/core/types.wit` trimmed to what `fc-runtime-wasmtime-v48`'s
 /// bindgen expansion needs. Kept in-crate so the macro does not have to
 /// resolve the broader FortuneCookie WIT tree (which references wasi
 /// and additional interfaces the scaffold has not wired yet).

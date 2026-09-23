@@ -66,7 +66,7 @@ const EXPIRES: i64 = 1_800_000_000;
 ///
 /// Pinned as `[0xA5; 32]` for parity with the sibling
 /// `Phase6GuestBuilder::authorize_ok`-driven integration tests in
-/// `fc-testing` and `fc-runtime-wasmtime`.
+/// `fc-testing` and `fc-runtime-wasmtime-v48`.
 const GRANT_COMPONENT_ID: [u8; 32] = [0xA5; 32];
 
 fn signer_seed(category_byte: u8) -> [u8; 32] {

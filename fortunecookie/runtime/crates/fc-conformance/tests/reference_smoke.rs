@@ -10,7 +10,7 @@
 //! scratch directory and runs the mock only against that one fixture,
 //! so it does not depend on the size or shape of the shipped fixture
 //! corpus. Corpus-wide validation is the reference-runtime
-//! integration test's job (fc-runtime-wasmtime driving every
+//! integration test's job (fc-runtime-wasmtime-v48 driving every
 //! fixture) — this test only exercises the harness.
 
 use std::fs;

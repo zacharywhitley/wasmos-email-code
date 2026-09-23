@@ -35,7 +35,7 @@
 //!    to [`RuntimeResult::produced_attributes`] for callers. The
 //!    internal bag is not surfaced on the runtime result — callers
 //!    read producer output through `produced_attributes`, mirroring
-//!    [`fc_runtime_wasmtime::WasmtimeExecutor`]. Both the bag and
+//!    [`fc_runtime_wasmtime_v48::WasmtimeExecutor`]. Both the bag and
 //!    the produced-attributes surface follow FC-0018 v0.2's
 //!    first-writer-wins rule for duplicate keys — a second producer
 //!    writing an existing key is silently dropped rather than raising
@@ -539,7 +539,7 @@ pub type ExecutorError = RuntimeError;
 ///
 /// Mirrors the `fortunecookie:core/delegate.delegation-result` WIT
 /// record so the wasmtime executor can hand callers a value that does
-/// not require reaching into `fc-runtime-wasmtime`'s bindgen-generated
+/// not require reaching into `fc-runtime-wasmtime-v48`'s bindgen-generated
 /// tree. Every field corresponds 1:1 to a field on the WIT record; see
 /// FC-0007 § Delegation-result record for the field-by-field rationale.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1077,7 +1077,7 @@ impl Executor {
     ///   "guest does not export the interface" contract.
     /// * `Ok(Some(attrs))` — the closure fired and returned `attrs`.
     ///
-    /// [`WasmtimeExecutor::execute_produce`]: (external — see fc-runtime-wasmtime)
+    /// [`WasmtimeExecutor::execute_produce`]: (external — see fc-runtime-wasmtime-v48)
     pub fn execute_produce(
         &self,
         verification: &Verification,

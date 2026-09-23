@@ -11,7 +11,7 @@ publish = false
 # fc-broker-registry is a runtime-agnostic crate: it defines a small
 # `Broker` marker trait (one accessor, `interface_id`) plus a
 # thread-safe `BrokerRegistry` that maps a `fc_broker::InterfaceId` to a
-# broker implementation. Wiring this registry into `fc-runtime-wasmtime`
+# broker implementation. Wiring this registry into `fc-runtime-wasmtime-v48`
 # so downstream broker crates (`fc-broker-fs`, `fc-broker-http`, ...)
 # implement the trait is a follow-on task; this crate ships standalone
 # with unit tests only.

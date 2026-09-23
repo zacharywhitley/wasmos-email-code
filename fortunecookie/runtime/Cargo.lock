@@ -1807,7 +1807,7 @@ dependencies = [
  "fc-issuer",
  "fc-manifest",
  "fc-runtime",
- "fc-runtime-wasmtime",
+ "fc-runtime-wasmtime-v48",
  "fc-signature",
  "fc-signer-software",
  "fc-testing",
@@ -2261,14 +2261,14 @@ dependencies = [
  "fc-graph",
  "fc-issuer",
  "fc-manifest",
- "fc-runtime-wasmtime",
+ "fc-runtime-wasmtime-v48",
  "fc-testing",
  "fc-verify",
  "thiserror 2.0.19",
 ]
 
 [[package]]
-name = "fc-runtime-wasmtime"
+name = "fc-runtime-wasmtime-v48"
 version = "0.1.0"
 dependencies = [
  "fc-artifact",
@@ -2385,7 +2385,7 @@ dependencies = [
  "fc-issuer",
  "fc-manifest",
  "fc-principal-resolver",
- "fc-runtime-wasmtime",
+ "fc-runtime-wasmtime-v48",
  "fc-signature",
  "fc-signer-software",
  "fc-verify",

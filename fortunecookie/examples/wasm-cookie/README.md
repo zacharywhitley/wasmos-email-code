@@ -1,7 +1,7 @@
 # wasm-cookie
 
 An end-to-end demo of the FortuneCookie stack that runs **real WebAssembly
-Components** through the `fc-runtime-wasmtime` executor. The sibling
+Components** through the `fc-runtime-wasmtime-v48` executor. The sibling
 `hello-cookie`, `delegated-cookie`, and `audit-cookie` examples exercise
 Phase 6 through `fc-runtime`'s native (closure) executor; this example
 closes the gap by driving three actual `.wasm` components — Allow, Deny,
@@ -11,7 +11,7 @@ and Trap — through the FC-0004 `verifier` world.
 WAT ── wit-component ──► component bytes ──► ManifestBuilder ──► fc-issuer ──► .fc bytes
                                                                                     │
                                                                                     ▼
-                                                            fc-verify ── fc-runtime-wasmtime
+                                                            fc-verify ── fc-runtime-wasmtime-v48
 ```
 
 Normative context:
@@ -46,7 +46,7 @@ Every step follows the same pipeline:
    `wit_component::embed_component_metadata` + `ComponentEncoder`. The
    `verifier` world declared in this file's `EMBED_WIT` matches the
    local FC-0004 WIT copy under
-   [`runtime/crates/fc-runtime-wasmtime/wit/`](../../runtime/crates/fc-runtime-wasmtime/wit/),
+   [`runtime/crates/fc-runtime-wasmtime-v48/wit/`](../../runtime/crates/fc-runtime-wasmtime-v48/wit/),
    so the encoder's world-selection matches the runtime's linker
    world-selection exactly.
 3. Build a manifest with `fc_testing::ManifestBuilder`. One `Verify`
@@ -56,7 +56,7 @@ Every step follows the same pipeline:
 5. Verify with `fc_verify::Verifier::builder().trusted_signer_key(...)`
    — the keyed-trust path runs the RFC 9052 §4.4 `Sig_structure`
    reconstruction and calls into `fc-signature` for the actual crypto.
-6. Execute Phase 6 through `fc_runtime_wasmtime::WasmtimeExecutor`.
+6. Execute Phase 6 through `fc_runtime_wasmtime_v48::WasmtimeExecutor`.
 
 ### 1. Allow guest
 
@@ -80,7 +80,7 @@ length into offsets 4/8, and similarly for `message` at 12/16. That
 extra machinery is orthogonal to the FC-0004 shape this demo is
 exercising, so the WAT keeps the payload area zeroed. The empty-string
 lift path *is* exercised — `wit_context::HostCtx` in
-`fc-runtime-wasmtime` walks two-string records for every deny, and the
+`fc-runtime-wasmtime-v48` walks two-string records for every deny, and the
 demo confirms the code path lifts them cleanly.
 
 ### 3. Trap guest
@@ -88,7 +88,7 @@ demo confirms the code path lifts them cleanly.
 The core module's `verify` function executes `unreachable`, which
 wasmtime raises as a core trap. The executor catches it, downcasts the
 `wasmtime::Error` to `wasmtime::Trap`, and surfaces
-[`fc_runtime_wasmtime::WasmtimeExecutorError::Trap`]. The demo prints the
+[`fc_runtime_wasmtime_v48::WasmtimeExecutorError::Trap`]. The demo prints the
 error's variant name and its `Display` rendering, then asserts the
 variant name is `"Trap"`.
 
@@ -122,7 +122,7 @@ transcript stable within a series.
 
 ## Caveats
 
-- **`fc-runtime-wasmtime` only implements the `Verify` role.** A
+- **`fc-runtime-wasmtime-v48` only implements the `Verify` role.** A
   manifest with `Produce` / `Authorize` / `Explain` components would
   fail fast with `WasmtimeExecutorError::UnsupportedRole`. This demo
   only ships `Verify` components.

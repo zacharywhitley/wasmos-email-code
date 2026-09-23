@@ -1,6 +1,6 @@
 //! Reference-runtime integration test for the FC-0023 conformance suite.
 //!
-//! Drives the wasmtime-backed [`fc_runtime_wasmtime::WasmtimeExecutor`]
+//! Drives the wasmtime-backed [`fc_runtime_wasmtime_v48::WasmtimeExecutor`]
 //! against every checked-in fixture under
 //! `spec/conformance/fixtures/{grants,constraints,attributes}` and
 //! asserts the observed [`fc_runtime::RuntimeResult`] shape matches the
@@ -31,7 +31,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fc_manifest::Principal;
-use fc_runtime_wasmtime::WasmtimeExecutor;
+use fc_runtime_wasmtime_v48::WasmtimeExecutor;
 use fc_signer_software::Ed25519Signer;
 
 /// Root of the fixture tree relative to this crate's `CARGO_MANIFEST_DIR`.

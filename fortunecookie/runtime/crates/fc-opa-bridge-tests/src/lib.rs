@@ -26,7 +26,7 @@
 //! semantics the embedded Rego policy needs — a hardcoded
 //! name/id/chain/now, an in-memory attribute map for `get`/`all`,
 //! an in-memory config map, and a log sink that stashes messages on
-//! the host state for later assertion. See `fc-runtime-wasmtime` for
+//! the host state for later assertion. See `fc-runtime-wasmtime-v48` for
 //! the production ctx implementation used at runtime — it is much
 //! heavier because it also wires framing attributes, evidence,
 //! grants, and broker reflection.
@@ -507,7 +507,7 @@ impl Harness {
         // HasSelf<_> tells the linker that the store's state IS the
         // host data — the closure's return type is `&mut HostState`
         // (a reborrow of the store state). Same pattern used by
-        // `fc-admission-component-tests` and `fc-runtime-wasmtime`.
+        // `fc-admission-component-tests` and `fc-runtime-wasmtime-v48`.
         bindings::FcOpaBridge::add_to_linker::<_, wasmtime::component::HasSelf<_>>(
             &mut linker,
             |s: &mut HostState| s,

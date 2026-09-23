@@ -25,7 +25,7 @@
 //!   sorted `known_interfaces()` for diagnostics;
 //! - it does **not** provide `Broker` implementations for `fc-broker-fs`,
 //!   `fc-broker-http`, or `fc-broker-attenuation`, and it does not wire
-//!   itself into `fc-runtime-wasmtime`. Both are follow-on work.
+//!   itself into `fc-runtime-wasmtime-v48`. Both are follow-on work.
 //!
 //! Concrete broker traits (filesystem-broker, http-broker, ...) still
 //! live in their own crates; this trait exists only so the registry can
@@ -142,7 +142,7 @@ pub enum RegistryError {
 /// An index from [`InterfaceId`] to [`Arc<dyn Broker>`].
 ///
 /// The registry is populated at runtime start-up (typically by
-/// `fc-runtime-wasmtime` in a follow-on task, once broker impls exist)
+/// `fc-runtime-wasmtime-v48` in a follow-on task, once broker impls exist)
 /// and then queried on every dynamic-acquisition call to decide which
 /// broker materialises the interface pinned by an
 /// [`fc_broker::EffectiveGrant`].

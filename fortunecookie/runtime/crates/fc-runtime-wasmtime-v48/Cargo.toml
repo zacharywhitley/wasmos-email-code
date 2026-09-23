@@ -1,5 +1,5 @@
 [package]
-name        = "fc-runtime-wasmtime"
+name        = "fc-runtime-wasmtime-v48"
 version     = "0.1.0"
 description = "FortuneCookie wasmtime-backed executor targeting the FC-0004 verifier ABI (borrow<ctx>) -> decision). Instantiates Verify components with the FortuneCookie `ctx` resource host-linked and dispatches through the `fortunecookie:core/verify` interface."
 edition.workspace     = true
