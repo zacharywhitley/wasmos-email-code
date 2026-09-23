@@ -5,23 +5,20 @@
 //! `store.epoch_deadline_callback(...)` model — a callback fired
 //! on each epoch tick that inspects consumer state and returns
 //! either "yield with new deadline" or "trap the current call".
-//! Motivating workload: girder-runtime's per-turn fairness
-//! reduction model (§7.4/§8.4 of the girder DESIGN doc) where a
-//! turn-actor's `handle` should yield to Tokio between epochs
-//! under budget and trap over budget.
+//! The shape a fairness-scheduled consumer uses to yield to its
+//! executor between epochs under budget and trap over budget.
 //!
 //! # Distinction from `wasmos:cooperative-preemption`
 //!
 //! [`crate::PreemptionSlot`] is a *cooperative* yield-import
 //! trampoline: the guest declares an import the host binds to a
-//! yield hook, and the guest calls it at safe points. Wasm-
-//! continuity uses this shape.
+//! yield hook, and the guest calls it at safe points.
 //!
 //! `EpochCallback` is *preemptive*: the runtime periodically
 //! advances an engine-global epoch counter, and the callback
-//! fires WITHOUT guest cooperation. Girder uses this shape for
-//! fairness (host takes control periodically whether the guest
-//! yielded or not).
+//! fires WITHOUT guest cooperation — the shape for fairness
+//! enforcement where the host must take control periodically
+//! regardless of whether the guest yielded.
 //!
 //! # Distinction from `execution_deadline`
 //!
@@ -52,9 +49,9 @@ pub enum EpochDecision {
     YieldAndUpdate(u64),
 
     /// Trap the current guest call. Message is surfaced through
-    /// the runtime's error chain to the caller. Girder uses this
-    /// for "per-turn deadline exceeded" + "actor killed"
-    /// classifications.
+    /// the runtime's error chain to the caller — the shape
+    /// consumers use for "per-turn deadline exceeded" /
+    /// "instance cancelled" classifications.
     Trap(String),
 }
 
@@ -70,7 +67,7 @@ pub enum EpochDecision {
 /// `Store::epoch_deadline_callback` `FnMut` bound the wasmtime
 /// adapter uses internally. The callback is `Arc`-shared inside
 /// [`ExecutionContext`] so multiple instances can share the same
-/// policy (Girder's `epoch_deadline_callback` semantics).
+/// policy.
 ///
 /// # Consumer state access
 ///
@@ -81,28 +78,28 @@ pub enum EpochDecision {
 /// when the instance was constructed without
 /// [`ExecutionContext::with_consumer_state`].
 ///
-/// # Motivating workload
+/// # Example
 ///
-/// Girder's turn-actor implements this as:
+/// A fairness-scheduled actor implements this as:
 ///
 /// ```rust,ignore
-/// struct TurnActorEpoch;
-/// impl EpochCallback for TurnActorEpoch {
+/// struct FairnessEpoch;
+/// impl EpochCallback for FairnessEpoch {
 ///     fn on_tick(
 ///         &self,
 ///         state: Option<&mut (dyn std::any::Any + Send)>,
 ///     ) -> RuntimeResult<EpochDecision> {
 ///         let hs = state
-///             .and_then(|s| s.downcast_mut::<HostState>())
-///             .ok_or_else(|| RuntimeError::msg("no HostState"))?;
-///         if hs.routing.cancel.load(SeqCst) {
-///             return Ok(EpochDecision::Trap("actor killed".into()));
+///             .and_then(|s| s.downcast_mut::<MyHostState>())
+///             .ok_or_else(|| RuntimeError::msg("no host state"))?;
+///         if hs.cancel.load(SeqCst) {
+///             return Ok(EpochDecision::Trap("cancelled".into()));
 ///         }
-///         hs.turn_slices += 1;
-///         if hs.turn_slices <= hs.max_turn_slices {
+///         hs.slices += 1;
+///         if hs.slices <= hs.max_slices {
 ///             Ok(EpochDecision::YieldAndUpdate(EPOCH_SLICE))
 ///         } else {
-///             Ok(EpochDecision::Trap("per-turn deadline exceeded".into()))
+///             Ok(EpochDecision::Trap("deadline exceeded".into()))
 ///         }
 ///     }
 /// }

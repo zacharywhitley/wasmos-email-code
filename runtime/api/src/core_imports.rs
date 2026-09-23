@@ -8,14 +8,12 @@
 //! method sets, while core-Wasm imports are individual `(module,
 //! name)`-addressed functions.
 //!
-//! Originally landed to serve girder-runtime's SharedMemory TVM
-//! path (host provides memory via [`crate::SharedMemoryImports`];
-//! import handlers operate on `CoreValue` args only, no caller
-//! access needed). Phase 6.13 added the [`CoreImportContext`]
-//! surface for the sibling pattern where guests EXPORT memory and
-//! host imports reach into it — the wasmtime `Caller::get_export`
-//! pattern that tvm-wasm's `raw_linker.rs` (and any similar host)
-//! depends on.
+//! Originally landed for the case where the host provides memory
+//! via [`crate::SharedMemoryImports`] and import handlers operate
+//! on `CoreValue` args only, without caller access. Phase 6.13
+//! added the [`CoreImportContext`] surface for the sibling pattern
+//! where guests EXPORT memory and host imports reach into it — the
+//! wasmtime `Caller::get_export` pattern.
 
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -104,9 +102,8 @@ pub trait CoreImportCtxImpl: Send {
 
     /// Zero-copy mutable variant of [`Self::with_guest_memory`].
     ///
-    /// Consumers wanting the tvm-wasm-style perf-hot path (write
-    /// bytes into guest memory without an intermediate buffer)
-    /// use this. The typical shape:
+    /// The zero-copy perf-hot path — write bytes into guest
+    /// memory without an intermediate buffer. Typical shape:
     ///
     /// ```ignore
     /// ctx.with_guest_memory_mut("memory", off, len, &mut |slice| {
@@ -127,12 +124,11 @@ pub trait CoreImportCtxImpl: Send {
     /// store data, if the adapter chose to expose it to the handler.
     ///
     /// ADR-0029 Phase 6.9.d Session 4 — the core-import sibling of
-    /// [`crate::HostCallCtxImpl::consumer_state`], added to close
-    /// the per-actor state gap for consumers migrating a
-    /// wasmtime-native raw core-imports linker to the wasmos
-    /// composite (tvm-wasm's `raw_linker.rs` → `raw_linker_wasmos.rs`
-    /// per-actor variant, and girder-wasmtime's
-    /// `RawTvmActorInstance` which follows).
+    /// [`crate::HostCallCtxImpl::consumer_state`]. Closes the
+    /// per-actor state gap for consumers bridging a wasmtime-native
+    /// raw core-imports linker into the wasmos composite: the
+    /// bridge stashes `&mut S` (the consumer's store data) into the
+    /// slot so wasmos-registered `CoreImportFn`s can reach it.
     ///
     /// Populated by adapters that bridge a [`CoreImportFn`] into a
     /// consumer's own wasmtime store — the bridge stashes
@@ -171,30 +167,17 @@ pub trait CoreImportCtxImpl: Send {
     /// # Security posture
     ///
     /// **This is a dynamic wasm-code loading primitive** invoked
-    /// from inside a guest host-callback scope. Unlike the
-    /// host-side [`crate::Runtime::compile_module_and_install_into_table`]
-    /// variant, callback-scope calls have the guest as the ultimate
-    /// initiator — the guest calls a host import that then invokes
-    /// this method. The trust model is: the guest is the one
-    /// requesting the install, so the guest-supplied bytes are
-    /// self-generated. Adapters MUST NOT let this primitive be
-    /// invoked with bytes originating outside the guest's own
-    /// execution.
+    /// only from inside a guest host-callback scope: the guest
+    /// calls a host import that then invokes this method. The
+    /// trust model is: the guest is the one requesting the
+    /// install, so the guest-supplied bytes are self-generated.
+    /// Adapters MUST NOT let this primitive be invoked with
+    /// bytes originating outside the guest's own execution.
     ///
-    /// The self-contained (empty-imports) shape means the installed
-    /// child module can only touch state via what its own exports
-    /// let the guest reach; it cannot import parent memory or
-    /// table directly. This is stricter than the host-side
-    /// [`crate::Runtime::compile_module_and_install_into_table`]
-    /// variant.
-    ///
-    /// Motivating workload: fiji-substrate's
-    /// `fiji_jit_instantiate_into_table` host import. The guest
-    /// emits a nested wasm module per JIT-compiled method (single
-    /// exported func by convention) and calls this primitive to
-    /// install it into the guest's own
-    /// `__indirect_function_table`. Subsequent guest `call_indirect`
-    /// sites dispatch through the returned slot index.
+    /// The self-contained (empty-imports) shape means the
+    /// installed child module can only touch state via what its
+    /// own exports let the guest reach; it cannot import parent
+    /// memory or table directly.
     ///
     /// ## Errors
     ///
@@ -329,22 +312,22 @@ impl<'a> CoreImportContext<'a> {
     /// closing an `Arc` clone at register time — matches the
     /// store's actual state, no coherence gap.
     ///
-    /// Consumer example (tvm-wasm per-actor raw_linker_wasmos
-    /// pattern that unblocks girder's `RawTvmActorInstance`):
+    /// Example — a wasmos-registered core-import that dispatches
+    /// against a consumer's per-instance store data:
     ///
     /// ```rust,ignore
     /// // Registered on a CoreImports composite; adapter dispatches
-    /// // it against a wasmtime Linker<TvmHost> that carries the
-    /// // per-actor TvmHost in its store data.
+    /// // it against a wasmtime Linker<MyHost> that carries the
+    /// // per-instance MyHost in its store data.
     /// async fn alloc(
     ///     &self,
     ///     ctx: &mut CoreImportContext<'_>,
     ///     args: Vec<CoreValue>,
     /// ) -> RuntimeResult<Vec<CoreValue>> {
-    ///     let host = ctx.consumer_state::<TvmHost>().ok_or_else(|| {
-    ///         RuntimeError::msg("raw_linker_wasmos: no TvmHost in ctx")
+    ///     let host = ctx.consumer_state::<MyHost>().ok_or_else(|| {
+    ///         RuntimeError::msg("bridged handler: no MyHost in ctx")
     ///     })?;
-    ///     // ... use host.directory.alloc(...), etc.
+    ///     // ... use host.alloc(...), etc.
     /// }
     /// ```
     pub fn consumer_state<T: 'static>(&mut self) -> Option<&mut T> {
@@ -396,8 +379,7 @@ pub trait CoreImportFn: Send + Sync + 'static {
 // The default `register` path stores `Arc<dyn CoreImportFn>` — one
 // vtable indirection per guest→host call. Fine for most workloads;
 // a real concern for perf-hot paths that fire millions of times a
-// second (tvm-wasm's raw_linker.rs, which was the recon's motivating
-// case per phase-6-9-tvm-wasm-recon.md).
+// second.
 //
 // `register_static<F>` gives an alternative path that captures the
 // handler by concrete type. Stored as an `Arc<dyn Any + Send + Sync>`
@@ -422,10 +404,10 @@ pub trait CoreImportFn: Send + Sync + 'static {
 //     when the adapter needs to hoist the handler out of the
 //     BTreeMap into the closure (fewer fat-ptr operations).
 //
-// Micro-benchmark comparison (dynamic vs static) is deferred to
-// Phase 6.9.b when tvm-wasm's raw_linker migration is measurable.
-// The API is landed now so consumers don't have to re-migrate
-// once the perf case triggers.
+// Micro-benchmark comparison (dynamic vs static) is deferred
+// until a perf-hot workload lands to measure against. The API
+// is landed now so consumers don't have to re-migrate once the
+// perf case triggers.
 
 type StaticInvokeFn =
     for<'ctx> fn(
@@ -607,13 +589,12 @@ impl CoreImports {
     /// arg shapes not covered by [`TypedCoreArgs`] stay on the
     /// existing paths.
     ///
-    /// Consumer example (tvm-wasm's `raw_linker_wasmos::TvmAlloc`
-    /// shape — takes two i32 region + size, returns one i64
-    /// packed handle):
+    /// Example — a typed handler taking two i32 args and returning
+    /// an i64 packed handle:
     ///
     /// ```rust,ignore
     /// let imports = CoreImports::new().register_typed(
-    ///     "tvm",
+    ///     "env",
     ///     "alloc",
     ///     |ctx: &mut CoreImportContext<'_>, (region_id, size): (i32, i32)| -> RuntimeResult<i64> {
     ///         // ... handler body ...
@@ -746,11 +727,11 @@ impl std::fmt::Debug for CoreImports {
 // See CoreImports::register_typed for the full rationale. This block
 // defines the trait surface (TypedCoreImportFn / TypedCoreArgs /
 // TypedCoreRet) and blanket impls for the core-Wasm scalar shapes
-// + tuple arities up to 6 (matches what every `raw_linker.rs`
-// handler in tvm-wasm needs). The storage type + dispatch fn ptr
-// live here too, mirroring StaticCoreImport but with a synchronous
-// invoke signature — the handler is called from inside the
-// adapter's async body without a `Pin<Box<Future>>` wrap.
+// + tuple arities up to 6 (a common ceiling for raw core-import
+// handlers). The storage type + dispatch fn ptr live here too,
+// mirroring StaticCoreImport but with a synchronous invoke
+// signature — the handler is called from inside the adapter's
+// async body without a `Pin<Box<Future>>` wrap.
 
 /// Sync + typed handler variant of [`CoreImportFn`]. Same call
 /// semantics but with typed arguments + return, and a non-async

@@ -9,14 +9,14 @@
 //!
 //! ## Why two types
 //!
-//! The Phase 0 inventory shows both are load-bearing:
-//! - Every repo compiles `Component`s. That's the primary artefact.
-//! - tvm-wasm + girder + wasmos also compile core `Module`s (TVM
-//!   guests, SIR module, ducklink test harnesses). Collapsing them
-//!   would force the CM abstraction on every consumer.
+//! Component artefacts are the primary shape, but core `Module`s
+//! are load-bearing in their own right — TVM-style guests, SIR
+//! modules, isolated core-Wasm test harnesses. Collapsing them
+//! would force the component-model abstraction on every consumer.
 //!
-//! So we keep them separate. Adapters that only implement one flavour
-//! return `RuntimeError::CapabilityUnavailable` from the other.
+//! So we keep them separate. Adapters that only implement one
+//! flavour return `RuntimeError::CapabilityUnavailable` from the
+//! other.
 
 use std::any::Any;
 use std::path::PathBuf;
@@ -61,11 +61,12 @@ pub enum ComponentSource {
     /// [`crate::error::CompilationError`] rather than attempting to
     /// deserialise foreign bytes.
     ///
-    /// TODO(phase-1b, workload=ducklink): the ducklink HMAC-sealed
-    /// `.cwasm` path uses `unsafe { Component::deserialize }`; that
-    /// unsafety needs to be reflected in either an
+    /// TODO(phase-1b): HMAC-sealed `.cwasm` loader paths use
+    /// `unsafe { Component::deserialize }`; that unsafety needs
+    /// to be reflected in either an
     /// `unsafe fn compile_from_precompiled` API or a distinct
-    /// `TrustedPrecompiled` variant. Decide at Phase 1b.
+    /// `TrustedPrecompiled` variant. Decide when a workload runs
+    /// through it.
     Precompiled {
         /// The precompiled bytes.
         bytes: Bytes,
@@ -191,17 +192,17 @@ pub trait CompiledComponentImpl: Send + Sync + 'static {
     /// call; the underlying adapter implementation may internally
     /// consult a cached type descriptor if the runtime provides one.
     ///
-    /// Landed at ADR-0029 Phase 6.1 to serve `datalink-contract` — the
-    /// first external peer-repo consumer migrating off a direct
-    /// wasmtime dep. See
+    /// Landed at ADR-0029 Phase 6.1 as the introspection surface
+    /// consumers use to guard on which imports a component
+    /// declares before instantiating. See
     /// `docs/design/runtime-abstraction/phase-6-1-component-metadata-introspection.md`
     /// for the design.
     fn imported_instance_names(&self) -> Vec<String>;
 }
 
 /// Opaque compiled core-Wasm module handle. Same pattern as
-/// [`CompiledComponent`] but for the core-module path (tvm-wasm,
-/// girder SIR, wasmos test harnesses).
+/// [`CompiledComponent`] but for the core-module path — TVM-style
+/// guests, SIR modules, core-Wasm test harnesses.
 #[derive(Clone)]
 pub struct CompiledModule {
     inner: Arc<dyn CompiledModuleImpl>,

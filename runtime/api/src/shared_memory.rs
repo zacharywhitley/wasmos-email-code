@@ -6,24 +6,17 @@
 //! consumers can pass to guests as an imported memory, or share
 //! across multiple guest instances.
 //!
-//! ## Inventory motivation
+//! ## Shape
 //!
-//! Two Phase 0 consumers today:
+//! Consumers want to allocate a shared memory of `(min, max)` pages,
+//! get an opaque handle back, query size, and drop. The wasm-threads
+//! atomic-wait / atomic-notify surface is guest-side and doesn't
+//! need a portable representation.
 //!
-//! 1. **girder TVM shared-region** (girder-wasmtime lib.rs:1478 —
-//!    `GirderEngine::create_region(…) -> SharedRegion`). Girder owns
-//!    the SharedRegion and hands each TVM guest a memory-import bound
-//!    to it, so guests in the same region see the same memory.
-//! 2. **wasmos host-invocation** (`host_wasmtime_misc.rs:257-258` —
-//!    `wasmtime::MemoryType::shared(min, max)` +
-//!    `SharedMemory::new(&engine, ty)`). Wasmos exposes shared-memory
-//!    creation as a host import for guests that programmatically
-//!    build memory topologies.
-//!
-//! Both consumers only care about "allocate a shared memory of
-//! (min, max) pages, get an opaque handle back, query size, drop." The
-//! wasm-threads atomic-wait / atomic-notify surface is guest-side and
-//! doesn't need a portable representation.
+//! Typical uses: multiple guest instances sharing one region (a
+//! host-owned "region" hands each guest a memory-import bound to
+//! the same allocation), or a host-import that lets guests
+//! programmatically build memory topologies.
 //!
 //! ## Portable surface
 //!
@@ -34,7 +27,7 @@
 //!   SharedMemoryImpl>`. Consumers query current size in pages or
 //!   bytes and downcast via `.as_any()` per the ADR §8 seam.
 //! - [`SharedMemoryImpl`] — adapter-facing trait. One impl per
-//!   adapter (wasmtime v48 today; edge tomorrow).
+//!   adapter.
 //!
 //! ## Capability discipline
 //!
@@ -67,8 +60,8 @@ pub const WASM_PAGE_SIZE: usize = 64 * 1024;
 ///
 /// Types are `u32` not `u64` because the underlying wasm shared-memory
 /// declaration in a component is a `u32`; a wasm64 shared memory
-/// would be a future capability with its own descriptor. Girder's
-/// inventory use is well inside the u32 range.
+/// would be a future capability with its own descriptor. Real
+/// workloads land well inside the u32 range.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SharedMemoryDescriptor {
     /// Minimum size in Wasm pages (64 KiB each).
@@ -97,7 +90,8 @@ impl SharedMemoryDescriptor {
 ///
 /// Wraps an adapter-owned `Arc<dyn SharedMemoryImpl>`. The `Arc`
 /// backing means cloning the handle is cheap and multiple owners
-/// (girder region, guest imports) can hold the same allocation.
+/// (a host-owned region + each of its guest-imports, for example)
+/// can hold the same allocation.
 ///
 /// Consumers query current size and downcast via [`Self::as_any`]
 /// per the ADR §8 seam. The raw byte pointer is deliberately NOT

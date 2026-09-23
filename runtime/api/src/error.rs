@@ -1,11 +1,11 @@
 //! Runtime error taxonomy (ADR §16).
 //!
-//! `wasmtime::Result<T>` is the single largest leak surface in the
-//! Phase 0 inventory — ~500 sites across the six peer repos. This
-//! module defines the wasmos-owned replacement. Adapters translate
-//! runtime-specific errors into these variants; runtime-specific
-//! diagnostic metadata is preserved in [`RuntimeInternalError`]
-//! without leaking the underlying type.
+//! Consumer code returns [`RuntimeResult<T>`] rather than any
+//! runtime-native `Result` type (`wasmtime::Result<T>`,
+//! `anyhow::Result<T>`, …). Adapters translate runtime-specific
+//! errors into these variants; runtime-specific diagnostic
+//! metadata is preserved in [`RuntimeInternalError`] without
+//! leaking the underlying type.
 
 use std::borrow::Cow;
 
@@ -69,14 +69,14 @@ pub enum RuntimeError {
 
     /// A configured [`crate::ExecutionLimits`] bound was exceeded —
     /// memory, table elements, deadline, fuel (where the runtime
-    /// implements it). Covers girder's `ResourceLimiter` trips and
-    /// wasmos's `StoreLimits` trips.
+    /// implements it). Covers both `ResourceLimiter`-style guest-
+    /// growth trips and adapter-side `StoreLimits` trips.
     #[error("resource limit exceeded: {0}")]
     ResourceLimit(#[from] ResourceLimitError),
 
     /// The operation was cancelled — either by an epoch-interruption
-    /// deadline (girder's `set_epoch_deadline` + `UpdateDeadline::Yield`
-    /// pattern) or by an explicit cancellation token.
+    /// deadline (via `set_epoch_deadline` + a yield-decision callback)
+    /// or by an explicit cancellation token.
     #[error("cancelled")]
     Cancelled,
 
@@ -94,19 +94,17 @@ pub enum RuntimeError {
     /// module — not a trap that indicates broken guest state.
     /// Adapters that observe wasi's I32Exit trap classification
     /// surface it here so consumers can recover the exit code
-    /// without downcasting a runtime-specific error type.
-    ///
-    /// Motivating workload: fiji-shell's `execute_via_start`, which
-    /// calls the libjvm `_start` export and needs to catch the JVM's
-    /// `System.exit(rc)` → wasi proc_exit(rc) trap.
+    /// without downcasting a runtime-specific error type — the
+    /// shape any consumer driving a CLI-style guest via `_start`
+    /// uses to distinguish clean process exit from a real trap.
     #[error("wasi exit: {0}")]
     WasiExit(i32),
 }
 
 impl RuntimeError {
     /// Construct an ad-hoc error with a message — the direct
-    /// replacement for `wasmtime::Error::msg(fmt!)` (~30+ sites across
-    /// the six inventoried repos).
+    /// replacement for a `wasmtime::Error::msg(fmt!)` construction
+    /// on the consumer side.
     ///
     /// Emits an [`RuntimeError::Internal`] variant tagged with the
     /// runtime name `"unspecified"` — adapters should prefer their own
@@ -261,8 +259,8 @@ impl CapabilityError {
 #[derive(Debug, Error)]
 pub enum ResourceLimitError {
     /// Guest tried to grow memory past the configured `memory_bytes`
-    /// cap. Corresponds to girder's `ResourceLimiter::memory_growing`
-    /// returning `false`.
+    /// cap. Corresponds to a `ResourceLimiter::memory_growing`
+    /// callback returning `false` (or the adapter-side equivalent).
     #[error("memory limit exceeded: requested {requested} bytes, cap {cap} bytes")]
     Memory {
         /// Bytes the guest asked for.

@@ -8,8 +8,8 @@
 //!
 //! ## Scope
 //!
-//! Phase 1c models the scalar + collection variants that appear in
-//! Phase 0 inventory sites. Resource values landed at Phase 5.2 as
+//! Phase 1c models scalar + collection variants (matching the WIT
+//! canonical ABI). Resource values landed at Phase 5.2 as
 //! [`Value::Resource { store_id, handle_id }`] — id-mediated
 //! indirection, per the R2 design at
 //! `docs/design/runtime-abstraction/phase-5-2-resource-value-and-fixture.md`.
@@ -36,8 +36,7 @@ use serde::{Deserialize, Serialize};
 /// canonical-ABI concept core-Wasm doesn't have).
 ///
 /// Landed at ADR-0029 Phase 6.5 for the core-module direct-call
-/// primitive that girder-runtime's SharedMemory TVM path needs
-/// (`TypedFunc<(i64,i64), i64>`-style call shapes).
+/// primitive (`TypedFunc<(i64,i64), i64>`-style call shapes).
 ///
 /// Reference types (`funcref`, `externref`), SIMD (`v128`), and
 /// `nullref`/`nullfuncref` from GC-proposal aren't modelled yet —
@@ -143,11 +142,11 @@ pub enum Value {
     /// as the canonical shape; the `Value::List(Vec<Value::U8>)` form
     /// is legal at the type level but not produced by lift.
     ///
-    /// Landed at ADR-0029 Phase 6.2.b for the datalink-dynlink
-    /// migration: `compose:dynlink/linker.invoke` takes and returns
-    /// `payload: list<u8>` which may be arbitrarily large; the
-    /// per-byte `Value::U8` allocation of the list route is
-    /// unacceptable for that path.
+    /// Landed at ADR-0029 Phase 6.2.b for interfaces that shuttle
+    /// arbitrarily-large `payload: list<u8>` values (dynamic-linker
+    /// invoke calls, buffered I/O, etc.) — the per-byte `Value::U8`
+    /// allocation of the plain list route is unacceptable for
+    /// those paths.
     Bytes(Bytes),
 
     /// WIT `record`. Field order matches the WIT type declaration.

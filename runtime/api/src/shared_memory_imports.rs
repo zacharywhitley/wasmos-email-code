@@ -2,16 +2,15 @@
 //! Phase 6.5.b).
 //!
 //! Applies only to [`crate::Runtime::instantiate_module`] — the
-//! component-model instantiate path does not consume this field. The
-//! last of the three girder-migration primitives: pair-registers a
-//! [`SharedMemory`] handle against a `(module_name, memory_name)`
-//! key so the adapter can install it as the module's imported
-//! memory before instantiation.
+//! component-model instantiate path does not consume this field.
+//! Pair-registers a [`SharedMemory`] handle against a
+//! `(module_name, memory_name)` key so the adapter can install it
+//! as the module's imported memory before instantiation.
 //!
-//! Landed to serve girder-runtime's shared-region TVM path — girder
-//! holds one [`SharedMemory`] per region and hands each guest a
-//! memory import bound to it, so guests in the same region see the
-//! same memory.
+//! Enables the "one shared region, many guests" shape: one
+//! [`SharedMemory`] handle is held by the caller, cloned into
+//! multiple `instantiate_module` calls (one per guest), each of
+//! which sees the same underlying memory.
 
 use std::collections::BTreeMap;
 

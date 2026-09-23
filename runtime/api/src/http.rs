@@ -9,17 +9,10 @@
 //! want a request in and a response out — no wasmtime resource
 //! tables, no `WasiHttpView` bookkeeping.
 //!
-//! Both bodies are plain byte vectors, buffered end-to-end. This is
-//! the right shape for the DICOMweb request/response sizes the
-//! current inventory serves (single-instance transfers, JSON
-//! metadata, multipart-related retrieves in the tens of MB). A
-//! streaming variant lands when a workload needs GB-scale bodies —
-//! not yet.
-//!
-//! Landed for orthanc-wasm's HTTP integration tests, which were
-//! bypassing wasmos and driving `wasmtime_wasi_http` directly
-//! because the api trait had no HTTP-serve entry point (only
-//! [`crate::runtime::Instance::call_wasi_command`]).
+//! Both bodies are plain byte vectors, buffered end-to-end. That
+//! shape covers single-instance transfers, JSON metadata, and
+//! multipart bodies in the tens of MB. A streaming variant lands
+//! when a workload needs GB-scale bodies — not yet.
 
 use std::borrow::Cow;
 
