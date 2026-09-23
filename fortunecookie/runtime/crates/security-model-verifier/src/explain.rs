@@ -126,6 +126,42 @@ pub fn explain(
                     .into(),
             ),
         },
+        Counterexample::ApprovalContainmentBroken {
+            direction,
+            grant_id,
+            summary,
+        } => {
+            use crate::property::ApprovalContainmentDirection;
+            let (category, headline, recommendation) = match direction {
+                ApprovalContainmentDirection::ExcessGrant => (
+                    "approval-excess-grant",
+                    format!(
+                        "grant `{grant_id}` present in post-approval authority but not covered by pre-approval + approved-delta"
+                    ),
+                    "audit the approval flow: something added a grant that was not in the reviewer-signed delta. Either roll back the grant or reissue the approval with the grant included in `approved_delta.added`."
+                        .to_string(),
+                ),
+                ApprovalContainmentDirection::MissingGrant => (
+                    "approval-missing-grant",
+                    format!(
+                        "grant `{grant_id}` was in pre-approval authority, was not approved for removal, yet is absent from post-approval authority"
+                    ),
+                    "audit the approval flow: something dropped a grant without the reviewer's authorization. Either restore the grant or reissue the approval with the grant included in `approved_delta.removed`."
+                        .to_string(),
+                ),
+            };
+            CounterexampleExplanation {
+                property: property.clone(),
+                category: category.into(),
+                summary: headline,
+                details: vec![
+                    format!("grant-id  = {grant_id}"),
+                    format!("direction = {direction:?}"),
+                    format!("shape     = {summary}"),
+                ],
+                recommendation: Some(recommendation),
+            }
+        }
     }
 }
 

@@ -178,6 +178,15 @@ fn build_counterexample(
                 ),
             })
         }
+        VerificationProperty::ApprovalContainment => {
+            // The reference solver decides V3 exactly; the
+            // composite never escalates to z3 for it, so no
+            // decoder path exists. Return None — a caller that
+            // somehow got here with a V3 problem should treat
+            // that as an encoder/config bug (see
+            // `EncodeError::ApprovalContainmentNotEncoded`).
+            None
+        }
         VerificationProperty::DenyInvariants => {
             if metadata.mode == EncodingMode::StringTheory {
                 return build_string_theory_v4_counterexample(output, metadata);

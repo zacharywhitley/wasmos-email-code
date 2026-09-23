@@ -24,6 +24,20 @@ pub enum VerificationProperty {
     /// appears in the delta without appearing in the
     /// delegator's before-state.
     DelegationContainment,
+    /// V3 — approval containment (FC-0032 §V3).
+    /// `post_approval = pre_approval ∪ approved_delta`. The
+    /// [`SolverInput`]'s `active` AuthoritySet (interpreted as
+    /// post-approval state) MUST equal
+    /// `apply(approved_delta, pre_approval)` at the GrantId
+    /// level. Two symmetric counterexample shapes:
+    /// - **excess grant** — a grant is in `active` but neither
+    ///   in `pre_approval` nor in `approved_delta.added`
+    ///   (something was smuggled in);
+    /// - **missing grant** — a grant is in `pre_approval`,
+    ///   NOT in `approved_delta.removed`, and NOT in `active`
+    ///   (something was dropped without being approved for
+    ///   removal).
+    ApprovalContainment,
     /// V4 — explicit deny invariants. Every operation
     /// enumerated in `deny_invariants` MUST be unreachable
     /// under the active authority. Counterexample: a grant
@@ -89,4 +103,31 @@ pub enum Counterexample {
         /// The grant that would reach it.
         grant_id: String,
     },
+    /// V3 witness — a grant that diverges from
+    /// `pre_approval ∪ approved_delta`. `direction` names which
+    /// side of the divergence fired.
+    ApprovalContainmentBroken {
+        /// Which containment invariant failed.
+        direction: ApprovalContainmentDirection,
+        /// The offending grant's hex id.
+        grant_id: String,
+        /// Operator-readable shape summary.
+        summary: String,
+    },
+}
+
+/// Which side of the V3 containment invariant a witness
+/// violates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ApprovalContainmentDirection {
+    /// The grant appears in `active` (post-approval) but was
+    /// neither in `pre_approval` nor in `approved_delta.added`.
+    /// Something was smuggled in.
+    ExcessGrant,
+    /// The grant was in `pre_approval`, was NOT approved for
+    /// removal (not in `approved_delta.removed`), and is
+    /// missing from `active` (post-approval). Something was
+    /// dropped without approval.
+    MissingGrant,
 }

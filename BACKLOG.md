@@ -190,17 +190,31 @@ left:
   composite pattern. String theory adds nothing to a shape
   reference is already complete on. Documented in the encoder
   module docstring.
-- **`AuthorityDelegation` verification** (V3) — DEFERRED.
-  Investigation: the enum variant referenced by this backlog
-  item doesn't exist in `VerificationProperty` today
-  (V1/V2/V4 only). Per FC-0032 spec §V3, the missing property
-  is *Approval containment*
-  (`post_approval = pre_approval ∪ approved_delta`), not
-  authority-delegation. Landing it is greenfield work — new
-  enum variant, new `SolverInput` fields (`pre_approval`,
-  `approved_delta`), reference solver, encoder + decoder,
-  counterexample shape. Substantial arc; needs a workload
-  driver before land (ADR §7).
+- **V3 approval containment** — REFERENCE-SOLVER LANDED.
+  FC-0032 §V3 `post_approval = pre_approval ∪ approved_delta`
+  now lives at the substrate level:
+  `VerificationProperty::ApprovalContainment`, `SolverInput`
+  gains `pre_approval` + `approved_delta` (both
+  `Option`, additive, `#[serde(default)]`), constructor
+  `SolverInput::for_approval_containment`, and two
+  counterexample directions on
+  `Counterexample::ApprovalContainmentBroken`
+  (`ExcessGrant` — smuggled in; `MissingGrant` — dropped
+  without approval). Reference solver's `check_v3` is exact
+  under GrantId content-addressing (never returns Unknown),
+  so the composite never escalates. Six new reference-solver
+  tests (verified, excess-grant violation, missing-grant
+  violation, ill-formed with either input missing, empty-delta
+  vacuous). Structured `explain()` output covers both
+  directions with per-direction category / summary /
+  recommendation.
+
+  Z3 encoder / decoder for V3 intentionally NOT landed — V3 is
+  decided exactly by the reference solver, so the composite
+  never escalates, and a z3 encoding would be dead weight per
+  ADR §7. The z3 encoder returns
+  `EncodeError::ApprovalContainmentNotEncoded` if a caller
+  asks for one; the decoder returns `None`.
 
 ## fortunecookie / fc-revocation
 

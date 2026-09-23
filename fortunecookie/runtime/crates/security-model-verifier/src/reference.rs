@@ -25,7 +25,7 @@
 
 use crate::{
     compiler::SolverInput,
-    property::{Counterexample, DenyInvariant, VerificationProperty},
+    property::{ApprovalContainmentDirection, Counterexample, DenyInvariant, VerificationProperty},
     solver::{ResourceLimits, Solver, SolverError, SolverResult},
 };
 use security_model_authority::{action::Action, EnvelopeViolation};
@@ -55,6 +55,7 @@ impl Solver for ReferenceSolver {
         match property {
             VerificationProperty::AuthorityContainment => check_v1(input),
             VerificationProperty::DelegationContainment => check_v2(input),
+            VerificationProperty::ApprovalContainment => check_v3(input),
             VerificationProperty::DenyInvariants => check_v4(input),
         }
     }
@@ -116,6 +117,85 @@ fn check_v2(input: &SolverInput) -> Result<SolverResult, SolverError> {
             });
         }
     }
+    Ok(SolverResult::Verified)
+}
+
+fn check_v3(input: &SolverInput) -> Result<SolverResult, SolverError> {
+    // V3 (Approval containment): active (post_approval) MUST
+    // equal apply(approved_delta, pre_approval) at the
+    // GrantId level. This is exact — grant ids are content-
+    // addressed, so set equality on ids is set equality on
+    // shapes. No wildcard sampling to escalate; the reference
+    // solver never returns Unknown for V3.
+    let pre_approval = match &input.pre_approval {
+        Some(p) => p,
+        None => {
+            return Err(SolverError::IllFormed(
+                "V3 (approval containment) requires a pre_approval AuthoritySet on the SolverInput"
+                    .into(),
+            ));
+        }
+    };
+    let approved_delta = match &input.approved_delta {
+        Some(d) => d,
+        None => {
+            return Err(SolverError::IllFormed(
+                "V3 (approval containment) requires an approved_delta on the SolverInput".into(),
+            ));
+        }
+    };
+
+    // ── excess-grant witness ────────────────────────────────
+    // A grant in `active` (post_approval) that was neither in
+    // pre_approval nor in approved_delta.added — a grant that
+    // snuck in without being approved.
+    for grant in input.active.iter() {
+        let was_pre = pre_approval.get(&grant.id).is_some();
+        let was_added = approved_delta
+            .added
+            .iter()
+            .any(|added| added.id == grant.id);
+        if !was_pre && !was_added {
+            return Ok(SolverResult::Violated {
+                counterexample: Counterexample::ApprovalContainmentBroken {
+                    direction: ApprovalContainmentDirection::ExcessGrant,
+                    grant_id: grant.id.to_string(),
+                    summary: format!(
+                        "grant capability={:?} actions={:?} present in post-approval \
+                         authority but neither in pre-approval nor in approved additions",
+                        grant.capability, grant.actions
+                    ),
+                },
+            });
+        }
+    }
+
+    // ── missing-grant witness ───────────────────────────────
+    // A grant that was in pre_approval, was NOT approved for
+    // removal, and is missing from `active` — a grant dropped
+    // without approval.
+    for grant in pre_approval.iter() {
+        let was_removed = approved_delta
+            .removed
+            .iter()
+            .any(|removed| removed.id == grant.id);
+        let still_present = input.active.get(&grant.id).is_some();
+        if !was_removed && !still_present {
+            return Ok(SolverResult::Violated {
+                counterexample: Counterexample::ApprovalContainmentBroken {
+                    direction: ApprovalContainmentDirection::MissingGrant,
+                    grant_id: grant.id.to_string(),
+                    summary: format!(
+                        "grant capability={:?} actions={:?} present in pre-approval \
+                         authority and not approved for removal but missing from \
+                         post-approval authority",
+                        grant.capability, grant.actions
+                    ),
+                },
+            });
+        }
+    }
+
     Ok(SolverResult::Verified)
 }
 
@@ -414,6 +494,168 @@ mod tests {
             }
             other => panic!("expected DenyInvariantReached, got {other:?}"),
         }
+    }
+
+    // ── V3 approval containment ───────────────────────────────
+
+    #[test]
+    fn v3_verified_when_post_equals_pre_plus_approved_delta() {
+        // pre = {A}; approved_delta.added = [B]; post = {A, B}
+        // → exactly what approval sanctioned.
+        let a = read_grant(0x11, ResourcePattern::any());
+        let b = read_grant(0x22, ResourcePattern::any());
+        let pre = AuthoritySet::from_iter_canonical([a.clone()]);
+        let post = AuthoritySet::from_iter_canonical([a, b.clone()]);
+        let delta = AuthorityDelta::between(&pre, &post);
+        let input = SolverInput::for_approval_containment(
+            post,
+            pre,
+            delta,
+            AuthorityEnvelope::new("agent"),
+        );
+        let s = ReferenceSolver::new();
+        assert_eq!(
+            s.check(&input, &VerificationProperty::ApprovalContainment, &Default::default())
+                .unwrap(),
+            SolverResult::Verified
+        );
+        let _ = b; // silence unused
+    }
+
+    #[test]
+    fn v3_violated_by_excess_grant_smuggled_into_post_approval() {
+        // pre = {A}; approved_delta.added = [B]; post = {A, B, C}
+        // → C is excess.
+        let a = read_grant(0x11, ResourcePattern::any());
+        let b = read_grant(0x22, ResourcePattern::any());
+        let c = read_grant(0x33, ResourcePattern::any());
+        let pre = AuthoritySet::from_iter_canonical([a.clone()]);
+        let sanctioned = AuthoritySet::from_iter_canonical([a.clone(), b.clone()]);
+        let approved_delta = AuthorityDelta::between(&pre, &sanctioned);
+        // Post-approval carries an extra grant that the reviewer
+        // never saw — the exact smuggle-in FC-0032 §V3 forbids.
+        let post = AuthoritySet::from_iter_canonical([a, b, c.clone()]);
+        let input = SolverInput::for_approval_containment(
+            post,
+            pre,
+            approved_delta,
+            AuthorityEnvelope::new("agent"),
+        );
+        let s = ReferenceSolver::new();
+        match s
+            .check(&input, &VerificationProperty::ApprovalContainment, &Default::default())
+            .unwrap()
+        {
+            SolverResult::Violated {
+                counterexample:
+                    Counterexample::ApprovalContainmentBroken {
+                        direction,
+                        grant_id,
+                        ..
+                    },
+            } => {
+                assert_eq!(direction, ApprovalContainmentDirection::ExcessGrant);
+                assert_eq!(grant_id, c.id.to_string());
+            }
+            other => panic!("expected ExcessGrant, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn v3_violated_by_grant_dropped_without_approval() {
+        // pre = {A, B}; approved_delta.removed = [A]; post = {}
+        // → B was silently dropped though it was never approved
+        // for removal.
+        let a = read_grant(0x11, ResourcePattern::any());
+        let b = read_grant(0x22, ResourcePattern::any());
+        let pre = AuthoritySet::from_iter_canonical([a.clone(), b.clone()]);
+        // Reviewer approved removing A only.
+        let sanctioned = AuthoritySet::from_iter_canonical([b.clone()]);
+        let approved_delta = AuthorityDelta::between(&pre, &sanctioned);
+        // But the actual post-approval state dropped B too.
+        let post = AuthoritySet::new();
+        let input = SolverInput::for_approval_containment(
+            post,
+            pre,
+            approved_delta,
+            AuthorityEnvelope::new("agent"),
+        );
+        let s = ReferenceSolver::new();
+        match s
+            .check(&input, &VerificationProperty::ApprovalContainment, &Default::default())
+            .unwrap()
+        {
+            SolverResult::Violated {
+                counterexample:
+                    Counterexample::ApprovalContainmentBroken {
+                        direction,
+                        grant_id,
+                        ..
+                    },
+            } => {
+                assert_eq!(direction, ApprovalContainmentDirection::MissingGrant);
+                assert_eq!(grant_id, b.id.to_string());
+            }
+            other => panic!("expected MissingGrant, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn v3_ill_formed_when_pre_approval_missing() {
+        let s = ReferenceSolver::new();
+        let mut input = compile_solver_input(
+            AuthoritySet::new(),
+            AuthorityEnvelope::new("agent"),
+            None,
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+        input.approved_delta = Some(AuthorityDelta::default());
+        // pre_approval intentionally None
+        assert!(matches!(
+            s.check(&input, &VerificationProperty::ApprovalContainment, &Default::default()),
+            Err(SolverError::IllFormed(_))
+        ));
+    }
+
+    #[test]
+    fn v3_ill_formed_when_approved_delta_missing() {
+        let s = ReferenceSolver::new();
+        let mut input = compile_solver_input(
+            AuthoritySet::new(),
+            AuthorityEnvelope::new("agent"),
+            None,
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+        input.pre_approval = Some(AuthoritySet::new());
+        // approved_delta intentionally None
+        assert!(matches!(
+            s.check(&input, &VerificationProperty::ApprovalContainment, &Default::default()),
+            Err(SolverError::IllFormed(_))
+        ));
+    }
+
+    #[test]
+    fn v3_verified_on_identity_change_with_empty_delta() {
+        // pre = {A}; delta = {}; post = {A} — nothing happened,
+        // vacuously verified.
+        let a = read_grant(0x11, ResourcePattern::any());
+        let set = AuthoritySet::from_iter_canonical([a]);
+        let input = SolverInput::for_approval_containment(
+            set.clone(),
+            set,
+            AuthorityDelta::default(),
+            AuthorityEnvelope::new("agent"),
+        );
+        let s = ReferenceSolver::new();
+        assert_eq!(
+            s.check(&input, &VerificationProperty::ApprovalContainment, &Default::default())
+                .unwrap(),
+            SolverResult::Verified
+        );
     }
 
     #[test]

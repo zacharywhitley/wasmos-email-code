@@ -21,6 +21,8 @@ use crate::property::DenyInvariant;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SolverInput {
     /// The active AuthoritySet the property is checked against.
+    /// For V3 (approval containment), this is interpreted as
+    /// the *post-approval* state.
     pub active: AuthoritySet,
     /// The authority envelope. Used by V1 (containment) + V4
     /// (the deny half — envelope deny rules are treated
@@ -37,6 +39,18 @@ pub struct SolverInput {
     /// lower rules to solver predicates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy: Option<SolverIr>,
+    /// Optional pre-approval AuthoritySet — required for V3
+    /// (`ApprovalContainment`), ignored otherwise. Represents
+    /// the authority state before the approval flow ran; the
+    /// V3 check proves that `active` equals
+    /// `apply(approved_delta, pre_approval)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_approval: Option<AuthoritySet>,
+    /// Optional approved delta — required for V3, ignored
+    /// otherwise. The change set the approval flow was
+    /// authorized to apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_delta: Option<AuthorityDelta>,
 }
 
 impl SolverInput {
@@ -48,6 +62,34 @@ impl SolverInput {
             delegation_delta: None,
             deny_invariants: Vec::new(),
             policy: None,
+            pre_approval: None,
+            approved_delta: None,
+        }
+    }
+
+    /// Fresh input for a V3 (approval-containment) check.
+    ///
+    /// `post_approval` is the authority state to verify;
+    /// `pre_approval` and `approved_delta` are the trusted
+    /// inputs the containment property is proven against.
+    /// `envelope` participates in the [`SolverInput`] shape
+    /// but is not consulted by V3's reference-solver path —
+    /// keep it in a fresh empty envelope when there is no
+    /// enclosing V1 check to compose with.
+    pub fn for_approval_containment(
+        post_approval: AuthoritySet,
+        pre_approval: AuthoritySet,
+        approved_delta: AuthorityDelta,
+        envelope: AuthorityEnvelope,
+    ) -> Self {
+        Self {
+            active: post_approval,
+            envelope,
+            delegation_delta: None,
+            deny_invariants: Vec::new(),
+            policy: None,
+            pre_approval: Some(pre_approval),
+            approved_delta: Some(approved_delta),
         }
     }
 }
@@ -81,5 +123,7 @@ pub fn compile_solver_input(
         delegation_delta,
         deny_invariants,
         policy,
+        pre_approval: None,
+        approved_delta: None,
     })
 }

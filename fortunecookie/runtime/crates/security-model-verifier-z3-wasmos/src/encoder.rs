@@ -279,6 +279,17 @@ pub enum EncodeError {
     /// present.
     #[error("deny-invariants property requires at least one entry in SolverInput.deny_invariants")]
     NoInvariants,
+    /// V3 (approval containment) is exact under the reference
+    /// solver (grant ids are content-addressed), so the composite
+    /// never escalates to z3 for it. This variant surfaces if a
+    /// caller nonetheless asks the encoder for a V3 problem —
+    /// z3 encoding for V3 is deferred until a workload driver
+    /// asks for it (ADR §7 discipline).
+    #[error(
+        "approval-containment is decided exactly by the reference solver; \
+         no z3 encoding is defined for V3"
+    )]
+    ApprovalContainmentNotEncoded,
 }
 
 /// Encode `input` + `property` into an SMT-LIB2 script + decoder
@@ -302,6 +313,13 @@ pub fn encode_with_mode(
     property: &VerificationProperty,
     mode: EncodingMode,
 ) -> Result<EncodedProblem, EncodeError> {
+    // V3 (approval containment) is exact under the reference
+    // solver — the composite never escalates to z3 for it, so no
+    // z3 encoding exists yet. Refuse rather than silently emit an
+    // ill-formed problem.
+    if matches!(property, VerificationProperty::ApprovalContainment) {
+        return Err(EncodeError::ApprovalContainmentNotEncoded);
+    }
     let effective_mode = match (mode, property) {
         // StringTheory implemented for V1 + V4 (Phase 4d). V2's
         // z3 encoding is (cap, action)-pair subsumption with no
@@ -342,6 +360,11 @@ pub fn encode_with_mode(
             }
             encode_v4(input, &mut meta)
         }
+        // V3 was refused at the guard above; unreachable here.
+        (_, VerificationProperty::ApprovalContainment) => unreachable!(
+            "V3 (approval containment) is refused by the early-return guard \
+             above; if you see this panic, the guard was bypassed."
+        ),
     };
     Ok(EncodedProblem { script, metadata: meta })
 }
