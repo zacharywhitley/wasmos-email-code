@@ -4358,6 +4358,17 @@ fn extract_named_import_instance_body<'a>(
     // adds one entry, storing (name, type_idx).
     let mut import_instance_type_idx: Vec<u32> = Vec::new();
     let mut import_type_idx: Option<u32> = None;
+    // Track nested-component / nested-module depth so we only capture
+    // sections that belong to the outermost component. `Parser::new(0)
+    // .parse_all(bytes)` yields payloads for nested components too;
+    // without depth tracking, ComponentTypeSection payloads at depth
+    // > 0 would spuriously appended to `slots`, shifting every
+    // subsequent index and mis-attributing ComponentAliasSection
+    // Opaque markers to positions the caller thought were concrete
+    // types — the exact shape that leaves "unknown type N" verbatim
+    // outer-alias emissions in the union body.
+    // ([[compose_wasi_io_streams_026_skew]] root cause.)
+    let mut depth: i32 = 0;
     for payload in Parser::new(0).parse_all(bytes) {
         let payload = payload.map_err(|e| {
             Error::new(
@@ -4366,7 +4377,13 @@ fn extract_named_import_instance_body<'a>(
             )
         })?;
         match payload {
-            Payload::ComponentTypeSection(reader) => {
+            Payload::ComponentSection { .. } | Payload::ModuleSection { .. } => {
+                depth += 1;
+            }
+            Payload::End(_) if depth > 0 => {
+                depth -= 1;
+            }
+            Payload::ComponentTypeSection(reader) if depth == 0 => {
                 for ty in reader {
                     let ty = ty.map_err(|e| {
                         Error::new(
@@ -4377,7 +4394,7 @@ fn extract_named_import_instance_body<'a>(
                     slots.push(TopLevelTypeSlot::Concrete(ty));
                 }
             }
-            Payload::ComponentImportSection(reader) => {
+            Payload::ComponentImportSection(reader) if depth == 0 => {
                 for import in reader {
                     let import = import.map_err(|e| {
                         Error::new(
@@ -4393,7 +4410,7 @@ fn extract_named_import_instance_body<'a>(
                     }
                 }
             }
-            Payload::ComponentAliasSection(reader) => {
+            Payload::ComponentAliasSection(reader) if depth == 0 => {
                 for alias in reader {
                     let alias = alias.map_err(|e| {
                         Error::new(
@@ -4414,8 +4431,18 @@ fn extract_named_import_instance_body<'a>(
                         }
                         ComponentAlias::Outer {
                             kind: wasmparser::ComponentOuterAliasKind::Type,
-                            ..
+                            count,
+                            index,
                         } => {
+                            if std::env::var("WASMOS_COMPOSE_TRACE_UNIONS").is_ok() {
+                                eprintln!(
+                                    "[extract] push Opaque slot={} (from top-level \
+                                     alias outer count={} index={})",
+                                    slots.len(),
+                                    count,
+                                    index,
+                                );
+                            }
                             slots.push(TopLevelTypeSlot::Opaque);
                         }
                         _ => {}
@@ -4423,6 +4450,33 @@ fn extract_named_import_instance_body<'a>(
                 }
             }
             _ => {}
+        }
+    }
+    if std::env::var("WASMOS_COMPOSE_TRACE_UNIONS").is_ok() {
+        let (n_concrete, n_export, n_opaque) = slots.iter().fold((0, 0, 0), |acc, s| {
+            match s {
+                TopLevelTypeSlot::Concrete(_) => (acc.0 + 1, acc.1, acc.2),
+                TopLevelTypeSlot::InstanceExport { .. } => (acc.0, acc.1 + 1, acc.2),
+                TopLevelTypeSlot::Opaque => (acc.0, acc.1, acc.2 + 1),
+            }
+        });
+        eprintln!(
+            "[extract] import={} slots={} (concrete={} export={} opaque={})",
+            import_name, slots.len(), n_concrete, n_export, n_opaque,
+        );
+        // Dump each interesting slot's kind so we can see why the
+        // resolve_slot cascade drops entries to None.
+        for (i, s) in slots.iter().enumerate() {
+            let kind = match s {
+                TopLevelTypeSlot::Concrete(_) => "concrete",
+                TopLevelTypeSlot::InstanceExport { export_name, instance_local_idx } => {
+                    eprintln!("[extract]   slot[{}]=InstanceExport(inst={}, export={:?})",
+                              i, instance_local_idx, export_name);
+                    continue;
+                }
+                TopLevelTypeSlot::Opaque => "opaque",
+            };
+            eprintln!("[extract]   slot[{}]={}", i, kind);
         }
     }
     let Some(idx) = import_type_idx else {
@@ -4490,7 +4544,13 @@ fn resolve_slot<'a>(
                 CT::Instance(d) => d,
                 _ => return None,
             };
-            resolve_export_type_via_body(&decls_box, export_name)
+            // Pass the OUTER slot table + instance-type-idx map so
+            // alias-outer decls inside the instance body (WIT `use`
+            // shape) can fully resolve — including transitive chains
+            // through OTHER InstanceExport slots at the outer level.
+            resolve_export_type_via_body_with_outer_full(
+                &decls_box, export_name, Some(slots), Some(import_instance_type_idx),
+            )
         }
     }
 }
@@ -4505,7 +4565,25 @@ fn resolve_export_type_via_body<'a>(
     decls: &[wasmparser::InstanceTypeDeclaration<'a>],
     export_name: &str,
 ) -> Option<ResolvedOuterType<'a>> {
-    use wasmparser::{ComponentTypeRef as CTR, InstanceTypeDeclaration as ITD, TypeBounds};
+    resolve_export_type_via_body_with_outer(decls, export_name, None)
+}
+
+fn resolve_export_type_via_body_with_outer<'a>(
+    decls: &[wasmparser::InstanceTypeDeclaration<'a>],
+    export_name: &str,
+    outer_slots: Option<&[TopLevelTypeSlot<'a>]>,
+) -> Option<ResolvedOuterType<'a>> {
+    resolve_export_type_via_body_with_outer_full(decls, export_name, outer_slots, None)
+}
+
+fn resolve_export_type_via_body_with_outer_full<'a>(
+    decls: &[wasmparser::InstanceTypeDeclaration<'a>],
+    export_name: &str,
+    outer_slots: Option<&[TopLevelTypeSlot<'a>]>,
+    import_instance_type_idx: Option<&[u32]>,
+) -> Option<ResolvedOuterType<'a>> {
+    use wasmparser::{ComponentAlias, ComponentOuterAliasKind, ComponentTypeRef as CTR,
+                     InstanceTypeDeclaration as ITD, TypeBounds};
     // Build local slot table WITHOUT borrowing (clone into an owned
     // Vec so the return is decoupled from the input slice's stack
     // lifetime).
@@ -4513,7 +4591,48 @@ fn resolve_export_type_via_body<'a>(
     for d in decls.iter() {
         match d {
             ITD::Type(t) => local_table.push(Some(t.clone())),
-            ITD::Alias(_) | ITD::CoreType(_) => local_table.push(None),
+            ITD::CoreType(_) => local_table.push(None),
+            // Resolve `alias outer count=1 index=N` against the caller's
+            // outer type slots when available. WIT `use` clauses generate
+            // exactly this shape inside an imported instance body — the
+            // instance imports a resource by aliasing from the enclosing
+            // component's top-level type table, and later export decls
+            // in the same body reference it via Eq(local_slot). Prior to
+            // this fix, ALL Alias(_) went to None, which cascaded into
+            // opaque(None) outer_types entries at the RecursiveInliner
+            // level — the union body then emitted the raw source-side
+            // alias-outer index verbatim, tripping wasmparser validation
+            // as "unknown type N: type index out of bounds"
+            // ([[compose_wasi_io_streams_026_skew]] root cause).
+            ITD::Alias(ComponentAlias::Outer {
+                kind: ComponentOuterAliasKind::Type,
+                count: 1,
+                index,
+            }) => {
+                // Full resolution: alias-outer can target another
+                // InstanceExport slot (transitive `use` chain across
+                // instance imports), so route through resolve_slot
+                // rather than accepting only Concrete slots. Falls back
+                // to a direct Concrete peek when we don't have the
+                // import_instance_type_idx (older call path).
+                let resolved = match (outer_slots, import_instance_type_idx) {
+                    (Some(slots), Some(inst_types)) => {
+                        slots.get(*index as usize)
+                             .and_then(|s| resolve_slot(s, slots, inst_types))
+                             .map(|(t, _scope)| t)
+                    }
+                    (Some(slots), None) => {
+                        slots.get(*index as usize)
+                             .and_then(|s| match s {
+                                 TopLevelTypeSlot::Concrete(t) => Some(t.clone()),
+                                 _ => None,
+                             })
+                    }
+                    _ => None,
+                };
+                local_table.push(resolved);
+            }
+            ITD::Alias(_) => local_table.push(None),
             ITD::Export { ty, .. } => match ty {
                 CTR::Type(TypeBounds::Eq(idx)) => {
                     let resolved = local_table.get(*idx as usize).cloned().flatten();
@@ -4807,16 +4926,22 @@ impl<'a> wasm_encoder::reencode::ReencodeComponent for RecursiveInliner<'a> {
         }) = &decl
         {
             if std::env::var("WASMOS_COMPOSE_TRACE_UNIONS").is_ok() {
+                let slot_state = match self.outer_types.get(*index as usize) {
+                    Some(Some(_)) => "resolved",
+                    Some(None) => "opaque(None)",
+                    None => "out-of-bounds",
+                };
                 eprintln!(
                     "[union-trace] Alias(Outer Type) count={} index={} \
                      depth={} scope_stack.len={} outer_types.len={} \
-                     (count==depth? {})",
+                     (count==depth? {}) slot={}",
                     count,
                     index,
                     self.depth,
                     self.scope_stack.len(),
                     self.outer_types.len(),
-                    *count as usize == self.depth
+                    *count as usize == self.depth,
+                    slot_state,
                 );
             }
         }
@@ -4851,6 +4976,20 @@ impl<'a> wasm_encoder::reencode::ReencodeComponent for RecursiveInliner<'a> {
                     }
                     return Ok(());
                 }
+                // The source's slot at `index` couldn't be resolved to
+                // a concrete top-level type — typically because the
+                // slot chain terminates at a `SubResource` export in
+                // an imported instance body (WIT `use resource` shape).
+                // Emitting the alias verbatim would leave a raw
+                // source-side index in the union body that no wrapper
+                // scope can satisfy → wasmparser trips "unknown type
+                // N: type index out of bounds" downstream. Refuse the
+                // synthesis so the caller falls back to a strategy
+                // that doesn't need to bridge cross-source resource
+                // identity ([[compose_wasi_io_streams_026_skew]]).
+                return Err(wasm_encoder::reencode::Error::UserError(
+                    Box::new(SubResourceOuterAlias { source_index: *index }),
+                ));
             }
         }
         // Default emit path (fires for non-outer decls and outer
