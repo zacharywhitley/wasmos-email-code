@@ -20,7 +20,7 @@ use std::fmt::Write;
 
 use anyhow::{anyhow, bail, Result};
 use wit_parser::{
-    Function, FunctionKind, Handle, Resolve, Type, TypeDefKind, TypeId, WorldId,
+    Flags, Function, FunctionKind, Handle, Resolve, Type, TypeDefKind, TypeId, WorldId,
 };
 
 use super::{Ctx, ResourceInfo};
@@ -104,6 +104,7 @@ function _asU64(v)     { return _requireTag(v, "u64",    "u64").val; }
 function _asF32(v)     { return _requireTag(v, "f32",    "f32").val; }
 function _asF64(v)     { return _requireTag(v, "f64",    "f64").val; }
 function _asList(v)    { return _requireTag(v, "list",   "list").items; }
+function _asTuple(v)   { return _requireTag(v, "tuple",  "tuple").items; }
 function _asOption(v, decodeInner) {
     _requireTag(v, "option", "option");
     return v.value === null ? undefined : decodeInner(v.value);
@@ -141,6 +142,7 @@ function _encList(xs, encodeInner) {
     return { tag: "list", items: xs.map(encodeInner) };
 }
 function _encBorrow(handle) { return { tag: "borrow", handle: handle >>> 0 }; }
+function _encOwn(handle)    { return { tag: "own",    handle: handle >>> 0 }; }
 
 // ---- stream helpers (Path B, see connection.ts:subscribePatches) -----
 
@@ -232,16 +234,20 @@ fn emit_type_helpers(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
                 // Handles collapse to their inner resource; no
                 // named-alias handles in the two WITs in scope.
             }
-            TypeDefKind::Tuple(_)
-            | TypeDefKind::Flags(_)
-            | TypeDefKind::Future(_)
+            TypeDefKind::Tuple(t) => {
+                emit_tuple_alias_encdec(ctx, &slug, &t.types, out)?;
+            }
+            TypeDefKind::Flags(f) => {
+                emit_flags_alias_encdec(&slug, name, f, out)?;
+            }
+            TypeDefKind::Future(_)
             | TypeDefKind::Stream(_)
             | TypeDefKind::Map(_, _)
             | TypeDefKind::FixedLengthList(_, _)
             | TypeDefKind::Unknown => {
                 bail!(
                     "typed-client: type kind not supported yet for `{name}` \
-                     (tuple / flags / future / stream / map / fixed-length-list)"
+                     (future / stream / map / fixed-length-list)"
                 );
             }
         }
@@ -483,6 +489,64 @@ fn emit_type_alias_encdec(
     Ok(())
 }
 
+fn emit_flags_alias_encdec(
+    slug: &str,
+    wit_name: &str,
+    flags: &Flags,
+    out: &mut String,
+) -> Result<()> {
+    writeln!(out, "const _flag_names_{slug} = [")?;
+    for f in &flags.flags {
+        writeln!(out, "    {},", js_string(&f.name))?;
+    }
+    writeln!(out, "];")?;
+    writeln!(out, "function _encode_{slug}(x) {{")?;
+    writeln!(out, "    const labels = [];")?;
+    writeln!(out, "    for (const name of _flag_names_{slug}) {{")?;
+    writeln!(out, "        if (x && x[name]) labels.push(name);")?;
+    writeln!(out, "    }}")?;
+    writeln!(out, "    return {{ tag: \"flags\", labels }};")?;
+    writeln!(out, "}}")?;
+    writeln!(out, "function _decode_{slug}(v) {{")?;
+    writeln!(out, "    _requireTag(v, \"flags\", {});", js_string(wit_name))?;
+    writeln!(out, "    const out = {{}};")?;
+    writeln!(out, "    for (const name of _flag_names_{slug}) out[name] = false;")?;
+    writeln!(out, "    for (const label of v.labels) out[label] = true;")?;
+    writeln!(out, "    return out;")?;
+    writeln!(out, "}}")?;
+    writeln!(out)?;
+    Ok(())
+}
+
+fn emit_tuple_alias_encdec(
+    ctx: &Ctx<'_>,
+    slug: &str,
+    types: &[Type],
+    out: &mut String,
+) -> Result<()> {
+    // Encode: element-by-element into a `{ tag: "tuple", items: [...] }` shape.
+    writeln!(out, "function _encode_{slug}(x) {{")?;
+    writeln!(out, "    return {{ tag: \"tuple\", items: [")?;
+    for (i, ty) in types.iter().enumerate() {
+        let e = encode_expr(ctx, ty, &format!("x[{i}]"))?;
+        writeln!(out, "        {e},")?;
+    }
+    writeln!(out, "    ] }};")?;
+    writeln!(out, "}}")?;
+    // Decode: mirror shape returning a JS array in tuple order.
+    writeln!(out, "function _decode_{slug}(v) {{")?;
+    writeln!(out, "    const _t = _asTuple(v);")?;
+    writeln!(out, "    return [")?;
+    for (i, ty) in types.iter().enumerate() {
+        let d = decode_expr(ctx, ty, &format!("_t[{i}]"))?;
+        writeln!(out, "        {d},")?;
+    }
+    writeln!(out, "    ];")?;
+    writeln!(out, "}}")?;
+    writeln!(out)?;
+    Ok(())
+}
+
 // -----------------------------------------------------------------
 // Encode / decode expression builders (compose inline for anon
 // types, dispatch to `_encode_<slug>` for named ones).
@@ -523,9 +587,33 @@ fn encode_expr_id(ctx: &Ctx<'_>, id: TypeId, val: &str) -> Result<String> {
             let enc_inner = encode_thunk(ctx, inner)?;
             Ok(format!("_encList({val}, {enc_inner})"))
         }
+        TypeDefKind::Tuple(t) => {
+            let mut items = Vec::new();
+            for (i, ity) in t.types.iter().enumerate() {
+                items.push(encode_expr(ctx, ity, &format!("({val})[{i}]"))?);
+            }
+            Ok(format!("{{ tag: \"tuple\", items: [{}] }}", items.join(", ")))
+        }
+        TypeDefKind::Result(r) => {
+            let ok_enc = match &r.ok {
+                Some(t) => encode_expr(ctx, t, "_x.val")?,
+                None => "null".to_string(),
+            };
+            let err_enc = match &r.err {
+                Some(t) => encode_expr(ctx, t, "_x.val")?,
+                None => "null".to_string(),
+            };
+            Ok(format!(
+                "((_x) => _x.tag === \"ok\" ? {{ tag: \"result\", ok: true, payload: {ok_enc} }} : {{ tag: \"result\", ok: false, payload: {err_enc} }})({val})"
+            ))
+        }
         TypeDefKind::Type(inner) => encode_expr(ctx, inner, val),
         TypeDefKind::Handle(h) => match h {
-            Handle::Own(_) => bail!("typed-client: encoding own<T> as argument is not supported (methods receive borrow only)"),
+            // `own<T>` in argument position transfers ownership to the guest.
+            // The resource wrapper's `__handle` is what the guest indexes;
+            // after the call the JS-side wrapper is spent and must not be
+            // reused (mirroring the runtime-guest path's semantics).
+            Handle::Own(_) => Ok(format!("_encOwn({val}.__handle)")),
             Handle::Borrow(_) => Ok(format!("_encBorrow({val}.__handle)")),
         },
         _ => bail!(
@@ -569,13 +657,48 @@ fn decode_expr_id(ctx: &Ctx<'_>, id: TypeId, val: &str) -> Result<String> {
             let dec_inner = decode_thunk(ctx, inner)?;
             Ok(format!("_asList({val}).map({dec_inner})"))
         }
+        TypeDefKind::Tuple(t) => {
+            let mut items = Vec::new();
+            for (i, ity) in t.types.iter().enumerate() {
+                items.push(decode_expr(ctx, ity, &format!("_asTuple({val})[{i}]"))?);
+            }
+            Ok(format!("[{}]", items.join(", ")))
+        }
+        TypeDefKind::Result(r) => {
+            let ok_dec = match &r.ok {
+                Some(t) => decode_expr(ctx, t, "_v.payload")?,
+                None => "undefined".to_string(),
+            };
+            let err_dec = match &r.err {
+                Some(t) => decode_expr(ctx, t, "_v.payload")?,
+                None => "undefined".to_string(),
+            };
+            Ok(format!(
+                "((_v) => {{ _requireTag(_v, \"result\", \"result\"); return _v.ok ? {{ tag: \"ok\", val: {ok_dec} }} : {{ tag: \"err\", val: {err_dec} }}; }})({val})"
+            ))
+        }
         TypeDefKind::Type(inner) => decode_expr(ctx, inner, val),
-        TypeDefKind::Handle(_) => {
-            // Handles as method return types are handled at the
-            // resource-method emission layer (they need to wrap in a
-            // JS class instance, which requires knowing the live
-            // instance). Reaching here means an unexpected shape.
-            bail!("typed-client: bare handle in decode position (methods and free functions wrap explicitly)")
+        TypeDefKind::Handle(h) => {
+            // Wrap the incoming handle in the resource's JS class.
+            // `_liveRef` is bound at the top of every decode scope
+            // (free functions use `const _liveRef = live;`; resource
+            // methods use `const _liveRef = this.#live;`). Anonymous
+            // handles reach here when nested in containers, e.g.
+            // `list<geometry>` or `result<option<geometry>, ...>`.
+            let rid = match h {
+                Handle::Own(rid) | Handle::Borrow(rid) => *rid,
+            };
+            // A `use foo.{geometry}` re-export appears as a
+            // TypeDefKind::Type alias pointing at the real resource
+            // typedef. Peel those before the resource-info lookup —
+            // ResourceInfo entries are keyed on the underlying
+            // resource typedef id.
+            let rid = resolve_resource_alias(ctx, rid);
+            let cls = ctx
+                .resource_for(rid)
+                .map(|r| r.ts_class.clone())
+                .ok_or_else(|| anyhow!("typed-client: unknown resource id {:?}", rid))?;
+            Ok(format!("new {cls}(_liveRef, ({val}).handle)"))
         }
         _ => bail!(
             "typed-client: anonymous type kind not supported in decode position: {:?}",
@@ -850,6 +973,13 @@ fn emit_decode_single_return(
         "        if (_vs.length !== 1) throw new Error(\"typed-client: expected 1 return, got \" + _vs.length);"
     )?;
     writeln!(out, "        const _v = _vs[0];")?;
+    // `_liveRef` — stable name every decode expression can reference
+    // when wrapping a handle into its resource class (see the
+    // `TypeDefKind::Handle` arm of decode_expr_id).
+    writeln!(out, "        const _liveRef = this.#live;")?;
+    // Suppress the unused-var warning when the return path never
+    // hits a handle decode.
+    writeln!(out, "        void _liveRef;")?;
 
     // Peek into the type to detect handle-wrapping cases.
     match classify_return(ctx, ty) {
@@ -932,13 +1062,28 @@ fn own_resource_id(ctx: &Ctx<'_>, ty: &Type) -> Option<TypeId> {
     if let Type::Id(id) = ty {
         let td = ctx.typedef(*id);
         if let TypeDefKind::Handle(Handle::Own(rid)) = &td.kind {
-            return Some(*rid);
+            return Some(resolve_resource_alias(ctx, *rid));
         }
         if let TypeDefKind::Type(inner) = &td.kind {
             return own_resource_id(ctx, inner);
         }
     }
     None
+}
+
+/// Peel `TypeDefKind::Type` aliases from a resource typedef id
+/// until we reach the underlying `TypeDefKind::Resource`. A
+/// `use foo.{bar}` re-export in the same world appears as an
+/// alias, but `Ctx::resources` is keyed on the real resource id.
+fn resolve_resource_alias(ctx: &Ctx<'_>, mut id: TypeId) -> TypeId {
+    for _ in 0..32 {
+        let td = ctx.typedef(id);
+        match &td.kind {
+            TypeDefKind::Type(Type::Id(inner)) => id = *inner,
+            _ => return id,
+        }
+    }
+    id
 }
 
 fn wrap_class_for(
@@ -1048,6 +1193,9 @@ fn emit_decode_free_return(
         "    if (_vs.length !== 1) throw new Error(\"typed-client: expected 1 return, got \" + _vs.length);"
     )?;
     writeln!(out, "    const _v = _vs[0];")?;
+    // See emit_decode_single_return for the `_liveRef` convention.
+    writeln!(out, "    const _liveRef = live;")?;
+    writeln!(out, "    void _liveRef;")?;
     match classify_return(ctx, ty) {
         ReturnShape::OwnResource { resource_id } => {
             let cls = ctx

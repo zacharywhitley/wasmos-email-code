@@ -98,13 +98,15 @@ export async function loadPostgis(onProgress, opts = {}) {
   //   }
   //
   // TODO(typed-client): replace this hand-written facade with the
-  // wit-js-bindgen typed-client emitter output. Verified 2026-09-23:
-  // `wit-js-bindgen ~/git/postgis-wasm/wit -w postgis-world -o <out>
-  //  --typed-client` emits standard bindings then fails typed-client
-  // with `anonymous type kind not supported in encode position: "tuple"`.
-  // Fix requires either extending typed_client.rs to handle anonymous
-  // tuples in encode position, OR renaming anonymous tuples in postgis
-  // wit to named type-defs. Until then this hand-written facade stays.
+  // wit-js-bindgen typed-client emitter output. As of 2026-09-23 the
+  // emitter generates cleanly for the postgis-world:
+  //   wit-js-bindgen ~/git/postgis-wasm/wit -w postgis-world \
+  //     --typed-client -o <out>
+  // yields postgis-world.client.mjs (~17k LOC of typed bindings).
+  // Swapping the facade is verification work — it needs the browser
+  // demo to confirm behavioural equivalence against this hand-shaped
+  // proxy. Until that lands the hand-written facade stays as the
+  // parallel-path scaffold.
   root = {
     postgisConstructors: {
       stGeomFromWkb: (wkb) =>
