@@ -285,6 +285,23 @@ pub(crate) fn wire_host_imports(
         return Ok(());
     }
 
+    // Cross-interface resource-type deduplication. A WIT `use
+    // runtime.{cast-callback};` in `catalog` means `catalog`'s
+    // cast-callback IS the same type as `runtime`'s cast-callback,
+    // not a fresh new type. Wasmtime's component-type inspector
+    // reports both under the same underlying `ResourceType` value
+    // (equal by `PartialEq`), but naively minting a fresh
+    // `ResourceType::host_dynamic(...)` discriminant per interface
+    // registration produces DIFFERENT host types for what is
+    // semantically ONE guest type — wasmtime's instantiate-time
+    // type check then rejects the interface with "matching
+    // implementation was not found in the linker".
+    //
+    // Keyed by the guest-side `ResourceType` (Copy + Eq — no Hash,
+    // so we use a Vec + linear scan; the count is small — a few
+    // dozen at most across all interfaces).
+    let mut resource_type_discriminants: Vec<(ResourceType, u32)> = Vec::new();
+
     // Component imports are a name → ComponentItem map. We're
     // interested in the ComponentInstance variants — those are the
     // "the guest imports the following methods from this interface"
@@ -340,8 +357,27 @@ pub(crate) fn wire_host_imports(
             // fn to on_resource_drop keyed on resource name, so
             // consumers write drop handlers with the same shape as
             // regular methods.
-            if matches!(method_extern.ty, ComponentItem::Resource(_)) {
-                let discriminant = NEXT_RESOURCE_DISCRIMINANT.fetch_add(1, Ordering::Relaxed);
+            if let ComponentItem::Resource(guest_rt) = method_extern.ty {
+                // Reuse the discriminant across interfaces when the
+                // same guest-side ResourceType shows up more than
+                // once (`use runtime.{cast-callback};` pattern —
+                // catalog's cast-callback and runtime's cast-callback
+                // resolve to the same underlying ResourceType). A
+                // fresh discriminant per registration would produce
+                // two DIFFERENT host_dynamic types for what is one
+                // guest type, and wasmtime's instantiate-time type
+                // check would reject the second interface with
+                // "matching implementation was not found in the
+                // linker".
+                let discriminant = if let Some((_, d)) =
+                    resource_type_discriminants.iter().find(|(rt, _)| rt == &guest_rt)
+                {
+                    *d
+                } else {
+                    let d = NEXT_RESOURCE_DISCRIMINANT.fetch_add(1, Ordering::Relaxed);
+                    resource_type_discriminants.push((guest_rt, d));
+                    d
+                };
                 let ty = ResourceType::host_dynamic(discriminant);
                 let drop_handler = Arc::clone(handler);
                 let drop_resource_name = method.to_string();
