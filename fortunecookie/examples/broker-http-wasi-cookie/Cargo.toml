@@ -15,6 +15,14 @@ fc-testing               = { path = "../../runtime/crates/fc-testing" }
 fc-verify                = { path = "../../runtime/crates/fc-verify" }
 fc-broker                = { path = "../../runtime/crates/fc-broker" }
 fc-broker-http           = { path = "../../runtime/crates/fc-broker-http" }
+# ADR-0029: the narrow FC-0011 facade migrated to fc-broker-http-host,
+# which exposes refuse_all_transport() through the wasmos-runtime-api
+# path. The example uses that entry for the transport helper and keeps
+# fc-broker-http-wasmtime for the wasi:http/types variant — that
+# variant intrinsically depends on the wasmtime-wasi-http resource
+# graph and stays on bindgen! until wasmos-runtime-api gains a
+# wasi:http host-iface analog.
+fc-broker-http-host      = { path = "../../runtime/crates/fc-broker-http-host" }
 fc-broker-http-wasmtime  = { path = "../../runtime/crates/fc-broker-http-wasmtime" }
 hex                      = "0.4"
 # Drive wasmtime directly — the wasi:http-typed binding lives on

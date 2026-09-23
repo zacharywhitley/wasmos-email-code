@@ -320,7 +320,7 @@ fn seed_host(hooks: StubHooks, grant: EffectiveGrant) -> WasiHttpBrokerHost {
         .insert(
             handler,
             grant,
-            fc_broker_http_wasmtime::refuse_all_transport(),
+            fc_broker_http_host::refuse_all_transport(),
         )
         .expect("insert template");
     host

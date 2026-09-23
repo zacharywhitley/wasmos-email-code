@@ -1698,6 +1698,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-broker-http-host"
+version = "0.1.0"
+dependencies = [
+ "fc-broker",
+ "fc-broker-http",
+ "thiserror 2.0.19",
+ "wasmos-runtime-api",
+]
+
+[[package]]
 name = "fc-broker-http-wasmtime"
 version = "0.1.0"
 dependencies = [

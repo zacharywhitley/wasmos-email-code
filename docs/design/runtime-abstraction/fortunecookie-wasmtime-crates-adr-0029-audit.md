@@ -35,7 +35,7 @@ symbol occurrences matching
 | Crate | src LOC | wasmtime touchpoints | `bindgen!` sites | Depth | External consumers |
 |-------|---------|----------------------|------------------|-------|--------------------|
 | `fc-runtime-wasmtime` | 4875 | 65 | 1 (large surface) | **deep** — full verifier executor + linker install + resource wiring | fc-cli-daemon, fc-admission-component-tests, phase6_exports tests |
-| `fc-broker-http-wasmtime` | 2956 | 24 | 1 (large surface) | **substantive** — depends on `wasmtime-wasi-http` for outbound HTTP handler | (audit pending) |
+| `fc-broker-http-wasmtime` | 2956 | 24 | 1 (large surface) | **substantive** — depends on `wasmtime-wasi-http` for outbound HTTP handler | **PARTIAL 2026-09-23**: narrow FC-0011 facade migrated to `fc-broker-http-host` (ADR-0029 compliant); wasi:http/types variant (`wasi_http.rs`, 857 LOC) retained in `fc-broker-http-wasmtime` pending wasi:http host-iface analog in `wasmos-runtime-api`. Example `broker-http-wasi-cookie` now imports `refuse_all_transport()` from the new -host crate. |
 | ~~`fc-broker-fs-wasmtime`~~ | ~~2116~~ | ~~2 (src) + tests~~ | ~~1 (small surface)~~ | **LANDED 2026-09-23** as `fc-broker-fs-host` (resource marshaling via `#[derive(HostResourceType)]` + side table); old crate removed | ~~none in-tree~~ |
 | ~~`fc-broker-attenuation-wasmtime`~~ | ~~891~~ | ~~2 (src) + tests~~ | ~~1 (small surface)~~ | ~~**thin bindings**~~ — **PILOT LANDED 2026-09-23** as `fc-broker-attenuation-host`; old crate removed | ~~**none in-tree**~~ |
 
@@ -155,6 +155,24 @@ smallest surface first:
    wasmtime-wasi crate coupling that the wasmos side may need
    to gain equivalent support for (`wasmos-runtime-api` may
    need a wasi-http host-iface analog).
+
+   **Partial completion 2026-09-23:** the narrow FC-0011 facade
+   (~580 LOC of `src/lib.rs` — a hand-shaped
+   `send-request(record) -> record` ABI on a
+   `restricted-outgoing-handler` resource) landed as
+   `fc-broker-http-host` using
+   `wasmos_runtime_api::#[host_iface(sync)]` +
+   `#[derive(WitRecord)]` / `#[derive(WitVariant)]` /
+   `#[derive(HostResourceType)]`. The wasi:http/types variant
+   (`wasi_http.rs`, 857 LOC — exposes real wasi:http resources
+   through `broker-http-wasi-guest`) stays in
+   `fc-broker-http-wasmtime` because it intrinsically threads
+   `wasmtime-wasi-http::p2::bindings` through
+   `wasmtime::component::ResourceTable`; a full migration would
+   first require a wasi:http host-iface analog in
+   `wasmos-runtime-api` (own arc). Old crate retains its
+   `-wasmtime` suffix as ADR-0029 mandates — the coupling is
+   still visible in the name.
 4. **`fc-runtime-wasmtime`** (4875 LOC, 65 touchpoints). Last —
    the largest surface, includes the full FC-0004 verifier
    executor. Depends on lessons from the first three.
