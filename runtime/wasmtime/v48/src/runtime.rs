@@ -377,32 +377,7 @@ fn build_engine_with_tuning(
     // flip via `RuntimeConfig::with_wasm_*`.
     cfg.wasm_exceptions(config.wasm_exceptions);
     cfg.wasm_memory64(config.wasm_memory64);
-    // Multi-memory is an INTERNAL requirement of wasmtime's own
-    // component-model translator, not just a guest capability. When
-    // composing components where multiple sub-components each carry
-    // their own linear memory (the common case for any composition
-    // beyond a single component with one memory), wasmtime auto-
-    // generates an adapter module that references all the memories
-    // — the wasmtime source acknowledges this in
-    // `wasmtime-environ/src/component/translate/adapt.rs`:
-    //   "Note that multi-memory is specifically enabled here since
-    //    the adapter module is highly likely to use that if anything
-    //    is actually indirected through memory."
-    // The adapter validator inherits its features from the top-level
-    // wasmparser::Validator (this Config), so if `wasm_multi_memory`
-    // is off, the adapter module fails to translate with
-    // `invalid adapter module generated: multiple memories`. That
-    // rejection is not about guest capability at all — it's the
-    // runtime's own translator failing.
-    //
-    // We force it ON regardless of `config.wasm_multi_memory` (which
-    // remains a legitimate guest-capability declaration for OTHER
-    // paths). If a strict-guest-caps mode is ever added, it should
-    // gate whether GUEST modules can declare multiple memories —
-    // NOT whether the runtime's own composition translator can
-    // build adapters.
-    let _ = config.wasm_multi_memory;
-    cfg.wasm_multi_memory(true);
+    cfg.wasm_multi_memory(config.wasm_multi_memory);
 
     // Async support: in wasmtime 42+ `Config::async_support` is a
     // no-op — the store's async-ness is derived from the runtime
