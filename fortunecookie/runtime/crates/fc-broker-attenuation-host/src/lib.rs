@@ -21,14 +21,15 @@
 //! # Wire form
 //!
 //! The WIT interface's `tuple<string, X>` payloads on the
-//! `constraint` variant are represented here as named-field
-//! records — `WitVariant` derive currently classifies unit,
-//! single-tuple, and named-struct cases; a bare `(String, X)`
-//! two-tuple is not one of them. A follow-on WIT revision aligns
-//! the wire form to the record shape (`record { key, value }`);
-//! until that lands, this crate's `Constraint` is the canonical
-//! wasmos-side shape and any guest built against the older
-//! two-tuple WIT talks to the `-wasmtime` crate instead.
+//! `constraint` variant are represented here as single-field
+//! tuple wrappers around a Rust tuple type — `Case((K, V))` rather
+//! than `Case(K, V)`. `WitVariant` accepts single-tuple case shapes,
+//! and tuple types already implement `WitBridge` (arities 2–6 in
+//! `wasmos_runtime_api::wit_enum::impl_wit_bridge_tuple`), so the
+//! payload lifts as `Value::Variant { payload:
+//! Some(Value::Tuple([...])) }` — byte-identical to the WIT
+//! canonical ABI. Any guest built against the FC-0009 WIT talks to
+//! this crate directly; no `-wasmtime` fallback needed.
 
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
@@ -54,79 +55,51 @@ pub const INTERFACE_NAME: &str = "fortunecookie:broker/attenuation-broker@0.1.0"
 
 // ─── WIT type ports ─────────────────────────────────────────────
 
-/// Named-field payload for the `string-value` case of
-/// [`Constraint`]. Deriving `WitRecord` lets the classifier
-/// auto-marshal it as `Value::Record { … }`.
-#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
-pub struct StringConstraint {
-    /// Constraint key.
-    pub key: String,
-    /// String value.
-    pub value: String,
-}
-
-/// Named-field payload for `bytes-value`.
-#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
-pub struct BytesConstraint {
-    /// Constraint key.
-    pub key: String,
-    /// Opaque bytes.
-    pub value: Vec<u8>,
-}
-
-/// Named-field payload for `integer-value`.
-#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
-pub struct IntegerConstraint {
-    /// Constraint key.
-    pub key: String,
-    /// Signed 64-bit value.
-    pub value: i64,
-}
-
-/// Named-field payload for `boolean-value`.
-#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
-pub struct BooleanConstraint {
-    /// Constraint key.
-    pub key: String,
-    /// Bool value.
-    pub value: bool,
-}
-
-/// Named-field payload for `list-string-value`.
-#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
-pub struct ListStringConstraint {
-    /// Constraint key.
-    pub key: String,
-    /// Ordered list of string values.
-    pub value: Vec<String>,
-}
-
 /// Typed constraint payload — mirrors the FC-0009 constraint
-/// variant. Each case wraps a named-field payload record so the
-/// wasmos classifier can handle it via the WitVariant single-tuple
-/// case shape.
+/// variant.
+///
+/// Each case wraps a single-field tuple whose inner type IS the WIT
+/// `tuple<string, X>` payload declared in
+/// `wit/authorization/grants.wit`. Tuple types already implement
+/// `WitBridge` (arities 2–6, see
+/// `wasmos_runtime_api::wit_enum::impl_wit_bridge_tuple`), so the
+/// `WitVariant` derive lifts each case as
+/// `Value::Variant { payload: Some(Value::Tuple([...])) }` —
+/// byte-identical to what the WIT canonical ABI expects.
+///
+/// # History
+///
+/// Prior to 2026-09-23 this crate followed a named-field record
+/// indirection (`StringValue(StringConstraint { key, value })`)
+/// under the mistaken belief that WitVariant couldn't classify a
+/// tuple-payload case. It could — the working shape is
+/// `Case((K, V))` (single-field tuple wrapping a tuple type), not
+/// `Case(K, V)` (multi-field tuple, which WitVariant rejects with a
+/// clear error message). fc-runtime-host proved the working shape
+/// against wasmtime's canonical ABI in the ADR-0029 §Slice-4d
+/// migration; this crate follows suit.
 #[derive(Debug, Clone, PartialEq, Eq, WitVariant)]
 pub enum Constraint {
     /// `key: string`, `value: string`.
-    StringValue(StringConstraint),
+    StringValue((String, String)),
     /// `key: string`, `value: list<u8>`.
-    BytesValue(BytesConstraint),
+    BytesValue((String, Vec<u8>)),
     /// `key: string`, `value: s64`.
-    IntegerValue(IntegerConstraint),
+    IntegerValue((String, i64)),
     /// `key: string`, `value: bool`.
-    BooleanValue(BooleanConstraint),
+    BooleanValue((String, bool)),
     /// `key: string`, `value: list<string>`.
-    ListStringValue(ListStringConstraint),
+    ListStringValue((String, Vec<String>)),
 }
 
 impl Constraint {
     fn into_broker(self) -> BrokerConstraint {
         match self {
-            Constraint::StringValue(p) => BrokerConstraint::StringValue(p.key, p.value),
-            Constraint::BytesValue(p) => BrokerConstraint::BytesValue(p.key, p.value),
-            Constraint::IntegerValue(p) => BrokerConstraint::IntegerValue(p.key, p.value),
-            Constraint::BooleanValue(p) => BrokerConstraint::BooleanValue(p.key, p.value),
-            Constraint::ListStringValue(p) => BrokerConstraint::ListStringValue(p.key, p.value),
+            Constraint::StringValue((k, v)) => BrokerConstraint::StringValue(k, v),
+            Constraint::BytesValue((k, v)) => BrokerConstraint::BytesValue(k, v),
+            Constraint::IntegerValue((k, v)) => BrokerConstraint::IntegerValue(k, v),
+            Constraint::BooleanValue((k, v)) => BrokerConstraint::BooleanValue(k, v),
+            Constraint::ListStringValue((k, v)) => BrokerConstraint::ListStringValue(k, v),
         }
     }
 }
@@ -343,10 +316,7 @@ mod tests {
 
     #[test]
     fn constraint_string_value_round_trips_through_broker_view() {
-        let c = Constraint::StringValue(StringConstraint {
-            key: "root".into(),
-            value: "/allowed".into(),
-        });
+        let c = Constraint::StringValue(("root".into(), "/allowed".into()));
         assert_eq!(
             c.into_broker(),
             BrokerConstraint::StringValue("root".into(), "/allowed".into())
@@ -355,10 +325,10 @@ mod tests {
 
     #[test]
     fn constraint_list_string_value_round_trips_through_broker_view() {
-        let c = Constraint::ListStringValue(ListStringConstraint {
-            key: "operations".into(),
-            value: vec!["read".into(), "stat".into()],
-        });
+        let c = Constraint::ListStringValue((
+            "operations".into(),
+            vec!["read".into(), "stat".into()],
+        ));
         assert_eq!(
             c.into_broker(),
             BrokerConstraint::ListStringValue(
