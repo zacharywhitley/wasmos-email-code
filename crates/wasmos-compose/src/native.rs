@@ -4191,6 +4191,25 @@ pub(crate) enum SynthesisError {
     Unhandled {
         reason: String,
     },
+    /// The union's InstanceType body would carry an alias-outer ref
+    /// whose chain terminates at a `SubResource`-bound export in an
+    /// imported instance body — a wrapper-space rewrite would break
+    /// the resource identity that the source relied on.  Distinct
+    /// from `Unhandled` so callers can specifically **soft-refuse**:
+    /// drop the name from `synthesized_unions` and let the downstream
+    /// reencode's first-emit-wins semantics emit the wrapper's import
+    /// from whichever source declares it first.
+    ///
+    /// This is structurally valid **when candidates import the SAME
+    /// interface but declare disjoint method subsets** — the very
+    /// case that fires for `wasi:io/streams@0.2.6` across the ORT
+    /// smoke + tokenizer plug composition.  The wrapper's imported
+    /// instance satisfies whichever superset the runtime provides,
+    /// and each source's subset view slots into that at instantiation
+    /// time.  See [[compose-wasi-io-streams-026-skew]].
+    SubResourceUnbridgeable {
+        source_index: u32,
+    },
 }
 
 impl std::fmt::Display for SynthesisError {
@@ -4207,6 +4226,12 @@ impl std::fmt::Display for SynthesisError {
                 )
             }
             Self::Unhandled { reason } => write!(f, "unhandled: {reason}"),
+            Self::SubResourceUnbridgeable { source_index } => write!(
+                f,
+                "subresource-unbridgeable: alias-outer chain terminates at \
+                 unresolved outer type index {source_index} \
+                 (see [[compose-wasi-io-streams-026-skew]])"
+            ),
         }
     }
 }
@@ -4316,12 +4341,36 @@ fn try_synthesize_all_shared_unions(
             Ok(inst) => {
                 out.insert(name.clone(), inst);
             }
+            Err(SynthesisError::SubResourceUnbridgeable { .. }) => {
+                // Soft-refuse — skip this name entirely.  The
+                // downstream reencode's first-emit-wins semantics
+                // emit the wrapper's import from whichever source
+                // declares it first.  Structurally valid when the
+                // failure is disjoint-method-subsets of the SAME
+                // interface (typical wasi:io/streams case); the
+                // runtime's implementation carries the union of all
+                // methods anyway, and each source sees its own
+                // subset view.  See the variant's doc comment for
+                // the invariant this preserves.
+                //
+                // The trace hint is emitted to stderr under an env
+                // gate so operators can see what's being soft-refused
+                // without hunting for it in a diagnostic dump.
+                if std::env::var_os("WASMOS_COMPOSE_TRACE").is_some() {
+                    eprintln!(
+                        "wasmos-compose: soft-refuse union {name:?} \
+                         (subresource-unbridgeable) — first-emit-wins takes over"
+                    );
+                }
+                continue;
+            }
             Err(_) => {
-                // Synthesizer refused this name — bail so the caller
-                // uses the diagnostic path. Naming the specific
-                // import + the synthesizer's reason would improve
-                // observability; keep it terse here and let the
-                // diagnostic message do the enumeration.
+                // Synthesizer refused this name for a HARD reason
+                // (signature conflict, other Unhandled) — bail so
+                // the caller uses the diagnostic path.  Naming the
+                // specific import + the synthesizer's reason would
+                // improve observability; keep it terse here and let
+                // the diagnostic message do the enumeration.
                 return Err(name);
             }
         }
@@ -5305,11 +5354,25 @@ fn translate_instance_body_with_alias_inlining(
         depth: 0,
         scope_stack: Vec::new(),
     };
-    inliner
-        .component_instance_type(boxed)
-        .map_err(|e| SynthesisError::Unhandled {
+    inliner.component_instance_type(boxed).map_err(|e| {
+        // Peek at the wasm_encoder error's inner `UserError` payload.
+        // The inliner emits `SubResourceOuterAlias` as a
+        // `UserError(Box<dyn Error + Send + Sync>)` when its
+        // outer-alias chain terminates at a SubResource — a shape
+        // the caller can specifically soft-refuse rather than treat
+        // as a generic Unhandled failure.  See the doc comment on
+        // `SynthesisError::SubResourceUnbridgeable`.
+        if let wasm_encoder::reencode::Error::UserError(user) = &e {
+            if let Some(sr) = user.downcast_ref::<SubResourceOuterAlias>() {
+                return SynthesisError::SubResourceUnbridgeable {
+                    source_index: sr.source_index,
+                };
+            }
+        }
+        SynthesisError::Unhandled {
             reason: format!("recursive alias-inlining translation failed: {e:?}"),
-        })
+        }
+    })
 }
 
 /// Attempt to build a `wasm_encoder::InstanceType` whose exports are
