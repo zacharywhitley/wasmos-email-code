@@ -594,33 +594,52 @@ impl InstanceImpl for WasmtimeInstance {
         // If handle is already done (buffered case), just collect —
         // the mpsc is closed with all frames queued.
         //
-        // If handle hasn't finished yet, we CANNOT drive collect +
-        // handle in the same task via `tokio::join!`: the guest's
-        // `blocking-write-and-flush` (called inside handle when the
-        // body doesn't fit in the mpsc in one shot) reaches
+        // If handle hasn't finished yet, `tokio::join!` on the same
+        // task deadlocks: the guest's `blocking-write-and-flush`
+        // (inside handle, once the body doesn't fit in the mpsc's
+        // `buffer_chunks + 1` slot budget in one shot) reaches
         // wasmtime-wasi's `in_tokio(pollable.ready())` which does
-        // `Handle::current().block_on`. On multi-thread runtimes
-        // that synchronously blocks the CURRENT worker thread — the
-        // same one polling our co-scheduled `collect_fut`, which
-        // therefore can't advance to drain the mpsc, and the
-        // guest's `reserve()` never wakes. Deadlock at ~2 KB (once
-        // the mpsc's `buffer_chunks + 1` slot budget is exhausted).
+        // `Handle::current().block_on`. That synchronously blocks
+        // the CURRENT worker while the co-scheduled `collect_fut`
+        // sits waiting on the same task poll → guest's `reserve()`
+        // never wakes → hang at ~2 KB.
         //
-        // Spawn `collect` on wasmtime-wasi's ambient runtime instead
-        // (a SEPARATE runtime from our private tokio_rt, so blocking
-        // one worker doesn't block the other). mpsc wakers cross
-        // threads freely. `HyperOutgoingBody = UnsyncBoxBody<Bytes,
-        // Error>` is Send + 'static, satisfying the `spawn` bounds.
+        // Fix: drain the body on a dedicated OS thread that carries
+        // its own tokio runtime. That runtime's block_on is
+        // independent of our private tokio_rt, so blocking one does
+        // not block the other. Mpsc wakers cross threads freely.
+        // We drive handle_fut in the current task (async, on our
+        // tokio_rt) and pull the collect result off the OS thread
+        // via a `tokio::sync::oneshot` when both are done.
         let (parts, body) = response.into_parts();
         let (handle_result, collect_result) = if handle_done.is_some() {
             let cr = body.collect().await;
             (handle_done.take().unwrap(), cr)
         } else {
-            let collect_handle = wasmtime_wasi::runtime::spawn(async move {
-                body.collect().await
-            });
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let drain_thread = std::thread::Builder::new()
+                .name("wasmos-wasi-http-body-drain".into())
+                .spawn(move || {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .expect("build drain-thread runtime");
+                    let result = rt.block_on(body.collect());
+                    // Receiver may be dropped if the outer task
+                    // aborted; ignore the send error.
+                    let _ = tx.send(result);
+                })
+                .expect("spawn drain thread");
             let handle_result = (&mut handle_fut).await;
-            let collect_result = collect_handle.await;
+            let collect_result = rx.await.map_err(|e| {
+                internal_msg(
+                    format!("drain thread dropped without sending: {e}"),
+                    "wasi:http body collect",
+                )
+            })?;
+            drain_thread
+                .join()
+                .expect("drain thread panicked");
             (handle_result, collect_result)
         };
         if let Err(e) = handle_result {

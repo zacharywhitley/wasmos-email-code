@@ -18,6 +18,7 @@ publish = false
 [dependencies]
 fc-broker          = { path = "../fc-broker" }
 fc-broker-registry = { path = "../fc-broker-registry" }
+fc-context         = { path = "../fc-context" }
 fc-manifest        = { path = "../fc-manifest" }
 fc-signature       = { path = "../fc-signature" }
 # fc-signature carries the Algorithm + Principal + EvidenceEntry types

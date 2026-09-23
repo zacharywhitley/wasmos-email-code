@@ -42,9 +42,8 @@
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
 
-use std::sync::Arc;
-
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use fc_broker::{
     Constraint as BrokerConstraint, EffectiveGrant as BrokerEffectiveGrant,
@@ -52,11 +51,14 @@ use fc_broker::{
     SignerRef as BrokerSignerRef,
 };
 use fc_broker_registry::BrokerRegistry;
+use fc_context::AttributeValue as BrokerAttributeValue;
+use fc_manifest::{ConfigValue as ManifestConfigValue, MetadataValue};
 use fc_signature::{Algorithm, Principal as BrokerPrincipal, SignatureTable};
 use sha2::{Digest, Sha256, Sha384, Sha512};
 use sha3::{Sha3_256, Sha3_384, Sha3_512};
 use wasmos_runtime_api::{
-    host_iface, HostCallContext, HostImports, RuntimeError, RuntimeResult, WitRecord, WitVariant,
+    host_iface, HostCallContext, HostImports, HostResourceType, Resource, RuntimeError,
+    RuntimeResult, WitEnum, WitRecord, WitVariant,
 };
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -721,6 +723,341 @@ impl SignaturesHost {
     }
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// fortunecookie:types/context@0.1.0 — FC-0004 verifier ctx resource
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// Canonical wasmos interface identity — matches the WIT path.
+pub const CONTEXT_INTERFACE_NAME: &str = "fortunecookie:types/context@0.1.0";
+
+/// Severity tag attached to log lines. Mirrors the FC-0004 enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, WitEnum)]
+pub enum Severity {
+    /// Informational.
+    Info,
+    /// Warning.
+    Warning,
+    /// Error.
+    Error,
+}
+
+/// Attribute payload — mirrors the FC-0004 `attribute-value` variant.
+/// The wire form is a variant; each case wraps a single primitive.
+#[derive(Debug, Clone, PartialEq, Eq, WitVariant)]
+pub enum AttributeValue {
+    /// Boolean value.
+    Boolean(bool),
+    /// Signed 64-bit integer.
+    Integer(i64),
+    /// String value.
+    String(String),
+    /// Opaque bytes.
+    Bytes(Vec<u8>),
+    /// List of strings.
+    ListString(Vec<String>),
+}
+
+impl AttributeValue {
+    fn from_broker(v: BrokerAttributeValue) -> Self {
+        match v {
+            BrokerAttributeValue::Boolean(b) => AttributeValue::Boolean(b),
+            BrokerAttributeValue::Integer(i) => AttributeValue::Integer(i),
+            BrokerAttributeValue::String(s) => AttributeValue::String(s),
+            BrokerAttributeValue::Bytes(b) => AttributeValue::Bytes(b),
+            BrokerAttributeValue::ListString(v) => AttributeValue::ListString(v),
+        }
+    }
+
+    /// Lower a manifest-side config value into an attribute-value.
+    ///
+    /// The manifest's [`ManifestConfigValue`] (a `MetadataValue`) is
+    /// a superset of the FC-0004 attribute-value: it can hold
+    /// arbitrarily-nested arrays/maps, CBOR null, and 128-bit
+    /// integers that would overflow the s64 slot. Cases that cannot
+    /// round-trip losslessly return `None`, matching the "config
+    /// key is unset or uninterpretable" semantics FC-0011 leaves to
+    /// the runtime.
+    fn from_config(v: &ManifestConfigValue) -> Option<Self> {
+        match v {
+            MetadataValue::Bool(b) => Some(AttributeValue::Boolean(*b)),
+            MetadataValue::Int(i) => i64::try_from(*i).ok().map(AttributeValue::Integer),
+            MetadataValue::Text(s) => Some(AttributeValue::String(s.clone())),
+            MetadataValue::Bytes(b) => Some(AttributeValue::Bytes(b.clone())),
+            MetadataValue::Array(items) => {
+                let mut strings = Vec::with_capacity(items.len());
+                for item in items {
+                    match item {
+                        MetadataValue::Text(s) => strings.push(s.clone()),
+                        _ => return None,
+                    }
+                }
+                Some(AttributeValue::ListString(strings))
+            }
+            MetadataValue::Null | MetadataValue::Map(_) => None,
+        }
+    }
+}
+
+/// Key/value pair — mirrors the FC-0004 `attribute` record.
+#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
+pub struct Attribute {
+    /// Attribute key (reverse-DNS-namespaced by convention).
+    pub key: String,
+    /// Attribute value.
+    pub value: AttributeValue,
+}
+
+/// Snapshot of the full attribute bag — mirrors the FC-0004
+/// `attributes` record.
+#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
+pub struct Attributes {
+    /// Every entry in the bag, sorted by key for deterministic
+    /// rendering.
+    pub entries: Vec<Attribute>,
+}
+
+/// Zero-sized marker for the FC-0004 `ctx` resource. Guests hand
+/// around [`Resource<CtxResource>`]; the `#[host_iface(sync)]`
+/// classifier routes it through the [`HostCallContext`]
+/// typed-resource helpers.
+#[derive(Debug, HostResourceType)]
+#[wit_resource(interface = "fortunecookie:types/context", name = "ctx")]
+pub struct CtxResource;
+
+/// Per-ctx state — one per registered component instance.
+struct PerCtxState {
+    component_name: String,
+    config: BTreeMap<String, ManifestConfigValue>,
+}
+
+struct CtxHostInner {
+    // ─── Shared verification-scoped state ──────────────────────
+    /// SHA-256 of the manifest under verification.
+    cookie_id: [u8; 32],
+    /// Ancestry chain (root-first, excluding the current cookie).
+    delegation_chain: Vec<[u8; 32]>,
+    /// Wall-clock at the start of verification (POSIX seconds).
+    now: i64,
+    /// Framing attribute bag surfaced through `ctx.get` / `ctx.all`.
+    attributes: BTreeMap<String, BrokerAttributeValue>,
+    // ─── Per-ctx side table ────────────────────────────────────
+    /// Live guest-visible ctx handles keyed by opaque rep.
+    ctxs: HashMap<u32, PerCtxState>,
+    /// Monotonic rep allocator. Starts at 1 so `0` is a sentinel.
+    next_rep: u32,
+}
+
+/// Host-side state for the FC-0004 `ctx` resource.
+///
+/// Wraps verification-wide state (cookie id, delegation chain,
+/// wall clock, framing attribute bag) plus a side table of
+/// per-component-instance state (`component_name` + `config`).
+/// The executor registers one ctx per Verify component before
+/// instantiation via [`register_component`](CtxHost::register_component);
+/// the returned [`Resource<CtxResource>`] is what the guest receives
+/// on the `verify(borrow<ctx>) -> decision` call.
+pub struct CtxHost {
+    inner: Arc<Mutex<CtxHostInner>>,
+}
+
+impl std::fmt::Debug for CtxHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let g = self.inner.lock().expect("ctx host mutex poisoned");
+        f.debug_struct("CtxHost")
+            .field("cookie_id_hex", &hex(&g.cookie_id))
+            .field("live_ctxs", &g.ctxs.len())
+            .field("delegation_depth", &g.delegation_chain.len())
+            .field("attribute_count", &g.attributes.len())
+            .finish_non_exhaustive()
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+impl CtxHost {
+    /// Construct a fresh host with the given verification-wide
+    /// framing. No component ctxs are registered yet; call
+    /// [`register_component`](Self::register_component) once per
+    /// Verify component before handing the resource to the guest.
+    #[must_use]
+    pub fn new(
+        cookie_id: [u8; 32],
+        delegation_chain: Vec<[u8; 32]>,
+        now: i64,
+        attributes: BTreeMap<String, BrokerAttributeValue>,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(CtxHostInner {
+                cookie_id,
+                delegation_chain,
+                now,
+                attributes,
+                ctxs: HashMap::new(),
+                next_rep: 1,
+            })),
+        }
+    }
+
+    /// Register one component's ctx before instantiation. Returns a
+    /// [`Resource<CtxResource>`] the executor threads into the guest.
+    ///
+    /// The `component_name` is what `ctx.self-name()` returns; the
+    /// `config` map is what `ctx.config(key)` looks up.
+    pub fn register_component(
+        &self,
+        component_name: impl Into<String>,
+        config: BTreeMap<String, ManifestConfigValue>,
+    ) -> Resource<CtxResource> {
+        let mut g = self.inner.lock().expect("ctx host mutex poisoned");
+        let rep = g.next_rep;
+        g.next_rep = g.next_rep.wrapping_add(1);
+        g.ctxs.insert(
+            rep,
+            PerCtxState {
+                component_name: component_name.into(),
+                config,
+            },
+        );
+        Resource::<CtxResource>::from_raw(rep, true)
+    }
+
+    /// Register `self` on `imports` under [`CONTEXT_INTERFACE_NAME`].
+    #[must_use]
+    pub fn install_on(self, imports: HostImports) -> HostImports {
+        imports.register_sync(CONTEXT_INTERFACE_NAME, self)
+    }
+}
+
+fn ctx_not_found(rep: u32) -> RuntimeError {
+    RuntimeError::msg(format!(
+        "fortunecookie:types/context: ctx handle {rep} was dropped or never registered"
+    ))
+}
+
+#[host_iface(sync)]
+impl CtxHost {
+    /// `self-name() -> name`.
+    #[method("[method]ctx.self-name")]
+    fn self_name(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        this: Resource<CtxResource>,
+    ) -> RuntimeResult<String> {
+        let g = self.inner.lock().expect("ctx host mutex poisoned");
+        let state = g.ctxs.get(&this.handle()).ok_or_else(|| ctx_not_found(this.handle()))?;
+        Ok(state.component_name.clone())
+    }
+
+    /// `cookie-id() -> component-id`.
+    #[method("[method]ctx.cookie-id")]
+    fn cookie_id(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        _this: Resource<CtxResource>,
+    ) -> RuntimeResult<Vec<u8>> {
+        let g = self.inner.lock().expect("ctx host mutex poisoned");
+        Ok(g.cookie_id.to_vec())
+    }
+
+    /// `delegation-chain() -> list<component-id>`.
+    #[method("[method]ctx.delegation-chain")]
+    fn delegation_chain(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        _this: Resource<CtxResource>,
+    ) -> RuntimeResult<Vec<Vec<u8>>> {
+        let g = self.inner.lock().expect("ctx host mutex poisoned");
+        Ok(g.delegation_chain.iter().map(|c| c.to_vec()).collect())
+    }
+
+    /// `now() -> posix-time`.
+    #[method("[method]ctx.now")]
+    fn now(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        _this: Resource<CtxResource>,
+    ) -> RuntimeResult<i64> {
+        Ok(self.inner.lock().expect("ctx host mutex poisoned").now)
+    }
+
+    /// `get(key: attribute-key) -> option<attribute-value>`.
+    #[method("[method]ctx.get")]
+    fn get(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        _this: Resource<CtxResource>,
+        key: String,
+    ) -> RuntimeResult<Option<AttributeValue>> {
+        let g = self.inner.lock().expect("ctx host mutex poisoned");
+        Ok(g.attributes.get(&key).cloned().map(AttributeValue::from_broker))
+    }
+
+    /// `all() -> attributes`.
+    #[method("[method]ctx.all")]
+    fn all(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        _this: Resource<CtxResource>,
+    ) -> RuntimeResult<Attributes> {
+        let g = self.inner.lock().expect("ctx host mutex poisoned");
+        // BTreeMap already yields entries in key order — matches the
+        // FC-0004 expectation that ctx.all returns a stable sort.
+        let entries = g
+            .attributes
+            .iter()
+            .map(|(k, v)| Attribute {
+                key: k.clone(),
+                value: AttributeValue::from_broker(v.clone()),
+            })
+            .collect();
+        Ok(Attributes { entries })
+    }
+
+    /// `config(key: string) -> option<attribute-value>`.
+    #[method("[method]ctx.config")]
+    fn config(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        this: Resource<CtxResource>,
+        key: String,
+    ) -> RuntimeResult<Option<AttributeValue>> {
+        let g = self.inner.lock().expect("ctx host mutex poisoned");
+        let state = g.ctxs.get(&this.handle()).ok_or_else(|| ctx_not_found(this.handle()))?;
+        Ok(state.config.get(&key).and_then(AttributeValue::from_config))
+    }
+
+    /// `log(severity, message)`. Advisory sink — this scaffold
+    /// discards. A follow-on wire-up routes to `fc_audit`.
+    #[method("[method]ctx.log")]
+    fn log(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        _this: Resource<CtxResource>,
+        _severity: Severity,
+        _message: String,
+    ) -> RuntimeResult<()> {
+        Ok(())
+    }
+
+    /// `[resource-drop]ctx`.
+    #[method("[resource-drop]ctx")]
+    fn drop_ctx(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        this: Resource<CtxResource>,
+    ) -> RuntimeResult<()> {
+        let mut g = self.inner.lock().expect("ctx host mutex poisoned");
+        g.ctxs.remove(&this.handle());
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -810,6 +1147,69 @@ mod tests {
         assert_eq!(algorithm_name(Algorithm::ES256), "ES256");
         assert_eq!(algorithm_name(Algorithm::ES384), "ES384");
         assert_eq!(algorithm_name(Algorithm::PS256), "PS256");
+    }
+
+    #[test]
+    fn context_interface_name_pins_the_fc_0004_version() {
+        assert_eq!(
+            CONTEXT_INTERFACE_NAME,
+            "fortunecookie:types/context@0.1.0"
+        );
+    }
+
+    #[test]
+    fn ctx_host_registers_and_isolates_per_component_state() {
+        let host = CtxHost::new(
+            [0u8; 32],
+            Vec::new(),
+            1_700_000_000,
+            BTreeMap::new(),
+        );
+        let mut cfg_a = BTreeMap::new();
+        cfg_a.insert(
+            "mode".to_string(),
+            ManifestConfigValue::Text("strict".to_string()),
+        );
+        let mut cfg_b = BTreeMap::new();
+        cfg_b.insert(
+            "mode".to_string(),
+            ManifestConfigValue::Text("permissive".to_string()),
+        );
+        let a = host.register_component("verifier-a", cfg_a);
+        let b = host.register_component("verifier-b", cfg_b);
+        assert_ne!(a.handle(), b.handle());
+        // Both reps live in the side table until drop.
+        let g = host.inner.lock().unwrap();
+        assert_eq!(g.ctxs.len(), 2);
+        assert_eq!(g.ctxs[&a.handle()].component_name, "verifier-a");
+        assert_eq!(g.ctxs[&b.handle()].component_name, "verifier-b");
+    }
+
+    #[test]
+    fn attribute_value_lifts_from_manifest_config_values() {
+        // Bool / int / string / bytes / list<string> all round-trip.
+        assert_eq!(
+            AttributeValue::from_config(&ManifestConfigValue::Bool(true)),
+            Some(AttributeValue::Boolean(true))
+        );
+        assert_eq!(
+            AttributeValue::from_config(&ManifestConfigValue::Int(42)),
+            Some(AttributeValue::Integer(42))
+        );
+        assert_eq!(
+            AttributeValue::from_config(&ManifestConfigValue::Text("s".into())),
+            Some(AttributeValue::String("s".into()))
+        );
+        // Nested map falls off the FC-0004 attribute-value shape ->
+        // returns None (matches wasmtime impl parity).
+        assert_eq!(
+            AttributeValue::from_config(&ManifestConfigValue::Map(Default::default())),
+            None
+        );
+        assert_eq!(
+            AttributeValue::from_config(&ManifestConfigValue::Null),
+            None
+        );
     }
 
     #[test]

@@ -174,6 +174,41 @@ export {
   bootComponentGuestFromUrl,
 }
 
+/**
+ * Adapter that presents a `LiveInstance`-shaped facade over the raw
+ * runtime-guest driver, so wit-js-bindgen `--typed-client` output
+ * (which imports `@wasmos/codec`'s encodeFrame/decodeFrame and calls
+ * `live.callTopLevel(name, frame)`) runs unchanged on top of a
+ * `bootWasmosComponent` boot.
+ *
+ * Wire-format identity: the driver's `callExport(instanceHandle,
+ * name, argFrame: Uint8Array) -> Uint8Array` already speaks the exact
+ * byte-frame codec `@wasmos/codec` produces — verified against
+ * `wasm-cm/crates/wasmcm-runtime-guest/src/codec.rs`. So the adapter
+ * is a one-method shim; no re-encoding needed.
+ *
+ * # Usage
+ *
+ *   const boot = await bootWasmosComponent({ componentUrl, runtimeGuestUrl })
+ *   const live = makeLiveInstance(boot.driver, boot.instanceHandle)
+ *   // Now typed-client output works over the runtime-guest driver:
+ *   import { init, execute } from './browser-host.client.mjs'
+ *   const rc = await init(live)
+ *   const rowsJson = await execute(live, sessionHandle, sql)
+ *
+ * @param {object} driver — runtime-guest driver from
+ *   `bootRuntimeGuest` / `bootComponentGuest`.
+ * @param {number} instanceHandle — the componentised instance to
+ *   drive; from `bootComponentGuest(...).instanceHandle`.
+ * @returns {{ callTopLevel: (name: string, frame: Uint8Array) => Promise<Uint8Array> }}
+ */
+export function makeLiveInstance(driver, instanceHandle) {
+  return {
+    callTopLevel: async (name, argFrame) =>
+      driver.callExport(instanceHandle, name, argFrame),
+  }
+}
+
 // ============================================================================
 // Slice 5b — full runtime-shim.js port (verbatim from the legacy file)
 // ============================================================================
