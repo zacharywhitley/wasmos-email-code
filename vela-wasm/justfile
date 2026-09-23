@@ -132,6 +132,46 @@ gen-ducklink:
     mv packages/dataset-ducklink/src/bindings-runtime-guest/root.runtime-guest.d.ts \
        packages/dataset-ducklink/src/bindings-runtime-guest/libduckdb.runtime-guest.d.ts
 
+# Generate wit-js-bindgen output for @wasmos/feature-creature-browser
+# from the feature-creature repo's WIT. Sibling checkout is the default
+# (`../../feature-creature/wit`, i.e. ~/git/feature-creature/wit relative
+# to this vela-wasm root); override with FEATURE_CREATURE_WIT.
+#
+# Roles:
+#   consumer      — typed client to invoke `detect-browser` on a booted
+#                   instance.
+#   implementer   — glue to satisfy the `browser-probe` import from the
+#                   ProbeRegistry (@wasmos/feature-creature-browser wraps
+#                   this into makeBrowserProbeImpls).
+#   runtime-guest — driver that boots the browser-detector wasm component
+#                   under @tegmentum/wasmos-browser and exposes the world
+#                   exports + import registration.
+FEATURE_CREATURE_WIT := env_var_or_default("FEATURE_CREATURE_WIT", "../../feature-creature/wit")
+
+gen-feature-creature:
+    @test -x {{WIT_JS_BINDGEN}} || { \
+        echo "error: wit-js-bindgen not built. Run 'cargo build --release' in ~/git/wit-js-bindgen." >&2; \
+        exit 1; \
+    }
+    @test -d {{FEATURE_CREATURE_WIT}} || { \
+        echo "error: FEATURE_CREATURE_WIT={{FEATURE_CREATURE_WIT}} does not exist." >&2; \
+        echo "Clone tegmentum/feature-creature as a sibling of this repo, or set FEATURE_CREATURE_WIT." >&2; \
+        exit 1; \
+    }
+    rm -rf packages/feature-creature-browser/src/generated
+    mkdir -p packages/feature-creature-browser/src/generated
+    {{WIT_JS_BINDGEN}} {{FEATURE_CREATURE_WIT}} \
+        --world browser-detector \
+        --role consumer,implementer,runtime-guest \
+        --out packages/feature-creature-browser/src/generated
+    # wit-js-bindgen emits `.d.ts` alongside `.mjs`, but TS's ES-module
+    # resolution looks for `.d.mts` next to `.mjs`. Same fix vela's
+    # `gen-ducklink` recipe applies for the ducklink runtime-guest output.
+    for base in browser-detector browser-detector.impl browser-detector.runtime-guest; do \
+        cp packages/feature-creature-browser/src/generated/$base.d.ts \
+           packages/feature-creature-browser/src/generated/$base.d.mts; \
+    done
+
 # Run every JS package's build.
 js-build:
     pnpm -r build

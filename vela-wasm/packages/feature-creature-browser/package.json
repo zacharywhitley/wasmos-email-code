@@ -1,0 +1,26 @@
+{
+  "name": "@wasmos/feature-creature-browser",
+  "version": "0.1.0",
+  "description": "Browser-side host for the feature-creature browser-capability detector. Boots the browser-detector wasm component via @wasmos/sdk and provides the browser-probe import by dispatching to per-package @tegmentum/browser-*-js probe() functions from a caller-supplied registry.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": ["dist", "src"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node -e \"require('node:fs').cpSync('src/generated', 'dist/generated', {recursive: true})\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "echo 'no tests yet'",
+    "lint": "echo 'no lint yet'"
+  },
+  "dependencies": {
+    "@tegmentum/wasmos-browser": "link:../../../wit-js-bindgen/examples/wasmos-browser",
+    "@wasmos/sdk": "workspace:*"
+  }
+}

@@ -1230,6 +1230,15 @@ importers:
         specifier: workspace:*
         version: link:../sdk
 
+  packages/feature-creature-browser:
+    dependencies:
+      '@tegmentum/wasmos-browser':
+        specifier: link:../../../wit-js-bindgen/examples/wasmos-browser
+        version: link:../../../wit-js-bindgen/examples/wasmos-browser
+      '@wasmos/sdk':
+        specifier: workspace:*
+        version: link:../sdk
+
   packages/host-component:
     dependencies:
       '@tegmentum/wasmos-browser':
