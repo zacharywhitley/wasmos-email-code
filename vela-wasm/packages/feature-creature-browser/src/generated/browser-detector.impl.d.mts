@@ -19,13 +19,13 @@ export interface FeatureCreatureEngineBrowserProbe {
     probe: (pkg: string) => CapabilityResult;
 }
 
-export interface FeatureCreatureEngineBrowserTypes {
+export interface FeatureCreatureEngineBrowserReport {
+    detectBrowser: () => CapabilityResult[];
 }
 
 export interface Impls {
     "feature-creature:engine/browser-probe@0.2.0": FeatureCreatureEngineBrowserProbe;
-    "feature-creature:engine/browser-types@0.2.0": FeatureCreatureEngineBrowserTypes;
-    detectBrowser: () => CapabilityResult[];
+    "feature-creature:engine/browser-report@0.2.0": FeatureCreatureEngineBrowserReport;
 }
 
 export interface MemoryProvider {

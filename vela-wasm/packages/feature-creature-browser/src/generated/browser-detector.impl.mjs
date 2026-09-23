@@ -712,19 +712,19 @@ function _lower_CapabilityResult(m, r, p, v) {
     _lower_anon3(m, r, p + 12, v.subfeatures);
 }
 
-const _size_anon7 = 8;
-const _align_anon7 = 4;
-const _elemSize_anon7 = 20;
-const _elemAlign_anon7 = 4;
-const _readElem_anon7 = (m, p) => _lift_CapabilityResult(m, p);
-const _writeElem_anon7 = (m, r, p, v) => { _lower_CapabilityResult(m, r, p, v); };
-function _lift_anon7(m, p) {
+const _size_anon5 = 8;
+const _align_anon5 = 4;
+const _elemSize_anon5 = 20;
+const _elemAlign_anon5 = 4;
+const _readElem_anon5 = (m, p) => _lift_CapabilityResult(m, p);
+const _writeElem_anon5 = (m, r, p, v) => { _lower_CapabilityResult(m, r, p, v); };
+function _lift_anon5(m, p) {
     const ptr = _readU32(m, p);
     const len = _readU32(m, p + 4);
-    return _readList(m, ptr, len, _elemSize_anon7, _elemAlign_anon7, _readElem_anon7);
+    return _readList(m, ptr, len, _elemSize_anon5, _elemAlign_anon5, _readElem_anon5);
 }
-function _lower_anon7(m, r, p, v) {
-    const [ptr, len] = _writeList(m, r, v, _elemSize_anon7, _elemAlign_anon7, _writeElem_anon7);
+function _lower_anon5(m, r, p, v) {
+    const [ptr, len] = _writeList(m, r, v, _elemSize_anon5, _elemAlign_anon5, _writeElem_anon5);
     _writeU32(m, p, ptr);
     _writeU32(m, p + 4, len);
 }
@@ -735,18 +735,17 @@ export function createImportBag(impls = {}, memoryProvider) {
     }
     const _mp = memoryProvider;
     const _wasmImports = {};
-    _wasmImports["$root"] = {};
-    _wasmImports["$root"]["detect-browser"] = (...args) => {
-        const _memory = _mp.memory(); const _realloc = _mp.realloc;
-        const _r = ((impls["detectBrowser"]) ?? (() => { throw new Error("missing import: detect-browser"); }))();
-        _lower_anon7(_memory, _realloc, args[0], _r);
-    };
     _wasmImports["feature-creature:engine/browser-probe@0.2.0"] = {};
     _wasmImports["feature-creature:engine/browser-probe@0.2.0"]["probe"] = (...args) => {
         const _memory = _mp.memory(); const _realloc = _mp.realloc;
         const _r = (((impls["feature-creature:engine/browser-probe@0.2.0"] ?? {})["probe"]) ?? (() => { throw new Error("missing import: feature-creature:engine/browser-probe@0.2.0.probe"); }))(_readString(_memory, args[0], args[1]));
         _lower_CapabilityResult(_memory, _realloc, args[2], _r);
     };
-    _wasmImports["feature-creature:engine/browser-types@0.2.0"] = {};
+    _wasmImports["feature-creature:engine/browser-report@0.2.0"] = {};
+    _wasmImports["feature-creature:engine/browser-report@0.2.0"]["detect-browser"] = (...args) => {
+        const _memory = _mp.memory(); const _realloc = _mp.realloc;
+        const _r = (((impls["feature-creature:engine/browser-report@0.2.0"] ?? {})["detectBrowser"]) ?? (() => { throw new Error("missing import: feature-creature:engine/browser-report@0.2.0.detect-browser"); }))();
+        _lower_anon5(_memory, _realloc, args[0], _r);
+    };
     return _wasmImports;
 }

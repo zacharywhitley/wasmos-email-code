@@ -1238,6 +1238,10 @@ importers:
       '@wasmos/sdk':
         specifier: workspace:*
         version: link:../sdk
+    devDependencies:
+      '@tegmentum/browser-webgpu-js':
+        specifier: link:../../../browser-webgpu-js
+        version: link:../../../browser-webgpu-js
 
   packages/host-component:
     dependencies:

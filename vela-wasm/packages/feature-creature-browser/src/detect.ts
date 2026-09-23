@@ -30,13 +30,15 @@ import { makeBrowserProbeImpls } from "./probe-import.js";
 import type { ProbeEnv, ProbeRegistry } from "./probe-registry.js";
 
 /**
- * Interface name of the `browser-probe` import declared by the
- * `browser-detector` world. Kept as a constant so a WIT version bump
- * fails loudly here rather than silently in the generated `impls`
- * lookup at runtime.
+ * Interface names declared by the `browser-detector` world in
+ * `feature-creature:engine@0.2.0`. Kept as constants so a WIT version
+ * bump fails loudly here rather than silently in generated-binding
+ * lookups at runtime.
  */
 const BROWSER_PROBE_INTERFACE =
   "feature-creature:engine/browser-probe@0.2.0";
+const BROWSER_REPORT_INTERFACE =
+  "feature-creature:engine/browser-report@0.2.0";
 
 export interface DetectBrowserOptions {
   /** The `browser-detector` wasm component (encoded, not a raw core module). */
@@ -104,7 +106,7 @@ export async function detectBrowser(
     componentBoot.driver,
     componentBoot.instanceHandle,
   );
-  return exportsBag.detectBrowser();
+  return exportsBag[BROWSER_REPORT_INTERFACE].detectBrowser();
 }
 
 function defaultEnv(): ProbeEnv {

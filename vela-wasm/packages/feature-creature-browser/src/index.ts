@@ -40,6 +40,8 @@
 export { detectBrowser } from "./detect.js";
 export type { DetectBrowserOptions } from "./detect.js";
 
+export { BUILTIN_PROBES, registerBuiltinProbes } from "./builtin-probes.js";
+
 export { ProbeRegistry } from "./probe-registry.js";
 export type {
   ProbeEnv,

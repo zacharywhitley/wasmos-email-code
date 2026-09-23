@@ -1,0 +1,86 @@
+#!/usr/bin/env node
+// End-to-end smoke test for @wasmos/feature-creature-browser.
+//
+// Reads the two wasm artifacts from disk, registers the browser:webgpu
+// probe, calls detectBrowser(), and prints the report as JSON. Runs in
+// plain Node (no DOM / browser globals) — every probe that inspects
+// browser-only globals will return `browser-missing` in this
+// environment, which is the honest answer for the platform.
+//
+// Prereqs:
+//   1. `pnpm --filter @wasmos/feature-creature-browser build` in vela.
+//   2. `cargo build --release --target wasm32-unknown-unknown \
+//         -p feature-creature-browser-detector-component` +
+//      `wasm-tools component new` in the feature-creature repo, output
+//      at `~/git/feature-creature/dist/browser-detector.component.wasm`.
+//
+// Path overrides:
+//   COMPONENT_WASM         override the browser-detector component path
+//   RUNTIME_GUEST_WASM     override the wasmcm_runtime_guest.wasm path
+
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { dirname, resolve } from "node:path";
+import { homedir } from "node:os";
+
+import {
+  ProbeRegistry,
+  detectBrowser,
+  registerBuiltinProbes,
+} from "../dist/index.js";
+import { probe as webgpuProbe } from "@tegmentum/browser-webgpu-js";
+
+const scriptDir = dirname(fileURLToPath(import.meta.url));
+const packageRoot = resolve(scriptDir, "..");
+const home = homedir();
+
+const componentPath =
+  process.env.COMPONENT_WASM ??
+  resolve(home, "git/feature-creature/dist/browser-detector.component.wasm");
+const runtimeGuestPath =
+  process.env.RUNTIME_GUEST_WASM ??
+  resolve(
+    packageRoot,
+    "..",
+    "..",
+    "..",
+    "wit-js-bindgen/examples/wasmos-browser/runtime-guest/wasmcm_runtime_guest.wasm",
+  );
+
+const [componentBytes, runtimeGuestBytes] = await Promise.all([
+  readFile(componentPath),
+  readFile(runtimeGuestPath),
+]);
+
+// Register built-in presence probes first (covers ~35 packages with a
+// `typeof` check apiece), then any real shim probes on top — the shim
+// probe overwrites the built-in for that package.
+const registry = registerBuiltinProbes(new ProbeRegistry()).register(
+  "browser:webgpu@0.9.0",
+  webgpuProbe,
+);
+
+// In Node, `navigator` and `document` are absent; every probe that
+// looks for them will return `browser-missing`, which is the correct
+// answer for this environment. Pass an empty env so the probe fallback
+// to `typeof navigator !== 'undefined'` still works when it does exist
+// (Node 21+ has a partial `navigator`).
+const env = {
+  navigator: typeof navigator !== "undefined" ? navigator : undefined,
+  document: typeof document !== "undefined" ? document : undefined,
+};
+
+const results = await detectBrowser({
+  componentBytes,
+  runtimeGuestBytes,
+  registry,
+  env,
+});
+
+console.log(`browser-detector ran ${results.length} probes`);
+for (const r of results) {
+  const subs = r.subfeatures.length
+    ? ` [${r.subfeatures.map((s) => `${s.name}=${s.state}`).join(", ")}]`
+    : "";
+  console.log(`  ${r.package_.padEnd(38)} ${r.state}${subs}`);
+}

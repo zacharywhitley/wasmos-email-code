@@ -17,10 +17,14 @@
     "build": "tsc -p tsconfig.json && node -e \"require('node:fs').cpSync('src/generated', 'dist/generated', {recursive: true})\"",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "echo 'no tests yet'",
+    "smoke": "node scripts/smoke.mjs",
     "lint": "echo 'no lint yet'"
   },
   "dependencies": {
     "@tegmentum/wasmos-browser": "link:../../../wit-js-bindgen/examples/wasmos-browser",
     "@wasmos/sdk": "workspace:*"
+  },
+  "devDependencies": {
+    "@tegmentum/browser-webgpu-js": "link:../../../browser-webgpu-js"
   }
 }

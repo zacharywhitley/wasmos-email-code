@@ -610,16 +610,18 @@ export function bindRuntimeGuest(driver, instanceHandle) {
         throw new TypeError("bindRuntimeGuest: driver must have .callExport(instanceHandle, name, argFrame)");
     }
     const _api = {};
-    _api["detectBrowser"] = async function detectBrowser() {
-        const _args = encodeFrame([
-        ]);
-        const _raw = await driver.callExport(instanceHandle, "detect-browser", _args);
-        const _vs = decodeFrame(_raw);
-        if (_vs.length === 0) return undefined;
-        if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
-        const _v = _vs[0];
-        return _asList(_v).map(((_v) => (_decode_capability_result(_v))));
-    };
+    _api["feature-creature:engine/browser-report@0.2.0"] = Object.assign(_api["feature-creature:engine/browser-report@0.2.0"] ?? {}, {
+        async detectBrowser() {
+            const _args = encodeFrame([
+            ]);
+            const _raw = await driver.callExport(instanceHandle, "feature-creature:engine/browser-report@0.2.0#detect-browser", _args);
+            const _vs = decodeFrame(_raw);
+            if (_vs.length === 0) return undefined;
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
+            const _v = _vs[0];
+            return _asList(_v).map(((_v) => (_decode_capability_result(_v))));
+        },
+    });
     return _api;
 }
 
@@ -675,9 +677,30 @@ export function registerHostProviders(driver, impls = {}, opts = {}) {
         _handles[_iface] = _providerHandle;
     }
     {
-        const _iface = "feature-creature:engine/browser-types@0.2.0";
-        // types-only interface — no functions to dispatch, register a 0-func provider
-        _handles[_iface] = driver.registerHostProvider(_iface, 0);
+        const _iface = "feature-creature:engine/browser-report@0.2.0";
+        const _providerHandle = driver.registerHostProvider(_iface, 1);
+        const _impl = impls[_iface] ?? impls["feature-creature:engine/browser-report@0.2.0"] ?? {};
+        const _handlers = {};
+        _handlers["detect-browser"] = (_vals) => {
+            if (typeof _impl["detectBrowser"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "detectBrowser");
+            const _r = _impl["detectBrowser"]();
+            if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([{ tag: "list", items: Array.from(_v, ((_x) => (_encode_capability_result(_x)))) }])); }
+            return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => (_encode_capability_result(_x)))) }]);
+        };
+        const _positional = ["detect-browser"];
+        let _funcNames = null;
+        driver.registerRouter(_providerHandle, (funcIdx, argsFrame) => {
+            const _vals = decodeFrame(argsFrame);
+            if (_funcNames === null) {
+                _funcNames = (_resolveFuncNames && _resolveFuncNames(_iface)) || _positional;
+            }
+            const _name = _funcNames[funcIdx];
+            if (_name === undefined) throw new _JsError("registerHostProviders(" + _iface + "): funcIdx " + funcIdx + " out of range (funcNames.length=" + _funcNames.length + ")");
+            const _h = _handlers[_name];
+            if (_h === undefined) throw new _JsError("registerHostProviders(" + _iface + "): no handler for name " + _name + " at funcIdx " + funcIdx);
+            return _h(_vals);
+        });
+        _handles[_iface] = _providerHandle;
     }
     return _handles;
 }

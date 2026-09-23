@@ -26,7 +26,9 @@ export interface CapabilityResult {
 }
 
 export interface BrowserDetectorExports {
-    detectBrowser(): Promise<CapabilityResult[]>;
+    "feature-creature:engine/browser-report@0.2.0": {
+        detectBrowser(): Promise<CapabilityResult[]>;
+    };
 }
 
 export function bindRuntimeGuest(driver: RuntimeGuestDriver, instanceHandle: number): BrowserDetectorExports;
@@ -34,6 +36,9 @@ export function bindRuntimeGuest(driver: RuntimeGuestDriver, instanceHandle: num
 export interface BrowserDetectorImports {
     "feature-creature:engine/browser-probe@0.2.0"?: {
         "probe"(pkg: string): CapabilityResult;
+    };
+    "feature-creature:engine/browser-report@0.2.0"?: {
+        "detectBrowser"(): CapabilityResult[];
     };
 }
 
