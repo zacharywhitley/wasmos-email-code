@@ -59,7 +59,7 @@ use fc_broker_http::{
 };
 use fc_broker_registry::{Broker, BrokerRegistry, RegistryError};
 use fc_manifest::{ComponentRole, Manifest, Principal, MANIFEST_VERSION};
-use fc_runtime_wasmtime::WasmtimeExecutor;
+use fc_runtime_wasmtime_v48::WasmtimeExecutor;
 use fc_signer_software::Ed25519Signer;
 use fc_testing::{build_signed_envelope, ManifestBuilder, StubSigner};
 use fc_verify::{MemoryParentSource, Verification, Verifier};

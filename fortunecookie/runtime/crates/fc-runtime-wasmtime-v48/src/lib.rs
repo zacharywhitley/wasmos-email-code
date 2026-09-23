@@ -2190,6 +2190,27 @@ impl WasmtimeExecutor {
         let component = Component::new(&self.engine, bytes)
             .map_err(|e| WasmtimeExecutorError::ComponentParse(e.to_string()))?;
 
+        // ADR-0029 §Slice-4b partial cutover — clone the per-
+        // verification state the wasmos-native hosts need. Each of the
+        // three stateless hosts (grants, registry, signatures) below is
+        // constructed with the same data the bindgen path is about to
+        // capture in `WasmtimeHost`. The two paths coexist for now:
+        // bindgen registers via `Verifier::add_to_linker`, then the
+        // wasmos-native install fns re-register the three interfaces
+        // under the same names. `linker.allow_shadowing(true)` (set
+        // below) lets the second registration win, so the runtime
+        // routes those three interfaces through the fc-runtime-host
+        // impls at guest-call time. Slice 4c retires the bindgen impls
+        // (and their now-duplicative state on WasmtimeHost) once the
+        // ctx-resource path also cuts over.
+        let grants_for_wasmos = grants.clone();
+        let signatures_for_wasmos = signatures.clone();
+        let trusted_for_wasmos: std::collections::HashSet<usize> =
+            trusted_signers.iter().copied().collect();
+        let verified_for_wasmos: std::collections::HashSet<usize> =
+            verified_signatures.iter().copied().collect();
+        let external_aad_for_wasmos = external_aad.clone();
+
         let host = WasmtimeHost::new(
             cookie_id,
             delegation_chain,
@@ -2235,6 +2256,56 @@ impl WasmtimeExecutor {
         // so the two aliases share one table entry per handle.
         register_ctx_alias(&mut linker)
             .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+        // ADR-0029 §Slice-4b partial cutover — install the two
+        // clean stateless FortuneCookie sibling-package hosts via the
+        // wasmos-native path. Placed AFTER `Verifier::add_to_linker`
+        // so `linker.allow_shadowing(true)` lets these registrations
+        // override the bindgen-generated ones. The runtime therefore
+        // routes `fortunecookie:broker/registry` and
+        // `fortunecookie:evidence/signatures` through the fc-runtime-
+        // host impls; the bindgen Host trait impls further down in
+        // this file are now dead code for those two interfaces.
+        //
+        // `fortunecookie:authorization/grants` stays on the bindgen
+        // path in this slice. The FC-0009 `constraint` variant uses
+        // `tuple<string, X>` payloads on the wire; fc-runtime-host
+        // (following the fc-broker-attenuation-host precedent)
+        // represents each case as a named-field record because
+        // `WitVariant` cannot classify a bare two-tuple case shape.
+        // Installing GrantsHost here would surface a wasmtime
+        // "type mismatch: expected tuple, found record" trap on any
+        // guest that reads a grant. Retiring grants from bindgen!
+        // requires either extending wasmos-runtime-api's WitVariant
+        // classifier to synthesise tuple wire shapes for two-tuple
+        // cases, or an FC-0009 WIT revision that aligns the wire form
+        // to records (`record { key, value }`). Follow-on arc.
+        use crate::wasmos_install::{
+            install_registry_via_wasmos, install_signatures_via_wasmos,
+        };
+        // `grants_for_wasmos` is retained even though we don't install
+        // it — Slice 4c uses the cloned data once the grants variant
+        // shape is resolved. Silence the unused-var warning until then.
+        let _ = grants_for_wasmos;
+        install_registry_via_wasmos(
+            &self.engine,
+            &mut linker,
+            &component,
+            fc_runtime_host::RegistryHost::new(Arc::clone(&self.broker_registry)),
+        )
+        .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+        install_signatures_via_wasmos(
+            &self.engine,
+            &mut linker,
+            &component,
+            fc_runtime_host::SignaturesHost::new(
+                signatures_for_wasmos,
+                verified_for_wasmos,
+                trusted_for_wasmos,
+                external_aad_for_wasmos,
+            ),
+        )
+        .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+
         // Link the WASI baseline. Guests that never import any wasi
         // interface are unaffected; guests that do get a working
         // clocks + random implementation.

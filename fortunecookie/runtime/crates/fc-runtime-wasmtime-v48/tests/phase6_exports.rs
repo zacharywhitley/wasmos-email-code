@@ -41,7 +41,7 @@ use fc_context::{AttributeValue, Decision, Explanation, ExplanationDetail, Sever
 use fc_manifest::{
     ComponentDecl, ComponentRole, ComponentSource, Manifest, Principal, MANIFEST_VERSION,
 };
-use fc_runtime_wasmtime::{WasmtimeExecutor, WasmtimeExecutorError};
+use fc_runtime_wasmtime_v48::{WasmtimeExecutor, WasmtimeExecutorError};
 use fc_testing::{
     build_signed_envelope, DelegationResult, InterfaceIdSpec, Phase6GuestBuilder,
     RequestedGrantSpec, RequestedGrantSpecRaw, StubSigner,
