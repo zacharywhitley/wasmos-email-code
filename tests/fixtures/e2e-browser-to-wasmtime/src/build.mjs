@@ -26,10 +26,13 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURE_ROOT = resolve(HERE, "..");
 
 // Explicit-onResolve plugin — esbuild's `alias` field misroutes bare
-// package specifiers that only appear inside `await import(...)`
-// (specifically `@bytecodealliance/jco` in wasi-polyfill). Redirecting
-// them via a plugin's `onResolve` hook works for both static and dynamic
-// import specifiers uniformly.
+// package specifiers that only appear inside `await import(...)`.
+// Redirecting them via a plugin's `onResolve` hook works for both
+// static and dynamic import specifiers uniformly. (Historical note:
+// wasi-polyfill dynamically imported `@bytecodealliance/jco` from its
+// `introspect()` helper, which required this same mechanism. Since
+// wasmos-host-js now uses @wasmos/wasi-plugins, that jco reference is
+// gone.)
 function aliasPlugin(map) {
   return {
     name: "alias-shims",
@@ -75,16 +78,14 @@ const result = await build({
   },
   plugins: [
     aliasPlugin({
+      // `node:fs/promises` — the sibling `wasmcm-runtime-guest-loader.mjs`
+      // statically imports `readFile` for a Node-only helper the browser
+      // flow never calls (bytes come in through `fetch()` instead).
       "node:fs/promises": resolve(FIXTURE_ROOT, "src/shims/fs.mjs"),
-      // wasi-polyfill's `introspectFile` / `writeManifest` use the bare
-      // `fs/promises` alias (no `node:` prefix); esbuild treats it as a
-      // separate specifier, so alias it too.
       "fs/promises": resolve(FIXTURE_ROOT, "src/shims/fs.mjs"),
+      // `node:crypto` — `embedder-callbacks-impl.mjs` statically imports
+      // `randomFillSync` for a helper the counter workload never invokes.
       "node:crypto": resolve(FIXTURE_ROOT, "src/shims/crypto.mjs"),
-      // wasi-polyfill's `introspect()` dynamically imports jco; the counter
-      // workload never reaches that codepath but esbuild still resolves the
-      // literal specifier at bundle time.
-      "@bytecodealliance/jco": resolve(FIXTURE_ROOT, "src/shims/jco.mjs"),
     }),
   ],
   banner: { js: banner },

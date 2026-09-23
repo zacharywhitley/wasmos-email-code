@@ -756,7 +756,7 @@ export function bindRuntimeGuest(driver, instanceHandle) {
  * WIT flat form (`"[method]input-stream.read"`,
  * `"[constructor]session"`, `"[static]counter.reset-all"`,
  * `"[resource-drop]input-stream"`) so the impl object drops in from
- * `@tegmentum/wasi-polyfill` plugin outputs verbatim. Freestanding
+ * `@wasmos/wasi-plugins` plugin outputs verbatim. Freestanding
  * world-level imports live under the reserved key `"$root"`.
  *
  * Returns an object mapping interface namespace -> provider handle,

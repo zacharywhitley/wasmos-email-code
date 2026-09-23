@@ -53,8 +53,8 @@ export type CapError = { tag: "revoked" } | { tag: "unauthorized" } | { tag: "no
 
 export interface TurnActorExports {
     "girder:actor/turn@0.1.0": {
-        init(args: number[]): { tag: "ok" } | { tag: "err"; val: ActorError };
-        handle(msg: Message): { tag: "ok"; val: number[] } | { tag: "err"; val: ActorError };
+        init(args: number[]): Promise<{ tag: "ok" } | { tag: "err"; val: ActorError }>;
+        handle(msg: Message): Promise<{ tag: "ok"; val: number[] } | { tag: "err"; val: ActorError }>;
     };
 }
 
@@ -75,5 +75,19 @@ export interface TurnActorImports {
     };
 }
 
-export function registerHostProviders(driver: RuntimeGuestDriver, impls?: TurnActorImports): Record<string, number>;
+export interface RegisterHostProvidersOpts {
+    /**
+     * funcIdx -> name resolver, built from the runtime driver's
+     * introspect JSON (`functions[]` per import). When present,
+     * router dispatch is authoritative-by-name (bytecodealliance/
+     * wasm-tools#2618 fix). When absent, dispatch falls back to
+     * emitter-positional order — safe for runtimes / driver builds
+     * that don't yet publish `functions[]`.
+     */
+    resolveFuncNames?: (iface: string) => string[] | undefined | null;
+}
+
+export function registerHostProviders(driver: RuntimeGuestDriver, impls?: TurnActorImports, opts?: RegisterHostProvidersOpts): Record<string, number>;
+
+export const IMPORT_RESULT_SHAPES: Readonly<Record<string, Readonly<Record<string, "result">>>>;
 

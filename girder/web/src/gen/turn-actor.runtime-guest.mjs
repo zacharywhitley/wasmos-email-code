@@ -46,6 +46,19 @@ const TAG_FUTURE = 24;
 // when `.items` is a Uint8Array; decoder unpacks it back into a
 // Uint8Array. Mirrors wasm-cm/wasmcm-runtime-guest/src/codec.rs tag 25.
 const TAG_LIST_U8_VIEW = 25;
+// Fast path for `list<f32>` — wire is `[u32 tag][u32 count][count * 4
+// bytes LE]`. Same discipline as TAG_LIST_U8_VIEW for float32 tensor
+// payloads. Mirrors wasm-cm tag 26.
+const TAG_LIST_F32_VIEW = 26;
+// Fast path for `list<s64>` — wire is `[u32 tag][u32 count][count * 8
+// bytes LE]`. Same discipline for int64 tensor payloads. Mirrors
+// wasm-cm tag 27.
+const TAG_LIST_S64_VIEW = 27;
+// Fast path for `list<u32>` — wire is `[u32 tag][u32 count][count * 4
+// bytes LE]`. Motivating driver: packed RGBA colors + edge indices
+// (100k+ u32s per frame on graph-render at atlas scale). Mirrors
+// wasm-cm tag 28.
+const TAG_LIST_U32_VIEW = 28;
 
 const _te = new TextEncoder();
 const _td = new TextDecoder("utf-8", { fatal: true });
@@ -161,15 +174,36 @@ function _encodeValue(chunks, v) {
         case "char":   chunks.push(_u32Buf(TAG_CHAR));   chunks.push(_u32Buf(typeof v.val === "string" ? v.val.codePointAt(0) : v.val)); return;
         case "string": chunks.push(_u32Buf(TAG_STRING)); chunks.push(_lenPrefixed(_te.encode(v.val))); return;
         case "list": {
-            // Fast path: `.items` is a Uint8Array → emit
-            // TAG_LIST_U8_VIEW with the bytes inline. Cuts the wire
-            // from 8 + 5*N to 8 + N (5x on the byte channel) and
-            // sidesteps the per-byte writer chunk that OOM'd V8 on the
-            // 14 MB MobileNetV2 upload frame.
+            // Fast paths for scalar typed-array payloads. When
+            // `.items` is a Uint8Array / Float32Array / BigInt64Array
+            // we emit the matching TAG_LIST_*_VIEW header + the
+            // raw bytes inline (5x/2x/2x smaller wire vs the generic
+            // per-element TAG_LIST + TAG_U8/F32/S64 encoding). Same
+            // pattern round-trips through the decoder's typed-array
+            // path so `_asList(v).items` stays a typed array on the
+            // JS side too -- no per-element wrapper-object allocation.
             if (v.items instanceof Uint8Array) {
                 chunks.push(_u32Buf(TAG_LIST_U8_VIEW));
                 chunks.push(_u32Buf(v.items.length));
                 chunks.push(v.items);
+                return;
+            }
+            if (v.items instanceof Float32Array) {
+                chunks.push(_u32Buf(TAG_LIST_F32_VIEW));
+                chunks.push(_u32Buf(v.items.length));
+                chunks.push(new Uint8Array(v.items.buffer, v.items.byteOffset, v.items.byteLength));
+                return;
+            }
+            if (v.items instanceof BigInt64Array) {
+                chunks.push(_u32Buf(TAG_LIST_S64_VIEW));
+                chunks.push(_u32Buf(v.items.length));
+                chunks.push(new Uint8Array(v.items.buffer, v.items.byteOffset, v.items.byteLength));
+                return;
+            }
+            if (v.items instanceof Uint32Array) {
+                chunks.push(_u32Buf(TAG_LIST_U32_VIEW));
+                chunks.push(_u32Buf(v.items.length));
+                chunks.push(new Uint8Array(v.items.buffer, v.items.byteOffset, v.items.byteLength));
                 return;
             }
             chunks.push(_u32Buf(TAG_LIST));
@@ -294,23 +328,55 @@ function _decodeValue(bytes, dv, pos) {
             return { value: { tag: "list", items }, next: pos };
         }
         case TAG_LIST_U8_VIEW: {
-            // Inline byte payload from the producer's fast path. We
-            // still unpack into `[{tag:"u8", val: b}, ...]` here so
-            // downstream consumers of `_asList(v).map(_asU8)` keep
-            // working unchanged — the perf win lands on the wire (5x
-            // smaller frame → 5x less wasm-memory traffic) rather
-            // than on the JS decode allocation. A future opt would
-            // add an `_asBytes` helper + specialize list<u8> decode
-            // to hand out a Uint8Array view directly.
+            // Inline byte payload from the producer's fast path.
+            // Decode straight into a Uint8Array (freshly copied so
+            // downstream mutations don't reach back into the frame
+            // buffer). Consumers using `.items` as-a-typed-array
+            // get bulk-view speed; consumers calling
+            // `.map(_asU8)` still work because `_asU8` handles
+            // both wrapper objects AND raw numeric values (see
+            // _asU8 def below). Saves ~N object allocations per
+            // list -- the hot cost on batched-scalar wire paths
+            // (14MB tensors, 100k+ node atlases).
             const len = dv.getUint32(pos, true); pos += 4;
             if (pos + len > bytes.length) {
                 throw new RangeError("runtime-guest codec: TAG_LIST_U8_VIEW truncated");
             }
-            const items = new Array(len);
-            for (let i = 0; i < len; i++) {
-                items[i] = { tag: "u8", val: bytes[pos + i] };
-            }
+            const items = new Uint8Array(bytes.buffer, bytes.byteOffset + pos, len).slice();
             return { value: { tag: "list", items }, next: pos + len };
+        }
+        case TAG_LIST_F32_VIEW: {
+            const count = dv.getUint32(pos, true); pos += 4;
+            const need = count * 4;
+            if (pos + need > bytes.length) {
+                throw new RangeError("runtime-guest codec: TAG_LIST_F32_VIEW truncated");
+            }
+            // See TAG_LIST_U8_VIEW notes -- same discipline for
+            // f32. Wire endian is LE (little-endian is the wasm
+            // canonical for f32 too), so a `new Float32Array(...)`
+            // view over the payload bytes decodes correctly on
+            // every browser we ship on. `.slice()` copies out so
+            // the frame buffer can be reused.
+            const items = new Float32Array(bytes.buffer, bytes.byteOffset + pos, count).slice();
+            return { value: { tag: "list", items }, next: pos + need };
+        }
+        case TAG_LIST_S64_VIEW: {
+            const count = dv.getUint32(pos, true); pos += 4;
+            const need = count * 8;
+            if (pos + need > bytes.length) {
+                throw new RangeError("runtime-guest codec: TAG_LIST_S64_VIEW truncated");
+            }
+            const items = new BigInt64Array(bytes.buffer, bytes.byteOffset + pos, count).slice();
+            return { value: { tag: "list", items }, next: pos + need };
+        }
+        case TAG_LIST_U32_VIEW: {
+            const count = dv.getUint32(pos, true); pos += 4;
+            const need = count * 4;
+            if (pos + need > bytes.length) {
+                throw new RangeError("runtime-guest codec: TAG_LIST_U32_VIEW truncated");
+            }
+            const items = new Uint32Array(bytes.buffer, bytes.byteOffset + pos, count).slice();
+            return { value: { tag: "list", items }, next: pos + need };
         }
         case TAG_RECORD: {
             const count = dv.getUint32(pos, true); pos += 4;
@@ -413,16 +479,24 @@ function _requireTag(v, expected, ctx) {
     return v;
 }
 function _asBool(v)   { return _requireTag(v, "bool",   "bool").val; }
-function _asS8(v)     { return _requireTag(v, "s8",     "s8").val; }
-function _asU8(v)     { return _requireTag(v, "u8",     "u8").val; }
-function _asS16(v)    { return _requireTag(v, "s16",    "s16").val; }
-function _asU16(v)    { return _requireTag(v, "u16",    "u16").val; }
-function _asS32(v)    { return _requireTag(v, "s32",    "s32").val; }
-function _asU32(v)    { return _requireTag(v, "u32",    "u32").val; }
-function _asS64(v)    { return _requireTag(v, "s64",    "s64").val; }
-function _asU64(v)    { return _requireTag(v, "u64",    "u64").val; }
-function _asF32(v)    { return _requireTag(v, "f32",    "f32").val; }
-function _asF64(v)    { return _requireTag(v, "f64",    "f64").val; }
+// Numeric _as* helpers handle two forms: the classic wrapper
+// `{tag, val}` objects the codec produces for TAG_U8/F32/S64/...
+// elements, AND raw numeric values that appear when
+// TAG_LIST_{U8,F32,S64}_VIEW decodes a list straight into a typed
+// array (whose iteration + .map yield numbers, not objects). This
+// keeps `_asList(v).map(_asF32)` correct whether the incoming list
+// was produced via the fast-path view tag or the generic per-element
+// TAG_LIST + TAG_F32 encoding.
+function _asS8(v)     { return typeof v === "number" ? v : _requireTag(v, "s8",     "s8").val; }
+function _asU8(v)     { return typeof v === "number" ? v : _requireTag(v, "u8",     "u8").val; }
+function _asS16(v)    { return typeof v === "number" ? v : _requireTag(v, "s16",    "s16").val; }
+function _asU16(v)    { return typeof v === "number" ? v : _requireTag(v, "u16",    "u16").val; }
+function _asS32(v)    { return typeof v === "number" ? v : _requireTag(v, "s32",    "s32").val; }
+function _asU32(v)    { return typeof v === "number" ? v : _requireTag(v, "u32",    "u32").val; }
+function _asS64(v)    { return typeof v === "bigint" ? v : _requireTag(v, "s64",    "s64").val; }
+function _asU64(v)    { return typeof v === "bigint" ? v : _requireTag(v, "u64",    "u64").val; }
+function _asF32(v)    { return typeof v === "number" ? v : _requireTag(v, "f32",    "f32").val; }
+function _asF64(v)    { return typeof v === "number" ? v : _requireTag(v, "f64",    "f64").val; }
 function _asChar(v)   { return _requireTag(v, "char",   "char").val; }
 function _asString(v) { return _requireTag(v, "string", "string").val; }
 function _asList(v)   { return _requireTag(v, "list",   "list").items; }
@@ -780,104 +854,113 @@ export function bindRuntimeGuest(driver, instanceHandle) {
  * WIT flat form (`"[method]input-stream.read"`,
  * `"[constructor]session"`, `"[static]counter.reset-all"`,
  * `"[resource-drop]input-stream"`) so the impl object drops in from
- * `@tegmentum/wasi-polyfill` plugin outputs verbatim. Freestanding
+ * `@wasmos/wasi-plugins` plugin outputs verbatim. Freestanding
  * world-level imports live under the reserved key `"$root"`.
  *
  * Returns an object mapping interface namespace -> provider handle,
  * so the caller can build the `instantiateWithImports` binding list.
  */
-export function registerHostProviders(driver, impls = {}) {
+export function registerHostProviders(driver, impls = {}, opts = {}) {
     if (!driver || typeof driver.registerHostProvider !== "function" || typeof driver.registerRouter !== "function") {
         throw new TypeError("registerHostProviders: driver must have .registerHostProvider(name, funcCount) and .registerRouter(handle, cb)");
     }
     const _handles = {};
+    const _resolveFuncNames = opts && typeof opts.resolveFuncNames === "function" ? opts.resolveFuncNames : null;
     {
         const _iface = "girder:actor/host@0.1.0";
         const _providerHandle = driver.registerHostProvider(_iface, 10);
         const _impl = impls[_iface] ?? impls["girder:actor/host@0.1.0"] ?? {};
+        const _handlers = {};
+        _handlers["send"] = (_vals) => {
+            const _arg0 = _decode_actor_name(_vals[0]);
+            const _arg1 = _asString(_vals[1]);
+            const _arg2 = _asList(_vals[2]).map(((_v) => (_asU8(_v))));
+            if (typeof _impl["send"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "send");
+            const _r = _impl["send"](_arg0, _arg1, _arg2);
+            if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_send_error(_x.val) })(_v)])); }
+            return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_send_error(_x.val) })(_r)]);
+        };
+        _handlers["call"] = (_vals) => {
+            const _arg0 = _decode_actor_name(_vals[0]);
+            const _arg1 = _asString(_vals[1]);
+            const _arg2 = _asList(_vals[2]).map(((_v) => (_asU8(_v))));
+            if (typeof _impl["call"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "call");
+            const _r = _impl["call"](_arg0, _arg1, _arg2);
+            if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: (_x.val) instanceof Uint8Array ? (_x.val) : ((_x.val) instanceof ArrayBuffer ? new Uint8Array(_x.val) : Uint8Array.from(_x.val)) } } : { tag: "result", ok: false, payload: _encode_call_error(_x.val) })(_v)])); }
+            return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: (_x.val) instanceof Uint8Array ? (_x.val) : ((_x.val) instanceof ArrayBuffer ? new Uint8Array(_x.val) : Uint8Array.from(_x.val)) } } : { tag: "result", ok: false, payload: _encode_call_error(_x.val) })(_r)]);
+        };
+        _handlers["self-ref"] = (_vals) => {
+            if (typeof _impl["selfRef"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "selfRef");
+            const _r = _impl["selfRef"]();
+            if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encode_actor_ref(_v)])); }
+            return encodeFrame([_encode_actor_ref(_r)]);
+        };
+        _handlers["log"] = (_vals) => {
+            const _arg0 = _decode_log_level(_vals[0]);
+            const _arg1 = _asString(_vals[1]);
+            if (typeof _impl["log"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "log");
+            const _r = _impl["log"](_arg0, _arg1);
+            if (_r && typeof _r.then === "function") { return _r.then(() => encodeFrame([])); }
+            void _r;
+            return encodeFrame([]);
+        };
+        _handlers["my-caps"] = (_vals) => {
+            if (typeof _impl["myCaps"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "myCaps");
+            const _r = _impl["myCaps"]();
+            if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([{ tag: "list", items: Array.from(_v, ((_x) => (_encode_capability(_x)))) }])); }
+            return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => (_encode_capability(_x)))) }]);
+        };
+        _handlers["call-cap"] = (_vals) => {
+            const _arg0 = _decode_capability(_vals[0]);
+            const _arg1 = _decode_actor_name(_vals[1]);
+            const _arg2 = _asString(_vals[2]);
+            const _arg3 = _asList(_vals[3]).map(((_v) => (_asU8(_v))));
+            if (typeof _impl["callCap"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "callCap");
+            const _r = _impl["callCap"](_arg0, _arg1, _arg2, _arg3);
+            if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: (_x.val) instanceof Uint8Array ? (_x.val) : ((_x.val) instanceof ArrayBuffer ? new Uint8Array(_x.val) : Uint8Array.from(_x.val)) } } : { tag: "result", ok: false, payload: _encode_call_error(_x.val) })(_v)])); }
+            return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: (_x.val) instanceof Uint8Array ? (_x.val) : ((_x.val) instanceof ArrayBuffer ? new Uint8Array(_x.val) : Uint8Array.from(_x.val)) } } : { tag: "result", ok: false, payload: _encode_call_error(_x.val) })(_r)]);
+        };
+        _handlers["delegate"] = (_vals) => {
+            const _arg0 = _decode_capability(_vals[0]);
+            const _arg1 = _decode_actor_name(_vals[1]);
+            if (typeof _impl["delegate"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "delegate");
+            const _r = _impl["delegate"](_arg0, _arg1);
+            if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_capability(_x.val) } : { tag: "result", ok: false, payload: _encode_cap_error(_x.val) })(_v)])); }
+            return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_capability(_x.val) } : { tag: "result", ok: false, payload: _encode_cap_error(_x.val) })(_r)]);
+        };
+        _handlers["revoke"] = (_vals) => {
+            const _arg0 = _decode_capability(_vals[0]);
+            if (typeof _impl["revoke"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "revoke");
+            const _r = _impl["revoke"](_arg0);
+            if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_cap_error(_x.val) })(_v)])); }
+            return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_cap_error(_x.val) })(_r)]);
+        };
+        _handlers["recv"] = (_vals) => {
+            if (typeof _impl["recv"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "recv");
+            const _r = _impl["recv"]();
+            if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encode_message(_v)])); }
+            return encodeFrame([_encode_message(_r)]);
+        };
+        _handlers["reply"] = (_vals) => {
+            const _arg0 = _decode_correlation_id(_vals[0]);
+            const _arg1 = _asList(_vals[1]).map(((_v) => (_asU8(_v))));
+            if (typeof _impl["reply"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "reply");
+            const _r = _impl["reply"](_arg0, _arg1);
+            if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_send_error(_x.val) })(_v)])); }
+            return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_send_error(_x.val) })(_r)]);
+        };
+        const _positional = ["send", "call", "self-ref", "log", "my-caps", "call-cap", "delegate", "revoke", "recv", "reply"];
+        let _funcNames = null;
         driver.registerRouter(_providerHandle, (funcIdx, argsFrame) => {
             const _vals = decodeFrame(argsFrame);
-            switch (funcIdx) {
-                case 0: {
-                    const _arg0 = _decode_actor_name(_vals[0]);
-                    const _arg1 = _asString(_vals[1]);
-                    const _arg2 = _asList(_vals[2]).map(((_v) => (_asU8(_v))));
-                    if (typeof _impl["send"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "send");
-                    const _r = _impl["send"](_arg0, _arg1, _arg2);
-                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_send_error(_x.val) })(_v)])); }
-                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_send_error(_x.val) })(_r)]);
-                }
-                case 1: {
-                    const _arg0 = _decode_actor_name(_vals[0]);
-                    const _arg1 = _asString(_vals[1]);
-                    const _arg2 = _asList(_vals[2]).map(((_v) => (_asU8(_v))));
-                    if (typeof _impl["call"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "call");
-                    const _r = _impl["call"](_arg0, _arg1, _arg2);
-                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: (_x.val) instanceof Uint8Array ? (_x.val) : ((_x.val) instanceof ArrayBuffer ? new Uint8Array(_x.val) : Uint8Array.from(_x.val)) } } : { tag: "result", ok: false, payload: _encode_call_error(_x.val) })(_v)])); }
-                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: (_x.val) instanceof Uint8Array ? (_x.val) : ((_x.val) instanceof ArrayBuffer ? new Uint8Array(_x.val) : Uint8Array.from(_x.val)) } } : { tag: "result", ok: false, payload: _encode_call_error(_x.val) })(_r)]);
-                }
-                case 2: {
-                    if (typeof _impl["selfRef"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "selfRef");
-                    const _r = _impl["selfRef"]();
-                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encode_actor_ref(_v)])); }
-                    return encodeFrame([_encode_actor_ref(_r)]);
-                }
-                case 3: {
-                    const _arg0 = _decode_log_level(_vals[0]);
-                    const _arg1 = _asString(_vals[1]);
-                    if (typeof _impl["log"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "log");
-                    const _r = _impl["log"](_arg0, _arg1);
-                    if (_r && typeof _r.then === "function") { return _r.then(() => encodeFrame([])); }
-                    void _r;
-                    return encodeFrame([]);
-                }
-                case 4: {
-                    if (typeof _impl["myCaps"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "myCaps");
-                    const _r = _impl["myCaps"]();
-                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([{ tag: "list", items: Array.from(_v, ((_x) => (_encode_capability(_x)))) }])); }
-                    return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => (_encode_capability(_x)))) }]);
-                }
-                case 5: {
-                    const _arg0 = _decode_capability(_vals[0]);
-                    const _arg1 = _decode_actor_name(_vals[1]);
-                    const _arg2 = _asString(_vals[2]);
-                    const _arg3 = _asList(_vals[3]).map(((_v) => (_asU8(_v))));
-                    if (typeof _impl["callCap"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "callCap");
-                    const _r = _impl["callCap"](_arg0, _arg1, _arg2, _arg3);
-                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: (_x.val) instanceof Uint8Array ? (_x.val) : ((_x.val) instanceof ArrayBuffer ? new Uint8Array(_x.val) : Uint8Array.from(_x.val)) } } : { tag: "result", ok: false, payload: _encode_call_error(_x.val) })(_v)])); }
-                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: { tag: "list", items: (_x.val) instanceof Uint8Array ? (_x.val) : ((_x.val) instanceof ArrayBuffer ? new Uint8Array(_x.val) : Uint8Array.from(_x.val)) } } : { tag: "result", ok: false, payload: _encode_call_error(_x.val) })(_r)]);
-                }
-                case 6: {
-                    const _arg0 = _decode_capability(_vals[0]);
-                    const _arg1 = _decode_actor_name(_vals[1]);
-                    if (typeof _impl["delegate"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "delegate");
-                    const _r = _impl["delegate"](_arg0, _arg1);
-                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_capability(_x.val) } : { tag: "result", ok: false, payload: _encode_cap_error(_x.val) })(_v)])); }
-                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: _encode_capability(_x.val) } : { tag: "result", ok: false, payload: _encode_cap_error(_x.val) })(_r)]);
-                }
-                case 7: {
-                    const _arg0 = _decode_capability(_vals[0]);
-                    if (typeof _impl["revoke"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "revoke");
-                    const _r = _impl["revoke"](_arg0);
-                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_cap_error(_x.val) })(_v)])); }
-                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_cap_error(_x.val) })(_r)]);
-                }
-                case 8: {
-                    if (typeof _impl["recv"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "recv");
-                    const _r = _impl["recv"]();
-                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encode_message(_v)])); }
-                    return encodeFrame([_encode_message(_r)]);
-                }
-                case 9: {
-                    const _arg0 = _decode_correlation_id(_vals[0]);
-                    const _arg1 = _asList(_vals[1]).map(((_v) => (_asU8(_v))));
-                    if (typeof _impl["reply"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "reply");
-                    const _r = _impl["reply"](_arg0, _arg1);
-                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_send_error(_x.val) })(_v)])); }
-                    return encodeFrame([((_x) => _x.tag === "ok" ? { tag: "result", ok: true, payload: null } : { tag: "result", ok: false, payload: _encode_send_error(_x.val) })(_r)]);
-                }
-                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+            if (_funcNames === null) {
+                _funcNames = (_resolveFuncNames && _resolveFuncNames(_iface)) || _positional;
             }
+            const _name = _funcNames[funcIdx];
+            if (_name === undefined) throw new _JsError("registerHostProviders(" + _iface + "): funcIdx " + funcIdx + " out of range (funcNames.length=" + _funcNames.length + ")");
+            const _h = _handlers[_name];
+            if (_h === undefined) throw new _JsError("registerHostProviders(" + _iface + "): no handler for name " + _name + " at funcIdx " + funcIdx);
+            return _h(_vals);
         });
         _handles[_iface] = _providerHandle;
     }
@@ -888,4 +971,35 @@ export function registerHostProviders(driver, impls = {}) {
     }
     return _handles;
 }
+
+// ---- IMPORT_RESULT_SHAPES (FU-4 Path B) ---------------------------
+
+/**
+ * Declared return-shape map for imported host-provider fns.
+ *
+ * Emitted from the WIT contract at bindgen time. Keys are the
+ * same interface-namespace strings the registerHostProviders
+ * switch uses; values are objects keyed by the router's impl
+ * lookup key. A value of `"result"` means the fn's declared
+ * return type is `result<T,E>` and the router will fold the
+ * impl return into a `{tag, val}` frame — so the bridge must
+ * wrap throws-on-error impls for these fns. Absence means
+ * the return is a bare value the router encodes directly and
+ * the bridge must NOT wrap.
+ *
+ * Consumed by `@wasmos/runtime-guest-bridge` via the
+ * `resultShapes` option to `buildWasiImpls`. Bridges built
+ * before this map existed ignore the export and fall back to
+ * structural detection.
+ */
+export const IMPORT_RESULT_SHAPES = Object.freeze({
+    "girder:actor/host@0.1.0": Object.freeze({
+        "send": "result",
+        "call": "result",
+        "callCap": "result",
+        "delegate": "result",
+        "revoke": "result",
+        "reply": "result",
+    }),
+});
 

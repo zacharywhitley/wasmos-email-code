@@ -49,7 +49,7 @@ const DIST_DIR = join(REPO_DIR, 'dist')
 // every source file esbuild had to LOAD before tree-shaking.
 //
 // The full entry pulls in ~365 KiB of `@wasmos/wasi-plugins`
-// sources through the `caps.ts → wasi-plugins/wasip2/*` static
+// sources through the `caps.ts → wasi-plugins` static
 // import chain; the narrow entry drops all of that. 200 KiB is a
 // conservative floor because plugin content in wasi-plugins's
 // filesystem index alone weighs 107 KiB — any regression that

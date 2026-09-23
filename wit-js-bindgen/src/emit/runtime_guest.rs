@@ -176,7 +176,9 @@ fn emit_js(ctx: &Ctx<'_>, class_names: &HashMap<TypeId, String>) -> Result<Strin
 // Every emitted binding module carries this block; there is no
 // external npm dependency (the whole point of this role is to drop
 // `@bytecodealliance/jco` + `@tegmentum/wasi-polyfill` from the
-// browser lane, so we do not swap them for a different runtime dep).
+// browser lane, so we do not swap them for a different runtime dep;
+// the in-tree `@wasmos/wasi-plugins` replaces wasi-polyfill on the
+// caller side but this codec block stays freestanding).
 // -----------------------------------------------------------------------------
 
 fn emit_codec_runtime(out: &mut String) -> Result<()> {
@@ -2003,7 +2005,7 @@ fn emit_register_host_providers(
     )?;
     writeln!(
         out,
-        " * `@tegmentum/wasi-polyfill` plugin outputs verbatim. Freestanding"
+        " * `@wasmos/wasi-plugins` plugin outputs verbatim. Freestanding"
     )?;
     writeln!(out, " * world-level imports live under the reserved key `\"$root\"`.")?;
     writeln!(out, " *")?;
@@ -2210,7 +2212,7 @@ struct RouterFunc<'a> {
     /// `get-environment` -> `getEnvironment`) matching every prior
     /// caller / snapshot; resource-op funcs use the WIT flat form
     /// verbatim (`[method]input-stream.read`), matching every
-    /// `@tegmentum/wasi-polyfill` plugin's `getImports()` shape 1:1.
+    /// `@wasmos/wasi-plugins` plugin's `getImports()` shape 1:1.
     impl_key: String,
     func: &'a Function,
 }

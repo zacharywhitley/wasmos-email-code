@@ -1,22 +1,16 @@
 // Browser bundle shim for `node:fs/promises` / `fs/promises`.
 //
-// Sources of the offending static/dynamic imports:
-//
-//   * `~/git/wit-js-bindgen/examples/wasmos-embedder/src/wasmcm-runtime-guest-loader.mjs`
-//     statically imports `readFile` for a helper (`readRuntimeGuestBytes`)
-//     the browser flow never calls — the browser main file loads bytes via
-//     `fetch()` and hands them to `bootRuntimeGuest(bytes)` directly.
-//   * `@tegmentum/wasi-polyfill/dist/chunk-*.js` has `await import('fs/promises')`
-//     inside its `introspectFile` / `writeManifest` helpers — neither is
-//     reachable from the counter workload (introspection isn't invoked, no
-//     manifest is written), but esbuild still has to resolve them.
+// The sibling `wit-js-bindgen/examples/wasmos-embedder/src/wasmcm-runtime-guest-loader.mjs`
+// statically imports `readFile` for a helper (`readRuntimeGuestBytes`) the
+// browser flow never calls — the browser main file loads bytes via `fetch()`
+// and hands them to `bootRuntimeGuest(bytes)` directly.
 //
 // esbuild in `platform: 'browser'` cannot resolve `node:*` builtins nor the
 // bare `fs/promises` alias, so the build config aliases both specifiers to
 // this file. We export a small surface of throwing stubs — if a code path
 // ever reaches one we want a loud, obvious diagnostic rather than silent
-// corruption. Kept as an ES module with named + default exports because
-// wasi-polyfill uses both call shapes (`fs.readFile`, `fs.writeFile`).
+// corruption. Kept as an ES module with named + default exports so both
+// call shapes (`fs.readFile`, `fs.writeFile`) work.
 
 function unavailable(name) {
   return () => {

@@ -18,12 +18,11 @@ export { m as makeContinuityBundleForBrowser, a as makeInMemoryKvForBrowser } fr
  * The full `/browser` entry re-exports `KvProtocol`, `FenceGuard` and
  * friends by pulling them through `host-js.ts`. `host-js.ts` in turn
  * imports `caps.ts` (for `ComponentLinker.grantCap`), and `caps.ts`
- * statically imports from `@wasmos/wasi-plugins/wasip2` plus four
- * plugin subpaths. A bundler following the static import chain from
+ * statically imports from `@wasmos/wasi-plugins`'s plugin factory
+ * surface. A bundler following the static import chain from
  * `/browser` therefore has to include the wasi-plugins surface —
- * roughly 700 KB after the browser fixture chain adds
- * `@bytecodealliance/jco` fallbacks it never reaches — even for
- * embedders that only care about the continuity + KV wiring.
+ * roughly 700 KB — even for embedders that only care about the
+ * continuity + KV wiring.
  *
  * This subpath fixes that by importing the classes DIRECTLY from
  * `continuity-fence.ts`, `continuity-protocol.ts`, and
