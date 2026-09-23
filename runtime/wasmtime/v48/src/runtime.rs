@@ -88,6 +88,20 @@ pub struct WasmtimeV48Runtime {
     sync_dispatch: bool,
 }
 
+impl WasmtimeV48Runtime {
+    /// Whether `sync_dispatch` was requested on the config this
+    /// runtime was built from. `SyncRuntime` propagates this to
+    /// [`crate::sync_runtime::SyncInstance`] so the sync facade
+    /// methods can skip `tokio.block_on` (which enters the private
+    /// tokio runtime as an ambient Handle on the current thread —
+    /// enough to make wasmtime-wasi's `in_tokio` reach for it
+    /// during a nested reentrant callback and panic with
+    /// "Cannot start a runtime from within a runtime").
+    pub fn is_sync_dispatch(&self) -> bool {
+        self.sync_dispatch
+    }
+}
+
 impl std::fmt::Debug for WasmtimeV48Runtime {
     /// Renders adapter identity + implementation version; deliberately
     /// does NOT dump the wasmtime engine (would leak internal shape).
@@ -1242,14 +1256,44 @@ impl Runtime for WasmtimeV48Runtime {
         // A non-Command guest gives us `None` and we keep the raw
         // instance — call_wasi_command surfaces MissingImport
         // cleanly; call_export still works.
-        let command = wasmtime_wasi::p2::bindings::Command::new(&mut store, &raw_instance).ok();
+        //
+        // sync_dispatch: when the caller opts into
+        // `RuntimeConfig::sync_dispatch`, the store was wired with
+        // wasmtime-wasi's sync `add_to_linker_sync` variants — the
+        // async `Command::call_run(...).await` no longer works on
+        // that store (its `async_required` flag stays false). Bind
+        // the sync `sync::Command` shape instead; `call_wasi_command`
+        // routes through it. Same for the http Proxy binding below.
+        let (command, command_sync) = if self.sync_dispatch {
+            let sync = wasmtime_wasi::p2::bindings::sync::Command::new(
+                &mut store,
+                &raw_instance,
+            )
+            .ok();
+            (None, sync)
+        } else {
+            let async_variant =
+                wasmtime_wasi::p2::bindings::Command::new(&mut store, &raw_instance).ok();
+            (async_variant, None)
+        };
 
         // Same shape for the wasi:http/proxy binding. `Proxy::new`
         // succeeds iff the guest exports the wasi:http/proxy world
         // (i.e. `wasi:http/incoming-handler.handle`); non-http
         // guests get `None`, and call_wasi_http_incoming_handler
         // surfaces MissingImport cleanly.
-        let proxy = wasmtime_wasi_http::p2::bindings::Proxy::new(&mut store, &raw_instance).ok();
+        let (proxy, proxy_sync) = if self.sync_dispatch {
+            let sync = wasmtime_wasi_http::p2::bindings::sync::Proxy::new(
+                &mut store,
+                &raw_instance,
+            )
+            .ok();
+            (None, sync)
+        } else {
+            let async_variant =
+                wasmtime_wasi_http::p2::bindings::Proxy::new(&mut store, &raw_instance).ok();
+            (async_variant, None)
+        };
 
         let name = component.name().to_string();
         Ok(Instance::from_impl(Box::new(WasmtimeInstance {
@@ -1257,7 +1301,9 @@ impl Runtime for WasmtimeV48Runtime {
             store,
             raw: raw_instance,
             command,
+            command_sync,
             proxy,
+            proxy_sync,
             deadline_timer,
             preemption_yield_import,
             instance_id: next_instance_id(),

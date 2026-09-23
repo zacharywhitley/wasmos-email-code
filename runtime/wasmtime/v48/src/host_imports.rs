@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use futures::future::FutureExt;
 use wasmos_runtime_api::error::MissingImportError;
 use wasmos_runtime_api::host_imports::{
     HostCallContext, HostCallCtxImpl, HostImports, ReentryCapability, ReentryCapabilityImpl,
@@ -28,6 +29,39 @@ use wasmtime::component::{Component, Instance, Linker, ResourceDynamic, Resource
 use crate::error::instantiation;
 use crate::host_state::AdapterHostState;
 use crate::value::{value_to_wasmtime, wasmtime_to_value};
+
+/// Sync-dispatch helper: drive an already-synchronous host handler
+/// future without entering any executor context. Used in the
+/// sync-dispatch mirror wire so nested wasm callbacks (a handler
+/// that calls back into `SyncInstance::call_export_reentrant` which
+/// fires another host handler) don't trip
+/// `futures::executor::block_on`'s "cannot execute LocalPool from
+/// within another executor" guard.
+///
+/// Contract: `sync_dispatch` requires every handler registered via
+/// `HostImports::register` / `register_sync` to be genuinely
+/// synchronous. `register_sync` wraps its `Fn` bodies in
+/// `SyncHostCallAdapter`, which returns `Poll::Ready` on first
+/// poll — perfect for this helper. A handler that returns
+/// `Poll::Pending` (i.e. contains a real `.await` on a wakeable
+/// primitive) is a bug under sync_dispatch and panics loudly here
+/// rather than silently deadlocking on a spin loop.
+fn poll_sync_handler<F, R>(fut: F, site: &str) -> R
+where
+    F: std::future::Future<Output = R>,
+{
+    fut.now_or_never().unwrap_or_else(|| {
+        panic!(
+            "sync_dispatch bug in host handler for `{site}`: future returned \
+             Poll::Pending — sync_dispatch requires synchronous handlers only \
+             (register_sync-wrapped or otherwise Ready-on-first-poll). \
+             A genuinely async handler cannot run under sync_dispatch: \
+             the store's async_required flag is false, no reactor is running \
+             on this thread, and nesting `futures::executor::block_on` from a \
+             callback would trip the LocalPool nesting guard anyway."
+        )
+    })
+}
 
 /// Phase 6.2.b.2 — adapter implementation of
 /// [`HostCallCtxImpl`]. Constructed per host-call invocation
@@ -316,19 +350,26 @@ pub(crate) fn wire_host_imports(
                     // `resource_async`) so the InstancePre's
                     // asyncness stays `No`. The async body from the
                     // `HostCall::on_resource_drop` trait is polled
-                    // via `futures::executor::block_on` — a sync
-                    // handler wrapped in `SyncHostCallAdapter` returns
-                    // `Ready` on first poll, so this is a single-poll
-                    // no-op there.
+                    // via `poll_sync_handler` (a `now_or_never`
+                    // wrapper) — a sync handler wrapped in
+                    // `SyncHostCallAdapter` returns `Ready` on first
+                    // poll. Using `now_or_never` instead of
+                    // `futures::executor::block_on` matters because
+                    // a resource-drop firing on the sync path may
+                    // sit under an outer sync host-call's
+                    // `block_on`; nesting `futures::executor` panics
+                    // with "cannot execute LocalPool from within
+                    // another executor".
                     linker_iface
                         .resource(method, ty, move |mut store, rep| {
                             use wasmtime::AsContextMut;
                             let mut adapter_ctx =
                                 HostCallCtxAdapter::new(store.as_context_mut());
                             let mut ctx = HostCallContext::new(&mut adapter_ctx);
-                            futures::executor::block_on(
+                            poll_sync_handler(
                                 drop_handler
                                     .on_resource_drop(&mut ctx, &drop_resource_name, rep),
+                                &drop_resource_name,
                             )
                             .map_err(|e| {
                                 wasmtime::Error::msg(format!(
@@ -408,11 +449,18 @@ pub(crate) fn wire_host_imports(
                 // `async_required` flag stays `false` and sibling
                 // sync `Func::call` (via
                 // `SyncInstance::call_export_reentrant`) succeeds on
-                // the same instance. `futures::executor::block_on`
-                // polls the async `HostCall::call` body without
-                // engaging tokio — sync handlers wrapped in
+                // the same instance. `poll_sync_handler` polls the
+                // async `HostCall::call` body without engaging any
+                // executor — sync handlers wrapped in
                 // `SyncHostCallAdapter` return `Ready` on first
-                // poll, so this is a single-poll no-op there.
+                // poll, so this is a single-poll no-op. Using
+                // `now_or_never` rather than
+                // `futures::executor::block_on` matters because a
+                // host handler may fire under a callback that is
+                // itself running inside another sync host handler
+                // (nested wasm → host → wasm → host chains); nested
+                // `futures::executor` panics with "cannot execute
+                // LocalPool from within another executor".
                 linker_iface
                     .func_new(
                         &method.clone(),
@@ -434,11 +482,10 @@ pub(crate) fn wire_host_imports(
                                 let mut adapter_ctx =
                                     HostCallCtxAdapter::new(store.as_context_mut());
                                 let mut ctx = HostCallContext::new(&mut adapter_ctx);
-                                futures::executor::block_on(handler.call(
-                                    &mut ctx,
+                                poll_sync_handler(
+                                    handler.call(&mut ctx, &method, args),
                                     &method,
-                                    args,
-                                ))
+                                )
                                 .map_err(|e| {
                                     wasmtime::Error::msg(format!(
                                         "host handler for `{method}` failed: {e}"

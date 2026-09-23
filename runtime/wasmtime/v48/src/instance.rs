@@ -21,8 +21,10 @@ use wasmos_runtime_api::{
 use wasmtime::Store;
 use wasmtime::component::{Func, Instance};
 use wasmtime_wasi::p2::bindings::Command;
+use wasmtime_wasi::p2::bindings::sync::Command as CommandSync;
 use wasmtime_wasi_http::WasiHttpView;
 use wasmtime_wasi_http::p2::bindings::Proxy;
+use wasmtime_wasi_http::p2::bindings::sync::Proxy as ProxySync;
 use wasmtime_wasi_http::p2::bindings::http::types::Scheme;
 use wasmtime_wasi_http::p2::body::HyperIncomingBody;
 
@@ -61,17 +63,44 @@ pub(crate) struct WasmtimeInstance {
     /// never fires — no stray increments after the instance is
     /// gone.
     pub(crate) deadline_timer: Option<tokio::task::JoinHandle<()>>,
-    /// Present only when the guest exports the wasip2 Command world.
-    /// Populated at instantiation time so `call_wasi_command` can
-    /// surface a MissingImport error cleanly if the guest doesn't
-    /// implement the Command world.
+    /// Present only when the guest exports the wasip2 Command world
+    /// AND sync_dispatch is off. Populated at instantiation time so
+    /// `call_wasi_command` can surface a MissingImport error cleanly
+    /// if the guest doesn't implement the Command world.
     pub(crate) command: Option<Command>,
+    /// Sync-mode counterpart of [`Self::command`] — populated only
+    /// when `sync_dispatch = true` at instantiate. Wraps
+    /// `wasmtime_wasi::p2::bindings::sync::Command`, whose
+    /// `call_run(&mut store)` is a SYNC method that internally uses
+    /// wasmtime-wasi's `in_tokio` helper to drive its own async work.
+    /// Under sync_dispatch the store's `async_required` flag is
+    /// false, so the sync path is the only one that works — the
+    /// async `Command::call_run(...).await` requires an async-required
+    /// store and would trap with "store configuration requires
+    /// `*_async` functions".
+    pub(crate) command_sync: Option<CommandSync>,
     /// Present only when the guest exports the wasi:http/proxy
-    /// world (i.e. `wasi:http/incoming-handler.handle`). Populated
-    /// at instantiation time so `call_wasi_http_incoming_handler`
-    /// can surface a MissingImport error cleanly if the guest is
-    /// not an http/proxy component.
+    /// world (i.e. `wasi:http/incoming-handler.handle`) AND
+    /// sync_dispatch is off. Populated at instantiation time so
+    /// `call_wasi_http_incoming_handler` can surface a MissingImport
+    /// error cleanly if the guest is not an http/proxy component.
     pub(crate) proxy: Option<Proxy>,
+    /// Sync-mode counterpart of [`Self::proxy`] — populated only
+    /// when `sync_dispatch = true` at instantiate. Wraps
+    /// `wasmtime_wasi_http::p2::bindings::sync::Proxy` (see
+    /// `command_sync` for the rationale). Note that
+    /// [`Self::call_wasi_http_incoming_handler`] currently only
+    /// supports the async proxy — the sync path is populated for
+    /// future use, but the streaming/response-outparam plumbing
+    /// hasn't been mirrored on the sync side yet. Consumers who
+    /// declare `sync_dispatch` and drive http workflows should
+    /// bring the same tokio+select! shape onto the sync path first
+    /// (or drive the raw exports directly).
+    #[allow(dead_code, reason = "reserved for the sync-dispatch http proxy path — \
+        `call_wasi_http_incoming_handler` still runs on the async proxy \
+        even when sync_dispatch is on; a follow-up will mirror its \
+        streaming shape onto the sync side")]
+    pub(crate) proxy_sync: Option<ProxySync>,
     /// Phase 6.10 D1 Session 2 — the `(module, name)` yield-import
     /// pair the adapter bound at instantiate time. `Some((m, n))`
     /// when the caller declared a preemption slot on the
@@ -130,11 +159,38 @@ impl InstanceImpl for WasmtimeInstance {
     }
 
     async fn call_wasi_command(&mut self) -> RuntimeResult<Result<(), ()>> {
-        let command = self.command.as_ref().ok_or_else(|| {
-            RuntimeError::MissingImport(MissingImportError::method("wasi:cli/run@0.2.0", "run"))
-        })?;
+        // sync_dispatch: the store was instantiated with
+        // `add_to_linker_sync` under the sync-dispatch config knob, so
+        // its `async_required` flag is false and the async
+        // `Command::call_run(...).await` path traps with "store
+        // configuration requires `*_async` functions". Route through
+        // the sync `sync::Command::call_run(&mut store)` binding, which
+        // does sync `Func::call` internally (wrapping wasmtime-wasi's
+        // own `in_tokio` helper for the wasi side-effects). No outer
+        // `tokio::block_on` is entered on this call path, so a host
+        // callback that dispatches through
+        // `SyncInstance::call_export_reentrant` can safely use
+        // wasmtime-wasi imports without hitting the nested-runtime
+        // panic in `wasmtime_wasi::runtime::in_tokio`.
+        let call_result = if self.sync_dispatch {
+            let command = self.command_sync.as_ref().ok_or_else(|| {
+                RuntimeError::MissingImport(MissingImportError::method(
+                    "wasi:cli/run@0.2.0",
+                    "run",
+                ))
+            })?;
+            command.wasi_cli_run().call_run(&mut self.store)
+        } else {
+            let command = self.command.as_ref().ok_or_else(|| {
+                RuntimeError::MissingImport(MissingImportError::method(
+                    "wasi:cli/run@0.2.0",
+                    "run",
+                ))
+            })?;
+            command.wasi_cli_run().call_run(&mut self.store).await
+        };
 
-        match command.wasi_cli_run().call_run(&mut self.store).await {
+        match call_result {
             Ok(result) => Ok(result),
             Err(e) => {
                 // wasi:cli/exit.exit / exit-with-code raises an

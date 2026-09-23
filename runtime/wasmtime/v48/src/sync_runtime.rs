@@ -56,6 +56,7 @@
 
 use std::sync::Arc;
 
+use futures::future::FutureExt;
 use tokio::runtime::Runtime as TokioRuntime;
 use wasmos_runtime_api::{
     CompileOptions, CompiledComponent, ComponentSource, ExecutionContext, HttpRequest,
@@ -64,6 +65,26 @@ use wasmos_runtime_api::{
 };
 
 use crate::WasmtimeV48Runtime;
+
+/// Drive an already-synchronous future to completion without
+/// entering any executor context on the current thread. Used by
+/// the sync-dispatch facade paths where the inner `async fn` body
+/// hits no `.await` point and is guaranteed to be Ready on first
+/// poll. Panics if the future returns `Poll::Pending` — that would
+/// indicate a bug (an actual `.await` reached under sync_dispatch,
+/// which should be impossible by construction) and callers must
+/// not silently deadlock on it.
+fn sync_dispatch_now_or_never<F, R>(fut: F, site: &'static str) -> R
+where
+    F: std::future::Future<Output = R>,
+{
+    fut.now_or_never().unwrap_or_else(|| {
+        panic!(
+            "sync_dispatch bug at {site}: inner future returned Poll::Pending — \
+             the adapter is expected to hit no `.await` under sync_dispatch"
+        )
+    })
+}
 
 /// Synchronous facade over [`WasmtimeV48Runtime`]. Owns a private
 /// `tokio::runtime::Runtime` and mirrors the async `Runtime` trait's
@@ -144,6 +165,7 @@ impl SyncRuntime {
         Ok(SyncInstance {
             inner: inst,
             tokio_rt: Arc::clone(&self.tokio_rt),
+            sync_dispatch: self.inner.is_sync_dispatch(),
         })
     }
 }
@@ -152,29 +174,72 @@ impl SyncRuntime {
 /// runtime with the [`SyncRuntime`] that produced it via an
 /// `Arc<TokioRuntime>`.
 ///
-/// Every method `block_on`s the underlying async `Instance` method.
+/// Every method `block_on`s the underlying async `Instance` method,
+/// EXCEPT when the runtime was built with
+/// `RuntimeConfig::sync_dispatch(true)`. Under sync_dispatch, the
+/// facade skips `tokio.block_on` on the paths that would otherwise
+/// enter the private tokio runtime as an ambient Handle — the inner
+/// adapter methods are already sync-shaped in that mode, and leaving
+/// the tokio Handle unentered is what lets a nested wasmtime-wasi
+/// host body (invoked via a callback that fires under
+/// `call_export_reentrant`) start its own fresh runtime instead of
+/// panicking with "Cannot start a runtime from within a runtime".
+///
 /// Handler-side host imports registered on the wasmos-native path
 /// (`HostImports::register` / `register_sync`) run inside the
-/// same tokio runtime, so sync handlers work as-is.
+/// same tokio runtime (async dispatch mode) or synchronously
+/// via `SyncHostCallAdapter` (sync_dispatch mode).
 pub struct SyncInstance {
     inner: Instance,
     tokio_rt: Arc<TokioRuntime>,
+    /// Snapshot of `RuntimeConfig::sync_dispatch` at instantiate
+    /// time. When true, the facade methods skip `tokio.block_on`.
+    sync_dispatch: bool,
 }
 
 impl SyncInstance {
     /// Sync mirror of [`Instance::call_export`].
+    ///
+    /// Under `sync_dispatch`, `inner.call_export` is already
+    /// synchronous — its `async fn` body hits no `.await` point
+    /// (it dispatches through wasmtime's sync `Func::call` via
+    /// `invoke_func_sync`), so the returned future is Ready on
+    /// first poll. We drive it with `.now_or_never()` rather than
+    /// any `block_on` variant — critically, `now_or_never` does
+    /// NOT enter any executor context on the current thread, so
+    /// (a) a nested wasmtime-wasi host body reached via a callback
+    /// can `Handle::try_current() → Err` and start its own fresh
+    /// runtime, and (b) a nested SyncInstance dispatch that also
+    /// runs under sync_dispatch doesn't trip
+    /// `futures::executor`'s "cannot execute LocalPool from within
+    /// another executor" guard.
     pub fn call_export(&mut self, name: &str, args: &[Value]) -> RuntimeResult<Vec<Value>> {
-        self.tokio_rt.block_on(self.inner.call_export(name, args))
+        if self.sync_dispatch {
+            sync_dispatch_now_or_never(self.inner.call_export(name, args), "call_export")
+        } else {
+            self.tokio_rt.block_on(self.inner.call_export(name, args))
+        }
     }
 
     /// Sync mirror of [`Instance::call_wasi_command`]. Convenience
-    /// for wasi:cli/run components.
+    /// for wasi:cli/run components. See [`Self::call_export`] for
+    /// the sync_dispatch rationale.
     pub fn call_wasi_command(&mut self) -> RuntimeResult<Result<(), ()>> {
-        self.tokio_rt.block_on(self.inner.call_wasi_command())
+        if self.sync_dispatch {
+            sync_dispatch_now_or_never(self.inner.call_wasi_command(), "call_wasi_command")
+        } else {
+            self.tokio_rt.block_on(self.inner.call_wasi_command())
+        }
     }
 
     /// Sync mirror of [`Instance::call_wasi_http_incoming_handler`].
-    /// Convenience for wasi:http/proxy components.
+    /// Convenience for wasi:http/proxy components. The http path
+    /// still uses `tokio.block_on` even under sync_dispatch — the
+    /// streaming/response-outparam plumbing genuinely needs the
+    /// reactor, and the sync http proxy binding isn't wired in this
+    /// direction yet. Consumers that run http workflows under
+    /// sync_dispatch should port the streaming shape to the sync
+    /// proxy first (see the `proxy_sync` field on `WasmtimeInstance`).
     pub fn call_wasi_http_incoming_handler(
         &mut self,
         request: HttpRequest,
