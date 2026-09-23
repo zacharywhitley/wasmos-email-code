@@ -1961,6 +1961,30 @@ impl WasmtimeExecutor {
         )
         .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
 
+        // ADR-0029 §Slice-4c — the `fortunecookie:types/context@0.1.0`
+        // interface (ctx resource) stays on the bindgen! HostCtx path.
+        // Confirmed 2026-09-23 via a `CtxHost::cookie_id` sentinel test:
+        // installing `CtxHost` via `wasmos_install::install_context_via_wasmos`
+        // AFTER `Verifier::add_to_linker` compiles and yields passing
+        // tests, but the sentinel never fires — bindgen's method
+        // registrations under `ResourceType::host::<Ctx>()` outrank the
+        // wasmos-side registrations under `ResourceType::host_dynamic(disc)`
+        // because wasmtime tracks resource-method dispatch by
+        // ResourceType identity, not by interface name string.
+        //
+        // Retiring the bindgen HostCtx impl therefore needs a genuine
+        // migration path: either the wasmos sync-bridge resource-aware
+        // install grows a "share the caller's ResourceType" option, or
+        // fc-runtime-wasmtime-v48 stops handing the guest a
+        // wasmtime-typed `Resource<Ctx>` and instead constructs the
+        // handle via `CtxHost::register_component` (whose returned
+        // `Resource<CtxResource>` carries the wasmos discriminant).
+        // The second path requires refactoring `Verifier`'s bindgen-
+        // generated `call_verify(&mut store, Resource<Ctx>)` shape
+        // into a raw `Instance::get_typed_func` invocation (Slice 5
+        // work), because bindgen bakes `Resource<Ctx>` into the export
+        // wrappers.
+
         // Link the WASI baseline. Guests that never import any wasi
         // interface are unaffected; guests that do get a working
         // clocks + random implementation.
