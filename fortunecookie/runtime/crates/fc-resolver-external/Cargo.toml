@@ -1,0 +1,13 @@
+[package]
+name        = "fc-resolver-external"
+version     = "0.1.0"
+description = "FortuneCookie external-completion resolver (FC-0029 Phase 5 §68). Minimal stub that parks a requirement in Pending until an out-of-band caller invokes `submit_fact` with the value the external system produced."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-authz-request = { path = "../fc-authz-request" }
+fc-resolver      = { path = "../fc-resolver" }

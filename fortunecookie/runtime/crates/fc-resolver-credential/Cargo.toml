@@ -1,0 +1,13 @@
+[package]
+name        = "fc-resolver-credential"
+version     = "0.1.0"
+description = "FortuneCookie credential-verification resolver (FC-0029 Phase 5 §68). Trait + Pending-then-Signal stub for verifying an OIDC/SPIFFE/mTLS credential; the actual verify runs out-of-band and completes via `submit_fact`."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-authz-request = { path = "../fc-authz-request" }
+fc-resolver      = { path = "../fc-resolver" }
