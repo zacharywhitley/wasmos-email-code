@@ -1503,24 +1503,27 @@ impl WasmtimeExecutor {
             grants,
         )?;
 
-        let indices = match wit_produce_export::GuestIndices::new(&pre) {
-            Ok(i) => i,
-            Err(_) => return Ok(None),
-        };
-        let instance = pre
-            .instantiate(&mut store)
-            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
-        let guest = indices
-            .load(&mut store, &instance)
-            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
-        let call_result = guest
-            .call_produce(&mut store, ctx_handle)
-            .map_err(classify_wasmtime_error)?;
-        match call_result {
-            Ok(attrs) => Ok(Some(attrs.into_iter().map(attribute_from_wit).collect())),
-            Err(explanation) => Err(WasmtimeExecutorError::GuestExplanation(
-                explanation_from_wit(explanation),
-            )),
+        // ADR-0029 §Slice-5 — produce via raw Func::call.
+        match call_role_via_val(
+            &mut store,
+            &pre,
+            "fortunecookie:core/produce@0.1.0",
+            "produce",
+            ctx_handle,
+            |v| {
+                crate::values::lift_result(
+                    v,
+                    "produce",
+                    |ok| crate::values::lift_list(ok, "produce.ok", crate::values::lift_attribute),
+                    crate::values::lift_explanation,
+                )
+            },
+        )? {
+            None => Ok(None),
+            Some(Ok(attrs)) => Ok(Some(attrs)),
+            Some(Err(explanation)) => {
+                Err(WasmtimeExecutorError::GuestExplanation(explanation))
+            }
         }
     }
 
@@ -1554,24 +1557,24 @@ impl WasmtimeExecutor {
             grants,
         )?;
 
-        let indices = match wit_explain_export::GuestIndices::new(&pre) {
-            Ok(i) => i,
-            Err(_) => return Ok(None),
-        };
-        let instance = pre
-            .instantiate(&mut store)
-            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
-        let guest = indices
-            .load(&mut store, &instance)
-            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
-        let call_result = guest
-            .call_explain(&mut store, ctx_handle)
-            .map_err(classify_wasmtime_error)?;
-        match call_result {
-            Ok(exp) => Ok(Some(explanation_from_wit(exp))),
-            Err(exp) => Err(WasmtimeExecutorError::GuestExplanation(
-                explanation_from_wit(exp),
-            )),
+        match call_role_via_val(
+            &mut store,
+            &pre,
+            "fortunecookie:core/explain@0.1.0",
+            "explain",
+            ctx_handle,
+            |v| {
+                crate::values::lift_result(
+                    v,
+                    "explain",
+                    crate::values::lift_explanation,
+                    crate::values::lift_explanation,
+                )
+            },
+        )? {
+            None => Ok(None),
+            Some(Ok(exp)) => Ok(Some(exp)),
+            Some(Err(exp)) => Err(WasmtimeExecutorError::GuestExplanation(exp)),
         }
     }
 
@@ -1607,24 +1610,24 @@ impl WasmtimeExecutor {
             grants,
         )?;
 
-        let indices = match wit_delegate_export::GuestIndices::new(&pre) {
-            Ok(i) => i,
-            Err(_) => return Ok(None),
-        };
-        let instance = pre
-            .instantiate(&mut store)
-            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
-        let guest = indices
-            .load(&mut store, &instance)
-            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
-        let call_result = guest
-            .call_delegate(&mut store, ctx_handle)
-            .map_err(classify_wasmtime_error)?;
-        match call_result {
-            Ok(dr) => Ok(Some(delegation_result_from_wit(dr)?)),
-            Err(exp) => Err(WasmtimeExecutorError::GuestExplanation(
-                explanation_from_wit(exp),
-            )),
+        match call_role_via_val(
+            &mut store,
+            &pre,
+            "fortunecookie:core/delegate@0.1.0",
+            "delegate",
+            ctx_handle,
+            |v| {
+                crate::values::lift_result(
+                    v,
+                    "delegate",
+                    crate::values::lift_delegation_result,
+                    crate::values::lift_explanation,
+                )
+            },
+        )? {
+            None => Ok(None),
+            Some(Ok(dr)) => Ok(Some(dr)),
+            Some(Err(exp)) => Err(WasmtimeExecutorError::GuestExplanation(exp)),
         }
     }
 
@@ -1668,20 +1671,21 @@ impl WasmtimeExecutor {
             grants,
         )?;
 
-        let indices = match wit_authorizer_export::GuestIndices::new(&pre) {
-            Ok(i) => i,
-            Err(_) => return Ok(None),
-        };
-        let instance = pre
-            .instantiate(&mut store)
-            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
-        let guest = indices
-            .load(&mut store, &instance)
-            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
-        let call_result = guest
-            .call_authorize(&mut store, ctx_handle)
-            .map_err(classify_wasmtime_error)?;
-        authorize_result_to_native(call_result).map(Some)
+        // authorize's export path is `fortunecookie:authorization/authorizer@0.1.0`.
+        match call_role_via_val(
+            &mut store,
+            &pre,
+            "fortunecookie:authorization/authorizer@0.1.0",
+            "authorize",
+            ctx_handle,
+            crate::values::lift_authorize_result,
+        )? {
+            None => Ok(None),
+            Some(Ok(grants)) => Ok(Some(grants)),
+            Some(Err(explanation)) => {
+                Err(WasmtimeExecutorError::GuestExplanation(explanation))
+            }
+        }
     }
 
     /// Instantiate `bytes` as a component and call its
@@ -1711,28 +1715,27 @@ impl WasmtimeExecutor {
     ) -> Result<Option<Vec<Attribute>>, WasmtimeExecutorError> {
         let (mut store, pre, ctx_handle) = self.prepare_pre_minimal(envelope, "produce")?;
 
-        // `GuestIndices::new` checks that the guest exports the
-        // specific interface. An `Err` here means the guest did not
-        // opt into the role, which is a first-class outcome (not a
-        // failure).
-        let indices = match wit_produce_export::GuestIndices::new(&pre) {
-            Ok(i) => i,
-            Err(_) => return Ok(None),
-        };
-        let instance = pre
-            .instantiate(&mut store)
-            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
-        let guest = indices
-            .load(&mut store, &instance)
-            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
-        let call_result = guest
-            .call_produce(&mut store, ctx_handle)
-            .map_err(classify_wasmtime_error)?;
-        match call_result {
-            Ok(attrs) => Ok(Some(attrs.into_iter().map(attribute_from_wit).collect())),
-            Err(explanation) => Err(WasmtimeExecutorError::GuestExplanation(
-                explanation_from_wit(explanation),
-            )),
+        // A guest that doesn't export produce surfaces as `Ok(None)`.
+        match call_role_via_val(
+            &mut store,
+            &pre,
+            "fortunecookie:core/produce@0.1.0",
+            "produce",
+            ctx_handle,
+            |v| {
+                crate::values::lift_result(
+                    v,
+                    "produce",
+                    |ok| crate::values::lift_list(ok, "produce.ok", crate::values::lift_attribute),
+                    crate::values::lift_explanation,
+                )
+            },
+        )? {
+            None => Ok(None),
+            Some(Ok(attrs)) => Ok(Some(attrs)),
+            Some(Err(explanation)) => {
+                Err(WasmtimeExecutorError::GuestExplanation(explanation))
+            }
         }
     }
 
@@ -1750,24 +1753,24 @@ impl WasmtimeExecutor {
     ) -> Result<Option<Explanation>, WasmtimeExecutorError> {
         let (mut store, pre, ctx_handle) = self.prepare_pre_minimal(envelope, "explain")?;
 
-        let indices = match wit_explain_export::GuestIndices::new(&pre) {
-            Ok(i) => i,
-            Err(_) => return Ok(None),
-        };
-        let instance = pre
-            .instantiate(&mut store)
-            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
-        let guest = indices
-            .load(&mut store, &instance)
-            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
-        let call_result = guest
-            .call_explain(&mut store, ctx_handle)
-            .map_err(classify_wasmtime_error)?;
-        match call_result {
-            Ok(exp) => Ok(Some(explanation_from_wit(exp))),
-            Err(exp) => Err(WasmtimeExecutorError::GuestExplanation(
-                explanation_from_wit(exp),
-            )),
+        match call_role_via_val(
+            &mut store,
+            &pre,
+            "fortunecookie:core/explain@0.1.0",
+            "explain",
+            ctx_handle,
+            |v| {
+                crate::values::lift_result(
+                    v,
+                    "explain",
+                    crate::values::lift_explanation,
+                    crate::values::lift_explanation,
+                )
+            },
+        )? {
+            None => Ok(None),
+            Some(Ok(exp)) => Ok(Some(exp)),
+            Some(Err(exp)) => Err(WasmtimeExecutorError::GuestExplanation(exp)),
         }
     }
 
@@ -1788,24 +1791,24 @@ impl WasmtimeExecutor {
     ) -> Result<Option<DelegationResult>, WasmtimeExecutorError> {
         let (mut store, pre, ctx_handle) = self.prepare_pre_minimal(envelope, "delegate")?;
 
-        let indices = match wit_delegate_export::GuestIndices::new(&pre) {
-            Ok(i) => i,
-            Err(_) => return Ok(None),
-        };
-        let instance = pre
-            .instantiate(&mut store)
-            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
-        let guest = indices
-            .load(&mut store, &instance)
-            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
-        let call_result = guest
-            .call_delegate(&mut store, ctx_handle)
-            .map_err(classify_wasmtime_error)?;
-        match call_result {
-            Ok(dr) => Ok(Some(delegation_result_from_wit(dr)?)),
-            Err(exp) => Err(WasmtimeExecutorError::GuestExplanation(
-                explanation_from_wit(exp),
-            )),
+        match call_role_via_val(
+            &mut store,
+            &pre,
+            "fortunecookie:core/delegate@0.1.0",
+            "delegate",
+            ctx_handle,
+            |v| {
+                crate::values::lift_result(
+                    v,
+                    "delegate",
+                    crate::values::lift_delegation_result,
+                    crate::values::lift_explanation,
+                )
+            },
+        )? {
+            None => Ok(None),
+            Some(Ok(dr)) => Ok(Some(dr)),
+            Some(Err(exp)) => Err(WasmtimeExecutorError::GuestExplanation(exp)),
         }
     }
 
@@ -1845,20 +1848,20 @@ impl WasmtimeExecutor {
     ) -> Result<Option<Vec<RequestedGrant>>, WasmtimeExecutorError> {
         let (mut store, pre, ctx_handle) = self.prepare_pre_minimal(envelope, "authorize")?;
 
-        let indices = match wit_authorizer_export::GuestIndices::new(&pre) {
-            Ok(i) => i,
-            Err(_) => return Ok(None),
-        };
-        let instance = pre
-            .instantiate(&mut store)
-            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
-        let guest = indices
-            .load(&mut store, &instance)
-            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
-        let call_result = guest
-            .call_authorize(&mut store, ctx_handle)
-            .map_err(classify_wasmtime_error)?;
-        authorize_result_to_native(call_result).map(Some)
+        match call_role_via_val(
+            &mut store,
+            &pre,
+            "fortunecookie:authorization/authorizer@0.1.0",
+            "authorize",
+            ctx_handle,
+            crate::values::lift_authorize_result,
+        )? {
+            None => Ok(None),
+            Some(Ok(grants)) => Ok(Some(grants)),
+            Some(Err(explanation)) => {
+                Err(WasmtimeExecutorError::GuestExplanation(explanation))
+            }
+        }
     }
 
     /// Compile `bytes` into a component, set up a fresh Store with a
@@ -2142,6 +2145,52 @@ fn render_error_chain(err: &wasmtime::Error) -> String {
 /// walked with [`render_error_chain`] so the returned [`String`]
 /// preserves the Host-embedded diagnostics that `to_string()` would
 /// otherwise drop.
+/// ADR-0029 §Slice-5 — shared plumbing for Phase 6 role-export invocations
+/// via raw `Func::call`. Handles the `Ok(None)` shortcut when the guest
+/// doesn't export the interface / method, marshals the ctx handle into a
+/// `ResourceAny`, calls the func, runs `post_return`, and hands the return
+/// `Val` to the caller's `lift_return` closure for lifting.
+fn call_role_via_val<T>(
+    store: &mut Store<WasmtimeHost>,
+    pre: &InstancePre<WasmtimeHost>,
+    iface_name: &str,
+    method_name: &str,
+    ctx_handle: Resource<Ctx>,
+    lift_return: impl FnOnce(&wasmtime::component::Val) -> Result<T, WasmtimeExecutorError>,
+) -> Result<Option<T>, WasmtimeExecutorError> {
+    let instance = pre
+        .instantiate(&mut *store)
+        .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+    // Optional export — no error path for "the guest didn't opt in".
+    let Some((_, iface_idx)) = instance.get_export(&mut *store, None, iface_name) else {
+        return Ok(None);
+    };
+    let Some((_, method_idx)) = instance.get_export(&mut *store, Some(&iface_idx), method_name)
+    else {
+        return Ok(None);
+    };
+    let func = instance
+        .get_func(&mut *store, &method_idx)
+        .ok_or_else(|| {
+            WasmtimeExecutorError::Wasmtime(format!(
+                "{iface_name}#{method_name} export resolved but is not a function"
+            ))
+        })?;
+    let ctx_any = ctx_handle
+        .try_into_resource_any(&mut *store)
+        .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+    let mut returns = [wasmtime::component::Val::Bool(false)];
+    func.call(
+        &mut *store,
+        &[wasmtime::component::Val::Resource(ctx_any)],
+        &mut returns,
+    )
+    .map_err(classify_wasmtime_error)?;
+    func.post_return(&mut *store)
+        .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+    Ok(Some(lift_return(&returns[0])?))
+}
+
 ///
 /// Shared between the FC-0004 verify path and the Phase 6 role-export
 /// paths so the classification stays consistent across every call.

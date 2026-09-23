@@ -21,10 +21,19 @@
 //! `delegation-result`, `authorize-result`, and the `produce` /
 //! `explain` return shapes.
 
-use fc_context::{Attribute, AttributeValue, ChallengeRequest, Decision, DenyReason};
+use fc_broker::{Constraint as BrokerConstraint, InterfaceId, RequestedGrant};
+use fc_context::{
+    Attribute, AttributeValue, ChallengeRequest, Decision, DenyReason, Explanation,
+    ExplanationDetail, Severity,
+};
+use fc_manifest::Principal;
+use fc_runtime::{ConfigOverride, DelegationResult, ScopeHint};
 use wasmtime::component::Val;
 
 use crate::WasmtimeExecutorError;
+
+/// FC-0002 canonical component-id length (SHA-256 == 32 bytes).
+pub const COMPONENT_ID_LEN: usize = 32;
 
 fn err(msg: impl Into<String>) -> WasmtimeExecutorError {
     WasmtimeExecutorError::Wasmtime(msg.into())
@@ -238,6 +247,477 @@ pub fn lift_decision(v: &Val) -> Result<Decision, WasmtimeExecutorError> {
         other => {
             return Err(err(format!(
                 "decision: unknown case `{other}` (expected allow/deny/abstain/challenge)"
+            )));
+        }
+    })
+}
+
+/// Lift a `Val::Enum` for FC-0004's `severity` enum.
+///
+/// WIT: `enum severity { info, warning, error }`.
+pub fn lift_severity(v: &Val) -> Result<Severity, WasmtimeExecutorError> {
+    let Val::Enum(case) = v else {
+        return Err(err(format!("severity: expected Val::Enum, got {v:?}")));
+    };
+    Ok(match case.as_str() {
+        "info" => Severity::Info,
+        "warning" => Severity::Warning,
+        "error" => Severity::Error,
+        other => {
+            return Err(err(format!(
+                "severity: unknown case `{other}` (expected info/warning/error)"
+            )));
+        }
+    })
+}
+
+/// Lift a `Val::Record` for FC-0004's `explanation-detail` record.
+///
+/// WIT: `record explanation-detail { component: string, severity: severity, message: string }`.
+pub fn lift_explanation_detail(v: &Val) -> Result<ExplanationDetail, WasmtimeExecutorError> {
+    let fields = expect_record(v, "explanation-detail")?;
+    Ok(ExplanationDetail {
+        component: expect_string(
+            lookup_field(fields, "component", "explanation-detail")?,
+            "explanation-detail.component",
+        )?
+        .to_string(),
+        severity: lift_severity(lookup_field(fields, "severity", "explanation-detail")?)?,
+        message: expect_string(
+            lookup_field(fields, "message", "explanation-detail")?,
+            "explanation-detail.message",
+        )?
+        .to_string(),
+    })
+}
+
+/// Lift a `Val::Record` for FC-0004's `explanation` record.
+///
+/// WIT: `record explanation { summary: string, details: list<explanation-detail> }`.
+pub fn lift_explanation(v: &Val) -> Result<Explanation, WasmtimeExecutorError> {
+    let fields = expect_record(v, "explanation")?;
+    let summary =
+        expect_string(lookup_field(fields, "summary", "explanation")?, "explanation.summary")?
+            .to_string();
+    let details_val = lookup_field(fields, "details", "explanation")?;
+    let details = match details_val {
+        Val::List(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for it in items {
+                out.push(lift_explanation_detail(it)?);
+            }
+            out
+        }
+        other => {
+            return Err(err(format!(
+                "explanation.details: expected Val::List, got {other:?}"
+            )));
+        }
+    };
+    Ok(Explanation { summary, details })
+}
+
+/// Lift a homogeneous `Val::List` into a `Vec<T>` using the caller's
+/// element lifter. Used by every export whose top-level return type is
+/// a list (e.g. `produce` returns `list<attribute>` on success).
+pub fn lift_list<T>(
+    v: &Val,
+    ctx: &str,
+    mut lift_elem: impl FnMut(&Val) -> Result<T, WasmtimeExecutorError>,
+) -> Result<Vec<T>, WasmtimeExecutorError> {
+    match v {
+        Val::List(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for it in items {
+                out.push(lift_elem(it)?);
+            }
+            Ok(out)
+        }
+        other => Err(err(format!("{ctx}: expected Val::List, got {other:?}"))),
+    }
+}
+
+/// Lift a `Val::Result` shape (`result<T, E>`) into a Rust `Result<T, E>`
+/// using per-arm lifters. Every guest export in FC-0005 Phase 6
+/// returns a `result<_, explanation>` shape; the callers pass
+/// [`lift_explanation`] as the `err_lifter`.
+pub fn lift_result<T, E>(
+    v: &Val,
+    ctx: &str,
+    ok_lifter: impl FnOnce(&Val) -> Result<T, WasmtimeExecutorError>,
+    err_lifter: impl FnOnce(&Val) -> Result<E, WasmtimeExecutorError>,
+) -> Result<Result<T, E>, WasmtimeExecutorError> {
+    match v {
+        Val::Result(inner) => match inner {
+            Ok(payload) => {
+                let payload = payload
+                    .as_deref()
+                    .ok_or_else(|| err(format!("{ctx}: ok arm missing payload")))?;
+                Ok(Ok(ok_lifter(payload)?))
+            }
+            Err(payload) => {
+                let payload = payload
+                    .as_deref()
+                    .ok_or_else(|| err(format!("{ctx}: err arm missing payload")))?;
+                Ok(Err(err_lifter(payload)?))
+            }
+        },
+        other => Err(err(format!("{ctx}: expected Val::Result, got {other:?}"))),
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// delegate return type — DelegationResult and its transitive types
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// Lift a `Val::Variant` for the FC-0007 `principal` variant.
+///
+/// WIT: `variant principal { did-web(string), did-key(string),
+/// spiffe(string), opaque(string) }`.
+pub fn lift_principal(v: &Val) -> Result<Principal, WasmtimeExecutorError> {
+    let Val::Variant(case, payload) = v else {
+        return Err(err(format!("principal: expected Val::Variant, got {v:?}")));
+    };
+    let s = payload
+        .as_deref()
+        .ok_or_else(|| err(format!("principal.{case}: missing string payload")))?;
+    let s = expect_string(s, &format!("principal.{case}"))?;
+    Ok(match case.as_str() {
+        "did-web" => Principal::did_web(s),
+        "did-key" => Principal::did_key(s),
+        "spiffe" => Principal::spiffe(s),
+        "opaque" => Principal::opaque(s),
+        other => {
+            return Err(err(format!(
+                "principal: unknown case `{other}` (expected did-web/did-key/spiffe/opaque)"
+            )));
+        }
+    })
+}
+
+/// Lift a `Val::Variant` for FC-0009's `constraint` variant into the
+/// `fc_broker::Constraint` shape the runtime consumes.
+///
+/// WIT: `variant constraint { string-value(tuple<string, string>),
+/// bytes-value(tuple<string, list<u8>>), integer-value(tuple<string,
+/// s64>), boolean-value(tuple<string, bool>), list-string-value(tuple<
+/// string, list<string>>) }`.
+pub fn lift_broker_constraint(v: &Val) -> Result<BrokerConstraint, WasmtimeExecutorError> {
+    let Val::Variant(case, payload) = v else {
+        return Err(err(format!("constraint: expected Val::Variant, got {v:?}")));
+    };
+    let payload = payload
+        .as_deref()
+        .ok_or_else(|| err(format!("constraint.{case}: missing tuple payload")))?;
+    let Val::Tuple(items) = payload else {
+        return Err(err(format!(
+            "constraint.{case}: expected Val::Tuple, got {payload:?}"
+        )));
+    };
+    if items.len() != 2 {
+        return Err(err(format!(
+            "constraint.{case}: expected 2-tuple (key, value), got {} elements",
+            items.len()
+        )));
+    }
+    let key = expect_string(&items[0], &format!("constraint.{case}.key"))?.to_string();
+    Ok(match case.as_str() {
+        "string-value" => BrokerConstraint::StringValue(
+            key,
+            expect_string(&items[1], "constraint.string-value.value")?.to_string(),
+        ),
+        "bytes-value" => {
+            let bytes = match &items[1] {
+                Val::List(list) => {
+                    let mut out = Vec::with_capacity(list.len());
+                    for it in list {
+                        match it {
+                            Val::U8(b) => out.push(*b),
+                            other => {
+                                return Err(err(format!(
+                                    "constraint.bytes-value.value: expected Val::U8, got {other:?}"
+                                )));
+                            }
+                        }
+                    }
+                    out
+                }
+                other => {
+                    return Err(err(format!(
+                        "constraint.bytes-value.value: expected Val::List, got {other:?}"
+                    )));
+                }
+            };
+            BrokerConstraint::BytesValue(key, bytes)
+        }
+        "integer-value" => match &items[1] {
+            Val::S64(i) => BrokerConstraint::IntegerValue(key, *i),
+            other => {
+                return Err(err(format!(
+                    "constraint.integer-value.value: expected Val::S64, got {other:?}"
+                )));
+            }
+        },
+        "boolean-value" => match &items[1] {
+            Val::Bool(b) => BrokerConstraint::BooleanValue(key, *b),
+            other => {
+                return Err(err(format!(
+                    "constraint.boolean-value.value: expected Val::Bool, got {other:?}"
+                )));
+            }
+        },
+        "list-string-value" => match &items[1] {
+            Val::List(list) => {
+                let mut out = Vec::with_capacity(list.len());
+                for it in list {
+                    out.push(expect_string(it, "constraint.list-string-value.value")?.to_string());
+                }
+                BrokerConstraint::ListStringValue(key, out)
+            }
+            other => {
+                return Err(err(format!(
+                    "constraint.list-string-value.value: expected Val::List, got {other:?}"
+                )));
+            }
+        },
+        other => {
+            return Err(err(format!(
+                "constraint: unknown case `{other}` (expected \
+                 string/bytes/integer/boolean/list-string-value)"
+            )));
+        }
+    })
+}
+
+/// Lift a `Val::Enum` for FC-0007's `scope-hint`.
+pub fn lift_scope_hint(v: &Val) -> Result<ScopeHint, WasmtimeExecutorError> {
+    let Val::Enum(case) = v else {
+        return Err(err(format!("scope-hint: expected Val::Enum, got {v:?}")));
+    };
+    Ok(match case.as_str() {
+        "in-graph" => ScopeHint::InGraph,
+        "same-host" => ScopeHint::SameHost,
+        "cross-host" => ScopeHint::CrossHost,
+        "offline" => ScopeHint::Offline,
+        other => {
+            return Err(err(format!(
+                "scope-hint: unknown case `{other}` (expected \
+                 in-graph/same-host/cross-host/offline)"
+            )));
+        }
+    })
+}
+
+/// Lift a `Val::Record` for FC-0007's `config-override`.
+pub fn lift_config_override(v: &Val) -> Result<ConfigOverride, WasmtimeExecutorError> {
+    let fields = expect_record(v, "config-override")?;
+    Ok(ConfigOverride {
+        component: expect_string(
+            lookup_field(fields, "component", "config-override")?,
+            "config-override.component",
+        )?
+        .to_string(),
+        key: expect_string(
+            lookup_field(fields, "key", "config-override")?,
+            "config-override.key",
+        )?
+        .to_string(),
+        value: lift_attribute_value(lookup_field(fields, "value", "config-override")?)?,
+    })
+}
+
+/// Lift a `list<u8>` `Val::List` into a fixed-length component-id.
+///
+/// A length mismatch surfaces as
+/// [`WasmtimeExecutorError::ComponentIdMismatch`] carrying the role
+/// name so callers (delegate / authorize) get consistent error
+/// classification for FC-0002 § Component id length violations.
+pub fn lift_component_id(
+    v: &Val,
+    role: &'static str,
+) -> Result<[u8; COMPONENT_ID_LEN], WasmtimeExecutorError> {
+    let Val::List(items) = v else {
+        return Err(err(format!("{role}: expected Val::List, got {v:?}")));
+    };
+    if items.len() != COMPONENT_ID_LEN {
+        return Err(WasmtimeExecutorError::ComponentIdMismatch {
+            expected: COMPONENT_ID_LEN,
+            actual: items.len(),
+            role,
+        });
+    }
+    let mut out = [0u8; COMPONENT_ID_LEN];
+    for (i, it) in items.iter().enumerate() {
+        match it {
+            Val::U8(b) => out[i] = *b,
+            other => {
+                return Err(err(format!(
+                    "{role}[{i}]: expected Val::U8, got {other:?}"
+                )));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Lift a `Val::Record` for FC-0007's `delegation-result`.
+pub fn lift_delegation_result(v: &Val) -> Result<DelegationResult, WasmtimeExecutorError> {
+    let fields = expect_record(v, "delegation-result")?;
+    Ok(DelegationResult {
+        permitted_signers: lift_list(
+            lookup_field(fields, "permitted-signers", "delegation-result")?,
+            "delegation-result.permitted-signers",
+            lift_principal,
+        )?,
+        permitted_constraint_additions: lift_list(
+            lookup_field(fields, "permitted-constraint-additions", "delegation-result")?,
+            "delegation-result.permitted-constraint-additions",
+            lift_broker_constraint,
+        )?,
+        permitted_depth: match lookup_field(fields, "permitted-depth", "delegation-result")? {
+            Val::U32(n) => *n,
+            other => {
+                return Err(err(format!(
+                    "delegation-result.permitted-depth: expected Val::U32, got {other:?}"
+                )));
+            }
+        },
+        permitted_scope_hints: lift_list(
+            lookup_field(fields, "permitted-scope-hints", "delegation-result")?,
+            "delegation-result.permitted-scope-hints",
+            lift_scope_hint,
+        )?,
+        additional_components: lift_list(
+            lookup_field(fields, "additional-components", "delegation-result")?,
+            "delegation-result.additional-components",
+            |v| lift_component_id(v, "delegate.additional-components"),
+        )?,
+        config_overrides: lift_list(
+            lookup_field(fields, "config-overrides", "delegation-result")?,
+            "delegation-result.config-overrides",
+            lift_config_override,
+        )?,
+        expires_at: match lookup_field(fields, "expires-at", "delegation-result")? {
+            Val::Option(inner) => inner
+                .as_deref()
+                .map(|v| match v {
+                    Val::S64(i) => Ok(*i),
+                    other => Err(err(format!(
+                        "delegation-result.expires-at: inner expected Val::S64, got {other:?}"
+                    ))),
+                })
+                .transpose()?,
+            other => {
+                return Err(err(format!(
+                    "delegation-result.expires-at: expected Val::Option, got {other:?}"
+                )));
+            }
+        },
+    })
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// authorize return type — list<requested-grant> or deny(explanation)
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// Lift a `Val::Record` for FC-0009's `interface-id`.
+pub fn lift_interface_id(v: &Val) -> Result<InterfaceId, WasmtimeExecutorError> {
+    let fields = expect_record(v, "interface-id")?;
+    Ok(InterfaceId::new(
+        expect_string(
+            lookup_field(fields, "namespace", "interface-id")?,
+            "interface-id.namespace",
+        )?,
+        expect_string(
+            lookup_field(fields, "package", "interface-id")?,
+            "interface-id.package",
+        )?,
+        expect_string(
+            lookup_field(fields, "interface", "interface-id")?,
+            "interface-id.interface",
+        )?,
+        expect_string(
+            lookup_field(fields, "version", "interface-id")?,
+            "interface-id.version",
+        )?,
+    ))
+}
+
+/// Lift a `Val::Record` for FC-0009's `requested-grant`.
+pub fn lift_requested_grant(v: &Val) -> Result<RequestedGrant, WasmtimeExecutorError> {
+    let fields = expect_record(v, "requested-grant")?;
+    Ok(RequestedGrant {
+        component: lift_component_id(
+            lookup_field(fields, "component-id", "requested-grant")?,
+            "authorize.component-id",
+        )?,
+        interface: lift_interface_id(lookup_field(fields, "interface", "requested-grant")?)?,
+        resource: match lookup_field(fields, "resource", "requested-grant")? {
+            Val::Option(inner) => inner
+                .as_deref()
+                .map(|v| Ok::<_, WasmtimeExecutorError>(
+                    expect_string(v, "requested-grant.resource")?.to_string(),
+                ))
+                .transpose()?,
+            other => {
+                return Err(err(format!(
+                    "requested-grant.resource: expected Val::Option, got {other:?}"
+                )));
+            }
+        },
+        operations: lift_list(
+            lookup_field(fields, "operations", "requested-grant")?,
+            "requested-grant.operations",
+            |v| Ok(expect_string(v, "requested-grant.operations")?.to_string()),
+        )?,
+        constraints: lift_list(
+            lookup_field(fields, "constraints", "requested-grant")?,
+            "requested-grant.constraints",
+            lift_broker_constraint,
+        )?,
+        expires_at: match lookup_field(fields, "expires-at", "requested-grant")? {
+            Val::Option(inner) => inner
+                .as_deref()
+                .map(|v| match v {
+                    Val::S64(i) => Ok(*i),
+                    other => Err(err(format!(
+                        "requested-grant.expires-at: inner expected Val::S64, got {other:?}"
+                    ))),
+                })
+                .transpose()?,
+            other => {
+                return Err(err(format!(
+                    "requested-grant.expires-at: expected Val::Option, got {other:?}"
+                )));
+            }
+        },
+    })
+}
+
+/// Lift a `Val::Variant` for FC-0009's `authorize-result` shape into
+/// the executor-native return type. The `deny` arm surfaces as an
+/// `Err(WasmtimeExecutorError::GuestExplanation(_))` via the caller;
+/// the `ok` arm returns the requested-grant list.
+///
+/// WIT: `variant authorize-result { ok(list<requested-grant>),
+/// deny(explanation) }`.
+pub fn lift_authorize_result(
+    v: &Val,
+) -> Result<Result<Vec<RequestedGrant>, Explanation>, WasmtimeExecutorError> {
+    let Val::Variant(case, payload) = v else {
+        return Err(err(format!(
+            "authorize-result: expected Val::Variant, got {v:?}"
+        )));
+    };
+    let payload = payload
+        .as_deref()
+        .ok_or_else(|| err(format!("authorize-result.{case}: missing payload")))?;
+    Ok(match case.as_str() {
+        "ok" => Ok(lift_list(payload, "authorize-result.ok", lift_requested_grant)?),
+        "deny" => Err(lift_explanation(payload)?),
+        other => {
+            return Err(err(format!(
+                "authorize-result: unknown case `{other}` (expected ok/deny)"
             )));
         }
     })
