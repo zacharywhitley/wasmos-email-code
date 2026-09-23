@@ -129,7 +129,21 @@ pub fn compose_native_v2(
         ));
     }
 
-    // 1. Fetch + digest-verify every component's bytes.
+    // 1. Fetch + digest-verify + component-shape every
+    //    component's bytes.
+    //
+    //    The shape check catches a class of upstream mistake:
+    //    a caller hands us a wasm core module (produced by a
+    //    plain `cargo build --target wasm32-wasip1`) as if it
+    //    were a component.  Without this gate the emitted
+    //    composed artifact carries the core-module bytes inside
+    //    a component-section-4 slot whose payload should be
+    //    another component — every downstream `wasm-tools
+    //    validate` then fails with a cryptic "expected a
+    //    version header for a component (at offset 0xc)".
+    //    Rejecting early gives the caller a clear next step
+    //    (`wasm-tools component new … --adapt …`) instead of a
+    //    silently-broken output.
     let mut blob_bytes: HashMap<String, Vec<u8>> = HashMap::new();
     for spec in &plan.components {
         let bytes = blobs.get(&spec.digest).ok_or_else(|| {
@@ -144,6 +158,21 @@ pub fn compose_native_v2(
             return Err(Error::new(
                 ErrorCode::EmitInvalidDigest,
                 format!("component {:?}: digest mismatch", spec.id),
+            ));
+        }
+        if !wasmparser::Parser::is_component(&bytes) {
+            return Err(Error::new(
+                ErrorCode::InvalidInput,
+                format!(
+                    "component {:?}: blob is a wasm core module, not a \
+                     component-model component. Componentize it before \
+                     composing, e.g. `wasm-tools component new <core.wasm> \
+                     --adapt wasi_snapshot_preview1=<preview1-adapter.wasm> \
+                     -o <component.wasm>`. See \
+                     scripts/lib/componentize.sh in the cognition workspace \
+                     for the standard adapter path.",
+                    spec.id
+                ),
             ));
         }
         blob_bytes.insert(spec.id.clone(), bytes);
