@@ -11,7 +11,9 @@ publish = false
 # fc-broker-attenuation is a pure-Rust crate. It sits between fc-verify
 # (parent verification), fc-broker (constraint / grant vocabulary), and
 # fc-issuer (delegate cookie signing). No wasmtime dependency — the WIT
-# facade lives in the sibling `fc-broker-attenuation-wasmtime` crate.
+# facade lives in the sibling `fc-broker-attenuation-host` crate,
+# which uses wasmos-runtime-api's #[host_iface] + WitVariant derives
+# per ADR-0029 (replaced the removed `fc-broker-attenuation-wasmtime`).
 [dependencies]
 fc-artifact        = { path = "../fc-artifact" }
 fc-manifest        = { path = "../fc-manifest" }

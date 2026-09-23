@@ -1653,24 +1653,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "fc-broker-attenuation-wasmtime"
+name = "fc-broker-attenuation-host"
 version = "0.1.0"
 dependencies = [
  "fc-artifact",
  "fc-broker",
  "fc-broker-attenuation",
- "fc-issuer",
- "fc-manifest",
  "fc-signature",
- "fc-signer-software",
- "fc-testing",
- "fc-verify",
  "sha2",
  "thiserror 2.0.19",
- "wasmtime",
- "wat",
- "wit-component 0.251.0",
- "wit-parser 0.251.0",
+ "wasmos-runtime-api",
 ]
 
 [[package]]

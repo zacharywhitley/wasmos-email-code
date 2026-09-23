@@ -1,0 +1,21 @@
+[package]
+name        = "fc-broker-attenuation-host"
+version     = "0.1.0"
+description = "ADR-0029 wasmos-native host binding for fortunecookie:broker/attenuation-broker. Replaces the wasmtime::component::bindgen! site in fc-broker-attenuation-wasmtime — the host trait implementers write is runtime-independent, driven by wasmos_runtime_api's #[host_iface(sync)] + WitVariant/WitEnum derives, and installs onto any wasmos runtime (v48, edge, WAMR, browser) via HostImports."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-artifact             = { path = "../fc-artifact" }
+fc-broker               = { path = "../fc-broker" }
+fc-broker-attenuation   = { path = "../fc-broker-attenuation" }
+fc-signature            = { path = "../fc-signature" }
+# ADR-0029 §Phase 6.6 — the wasmos-native host-binding surface.
+# Replaces the wasmtime::component::bindgen! site in the sibling
+# `-wasmtime` crate.
+wasmos-runtime-api      = { path = "../../../../runtime/api" }
+sha2.workspace          = true
+thiserror.workspace     = true
