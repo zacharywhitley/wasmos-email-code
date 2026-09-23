@@ -29,8 +29,28 @@ fc-manifest         = { path = "../fc-manifest" }
 # `Verification` to feed the FC-0006 `cert-chain-*` evidence entries.
 fc-principal-resolver = { path = "../fc-principal-resolver" }
 fc-runtime          = { path = "../fc-runtime" }
+# ADR-0029 §Slice-4 wire-up: the runtime-neutral home for the four
+# FortuneCookie sibling-package host trait impls the executor used
+# to emit through bindgen! (grants, registry, signatures, context).
+# The `wasmos_install` module below installs each host onto a wasmtime
+# Linker via the sync-bridge public entry points in
+# `wasmos-runtime-wasmtime-v48`. Retiring the bindgen! generation for
+# those four interfaces requires a follow-on WIT world reduction; this
+# slice lands the wire-up as parallel infrastructure so the executor
+# can switch over one interface at a time.
+fc-runtime-host     = { path = "../fc-runtime-host" }
+# wasmos-runtime-api — the RuntimeResult + SyncHostCall trait the
+# sync-bridge install fns take. Pulled in explicitly so the
+# `wasmos_install` module can reference the trait; other consumers
+# never see this dep transitively.
+wasmos-runtime-api  = { path = "../../../../runtime/api" }
 fc-signature        = { path = "../fc-signature" }
 fc-verify           = { path = "../fc-verify" }
+# ADR-0029 §Slice-4 — public sync-bridge entry points that install a
+# wasmos-native `Arc<dyn SyncHostCall>` onto a caller-owned
+# `wasmtime::component::Linker<S>`. Used by the `wasmos_install`
+# module below.
+wasmos-runtime-wasmtime-v48 = { path = "../../../../runtime/wasmtime/v48" }
 sha2.workspace        = true
 # `get-signed-digest` recognises the SHA-3 family in addition to SHA-2;
 # see the IANA hash-name table in `fortunecookie:evidence/signatures`.

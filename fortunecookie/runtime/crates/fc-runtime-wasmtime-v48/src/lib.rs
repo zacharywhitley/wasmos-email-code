@@ -2650,5 +2650,11 @@ fn authorize_constraint_from_wit(c: wit_authorizer_export::Constraint) -> Constr
 // Tests
 // ---------------------------------------------------------------------------
 
+// ADR-0029 §Slice-4 parallel infrastructure. Public so consumers
+// (e.g. an embedder that wants to hand-wire the executor's linker
+// once bindgen! no longer generates the four migrated interfaces)
+// can reach the install helper directly.
+pub mod wasmos_install;
+
 #[cfg(test)]
 mod tests;
