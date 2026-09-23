@@ -14,9 +14,30 @@ the actual implementation session doesn't have to re-derive it.
   byte-frame codec directly; my helper builds the impls bag from the
   ported top-level functions with a throw → tagged Result adapter for
   the five Result-returning WIT functions.
-- **Slice 6b — datafission browser-host rebuild** — still needs a
-  wasm-cm build in `~/git/datafission/crates/browser-host/`.
-- **Slice 6c — df-glue loader flip + legacy deletion** — waiting on 6b.
+- **Slice 6b — datafission browser-host rebuild** — the
+  `~/git/datafission/crates/browser-host/` crate ALREADY builds
+  `wasm32-wasip2` (the Cargo.toml docstring claiming wasi-p1 is
+  stale). Slice 6b is a small change to `tools/browser-host/
+  package.json`: add a `build:wasmos` script that runs `build:cargo`
+  alone (skips `jco transpile` + `wasm-opt` + `rewrite-imports`).
+- **Slice 6c — df-glue loader flip** — landing pattern:
+  `worker-main-wasmos.mjs` alongside `worker-main.js`. Same message
+  protocol on the page-facing side; internally boots via
+  `bootWasmosComponent` + `registerDfRuntimeShim` instead of the
+  jco-transpiled bundle. Legacy deletion follows once the wasmos
+  path is verified.
+- **Kmeans — Path 2 selected.** `kmeans-direct-plugin-wasmos.js` now
+  targets `~/git/kmeans-wasm/` (Rust linfa-backed component). The
+  CPython reactor path (Path 1) is retired.
+- **Two-copy resolution — deferred to a dedicated cleanup slice.**
+  `~/git/datafission/tools/browser-host/` has 10+ callsites importing
+  from local `.js` paths (worker-main.js, verify-sort-spill.mjs,
+  check-spill.mjs, bench-*.mjs, q14-profile.mjs, postgis-harness.html,
+  kmeans-plugin.js). Collapsing to `@wasmos/df-glue` npm dep is real
+  refactor work that shouldn't ride on Slice 6. For now, `worker-main-
+  wasmos.mjs` uses local paths pointing at the datafission copies —
+  same drift-risk story as before, but bounded to the outer loader
+  file.
 
 ## Scope
 

@@ -6,46 +6,49 @@
 // Under the hood: no jco, no wasi-polyfill. The CPython kmeans reactor
 // component is loaded through `bootWasmosComponent`.
 //
-// # Component identity — decision needed
+// # Component identity — Path 2 (Rust kmeans-wasm)
 //
-// The legacy plugin loads a CPython REACTOR component that exports a
-// synchronous `kmeans(points, k) -> centroids`. Two paths for wasmos:
+// This file targets `~/git/kmeans-wasm/`, a Rust wasm-cm component
+// backed by linfa/linfa-clustering. Semantics differ from the legacy
+// CPython reactor:
 //
-//   A. **CPython reactor** — preserve semantics. Requires the raw wasm
-//      component (pre-jco). If the current build only produces the
-//      jco-transpiled `kmeans.js` bundle, we need the underlying
-//      `kmeans-reactor.wasm` (or equivalent) staged alongside.
+//   - Legacy: `kmeans(points: [[x,y]…], k) -> centroids: [[cx,cy]…]`
+//     (scipy). Points untyped, no ids.
+//   - kmeans-wasm: `kmeans-cluster(points: list<cluster-point{id,
+//     x, y}>, k, max-iterations, tolerance, seed) -> kmeans-result`
+//     where `kmeans-result.centroids: list<cluster-centroid{
+//     cluster-id, centroid-x, centroid-y, point-count, inertia}>`.
 //
-//   B. **Rust kmeans-wasm** — `~/git/kmeans-wasm` is a Rust component
-//      that would replace CPython entirely. Different semantics (no
-//      resident interpreter — pure compute), simpler runtime, faster
-//      cold-start, no encodings-FS bootstrap. Requires building the
-//      component + confirming numerical parity vs. the scipy path.
+// The wrapper below assigns synthetic point ids `0..N`, forwards the
+// call, and pulls `(centroid-x, centroid-y)` back out into the plain
+// `[[cx,cy]…]` shape the legacy kmeansWkb() below already speaks.
 //
-// Slice 4 goes with path A to keep behavior parity. TODO(kmeans-runtime)
-// tracks the path B alternative; consumer can flip by pointing
-// `setKmeansComponentFile` at the Rust artifact once it lands.
+// # Build
 //
-// # Encodings bootstrap
+//   cd ~/git/kmeans-wasm && cargo component build --release
+//   # → target/wasm32-wasip2/release/kmeans_wasm.wasm
+//   # stage that file at `${ASSET_BASE}/${COMPONENT_FILE}` for the demo.
 //
-// CPython needs pure-Python codec files at /lib/encodings/. Under
-// wasi-polyfill this landed via MemoryFileSystem + preopens override.
-// Under wasmos the equivalent belongs in the host-js imports bag: pass
-// an `imports` entry that binds `wasi:filesystem/preopens@0.2.x` to a
-// provider that serves the encodings tree. TODO(encodings-fs) below.
+// TODO(build-recipe): add a df-glue script that copies the built .wasm
+// into the asset base, or point ASSET_BASE at the kmeans-wasm target
+// directory directly.
 
 import { bootWasmosComponent } from './runtime-shim-wasmos.js'
 import { registerGeometryFns } from './postgis-plugin-wasmos.js'
 import { wkbToPoints, pointsToMultiPointWkb } from './geometry-wkb.js'
 
 let ASSET_BASE = '.'
-let COMPONENT_FILE = 'kmeans-reactor.wasm'
+let COMPONENT_FILE = 'kmeans_wasm.wasm'
 export function setKmeansAssetBase(base) { ASSET_BASE = base.replace(/\/$/, '') }
 export function setKmeansComponentFile(name) { COMPONENT_FILE = name }
 
-const ENCODINGS_FILES = ['__init__.py', 'aliases.py', 'ascii.py', 'utf_8.py']
+// Defaults matching the legacy scipy path's implicit behavior. Overridable
+// via registerKmeansDirect opts if a caller wants to tune convergence.
+const DEFAULT_MAX_ITER = 100
+const DEFAULT_TOLERANCE = 1e-4
+const DEFAULT_SEED = 0n // 0 → linfa uses a random seed
 
-let root = null // reactor facade — see loadKmeans for construction
+let root = null // kmeans facade — see loadKmeans for construction
 
 /**
  * Boot the wasmos runtime-guest and load the CPython kmeans reactor.
@@ -58,15 +61,7 @@ let root = null // reactor facade — see loadKmeans for construction
  */
 export async function loadKmeans(onProgress, opts = {}) {
   if (root) return root
-  onProgress?.('Booting wasmos runtime-guest + kmeans reactor…')
-
-  // TODO(encodings-fs): build an in-memory filesystem provider whose
-  // preopens serve the ENCODINGS_FILES set (fetched from
-  // `${ASSET_BASE}/lib/encodings/*.py`) under /lib/encodings/, then
-  // register it via wasmos-host-js and push its providerHandle into
-  // `imports` here. Until then the reactor will fail its Python stdio
-  // bring-up because the codec modules aren't reachable on
-  // module_search_paths=["/lib"].
+  onProgress?.('Booting wasmos runtime-guest + kmeans-wasm component…')
 
   const boot = await bootWasmosComponent({
     componentBytes: opts.componentBytes,
@@ -78,16 +73,31 @@ export async function loadKmeans(onProgress, opts = {}) {
   })
   const { driver, instanceHandle } = boot
 
-  // Facade preserves the jco method-name shape (root.kmeans(pts, k))
-  // that kmeans-direct-plugin.js's kmeansWkb() calls. The reactor's
-  // export interface is TODO(kmeans-export-name) — confirm at first
-  // boot via `wasm-tools component wit <reactor>.wasm`. Pattern will
-  // be `<pkg>:<ns>/<iface>@<ver>#kmeans`.
+  // Facade preserves the legacy `root.kmeans(pts, k)` shape so
+  // kmeansWkb() below stays byte-identical to the legacy file. Under
+  // the hood: convert [x,y] pairs into cluster-point{id, x, y}, call
+  // kmeans-cluster, extract [centroid-x, centroid-y] pairs from the
+  // returned centroids list.
+  //
+  // TODO(typed-client): swap this hand-written wrapper for the
+  // wit-js-bindgen typed-client output against ~/git/kmeans-wasm/wit
+  // once the generator's tuple limitation is fixed (Slice 2c).
+  const maxIter = opts.maxIterations ?? DEFAULT_MAX_ITER
+  const tolerance = opts.tolerance ?? DEFAULT_TOLERANCE
+  const seed = opts.seed ?? DEFAULT_SEED
   root = {
-    kmeans: (pts, k) =>
-      driver.callExport(instanceHandle, 'kmeans:reactor/api@0.1.0#kmeans', [pts, k]),
+    kmeans: (pts, k) => {
+      const clusterPoints = pts.map(([x, y], i) => ({ id: BigInt(i), x, y }))
+      const res = driver.callExport(
+        instanceHandle,
+        'kmeans:wasm/kmeans-api@0.1.0#kmeans-cluster',
+        [clusterPoints, k, maxIter, tolerance, seed],
+      )
+      // kmeans-result.centroids: list<cluster-centroid>
+      return res.centroids.map((c) => [c.centroidX ?? c['centroid-x'], c.centroidY ?? c['centroid-y']])
+    },
   }
-  onProgress?.('CPython kmeans ready')
+  onProgress?.('kmeans-wasm ready')
   return root
 }
 
