@@ -205,6 +205,77 @@ on `from_engine`-wrapped engines. See ducklink's
 section for the full ExtensionManager arc (six steps +
 Option B macro retirement + wasmos gap #2 + ducklink flip).
 
+**sync_dispatch — finishing the story**
+(2026-09-22, wasmos commits `dd8c05ad` + `ed37c974`):
+
+`c7fdc6c2` shipped `RuntimeConfig::sync_dispatch` as an
+opt-in flag flipping the wasmtime `Config::async_support(false)`
+knob + swapping the v48 linker's async `func_new_async` wires
+to sync `func_new`. That half of the story was correct but
+INCOMPLETE at the `SyncInstance` facade level, and carried a
+latent bug in host resource-type discriminant assignment that
+only surfaced once a real consumer (ducklink's extension load
+path) exercised multi-interface WIT `use`. These two landings
+finish the story.
+
+- **`dd8c05ad` — sync wasi bindings + no-executor host
+  dispatch.** Under `sync_dispatch`, `WasmtimeInstance` now
+  carries `command_sync: Option<sync::Command>` /
+  `proxy_sync: Option<sync::Proxy>`, populated at instantiate
+  iff the flag is on. `call_wasi_command` routes through the
+  sync `wasmtime_wasi::p2::bindings::sync::Command` binding —
+  no `.await`, no outer `tokio.block_on`.
+  `SyncInstance::{call_export, call_wasi_command}` drive the
+  inner future with `.now_or_never()` so no executor is
+  entered on the current thread. `host_imports.rs`'s
+  sync-dispatch `func_new` + resource-drop wires now use a new
+  `poll_sync_handler` (`now_or_never` + loud panic on Pending)
+  instead of the prior `futures::executor::block_on`. The
+  contract sharpens: **sync_dispatch REQUIRES `register_sync`
+  handlers** (guaranteed Ready-on-first-poll via
+  `SyncHostCallAdapter`); a genuinely-async handler that
+  returns Pending panics loudly rather than deadlocking a host
+  callback inside a nested executor.
+  `WasmtimeV48Runtime::is_sync_dispatch()` exposes the config
+  so `SyncRuntime::instantiate` can propagate it to
+  `SyncInstance`.
+
+- **`ed37c974` — dedupe host resource types across interfaces
+  (WIT `use` semantics).** `wire_host_imports` now keeps a
+  per-instantiate `Vec<(ResourceType, u32)>` mapping
+  guest-side `ResourceType` → host discriminant. On each
+  resource registration, if the same guest `ResourceType` has
+  been seen already (WIT `use runtime.{cast-callback};` in
+  one interface referring to a resource defined in another),
+  the SAME discriminant is reused. Prior behavior minted a
+  fresh discriminant per registration, producing DIFFERENT
+  `host_dynamic` types for what is semantically ONE guest
+  type, and wasmtime's instantiate-time type check rejected
+  the second interface with "matching implementation was not
+  found in the linker". Root cause of the 8 ducklink-host
+  tests that exercised custom cast / logical-type / macro /
+  replacement-scan registration.
+
+**Retraction of the "fragile-but-not-broken" observation
+above.** The observation noted that
+`datalink_dynlink_wasmos::install_host_imports` ran inside
+`futures::executor::block_on` with a `tokio::sync::Mutex`
+reached from the async host body, and warned that a
+genuinely-reactor-bound async host body would deadlock. That
+observation is now OBSOLETE: `dd8c05ad` retired
+`futures::executor::block_on` in the sync-dispatch
+`func_new` / resource-drop wires in favour of
+`poll_sync_handler` (`now_or_never`). The sharpened contract
+is stated in `dd8c05ad`'s bullet above — sync_dispatch
+requires `register_sync` handlers, and a Pending-returning
+handler panics loudly rather than silently deadlocking under
+a nested executor. Ducklink's compose:dynlink host body
+composes cleanly with this contract because
+`SyncHostCallAdapter` guarantees Ready-on-first-poll for its
+wrapped handler body regardless of the internal `.await`
+surface (the wrapper drives the inner future to completion
+on the caller's thread via `now_or_never`).
+
 **Prior "blocker #3" retired**: an earlier revision of this
 page (368a9357) named `wasmtime::Cache::from_file` as a wasmos
 gap. That was wrong — wasmos has exposed
