@@ -173,3 +173,143 @@ export {
   bootComponentGuest,
   bootComponentGuestFromUrl,
 }
+
+// ============================================================================
+// Slice 5 (partial) — plugin registration + extension-* dispatch, JS branch
+// ============================================================================
+//
+// Ports the js-plugin subset of runtime-shim.js's extension-type surface.
+// Native-ABI plugin support (registerPlugin, plugin.exports.plugin_alloc,
+// module cache, per-instance memoryRead/Write, cacheFunc/callCached) is
+// deferred to Slice 5b — df-glue's real plugins (postgis / route / kmeans)
+// all register as js-plugins via `registerJsPlugin`, so the js-only path
+// covers today's usage.
+//
+// # How these get called under wasmos
+//
+// Legacy runtime-shim.js's extension-* functions are jco-imported by the
+// datafission browser-host component. Under wasmos the equivalent is:
+// register each dispatcher as a router closure via wasmos-browser's
+// `registerRouter`, then bind the browser-host's
+// `df:runtime/shim@0.1.0` import to the provider handle at boot.
+//
+// That wiring is Slice 6 (browser-host flip) work — Slice 5 (this block)
+// stands up the pure-JS dispatchers; Slice 6 attaches them to the router
+// via a `registerDfRuntimeShim({ driver, providerHandle })` helper that
+// lives beside this block once designed.
+
+/** JS-plugin registry keyed by typeId. Mirrors runtime-shim.js `_plugins`
+ *  Map — same shape, so the extension-* dispatchers below are copy-safe. */
+const _plugins = new Map()
+
+/**
+ * Register a JS-backed extension-type plugin. Same surface as
+ * runtime-shim.js `registerJsPlugin` — same handler shape, same api
+ * planner-side registration path.
+ *
+ * @param {number} typeId — chosen by the caller (see the legacy file for
+ *   the 4-char ASCII convention, e.g. 0x47454F4D for 'GEOM').
+ * @param {{
+ *   hash?: (bytes: Uint8Array) => bigint,
+ *   compare?: (a: Uint8Array, b: Uint8Array) => number,
+ *   display?: (bytes: Uint8Array) => string,
+ *   parse?: (input: string) => Uint8Array,
+ *   returnType?: (name: string) => string,
+ *   invokeI64?: (name: string, args: Uint8Array[]) => bigint,
+ *   invokeBlob?: (name: string, args: Uint8Array[]) => Uint8Array,
+ * }} handlers
+ * @param {{ api?: object, name?: string, storageSize?: number,
+ *           version?: string, castFrom?: string[], castTo?: string[],
+ *           functionNames?: string[] }} [opts]
+ */
+export function registerJsPlugin(typeId, handlers, opts = {}) {
+  _plugins.set(typeId, { js: true, handlers, name: opts.name ?? '<js-plugin>' })
+  if (opts.api && typeof opts.api.registerExtensionType === 'function') {
+    const rc = opts.api.registerExtensionType(
+      typeId, opts.name ?? '<js-plugin>', opts.storageSize ?? -1,
+      opts.version ?? '0.0.0',
+      JSON.stringify(opts.castFrom ?? []),
+      JSON.stringify(opts.castTo ?? []),
+      JSON.stringify(opts.functionNames ?? []))
+    if (rc !== 0) {
+      console.warn(`registerJsPlugin: api.registerExtensionType returned ${rc} for type_id=${typeId} name=${opts.name}`)
+    }
+  }
+  return typeId
+}
+
+/** Drop a plugin from the registry. `opts.api` mirrors registerJsPlugin
+ *  so the planner-side deregistration path is symmetric when landed. */
+export function unregisterPlugin(typeId, opts = {}) {
+  _plugins.delete(typeId)
+  if (opts.api && typeof opts.api.unregisterExtensionType === 'function') {
+    opts.api.unregisterExtensionType(typeId)
+  }
+}
+
+// ---- extension-* dispatchers, js-plugin branch --------------------------
+
+/** Extract the `.js` handlers object for `typeId`, or `null` if absent /
+ *  not a js-plugin. Native-plugin branch (Slice 5b) forks off here. */
+function _jsHandlers(typeId) {
+  const p = _plugins.get(typeId)
+  return p?.js ? p.handlers : null
+}
+
+export function extensionDisplay(typeId, bytes) {
+  const h = _jsHandlers(typeId); if (!h) return null
+  try { return h.display?.(bytes) ?? null }
+  catch (e) { console.error(`extensionDisplay(js typeId=${typeId})`, e); return null }
+}
+
+export function extensionHash(typeId, bytes) {
+  const h = _jsHandlers(typeId); if (!h) return null
+  try { const v = h.hash?.(bytes); return v == null ? null : BigInt.asUintN(64, v) }
+  catch (e) { console.error(`extensionHash(js typeId=${typeId})`, e); return null }
+}
+
+export function extensionCompare(typeId, a, b) {
+  const h = _jsHandlers(typeId); if (!h) return null
+  try { const v = h.compare?.(a, b); return v == null ? null : v }
+  catch (e) { console.error(`extensionCompare(js typeId=${typeId})`, e); return null }
+}
+
+export function extensionParse(typeId, input) {
+  const h = _jsHandlers(typeId); if (!h) return null
+  try { return h.parse?.(input) ?? null }
+  catch (e) { console.error(`extensionParse(js typeId=${typeId})`, e); return null }
+}
+
+export function extensionFunctionReturnType(typeId, name) {
+  const h = _jsHandlers(typeId); if (!h) return null
+  try { return h.returnType?.(name) ?? null }
+  catch (e) { console.error(`extensionFunctionReturnType(js typeId=${typeId}, ${name})`, e); return null }
+}
+
+export function extensionFunctionI64(typeId, name, argBytes) {
+  const h = _jsHandlers(typeId); if (!h) return null
+  try {
+    const v = h.invokeI64?.(name, [argBytes])
+    return v == null ? null : (typeof v === 'bigint' ? v : BigInt(v))
+  } catch (e) { console.error(`extensionFunctionI64(js typeId=${typeId}, ${name})`, e); return null }
+}
+
+export function extensionFunctionI64Multi(typeId, name, args) {
+  const h = _jsHandlers(typeId); if (!h) return null
+  try {
+    const v = h.invokeI64?.(name, args)
+    return v == null ? null : (typeof v === 'bigint' ? v : BigInt(v))
+  } catch (e) { console.error(`extensionFunctionI64Multi(js typeId=${typeId}, ${name})`, e); return null }
+}
+
+export function extensionFunctionBlob(typeId, name, argBytes) {
+  const h = _jsHandlers(typeId); if (!h) return null
+  try { return h.invokeBlob?.(name, [argBytes]) ?? null }
+  catch (e) { console.error(`extensionFunctionBlob(js typeId=${typeId}, ${name})`, e); return null }
+}
+
+export function extensionFunctionBlobMulti(typeId, name, args) {
+  const h = _jsHandlers(typeId); if (!h) return null
+  try { return h.invokeBlob?.(name, args) ?? null }
+  catch (e) { console.error(`extensionFunctionBlobMulti(js typeId=${typeId}, ${name})`, e); return null }
+}

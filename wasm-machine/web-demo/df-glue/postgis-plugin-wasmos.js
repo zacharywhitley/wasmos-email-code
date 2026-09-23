@@ -41,11 +41,7 @@
 // run in the same process — but that's fine because the parallel path is
 // dev-only; production picks one.
 
-import { bootWasmosComponent } from './runtime-shim-wasmos.js'
-// TODO(Slice 5): once Slice 5 ports the runtime-shim non-plugin exports,
-// import { registerJsPlugin } from './runtime-shim-wasmos.js' and drop the
-// legacy import below.
-import { registerJsPlugin } from './runtime-shim.js'
+import { bootWasmosComponent, registerJsPlugin } from './runtime-shim-wasmos.js'
 
 // Component-model artifact. Default assumes it's staged as
 // `./postgis-composed.wasm` beside the demo's other assets; consumers
@@ -102,10 +98,13 @@ export async function loadPostgis(onProgress, opts = {}) {
   //   }
   //
   // TODO(typed-client): replace this hand-written facade with the
-  // wit-js-bindgen typed-client emitter output. Run
-  //   wit-js-bindgen typed-client ~/git/postgis-wasm/wit/ --world root
-  // (see wit-js-bindgen src/emit/typed_client.rs) to produce
-  // postgis.client.mjs; import and drop this whole block.
+  // wit-js-bindgen typed-client emitter output. Verified 2026-09-23:
+  // `wit-js-bindgen ~/git/postgis-wasm/wit -w postgis-world -o <out>
+  //  --typed-client` emits standard bindings then fails typed-client
+  // with `anonymous type kind not supported in encode position: "tuple"`.
+  // Fix requires either extending typed_client.rs to handle anonymous
+  // tuples in encode position, OR renaming anonymous tuples in postgis
+  // wit to named type-defs. Until then this hand-written facade stays.
   root = {
     postgisConstructors: {
       stGeomFromWkb: (wkb) =>
