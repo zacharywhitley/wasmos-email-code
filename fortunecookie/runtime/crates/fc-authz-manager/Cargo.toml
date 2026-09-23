@@ -1,7 +1,7 @@
 [package]
 name        = "fc-authz-manager"
 version     = "0.1.0"
-description = "FortuneCookie authorization-request orchestrator (FC-0029 §62). Owns the resolver registry + store handle, drives create/evaluate/wait/reevaluate. MVP is synchronous — Phase 2 layers wake registry + async on top."
+description = "FortuneCookie authorization-request orchestrator (FC-0029 §62). Owns the resolver registry + store handle, drives create/evaluate/wait/reevaluate. Wake registry (FC-0029 §63) is opt-in via `with_wake_registry`; async surface layers on top."
 edition.workspace      = true
 license.workspace      = true
 repository.workspace   = true

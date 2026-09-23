@@ -71,6 +71,10 @@ use fc_authz_request::{
     UseCount, WaitingState,
 };
 
+pub mod wake;
+
+pub use wake::{WakeHandler, WakeRegistry};
+
 /// FC-0029 Phase 3 issuance policy — the invocation-scope shape the
 /// caller wants a materialised capability to carry. Passed on
 /// [`AuthorizeInput::capability_policy`]; when absent, the manager
@@ -220,6 +224,13 @@ pub struct AuthorizationRequestManager {
     /// `submit_fact`-driven terminal transitions mint the shape
     /// the original `authorize` call requested.
     policy_state: Arc<CapabilityPolicyState>,
+    /// Optional FC-0029 §63 wake registry. When present, every
+    /// terminal transition (Allowed / Denied / Expired /
+    /// Cancelled) calls [`WakeRegistry::notify`] for the
+    /// request id, waking any live subscribers. Absent by
+    /// default so pre-Phase-1 callers see no behavioural
+    /// change.
+    wake_registry: Option<Arc<WakeRegistry>>,
 }
 
 impl AuthorizationRequestManager {
@@ -242,6 +253,7 @@ impl AuthorizationRequestManager {
             audit_sink: None,
             audit_state: Arc::new(AuditBridgeState::default()),
             policy_state: Arc::new(CapabilityPolicyState::default()),
+            wake_registry: None,
         }
     }
 
@@ -253,6 +265,32 @@ impl AuthorizationRequestManager {
     pub fn with_audit_sink(mut self, sink: Arc<dyn AuditSink>) -> Self {
         self.audit_sink = Some(sink);
         self
+    }
+
+    /// Attach a FC-0029 §63 [`WakeRegistry`] so every terminal
+    /// transition wakes live subscribers on the request's id.
+    /// The registry is `Arc`-shared: the caller keeps its own
+    /// clone to add subscribers.
+    ///
+    /// Absent by default — pre-Phase-1 callers see no
+    /// behavioural change. FC-0033 Slice 5's `RetryHint`
+    /// callers can layer a wake subscription on top so a
+    /// `PollUntilFresh` loop wakes when the underlying request
+    /// transitions.
+    pub fn with_wake_registry(mut self, registry: Arc<WakeRegistry>) -> Self {
+        self.wake_registry = Some(registry);
+        self
+    }
+
+    /// Fire the wake registry (if any) for `request_id`. Called
+    /// on every terminal transition — Allowed / Denied /
+    /// Expired / Cancelled. Silently returns zero when the
+    /// registry is absent, so the wire-up is truly opt-in.
+    fn notify_wake(&self, request_id: &RequestId) -> usize {
+        match &self.wake_registry {
+            Some(reg) => reg.notify(request_id),
+            None => 0,
+        }
     }
 
     fn emit_audit(&self, ctx: &AuditContext, kind: EventKind, details: String, at: i64) {
@@ -336,6 +374,10 @@ impl AuthorizationRequestManager {
             self.audit_state.forget(request_id);
         }
         self.policy_state.forget(request_id);
+        // FC-0029 §63 wake registry — a request that moves out
+        // of Waiting is one every live subscriber wants to hear
+        // about immediately.
+        self.notify_wake(request_id);
         Ok(())
     }
 
@@ -362,6 +404,8 @@ impl AuthorizationRequestManager {
             self.audit_state.forget(request_id);
         }
         self.policy_state.forget(request_id);
+        // FC-0029 §63 wake registry — Expired is terminal.
+        self.notify_wake(request_id);
         Ok(())
     }
 
@@ -495,6 +539,8 @@ impl AuthorizationRequestManager {
                         self.audit_state.forget(request_id);
                     }
                     self.policy_state.forget(request_id);
+                    // FC-0029 §63 wake registry — Denied is terminal.
+                    self.notify_wake(request_id);
                     return Ok(AuthorizationOutcome::Denied(denial));
                 }
             }
@@ -571,6 +617,8 @@ impl AuthorizationRequestManager {
                 self.audit_state.forget(request_id);
             }
             self.policy_state.forget(request_id);
+            // FC-0029 §63 wake registry — Allowed is terminal.
+            self.notify_wake(request_id);
             Ok(outcome)
         } else {
             Ok(AuthorizationOutcome::Waiting(WaitingState {
