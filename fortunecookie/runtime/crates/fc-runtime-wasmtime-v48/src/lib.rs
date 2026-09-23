@@ -325,27 +325,23 @@ pub struct WasmtimeHost {
     /// `fc.cookie.issuer`. Surfaced to the guest through `ctx.get()`
     /// and `ctx.all()`.
     attributes: std::collections::BTreeMap<String, fc_context::AttributeValue>,
-    /// Effective grants materialised for this verification — surfaced
-    /// to guests through `fortunecookie:authorization/grants`.
-    /// Retires alongside the `impl wit_grants::Host` block in Slice 4d.
-    grants: Vec<EffectiveGrant>,
 }
 
 impl WasmtimeHost {
     /// Construct a fresh host state for one Verify invocation.
     ///
-    /// ADR-0029 §Slice-4b state audit: only the fields the remaining
-    /// bindgen `Host` impls actually read live on this struct. The
-    /// signature table + trust bookkeeping + external AAD + broker
-    /// registry all moved to `fc-runtime-host` (`SignaturesHost` /
-    /// `RegistryHost`); the executor passes those directly into the
-    /// wasmos install path in `prepare_pre`.
+    /// ADR-0029 §Slice-4b state audit + §Slice-4d follow-up: only
+    /// the fields the remaining bindgen `HostCtx` impl reads live on
+    /// this struct (cookie_id, delegation_chain, now, attributes).
+    /// All FortuneCookie sibling-package host state
+    /// (signatures/trust/AAD/registry/grants) moved to
+    /// `fc-runtime-host`; the executor passes those directly into
+    /// the wasmos install path in `prepare_pre`.
     fn new(
         cookie_id: [u8; 32],
         delegation_chain: Vec<[u8; 32]>,
         now: i64,
         attributes: std::collections::BTreeMap<String, fc_context::AttributeValue>,
-        grants: Vec<EffectiveGrant>,
     ) -> Self {
         Self {
             table: ResourceTable::new(),
@@ -354,7 +350,6 @@ impl WasmtimeHost {
             delegation_chain,
             now,
             attributes,
-            grants,
         }
     }
 }
@@ -1854,26 +1849,14 @@ impl WasmtimeExecutor {
             .map_err(|e| WasmtimeExecutorError::ComponentParse(e.to_string()))?;
 
         // ADR-0029 §Slice-4b-remainder — signatures/trust
-        // bookkeeping/external-AAD/broker-registry state moved to
-        // `fc-runtime-host`'s `SignaturesHost` + `RegistryHost` and
-        // the executor now hands those directly to the wasmos install
-        // path below. `WasmtimeHost` only carries what the remaining
-        // bindgen `HostCtx` + `wit_grants::Host` impls still read
-        // (cookie_id, delegation_chain, now, attributes, grants) —
-        // itself further pruned once Slice 4c/4d retires those.
-        //
-        // `grants` is still cloned because the bindgen `wit_grants::Host`
-        // impl reads from `WasmtimeHost.grants` at guest-call time;
-        // once Slice 4d retires that impl, the clone here drops too.
-        let grants_for_wasmos = grants.clone();
+        // bookkeeping/external-AAD/broker-registry/grants state moved
+        // to fc-runtime-host; the executor now hands those directly to
+        // the wasmos install path below. `WasmtimeHost` only carries
+        // what the remaining bindgen `HostCtx` impl reads (cookie_id,
+        // delegation_chain, now, attributes) — retires alongside the
+        // context-resource cutover (Slice 4c).
 
-        let host = WasmtimeHost::new(
-            cookie_id,
-            delegation_chain,
-            self.now,
-            framing,
-            grants,
-        );
+        let host = WasmtimeHost::new(cookie_id, delegation_chain, self.now, framing);
         let mut store = Store::new(&self.engine, host);
 
         let mut linker: Linker<WasmtimeHost> = Linker::new(&self.engine);
@@ -1938,7 +1921,7 @@ impl WasmtimeExecutor {
             &self.engine,
             &mut linker,
             &component,
-            fc_runtime_host::GrantsHost::new(grants_for_wasmos),
+            fc_runtime_host::GrantsHost::new(grants),
         )
         .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
         install_registry_via_wasmos(
