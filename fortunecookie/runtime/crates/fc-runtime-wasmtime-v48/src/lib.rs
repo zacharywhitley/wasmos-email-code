@@ -165,7 +165,19 @@ mod generated {
     // three levels lands at the repository root, so `wit/core` is the
     // canonical FC-0004 slice under `fortunecookie:core@0.1.0`.
     wasmtime::component::bindgen!({
-        world: "verifier",
+        // ADR-0029 §Slice-4b — bindgen! now targets a narrower world
+        // that excludes `fortunecookie:authorization/grants`,
+        // `fortunecookie:broker/registry`, and
+        // `fortunecookie:evidence/signatures`. Those three interfaces
+        // install onto the wasmtime linker through the wasmos-native
+        // sync-bridge path in `crate::wasmos_install` — see the
+        // linker-setup call site in `prepare_pre`.
+        //
+        // Guest components still target the wide `verifier` world;
+        // wasmtime matches guest imports against linker offerings by
+        // interface type identity, not world identity, so the narrow
+        // world here does not affect what a guest can import.
+        world: "verifier-runtime-lite",
         // The widened `verifier` world imports WASI clocks, random,
         // and the `wasi:io/poll` transitive dep pulled in by
         // `wasi:clocks/monotonic-clock`. Their WIT lives in
@@ -229,9 +241,15 @@ use generated::exports::fortunecookie::core::explain as wit_explain_export;
 use generated::exports::fortunecookie::core::produce as wit_produce_export;
 use generated::exports::fortunecookie::core::verify as wit_verify_export;
 use generated::fortunecookie::authorization::grants as wit_grants;
-use generated::fortunecookie::broker::registry as wit_registry;
 use generated::fortunecookie::core::{context as wit_context, types as wit_types};
-use generated::fortunecookie::evidence::signatures as wit_signatures;
+// ADR-0029 §Slice-4b — `wit_registry` and `wit_signatures` were the
+// bindgen-generated aliases for the `fortunecookie:broker/registry`
+// and `fortunecookie:evidence/signatures` Host traits. Those two
+// interfaces now install via `crate::wasmos_install`, so bindgen no
+// longer generates their modules under the narrower
+// `verifier-runtime-lite` world. The Host impls that referenced these
+// aliases are also gone (moved to `fc-runtime-host`'s `RegistryHost`
+// and `SignaturesHost`).
 // The `ctx` resource now sits in the shared `fortunecookie:types`
 // sibling package (see `wit/types/context.wit` and the module-level
 // comment on the bindgen `with` mapping). `wit_context` (above) is the
@@ -246,7 +264,11 @@ use generated::fortunecookie::types::context as wit_shared_context;
 // bindgen-required marker `impl` further down can name the new
 // generated Host trait.
 use generated::fortunecookie::types::types as wit_shared_types;
-use generated::Verifier;
+// Bindgen names the world-struct after the world; the narrower
+// `verifier-runtime-lite` world produces `VerifierRuntimeLite`. Alias
+// it back to `Verifier` so the rest of this crate (add_to_linker
+// call, tests) reads unchanged.
+use generated::VerifierRuntimeLite as Verifier;
 
 /// Internal alias for the bindgen-generated delegation-result shape
 /// returned across the guest ABI. The public
@@ -553,199 +575,6 @@ impl wasmtime_wasi::p2::bindings::sync::io::poll::HostPollable for WasmtimeHost 
     }
 }
 
-// ---------------------------------------------------------------------------
-// FortuneCookie sibling-package imports — FC-0006 Stage 2 evidence and
-// FC-0009 authorization grants surfaced to guests.
-//
-// The FC-0004 verifier world imports `fortunecookie:evidence/signatures`
-// and `fortunecookie:authorization/grants`. Both are wired against the
-// per-verification host state assembled in [`WasmtimeExecutor::execute`]:
-//
-// * `signatures` reads directly from the [`fc_signature::SignatureTable`]
-//   already parsed by `fc-verify`. Verified-at-admission entries are
-//   surfaced through `get-evidence` with `kind = "fc.verified"`.
-// * `grants` reads the effective grant set the executor's
-//   [`GrantProvider`] returned for this cookie id — an empty set when
-//   no broker is configured (the [`EmptyGrantProvider`] default).
-// ---------------------------------------------------------------------------
-
-/// Custom evidence `kind` marker set by the host to indicate an entry
-/// that verified cryptographically at admission time. The `data` field
-/// carries a single byte `0x01`.
-const EVIDENCE_KIND_VERIFIED: &str = "fc.verified";
-
-/// Human-readable enumeration of the IANA hash names
-/// [`WasmtimeHost::get_signed_digest`] recognises. Used verbatim in the
-/// error message so guests receiving `Err` can enumerate the supported
-/// set without a separate discovery call, and so the error text is
-/// stable across releases (test suites match on this exact phrase).
-const SUPPORTED_HASH_NAMES: &str = "sha-256, sha-384, sha-512, sha3-256, sha3-384, sha3-512";
-
-impl wit_signatures::Host for WasmtimeHost {
-    fn list(&mut self) -> wasmtime::Result<Vec<wit_signatures::SignatureId>> {
-        Ok(self
-            .signatures
-            .entries
-            .iter()
-            .enumerate()
-            .map(|(i, _)| wit_signatures::SignatureId { index: i as u32 })
-            .collect())
-    }
-
-    fn info(
-        &mut self,
-        id: wit_signatures::SignatureId,
-    ) -> wasmtime::Result<wit_signatures::SignatureInfo> {
-        let entry = self
-            .signatures
-            .entries
-            .get(id.index as usize)
-            .ok_or_else(|| out_of_range_signature(id.index))?;
-        Ok(wit_signatures::SignatureInfo {
-            signer: render_signature_principal(&entry.signer),
-            algorithm: algorithm_name(entry.algorithm).to_string(),
-            kid: entry.kid.clone(),
-            issued_at: entry.issued_at,
-        })
-    }
-
-    fn get_signature(&mut self, id: wit_signatures::SignatureId) -> wasmtime::Result<Vec<u8>> {
-        let entry = self
-            .signatures
-            .entries
-            .get(id.index as usize)
-            .ok_or_else(|| out_of_range_signature(id.index))?;
-        Ok(entry.signature.clone())
-    }
-
-    fn get_protected_header(
-        &mut self,
-        id: wit_signatures::SignatureId,
-    ) -> wasmtime::Result<Vec<u8>> {
-        let entry = self
-            .signatures
-            .entries
-            .get(id.index as usize)
-            .ok_or_else(|| out_of_range_signature(id.index))?;
-        Ok(entry.protected_header_bytes.clone())
-    }
-
-    fn get_signed_payload(&mut self) -> wasmtime::Result<Vec<u8>> {
-        Ok(self.signatures.payload.clone())
-    }
-
-    fn get_signed_digest(&mut self, algorithm: String) -> wasmtime::Result<Vec<u8>> {
-        // IANA hash-name comparison is case-insensitive per the IANA
-        // registry; normalising to lower-case gives us that. The dashed
-        // form (`sha-256`, `sha-384`, `sha-512`) is the canonical IANA
-        // registry key (RFC 6920 §5); the un-dashed alias (`sha256`,
-        // `sha384`, `sha512`) is accepted for signers that follow the
-        // OpenSSL / JOSE convention. SHA-3 names are already dashed on
-        // the wire (`sha3-256`, …) so there is no alias to accept.
-        let normalised = algorithm.to_ascii_lowercase();
-        let payload = &self.signatures.payload;
-        match normalised.as_str() {
-            "sha-256" | "sha256" => {
-                let mut hasher = Sha256::new();
-                hasher.update(payload);
-                Ok(hasher.finalize().to_vec())
-            }
-            "sha-384" | "sha384" => {
-                let mut hasher = Sha384::new();
-                hasher.update(payload);
-                Ok(hasher.finalize().to_vec())
-            }
-            "sha-512" | "sha512" => {
-                let mut hasher = Sha512::new();
-                hasher.update(payload);
-                Ok(hasher.finalize().to_vec())
-            }
-            "sha3-256" => {
-                let mut hasher = Sha3_256::new();
-                hasher.update(payload);
-                Ok(hasher.finalize().to_vec())
-            }
-            "sha3-384" => {
-                let mut hasher = Sha3_384::new();
-                hasher.update(payload);
-                Ok(hasher.finalize().to_vec())
-            }
-            "sha3-512" => {
-                let mut hasher = Sha3_512::new();
-                hasher.update(payload);
-                Ok(hasher.finalize().to_vec())
-            }
-            other => Err(wasmtime::Error::msg(format!(
-                "fortunecookie:evidence/signatures.get-signed-digest: unsupported hash \
-                 name {other:?} (supported: {SUPPORTED_HASH_NAMES})"
-            ))),
-        }
-    }
-
-    fn get_evidence(
-        &mut self,
-        id: wit_signatures::SignatureId,
-    ) -> wasmtime::Result<Vec<wit_signatures::EvidenceEntry>> {
-        let entry = self
-            .signatures
-            .entries
-            .get(id.index as usize)
-            .ok_or_else(|| out_of_range_signature(id.index))?;
-        // Two-part surface, emitted in this exact order (FC-0006 §
-        // Registered evidence labels):
-        //
-        // 1. A host-generated "fc.verified" tag — always first —
-        //    recording whether this entry verified cryptographically at
-        //    admission. The `data` byte is `0x01` for verified, `0x00`
-        //    for structural-only trust.
-        // 2. Every `fc_signature::EvidenceEntry` parsed off this
-        //    `COSE_Signature` protected header, in the exact wire order
-        //    fc-signature preserved. The pass-through is 1:1: `kind` and
-        //    `data` are lifted verbatim, so recognised classes
-        //    (`x5chain`, `rekor-inclusion`, `tpm-attestation`) surface
-        //    under their FC-0006 slugs and unrecognised numeric labels
-        //    surface under `cose-header-<N>`.
-        let idx = id.index as usize;
-        let verified = self.verified_signatures.contains(&idx);
-        let mut out: Vec<wit_signatures::EvidenceEntry> =
-            Vec::with_capacity(1 + entry.evidence.len());
-        out.push(wit_signatures::EvidenceEntry {
-            kind: EVIDENCE_KIND_VERIFIED.to_string(),
-            data: vec![u8::from(verified)],
-        });
-        for extra in &entry.evidence {
-            out.push(wit_signatures::EvidenceEntry {
-                kind: extra.kind.clone(),
-                data: extra.data.clone(),
-            });
-        }
-        Ok(out)
-    }
-
-    fn get_external_aad(&mut self) -> wasmtime::Result<Vec<u8>> {
-        Ok(self.external_aad.clone())
-    }
-
-    fn is_trusted(&mut self, id: wit_signatures::SignatureId) -> wasmtime::Result<bool> {
-        // Range-check first so a bogus handle surfaces as a trap
-        // instead of silently returning `false` — same defensive
-        // policy the other id-taking accessors above use.
-        let idx = id.index as usize;
-        if idx >= self.signatures.entries.len() {
-            return Err(out_of_range_signature(id.index));
-        }
-        Ok(self.trusted_signers.contains(&idx))
-    }
-
-    fn is_verified(&mut self, id: wit_signatures::SignatureId) -> wasmtime::Result<bool> {
-        let idx = id.index as usize;
-        if idx >= self.signatures.entries.len() {
-            return Err(out_of_range_signature(id.index));
-        }
-        Ok(self.verified_signatures.contains(&idx))
-    }
-}
-
 impl wit_grants::Host for WasmtimeHost {
     fn list(&mut self) -> wasmtime::Result<Vec<wit_grants::EffectiveGrant>> {
         Ok(self.grants.iter().map(effective_grant_to_wit).collect())
@@ -765,57 +594,6 @@ impl wit_grants::Host for WasmtimeHost {
     }
 }
 
-// FC-0015 § Migration path step 4 — guest-visible reflection over the
-// runtime's broker registry. Reads the [`Arc<BrokerRegistry>`] this
-// store's host state carries; the registry is immutable after
-// start-up (FC-0015 § Threading) so the lookups here never block.
-//
-// The reflection surface is deliberately narrow: `list-interfaces`
-// mirrors [`BrokerRegistry::known_interfaces`] (already sorted by
-// canonical form), and `has` is the same `HashMap` lookup
-// [`BrokerRegistry::get`] performs. Neither method exposes broker
-// values or per-broker state — that stays gated behind the typed
-// broker interfaces.
-impl wit_registry::Host for WasmtimeHost {
-    fn list_interfaces(&mut self) -> wasmtime::Result<Vec<wit_registry::InterfaceId>> {
-        Ok(self
-            .broker_registry()
-            .known_interfaces()
-            .iter()
-            .map(broker_iface_to_wit)
-            .collect())
-    }
-
-    fn has(&mut self, iface: wit_registry::InterfaceId) -> wasmtime::Result<bool> {
-        let needle = wit_iface_to_broker(&iface);
-        Ok(self.broker_registry().get(&needle).is_some())
-    }
-}
-
-fn out_of_range_signature(index: u32) -> wasmtime::Error {
-    wasmtime::Error::msg(format!(
-        "fortunecookie:evidence/signatures: signature-id.index {index} is out of range for \
-         the current signature table"
-    ))
-}
-
-fn algorithm_name(alg: Algorithm) -> &'static str {
-    match alg {
-        Algorithm::EdDSA => "EdDSA",
-        Algorithm::ES256 => "ES256",
-        Algorithm::ES384 => "ES384",
-        Algorithm::PS256 => "PS256",
-    }
-}
-
-fn render_signature_principal(p: &fc_signature::Principal) -> String {
-    match p {
-        fc_signature::Principal::DidWeb(s) => format!("did:web:{}", s),
-        fc_signature::Principal::DidKey(s) => format!("did:key:{}", s),
-        fc_signature::Principal::Spiffe(s) => format!("spiffe:{}", s),
-        fc_signature::Principal::Opaque(s) => format!("opaque:{}", s),
-    }
-}
 
 fn canonical_wit_iface(iface: &wit_grants::InterfaceId) -> String {
     format!(
@@ -824,30 +602,6 @@ fn canonical_wit_iface(iface: &wit_grants::InterfaceId) -> String {
     )
 }
 
-/// Bridge an [`fc_broker::InterfaceId`] into the WIT record surfaced by
-/// `fortunecookie:broker/registry.list-interfaces`. `wit_registry::InterfaceId`
-/// is a bindgen-generated alias for `wit_grants::InterfaceId` — they
-/// share one type — so this helper is also the projection used when
-/// echoing back a broker registry entry through the reflection API.
-fn broker_iface_to_wit(iface: &fc_broker::InterfaceId) -> wit_registry::InterfaceId {
-    wit_registry::InterfaceId {
-        namespace: iface.namespace.clone(),
-        package: iface.package.clone(),
-        interface: iface.interface.clone(),
-        version: iface.version.clone(),
-    }
-}
-
-/// Inverse of [`broker_iface_to_wit`]: lift a WIT `interface-id` back
-/// into the [`fc_broker::InterfaceId`] the registry indexes under.
-fn wit_iface_to_broker(iface: &wit_registry::InterfaceId) -> fc_broker::InterfaceId {
-    fc_broker::InterfaceId::new(
-        &iface.namespace,
-        &iface.package,
-        &iface.interface,
-        &iface.version,
-    )
-}
 
 fn effective_grant_to_wit(g: &EffectiveGrant) -> wit_grants::EffectiveGrant {
     wit_grants::EffectiveGrant {

@@ -189,6 +189,14 @@ world verifier-runtime-lite {
     import types;
     import context;
 
+    // Grants stays on bindgen! for now. The FC-0009 `constraint`
+    // variant uses `tuple<string, X>` payloads on the wire which
+    // wasmos-runtime-api's WitVariant classifier does not synthesise
+    // yet (see fc-broker-attenuation-host's Wire form note). Retires
+    // in Slice 4d once WitVariant tuple support lands or FC-0009 is
+    // revised to record-shaped payloads.
+    import fortunecookie:authorization/grants@0.1.0;
+
     // FC-0004 § World WASI baseline. Same subset the wide `verifier`
     // world imports; installed through `wasmtime_wasi::p2::add_to_linker_sync`
     // at the executor.
