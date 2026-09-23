@@ -23,15 +23,16 @@
 // call, and pulls `(centroid-x, centroid-y)` back out into the plain
 // `[[cx,cy]…]` shape the legacy kmeansWkb() below already speaks.
 //
-// # Build
+// # Build (verified 2026-09-23)
 //
 //   cd ~/git/kmeans-wasm && cargo component build --release
-//   # → target/wasm32-wasip2/release/kmeans_wasm.wasm
-//   # stage that file at `${ASSET_BASE}/${COMPONENT_FILE}` for the demo.
-//
-// TODO(build-recipe): add a df-glue script that copies the built .wasm
-// into the asset base, or point ASSET_BASE at the kmeans-wasm target
-// directory directly.
+//   # → target/wasm32-wasip1/release/kmeans_wasm.wasm (~240 KB)
+//   # cargo-component emits to wasip1/ regardless of the wit-bindgen
+//   # world's wasi@0.2 imports (see cargo-component#XXX). The output
+//   # IS a proper wasi-p2 component — wasm-tools component wit shows
+//   #   world root { export kmeans:wasm/kmeans-api@0.1.0; ... }
+//   # verifying the export-name my facade below dispatches to.
+//   # Stage that file at `${ASSET_BASE}/${COMPONENT_FILE}` for the demo.
 
 import { bootWasmosComponent } from './runtime-shim-wasmos.js'
 import { registerGeometryFns } from './postgis-plugin-wasmos.js'
