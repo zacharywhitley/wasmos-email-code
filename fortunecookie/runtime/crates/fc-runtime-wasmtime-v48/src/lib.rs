@@ -135,10 +135,10 @@ use fc_principal_resolver::PrincipalResolverRegistry;
 use fc_runtime::{
     ConfigOverride, DelegationResult, EmptyGrantProvider, GrantProvider, RuntimeResult, ScopeHint,
 };
-use fc_signature::{Algorithm, SignatureTable};
+use fc_signature::SignatureTable;
 use fc_verify::Verification;
-use sha2::{Digest, Sha256, Sha384, Sha512};
-use sha3::{Sha3_256, Sha3_384, Sha3_512};
+// ADR-0029 §Slice-4b — sha2/sha3 hashing for get-signed-digest and
+// the Algorithm variant moved to fc-runtime-host's SignaturesHost.
 use thiserror::Error;
 
 use wasmtime::component::{Component, InstancePre, Linker, Resource, ResourceTable};
@@ -525,74 +525,33 @@ impl wasmtime_wasi::p2::bindings::sync::io::poll::HostPollable for WasmtimeHost 
     }
 }
 
+// ADR-0029 §Slice-4d — `fortunecookie:authorization/grants` routes
+// through `fc-runtime-host::GrantsHost` via `crate::wasmos_install::
+// install_grants_via_wasmos` at linker-setup time. bindgen! still
+// generates the Host trait because the `authorizer` export's WIT
+// (`use grants.{interface-id, constraint}`) transitively refers to
+// grants types. The impl below is a compile-satisfying stub — none of
+// its methods are ever called at guest-call time because
+// `linker.allow_shadowing(true)` lets the wasmos install path's
+// registrations override these ones. The stub returns
+// deliberately-obvious sentinels (`unreachable!`) so a regression
+// that ever routes here surfaces loudly.
 impl wit_grants::Host for WasmtimeHost {
     fn list(&mut self) -> wasmtime::Result<Vec<wit_grants::EffectiveGrant>> {
-        Ok(self.grants.iter().map(effective_grant_to_wit).collect())
+        unreachable!(
+            "wit_grants::Host::list should be shadowed by \
+             wasmos_install::install_grants_via_wasmos — bindgen path is a compile-time stub only"
+        );
     }
 
     fn grant_for(
         &mut self,
-        iface: wit_grants::InterfaceId,
+        _iface: wit_grants::InterfaceId,
     ) -> wasmtime::Result<Option<wit_grants::EffectiveGrant>> {
-        let needle = canonical_wit_iface(&iface);
-        let hit = self
-            .grants
-            .iter()
-            .find(|g| g.interface.canonical() == needle)
-            .map(effective_grant_to_wit);
-        Ok(hit)
-    }
-}
-
-
-fn canonical_wit_iface(iface: &wit_grants::InterfaceId) -> String {
-    format!(
-        "{}:{}/{}@{}",
-        iface.namespace, iface.package, iface.interface, iface.version
-    )
-}
-
-
-fn effective_grant_to_wit(g: &EffectiveGrant) -> wit_grants::EffectiveGrant {
-    wit_grants::EffectiveGrant {
-        interface: wit_grants::InterfaceId {
-            namespace: g.interface.namespace.clone(),
-            package: g.interface.package.clone(),
-            interface: g.interface.interface.clone(),
-            version: g.interface.version.clone(),
-        },
-        resource: g.resource.clone(),
-        operations: g.operations.clone(),
-        constraints: g.constraints.iter().map(constraint_to_wit).collect(),
-        expires_at: g.expires_at,
-        provenance: wit_grants::GrantProvenance {
-            cookie_id: g.provenance.cookie_id.to_vec(),
-            signers: g
-                .provenance
-                .signers
-                .iter()
-                .map(|s| wit_grants::SignerRef {
-                    kind: s.kind.clone(),
-                    value: s.value.clone(),
-                })
-                .collect(),
-            delegation_chain: g.provenance.delegation_chain.map(|d| d.to_vec()),
-            issued_at: g.provenance.issued_at,
-        },
-    }
-}
-
-fn constraint_to_wit(c: &Constraint) -> wit_grants::Constraint {
-    match c {
-        Constraint::StringValue(k, v) => {
-            wit_grants::Constraint::StringValue((k.clone(), v.clone()))
-        }
-        Constraint::BytesValue(k, v) => wit_grants::Constraint::BytesValue((k.clone(), v.clone())),
-        Constraint::IntegerValue(k, v) => wit_grants::Constraint::IntegerValue((k.clone(), *v)),
-        Constraint::BooleanValue(k, v) => wit_grants::Constraint::BooleanValue((k.clone(), *v)),
-        Constraint::ListStringValue(k, v) => {
-            wit_grants::Constraint::ListStringValue((k.clone(), v.clone()))
-        }
+        unreachable!(
+            "wit_grants::Host::grant_for should be shadowed by \
+             wasmos_install::install_grants_via_wasmos — bindgen path is a compile-time stub only"
+        );
     }
 }
 
@@ -1972,11 +1931,16 @@ impl WasmtimeExecutor {
         // cases, or an FC-0009 WIT revision that aligns the wire form
         // to records (`record { key, value }`). Follow-on arc.
         use crate::wasmos_install::{
-            install_registry_via_wasmos, install_signatures_via_wasmos,
+            install_grants_via_wasmos, install_registry_via_wasmos,
+            install_signatures_via_wasmos,
         };
-        // `grants_for_wasmos` is retained for Slice 4d once WitVariant
-        // tuple support lands (see prepare_pre's clone rationale above).
-        let _ = grants_for_wasmos;
+        install_grants_via_wasmos(
+            &self.engine,
+            &mut linker,
+            &component,
+            fc_runtime_host::GrantsHost::new(grants_for_wasmos),
+        )
+        .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
         install_registry_via_wasmos(
             &self.engine,
             &mut linker,

@@ -51,10 +51,9 @@ fc-verify           = { path = "../fc-verify" }
 # `wasmtime::component::Linker<S>`. Used by the `wasmos_install`
 # module below.
 wasmos-runtime-wasmtime-v48 = { path = "../../../../runtime/wasmtime/v48" }
-sha2.workspace        = true
-# `get-signed-digest` recognises the SHA-3 family in addition to SHA-2;
-# see the IANA hash-name table in `fortunecookie:evidence/signatures`.
-sha3.workspace        = true
+# ADR-0029 §Slice-4b — sha2 + sha3 for get-signed-digest moved to
+# fc-runtime-host's SignaturesHost with the interface migration; the
+# hash-name dispatch lives there now.
 thiserror.workspace   = true
 # Structured logging. Consumed at start-up to emit a single
 # `fc.registry` info event naming every wired-up broker interface
@@ -68,6 +67,13 @@ wasmtime-wasi.workspace = true
 [dev-dependencies]
 fc-testing = { path = "../fc-testing" }
 fc-issuer  = { path = "../fc-issuer" }
+# sha2 + sha3: used by the signatures test suite to independently
+# recompute `get-signed-digest`'s output against the same hash names
+# fc-runtime-host's SignaturesHost recognises. Production code paths
+# in this crate no longer touch sha2/sha3 directly (Slice 4b moved the
+# get-signed-digest dispatch to fc-runtime-host).
+sha2.workspace = true
+sha3.workspace = true
 # Concrete broker crates — used only by the FC-0015 registry
 # integration test (`tests/broker_registry.rs`) which constructs one of
 # each and asserts the executor threads the resulting registry through

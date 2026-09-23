@@ -146,92 +146,38 @@ impl GrantProvenance {
     }
 }
 
-/// Named-field payload for the `string-value` constraint case.
-#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
-pub struct StringConstraint {
-    /// Constraint key.
-    pub key: String,
-    /// String value.
-    pub value: String,
-}
-
-/// Named-field payload for `bytes-value`.
-#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
-pub struct BytesConstraint {
-    /// Constraint key.
-    pub key: String,
-    /// Opaque bytes.
-    pub value: Vec<u8>,
-}
-
-/// Named-field payload for `integer-value`.
-#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
-pub struct IntegerConstraint {
-    /// Constraint key.
-    pub key: String,
-    /// Signed 64-bit value.
-    pub value: i64,
-}
-
-/// Named-field payload for `boolean-value`.
-#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
-pub struct BooleanConstraint {
-    /// Constraint key.
-    pub key: String,
-    /// Boolean value.
-    pub value: bool,
-}
-
-/// Named-field payload for `list-string-value`.
-#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
-pub struct ListStringConstraint {
-    /// Constraint key.
-    pub key: String,
-    /// Ordered list of string values.
-    pub value: Vec<String>,
-}
-
 /// Typed constraint payload — mirrors the FC-0009 constraint variant.
-/// Each case wraps a named-field payload record so the wasmos
-/// classifier can handle it via the `WitVariant` single-tuple shape.
+///
+/// Each case wraps a single-field tuple whose inner type IS the WIT
+/// `tuple<string, X>` payload declared in `wit/authorization/grants.wit`.
+/// Tuple types already implement `WitBridge` (arities 2–6, see
+/// `wasmos_runtime_api::wit_enum::impl_wit_bridge_tuple`), so the
+/// `WitVariant` derive lifts these cases as `Value::Variant { payload:
+/// Some(Value::Tuple([...])) }` — byte-identical to what the WIT
+/// canonical ABI expects. No named-field record indirection required.
 #[derive(Debug, Clone, PartialEq, Eq, WitVariant)]
 pub enum Constraint {
     /// `key: string`, `value: string`.
-    StringValue(StringConstraint),
+    StringValue((String, String)),
     /// `key: string`, `value: list<u8>`.
-    BytesValue(BytesConstraint),
+    BytesValue((String, Vec<u8>)),
     /// `key: string`, `value: s64`.
-    IntegerValue(IntegerConstraint),
+    IntegerValue((String, i64)),
     /// `key: string`, `value: bool`.
-    BooleanValue(BooleanConstraint),
+    BooleanValue((String, bool)),
     /// `key: string`, `value: list<string>`.
-    ListStringValue(ListStringConstraint),
+    ListStringValue((String, Vec<String>)),
 }
 
 impl Constraint {
     fn from_broker(b: &BrokerConstraint) -> Self {
         match b {
-            BrokerConstraint::StringValue(k, v) => Constraint::StringValue(StringConstraint {
-                key: k.clone(),
-                value: v.clone(),
-            }),
-            BrokerConstraint::BytesValue(k, v) => Constraint::BytesValue(BytesConstraint {
-                key: k.clone(),
-                value: v.clone(),
-            }),
-            BrokerConstraint::IntegerValue(k, v) => Constraint::IntegerValue(IntegerConstraint {
-                key: k.clone(),
-                value: *v,
-            }),
-            BrokerConstraint::BooleanValue(k, v) => Constraint::BooleanValue(BooleanConstraint {
-                key: k.clone(),
-                value: *v,
-            }),
+            BrokerConstraint::StringValue(k, v) => Constraint::StringValue((k.clone(), v.clone())),
+            BrokerConstraint::BytesValue(k, v) => Constraint::BytesValue((k.clone(), v.clone())),
+            BrokerConstraint::IntegerValue(k, v) => Constraint::IntegerValue((k.clone(), *v)),
+            BrokerConstraint::BooleanValue(k, v) => Constraint::BooleanValue((k.clone(), *v)),
             BrokerConstraint::ListStringValue(k, v) => {
-                Constraint::ListStringValue(ListStringConstraint {
-                    key: k.clone(),
-                    value: v.clone(),
-                })
+                Constraint::ListStringValue((k.clone(), v.clone()))
             }
         }
     }
@@ -1087,18 +1033,18 @@ mod tests {
         let s = BrokerConstraint::StringValue("k".into(), "v".into());
         let wit = Constraint::from_broker(&s);
         match wit {
-            Constraint::StringValue(p) => {
-                assert_eq!(p.key, "k");
-                assert_eq!(p.value, "v");
+            Constraint::StringValue((k, v)) => {
+                assert_eq!(k, "k");
+                assert_eq!(v, "v");
             }
             other => panic!("expected StringValue, got {other:?}"),
         }
         // Integer
         let i = BrokerConstraint::IntegerValue("n".into(), 42);
         match Constraint::from_broker(&i) {
-            Constraint::IntegerValue(p) => {
-                assert_eq!(p.key, "n");
-                assert_eq!(p.value, 42);
+            Constraint::IntegerValue((k, v)) => {
+                assert_eq!(k, "n");
+                assert_eq!(v, 42);
             }
             other => panic!("expected IntegerValue, got {other:?}"),
         }
