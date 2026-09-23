@@ -58,7 +58,8 @@ export function setPostgisAssetBase(base) { ASSET_BASE = base.replace(/\/$/, '')
 
 let root = null // the instantiated postgis-world exports
 
-/** Instantiate the PostGIS component once under the wasi-polyfill host. */
+/** Instantiate the PostGIS component once under the wasi-polyfill host.
+ *  TODO(refactor): port to wasmos vela + wit-js-bindgen; wasi-polyfill is deprecated. */
 export async function loadPostgis(onProgress) {
   if (root) return root
   onProgress?.('Registering WASI plugins…')

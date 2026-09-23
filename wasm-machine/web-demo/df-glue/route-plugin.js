@@ -59,7 +59,8 @@ export function setOrtoolsAssetBase(base) { ASSET_BASE = base.replace(/\/$/, '')
 
 let solver = null // the instantiated ortools-solver exports
 
-/** Instantiate the OR-Tools component once under the wasi-polyfill host. */
+/** Instantiate the OR-Tools component once under the wasi-polyfill host.
+ *  TODO(refactor): port to wasmos vela + wit-js-bindgen; wasi-polyfill is deprecated. */
 export async function loadOrtools(onProgress) {
   if (solver) return solver
   onProgress?.('Registering WASI plugins…')
