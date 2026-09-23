@@ -520,6 +520,16 @@ impl Runtime for WasmtimeEdgeRuntime {
             &context.host_imports,
             &mut host_state.host_resource_types,
         )?;
+        // Opt-in strict-registration check — mirror of the v48
+        // wiring. See v48/runtime.rs and ExecutionContext's
+        // `strict_host_registration` for the full rationale.
+        if context.strict_host_registration {
+            crate::host_imports::require_registrations_used(
+                &self.engine,
+                wt_component,
+                &context.host_imports,
+            )?;
+        }
 
         // Phase 6.10 D1 Session 2 — cooperative preemption. See
         // v48 runtime.rs for the design rationale; edge kept in

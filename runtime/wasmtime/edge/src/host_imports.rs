@@ -396,9 +396,11 @@ pub(crate) fn wire_host_imports(
 /// consumer might register a set of handlers reusable across many
 /// components (only some of which use each interface).
 ///
-/// TODO(phase-3, workload=strict-registration): decide whether to
-/// promote this to an error. Not blocking today.
-#[allow(dead_code)]
+/// Promoted to an error in strict mode via
+/// [`require_registrations_used`], which fires from the runtime's
+/// instantiate path when
+/// [`wasmos_runtime_api::ExecutionContext::strict_host_registration`]
+/// is `true`. Mirror of the v48 host_imports policy.
 pub(crate) fn unused_registrations<'a>(
     engine: &wasmtime::Engine,
     component: &Component,
@@ -435,14 +437,15 @@ fn strip_iface_version(iface: &str) -> Option<&str> {
     iface.rsplit_once('@').map(|(prefix, _)| prefix)
 }
 
-/// Helper used by tests: check that at least one registered interface
-/// exists on `component` as a `ComponentInstance` import. Returns
-/// [`RuntimeError::MissingImport`] otherwise.
+/// Strict-mode check: every interface the caller registered in
+/// `imports` MUST appear as a `ComponentInstance` import on
+/// `component`. Returns [`RuntimeError::MissingImport`] naming the
+/// first unused interface otherwise.
 ///
-/// Not exposed on `Runtime::instantiate` — callers who need strict
-/// mode can call this before instantiating; the default instantiate
-/// is permissive.
-#[allow(dead_code)]
+/// Called from the edge runtime's instantiate path when the
+/// caller sets
+/// [`wasmos_runtime_api::ExecutionContext::strict_host_registration`]
+/// to `true`. Mirror of the v48 impl.
 pub(crate) fn require_registrations_used(
     engine: &wasmtime::Engine,
     component: &Component,
