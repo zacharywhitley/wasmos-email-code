@@ -1180,8 +1180,8 @@ importers:
         specifier: file:../../../wit-js-bindgen/examples/wasmos-browser
         version: file:../wit-js-bindgen/examples/wasmos-browser
       '@wasmos/runtime-guest-bridge':
-        specifier: file:../../../wasmos/packages/runtime-guest-bridge
-        version: file:../wasmos/packages/runtime-guest-bridge
+        specifier: file:../../../packages/runtime-guest-bridge
+        version: file:../packages/runtime-guest-bridge
     devDependencies:
       '@wasmos/dataset':
         specifier: workspace:*
@@ -1236,8 +1236,8 @@ importers:
         specifier: file:../../../wit-js-bindgen/examples/wasmos-browser
         version: file:../wit-js-bindgen/examples/wasmos-browser
       '@wasmos/runtime-guest-bridge':
-        specifier: file:../../../wasmos/packages/runtime-guest-bridge
-        version: file:../wasmos/packages/runtime-guest-bridge
+        specifier: file:../../../packages/runtime-guest-bridge
+        version: file:../packages/runtime-guest-bridge
     devDependencies:
       '@wasmos/protocol':
         specifier: workspace:*
@@ -3808,11 +3808,11 @@ packages:
   '@vue/shared@3.5.40':
     resolution: {integrity: sha512-WxnBtruIqOoV3rA4jeKDWzrYI5h7Cp4+pjwDi8kWGHz+IslhiN+wguLVVhtv2l8VoU02rzDCVfDjgCl1lNpZVg==}
 
-  '@wasmos/runtime-guest-bridge@file:../wasmos/packages/runtime-guest-bridge':
-    resolution: {directory: ../wasmos/packages/runtime-guest-bridge, type: directory}
+  '@wasmos/runtime-guest-bridge@file:../packages/runtime-guest-bridge':
+    resolution: {directory: ../packages/runtime-guest-bridge, type: directory}
 
-  '@wasmos/wasi-plugins@file:../wasmos/packages/wasi-plugins':
-    resolution: {directory: ../wasmos/packages/wasi-plugins, type: directory}
+  '@wasmos/wasi-plugins@file:../packages/wasi-plugins':
+    resolution: {directory: ../packages/wasi-plugins, type: directory}
 
   '@xterm/xterm@5.5.0':
     resolution: {integrity: sha512-hqJHYaQb5OptNunnyAnkHyM8aCjZ1MEIDTQu1iIbbTD/xops91NB5yq1ZK/dC2JDbVWtF23zUtl9JE2NqwT87A==}
@@ -7218,11 +7218,11 @@ snapshots:
 
   '@vue/shared@3.5.40': {}
 
-  '@wasmos/runtime-guest-bridge@file:../wasmos/packages/runtime-guest-bridge':
+  '@wasmos/runtime-guest-bridge@file:../packages/runtime-guest-bridge':
     dependencies:
-      '@wasmos/wasi-plugins': file:../wasmos/packages/wasi-plugins
+      '@wasmos/wasi-plugins': file:../packages/wasi-plugins
 
-  '@wasmos/wasi-plugins@file:../wasmos/packages/wasi-plugins': {}
+  '@wasmos/wasi-plugins@file:../packages/wasi-plugins': {}
 
   '@xterm/xterm@5.5.0': {}
 
