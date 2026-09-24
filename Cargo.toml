@@ -212,8 +212,11 @@ exclude = [
     # wit/, bridges/, conformance/, python-sdk, tools/) remains at
     # ~/git/ducklink/ as a live repo. Cross-boundary path deps: wasmos-side
     # extension crates reach `~/git/datalink/` via `../../../../datalink/`
-    # (+1 vs. the pre-extract path); ducklink-side crates reach back into
-    # wasmos via `../../wasmos/ducklink/…` for extension embed deps.
+    # (+1 vs. the pre-extract path). Unlike sqlink, ducklink-side native
+    # crates carry NO path deps into the wasm extract — DuckDB loads
+    # extensions at runtime via the wasm component surface, not at
+    # compile-time as embed shims, so the prune required zero outbound
+    # retargeting on the ducklink side.
     "ducklink",
     # Isolated workspace root — the wasmos-audit-provider crate is a
     # wasm32-wasip2 cdylib built with `cargo build --target wasm32-wasip2`
