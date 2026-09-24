@@ -1549,6 +1549,7 @@ version = "0.1.0"
 dependencies = [
  "fc-audit",
  "fc-authz-cap",
+ "fc-authz-metrics",
  "fc-authz-request",
  "fc-authz-store",
  "fc-resolver",
@@ -1561,6 +1562,14 @@ name = "fc-authz-metrics"
 version = "0.1.0"
 dependencies = [
  "fc-audit",
+ "fc-authz-manager",
+]
+
+[[package]]
+name = "fc-authz-metrics-prometheus"
+version = "0.0.0"
+dependencies = [
+ "fc-authz-metrics",
 ]
 
 [[package]]
@@ -1737,6 +1746,9 @@ dependencies = [
  "fc-artifact",
  "fc-audit",
  "fc-audit-secure-log",
+ "fc-authz-manager",
+ "fc-authz-request",
+ "fc-authz-store",
  "fc-broker",
  "fc-constraints",
  "fc-graph",
@@ -1744,6 +1756,8 @@ dependencies = [
  "fc-manifest",
  "fc-principal-resolver",
  "fc-principal-resolver-pkcs11",
+ "fc-resolver",
+ "fc-resolver-test",
  "fc-revocation",
  "fc-signature",
  "fc-signer-software",
@@ -1960,6 +1974,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-forge-github-demo"
+version = "0.0.0"
+dependencies = [
+ "fc-authz-cap",
+ "fc-authz-manager",
+ "fc-authz-request",
+ "fc-authz-store",
+ "fc-resolver",
+ "fc-resolver-test",
+]
+
+[[package]]
 name = "fc-graph"
 version = "0.1.0"
 dependencies = [
@@ -2015,6 +2041,7 @@ dependencies = [
  "ciborium",
  "coset",
  "fc-artifact",
+ "fc-authz-request",
  "fc-broker",
  "fc-constraints",
  "fc-manifest",
@@ -2288,6 +2315,9 @@ version = "0.1.0"
 dependencies = [
  "fc-artifact",
  "fc-audit",
+ "fc-authz-manager",
+ "fc-authz-store",
+ "fc-authz-wasi",
  "fc-broker",
  "fc-broker-attenuation",
  "fc-broker-fs",
@@ -2298,6 +2328,7 @@ dependencies = [
  "fc-issuer",
  "fc-manifest",
  "fc-principal-resolver",
+ "fc-resolver",
  "fc-runtime",
  "fc-runtime-host",
  "fc-signature",
@@ -4881,6 +4912,28 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 2.0.19",
+]
+
+[[package]]
+name = "security-model-v1-invariants"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "fc-authz-cap",
+ "fc-authz-manager",
+ "fc-authz-request",
+ "fc-authz-store",
+ "fc-manifest",
+ "security-model-approval-fc",
+ "security-model-compiler",
+ "security-model-core",
+ "security-model-fc-verify",
+ "security-model-iam",
+ "security-model-interposer",
+ "security-model-interposer-wasmos",
+ "security-model-predicate-wasmos",
+ "security-model-wit",
+ "wasmos-runtime-api",
 ]
 
 [[package]]
