@@ -201,26 +201,41 @@ function probeWorkerSubs(): { state: SubState; subfeatures: Record<string, SubSt
   };
 }
 
-const STORAGE_SUBS = ["basic", "estimate", "persist", "directory"] as const;
-function probeStorageSubs(): { state: SubState; subfeatures: Record<string, SubState> } {
-  const nav = (globalThis as unknown as { navigator?: Navigator }).navigator;
-  const s = nav?.storage;
-  if (!s) {
-    return { state: "browser-missing", subfeatures: forAllSub(STORAGE_SUBS, "browser-missing") };
-  }
-  const sm = s as unknown as {
-    estimate?: unknown;
-    persist?: unknown;
-    getDirectory?: unknown;
-  };
-  return {
-    state: "available",
-    subfeatures: {
-      basic: "available",
-      estimate: typeof sm.estimate === "function" ? "available" : "browser-missing",
-      persist: typeof sm.persist === "function" ? "available" : "browser-missing",
-      directory: typeof sm.getDirectory === "function" ? "available" : "browser-missing",
-    },
+const STORAGE_SUBS = [
+  "basic",
+  "estimate",
+  "estimate-values",
+  "usage-details",
+  "persist",
+  "directory",
+] as const;
+function makeProbeStorageSubs(asyncCache: AsyncSubfeatureCache) {
+  return function probeStorageSubs(): {
+    state: SubState;
+    subfeatures: Record<string, SubState>;
+  } {
+    const nav = (globalThis as unknown as { navigator?: Navigator }).navigator;
+    const s = nav?.storage;
+    if (!s) {
+      return { state: "browser-missing", subfeatures: forAllSub(STORAGE_SUBS, "browser-missing") };
+    }
+    const sm = s as unknown as {
+      estimate?: unknown;
+      persist?: unknown;
+      getDirectory?: unknown;
+    };
+    return {
+      state: "available",
+      subfeatures: {
+        basic: "available",
+        estimate: typeof sm.estimate === "function" ? "available" : "browser-missing",
+        "estimate-values": asyncCache.storageEstimate ? "available" : "browser-missing",
+        "usage-details":
+          asyncCache.storageEstimate?.hasUsageDetails ? "available" : "browser-missing",
+        persist: typeof sm.persist === "function" ? "available" : "browser-missing",
+        directory: typeof sm.getDirectory === "function" ? "available" : "browser-missing",
+      },
+    };
   };
 }
 
@@ -230,34 +245,35 @@ const WEBAUTHN_SUBS = [
   "platform-auth",
   "client-capabilities",
 ] as const;
-function probeWebauthnSubs(): { state: SubState; subfeatures: Record<string, SubState> } {
-  const PKC = (globalThis as unknown as {
-    PublicKeyCredential?: {
-      isConditionalMediationAvailable?: unknown;
-      isUserVerifyingPlatformAuthenticatorAvailable?: unknown;
-      getClientCapabilities?: unknown;
+function makeProbeWebauthnSubs(asyncCache: AsyncSubfeatureCache) {
+  return function probeWebauthnSubs(): {
+    state: SubState;
+    subfeatures: Record<string, SubState>;
+  } {
+    const PKC = (globalThis as unknown as {
+      PublicKeyCredential?: { getClientCapabilities?: unknown };
+    }).PublicKeyCredential;
+    if (typeof PKC === "undefined") {
+      return { state: "browser-missing", subfeatures: forAllSub(WEBAUTHN_SUBS, "browser-missing") };
+    }
+    return {
+      state: "available",
+      subfeatures: {
+        basic: "available",
+        // Async pre-awaited: engine actually reports it's usable.
+        "conditional-mediation": asyncCache.webauthnConditionalMediation
+          ? "available"
+          : "browser-missing",
+        // Async pre-awaited: a real platform authenticator is present.
+        "platform-auth": asyncCache.webauthnPlatformAuthenticator
+          ? "available"
+          : "browser-missing",
+        "client-capabilities":
+          typeof PKC.getClientCapabilities === "function"
+            ? "available"
+            : "browser-missing",
+      },
     };
-  }).PublicKeyCredential;
-  if (typeof PKC === "undefined") {
-    return { state: "browser-missing", subfeatures: forAllSub(WEBAUTHN_SUBS, "browser-missing") };
-  }
-  return {
-    state: "available",
-    subfeatures: {
-      basic: "available",
-      "conditional-mediation":
-        typeof PKC.isConditionalMediationAvailable === "function"
-          ? "available"
-          : "browser-missing",
-      "platform-auth":
-        typeof PKC.isUserVerifyingPlatformAuthenticatorAvailable === "function"
-          ? "available"
-          : "browser-missing",
-      "client-capabilities":
-        typeof PKC.getClientCapabilities === "function"
-          ? "available"
-          : "browser-missing",
-    },
   };
 }
 
@@ -268,32 +284,139 @@ function probeWebauthnSubs(): { state: SubState; subfeatures: Record<string, Sub
  * pre-run `runAsyncSubfeatureProbes()` and hand the cache to
  * `registerBuiltinProbes` — the crypto probe reads from it.
  */
+export interface StorageEstimateCache {
+  quota: number;
+  usage: number;
+  hasUsageDetails: boolean;
+}
+
+export interface WebgpuAdapterInfoCache {
+  vendor: string;
+  architecture: string;
+  device: string;
+  description: string;
+  backendType: string;
+  adapterType: string;
+}
+
+export interface MediaDevicesCache {
+  hasAudioInput: boolean;
+  hasVideoInput: boolean;
+  hasAudioOutput: boolean;
+}
+
 export interface AsyncSubfeatureCache {
   ed25519: boolean;
+  webauthnPlatformAuthenticator: boolean;
+  webauthnConditionalMediation: boolean;
+  storageEstimate: StorageEstimateCache | null;
+  webgpuAdapterInfo: WebgpuAdapterInfoCache | null;
+  mediaDevices: MediaDevicesCache | null;
 }
 
 /**
  * Run every browser-side sub-feature probe whose underlying API is
  * async. Result feeds the sync probes below via
- * `registerBuiltinProbes(registry, cache)`.
+ * `registerBuiltinProbes(registry, cache)`. Each probe wraps its own
+ * try/catch so a single failure never sinks the batch.
  */
 export async function runAsyncSubfeatureProbes(): Promise<AsyncSubfeatureCache> {
-  const cache: AsyncSubfeatureCache = { ed25519: false };
+  const cache: AsyncSubfeatureCache = {
+    ed25519: false,
+    webauthnPlatformAuthenticator: false,
+    webauthnConditionalMediation: false,
+    storageEstimate: null,
+    webgpuAdapterInfo: null,
+    mediaDevices: null,
+  };
   const g = globalThis as unknown as {
     crypto?: { subtle?: { generateKey?: (a: unknown, e: boolean, u: string[]) => Promise<unknown> } };
+    PublicKeyCredential?: {
+      isUserVerifyingPlatformAuthenticatorAvailable?: () => Promise<boolean>;
+      isConditionalMediationAvailable?: () => Promise<boolean>;
+    };
+    navigator?: {
+      storage?: { estimate?: () => Promise<{ quota?: number; usage?: number; usageDetails?: Record<string, unknown> }> };
+      gpu?: {
+        requestAdapter?: () => Promise<{
+          info?: WebgpuAdapterInfoCache;
+          getInfo?: () => Promise<WebgpuAdapterInfoCache>;
+        } | null>;
+      };
+      mediaDevices?: {
+        enumerateDevices?: () => Promise<Array<{ kind?: string }>>;
+      };
+    };
   };
-  try {
-    if (g.crypto?.subtle?.generateKey) {
-      const kp = await g.crypto.subtle.generateKey(
-        { name: "Ed25519" },
-        false,
-        ["sign", "verify"],
-      );
+
+  const probes: Array<() => Promise<void>> = [
+    async () => {
+      const s = g.crypto?.subtle;
+      if (!s?.generateKey) return;
+      const kp = await s.generateKey({ name: "Ed25519" }, false, ["sign", "verify"]);
       cache.ed25519 = !!kp;
-    }
-  } catch {
-    // fall through — cache.ed25519 stays false
-  }
+    },
+    async () => {
+      const PKC = g.PublicKeyCredential;
+      if (typeof PKC?.isUserVerifyingPlatformAuthenticatorAvailable !== "function") return;
+      cache.webauthnPlatformAuthenticator =
+        !!(await PKC.isUserVerifyingPlatformAuthenticatorAvailable());
+    },
+    async () => {
+      const PKC = g.PublicKeyCredential;
+      if (typeof PKC?.isConditionalMediationAvailable !== "function") return;
+      cache.webauthnConditionalMediation =
+        !!(await PKC.isConditionalMediationAvailable());
+    },
+    async () => {
+      const s = g.navigator?.storage;
+      if (typeof s?.estimate !== "function") return;
+      const est = await s.estimate();
+      const details = est?.usageDetails;
+      cache.storageEstimate = {
+        quota: typeof est?.quota === "number" ? est.quota : 0,
+        usage: typeof est?.usage === "number" ? est.usage : 0,
+        hasUsageDetails: !!details && Object.keys(details).length > 0,
+      };
+    },
+    async () => {
+      const gpu = g.navigator?.gpu;
+      if (typeof gpu?.requestAdapter !== "function") return;
+      const adapter = await gpu.requestAdapter().catch(() => null);
+      if (!adapter) return;
+      let info: WebgpuAdapterInfoCache | undefined;
+      if (typeof adapter.getInfo === "function") {
+        try {
+          info = await adapter.getInfo();
+        } catch {}
+      }
+      if (!info && adapter.info) info = adapter.info;
+      if (!info) return;
+      cache.webgpuAdapterInfo = {
+        vendor: String(info.vendor ?? ""),
+        architecture: String(info.architecture ?? ""),
+        device: String(info.device ?? ""),
+        description: String(info.description ?? ""),
+        backendType: String(info.backendType ?? ""),
+        adapterType: String(info.adapterType ?? ""),
+      };
+    },
+    async () => {
+      const md = g.navigator?.mediaDevices;
+      if (typeof md?.enumerateDevices !== "function") return;
+      const devices = await md.enumerateDevices();
+      const kinds = new Set(
+        Array.isArray(devices) ? devices.map((d) => d?.kind) : [],
+      );
+      cache.mediaDevices = {
+        hasAudioInput: kinds.has("audioinput"),
+        hasVideoInput: kinds.has("videoinput"),
+        hasAudioOutput: kinds.has("audiooutput"),
+      };
+    },
+  ];
+
+  await Promise.all(probes.map((fn) => fn().catch(() => {})));
   return cache;
 }
 
@@ -322,29 +445,47 @@ function makeProbeCryptoSubs(asyncCache: AsyncSubfeatureCache) {
   };
 }
 
-const MEDIA_SUBS = ["basic", "recorder", "get-user-media", "device-enumeration"] as const;
-function probeMediaSubs(): { state: SubState; subfeatures: Record<string, SubState> } {
-  const g = globalThis as unknown as {
-    MediaStream?: unknown;
-    MediaRecorder?: unknown;
-    navigator?: {
-      mediaDevices?: { getUserMedia?: unknown; enumerateDevices?: unknown };
+const MEDIA_SUBS = [
+  "basic",
+  "recorder",
+  "get-user-media",
+  "device-enumeration",
+  "audio-input-devices",
+  "video-input-devices",
+  "audio-output-devices",
+] as const;
+function makeProbeMediaSubs(asyncCache: AsyncSubfeatureCache) {
+  return function probeMediaSubs(): {
+    state: SubState;
+    subfeatures: Record<string, SubState>;
+  } {
+    const g = globalThis as unknown as {
+      MediaStream?: unknown;
+      MediaRecorder?: unknown;
+      navigator?: {
+        mediaDevices?: { getUserMedia?: unknown; enumerateDevices?: unknown };
+      };
     };
-  };
-  const hasStream = typeof g.MediaStream === "function";
-  const md = g.navigator?.mediaDevices;
-  if (!hasStream && !md) {
-    return { state: "browser-missing", subfeatures: forAllSub(MEDIA_SUBS, "browser-missing") };
-  }
-  return {
-    state: "available",
-    subfeatures: {
-      basic: hasStream ? "available" : "browser-missing",
-      recorder: typeof g.MediaRecorder === "function" ? "available" : "browser-missing",
-      "get-user-media": typeof md?.getUserMedia === "function" ? "available" : "browser-missing",
-      "device-enumeration":
-        typeof md?.enumerateDevices === "function" ? "available" : "browser-missing",
-    },
+    const hasStream = typeof g.MediaStream === "function";
+    const md = g.navigator?.mediaDevices;
+    if (!hasStream && !md) {
+      return { state: "browser-missing", subfeatures: forAllSub(MEDIA_SUBS, "browser-missing") };
+    }
+    const dev = asyncCache.mediaDevices;
+    return {
+      state: "available",
+      subfeatures: {
+        basic: hasStream ? "available" : "browser-missing",
+        recorder: typeof g.MediaRecorder === "function" ? "available" : "browser-missing",
+        "get-user-media":
+          typeof md?.getUserMedia === "function" ? "available" : "browser-missing",
+        "device-enumeration":
+          typeof md?.enumerateDevices === "function" ? "available" : "browser-missing",
+        "audio-input-devices": dev?.hasAudioInput ? "available" : "browser-missing",
+        "video-input-devices": dev?.hasVideoInput ? "available" : "browser-missing",
+        "audio-output-devices": dev?.hasAudioOutput ? "available" : "browser-missing",
+      },
+    };
   };
 }
 
@@ -1325,10 +1466,10 @@ export function makeSubfeatureProbes(
   return {
     "browser:service-worker": probeServiceWorker,
     "browser:worker": probeWorkerSubs,
-    "browser:storage": probeStorageSubs,
-    "browser:webauthn": probeWebauthnSubs,
+    "browser:storage": makeProbeStorageSubs(asyncCache),
+    "browser:webauthn": makeProbeWebauthnSubs(asyncCache),
     "browser:crypto": makeProbeCryptoSubs(asyncCache),
-    "browser:media": probeMediaSubs,
+    "browser:media": makeProbeMediaSubs(asyncCache),
     "browser:performance": probePerformanceSubs,
     "browser:web-audio": probeWebAudioSubs,
     "browser:webrtc": probeWebrtcSubs,
@@ -1381,7 +1522,14 @@ export function makeSubfeatureProbes(
  * `browser-missing` for it.
  */
 export const SUBFEATURE_PROBES: Record<string, () => ProbeResult> =
-  makeSubfeatureProbes({ ed25519: false });
+  makeSubfeatureProbes({
+    ed25519: false,
+    webauthnPlatformAuthenticator: false,
+    webauthnConditionalMediation: false,
+    storageEstimate: null,
+    webgpuAdapterInfo: null,
+    mediaDevices: null,
+  });
 
 interface ProbeResult {
   state: SubState;
