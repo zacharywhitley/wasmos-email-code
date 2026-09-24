@@ -14,6 +14,10 @@ fc-broker      = { path = "../fc-broker" }
 fc-constraints = { path = "../fc-constraints" }
 fc-manifest    = { path = "../fc-manifest" }
 fc-signature   = { path = "../fc-signature" }
+# FC-0029 §32 — issue_capability_envelope takes a CapabilityReference
+# (fc-authz-request's Phase-3 shape) and wraps it into a COSE_Sign1
+# blob using the same Signer trait the .fc envelope path uses.
+fc-authz-request = { path = "../fc-authz-request" }
 security-model-core = { path = "../security-model-core" }
 ciborium.workspace  = true
 coset.workspace     = true

@@ -819,6 +819,141 @@ fn hex(bytes: &[u8]) -> String {
     out
 }
 
+// ═════════════════════════════════════════════════════════════════════
+// FC-0029 §32 CapabilityEnvelope
+// ═════════════════════════════════════════════════════════════════════
+//
+// A CapabilityEnvelope is the FC-0029 Phase 3 answer to "how does an
+// issuer publish a hash-bound capability so an invoker can validate
+// it independently of the `AuthorizationRequestManager` process that
+// minted it?". The manager's `AuthorizationOutcome::Allowed` today
+// carries a bare `fc_authz_request::CapabilityReference`; wrapping
+// that in a signed COSE_Sign1-style blob lets the invoker check the
+// signer principal + issuance metadata without touching the
+// manager's store.
+//
+// Wire form: canonical CBOR of a 4-tuple
+//   [
+//     CAPABILITY_ENVELOPE_VERSION_1,      // u8
+//     principal_to_cbor(issuer),          // {"type":…,"value":…}
+//     issued_at,                          // i64 POSIX seconds
+//     capability,                         // ciborium::into_writer(cap)
+//   ]
+// wrapped in a COSE_Sign with a single signature using the same
+// Signer trait fc-issuer's .fc envelope path uses. The external AAD
+// is `b"fc-authz-cap-envelope\x01"` — distinct from
+// `fc-envelope\x01` so a signer key legitimately holding both roles
+// cannot have a signature over one interpretation replayed as the
+// other.
+
+/// FC-0029 §32 capability-envelope wire-format version. Bump when
+/// the tuple shape below changes; verifiers reject unknown values.
+pub const CAPABILITY_ENVELOPE_VERSION_1: u8 = 1;
+
+/// External-AAD prefix for the CapabilityEnvelope's COSE
+/// signature. Distinct from the `.fc` envelope's prefix so a
+/// signer holding both roles can't have a signature over one
+/// interpretation replayed as the other.
+const CAP_ENVELOPE_AAD_PREFIX: &[u8] = b"fc-authz-cap-envelope\x01";
+
+/// FC-0029 §32 — wrap a [`CapabilityReference`] in a COSE_Sign
+/// blob so the invoker can validate it independently of the
+/// [`fc_authz_manager::AuthorizationRequestManager`] process that
+/// minted the capability.
+///
+/// The caller invokes this from a policy engine (or from
+/// `AuthorizationRequestManager` in a follow-on wiring pass) when
+/// the terminal transition to `Allowed` needs to publish the
+/// capability across a trust boundary. Local callers who fully
+/// trust the manager can continue to hand around the bare
+/// `CapabilityReference`; this envelope is the transport /
+/// audit-trail shape.
+///
+/// # Errors
+///
+/// - [`IssuerError::Cose`] if the CBOR / COSE assembly fails.
+/// - [`IssuerError::Signer`] if the signer's `sign` returns an
+///   error.
+pub fn issue_capability_envelope(
+    capability: &fc_authz_request::CapabilityReference,
+    issuer: &Principal,
+    issued: i64,
+    signer: &dyn Signer,
+) -> Result<Vec<u8>, IssuerError> {
+    // 1. Canonicalise the payload — a 4-tuple that carries the
+    //    version, issuer, issued time, and the capability itself.
+    let payload = capability_envelope_payload(capability, issuer, issued)?;
+
+    // 2. Build the per-signature protected header — same shape as
+    //    the .fc envelope's path, so a signer that stamps
+    //    additional evidence (x5chain, Rekor, …) into
+    //    `additional_protected_headers` works here identically.
+    let mut hb = HeaderBuilder::new().algorithm(alg_to_iana(signer.algorithm()));
+    let kid = signer.kid();
+    if !kid.is_empty() {
+        hb = hb.key_id(kid);
+    }
+    hb = hb.text_value(
+        SIGNER_LABEL.to_string(),
+        principal_to_cbor(&signer.signer_principal()),
+    );
+    for (label, value) in signer.additional_protected_headers() {
+        hb = match label {
+            Label::Int(n) => hb.value(n, value),
+            Label::Text(t) => hb.text_value(t, value),
+        };
+    }
+    let sig_entry: CoseSignature = CoseSignatureBuilder::new().protected(hb.build()).build();
+
+    // 3. Assemble the COSE_Sign. External AAD is distinct from the
+    //    .fc envelope's so a signer holding both roles can't have
+    //    a signature over one blob replayed as the other.
+    let aad = CAP_ENVELOPE_AAD_PREFIX.to_vec();
+    let signed = CoseSignBuilder::new()
+        .payload(payload)
+        .try_add_created_signature::<_, SignerError>(sig_entry, &aad, |tbs| signer.sign(tbs))?
+        .build();
+
+    signed
+        .to_tagged_vec()
+        .map_err(|e| IssuerError::Cose(e.to_string()))
+}
+
+/// Canonical CBOR encoding of the CapabilityEnvelope's plaintext
+/// payload — the 4-tuple that carries the version, issuer,
+/// issued time, and the wrapped [`CapabilityReference`]. Exposed
+/// so downstream verifier crates can reconstruct + hash the same
+/// bytes without depending on `ciborium` directly.
+pub fn capability_envelope_payload(
+    capability: &fc_authz_request::CapabilityReference,
+    issuer: &Principal,
+    issued: i64,
+) -> Result<Vec<u8>, IssuerError> {
+    // Serialise the CapabilityReference via serde into a CBOR
+    // value, then re-embed in the outer tuple. This keeps the
+    // shape versioned with `CAPABILITY_ENVELOPE_VERSION_1` above
+    // (bump when the tuple layout changes) and lets the
+    // CapabilityReference itself grow via its own
+    // `#[serde(default)]` fields without breaking the envelope.
+    let cap_value: CborValue = {
+        let mut buf: Vec<u8> = Vec::new();
+        ciborium::ser::into_writer(capability, &mut buf)
+            .map_err(|e| IssuerError::Cose(format!("cap serialise: {e}")))?;
+        ciborium::de::from_reader(buf.as_slice())
+            .map_err(|e| IssuerError::Cose(format!("cap → value: {e}")))?
+    };
+    let tuple = CborValue::Array(vec![
+        CborValue::Integer(CAPABILITY_ENVELOPE_VERSION_1.into()),
+        principal_to_cbor(issuer),
+        CborValue::Integer(issued.into()),
+        cap_value,
+    ]);
+    let mut out = Vec::new();
+    ciborium::ser::into_writer(&tuple, &mut out)
+        .map_err(|e| IssuerError::Cose(format!("envelope encode: {e}")))?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1844,5 +1979,112 @@ mod tests {
         let table = SignatureTable::parse(&env.cose_sign_bytes).expect("cose");
         let round = fc_manifest::Manifest::parse_canonical(&table.payload).expect("manifest");
         assert_eq!(round.security_model_id, Some(model));
+    }
+
+    // ── FC-0029 §32 CapabilityEnvelope ──────────────────────────
+
+    fn sample_capability() -> fc_authz_request::CapabilityReference {
+        fc_authz_request::CapabilityReference {
+            id: "cap-FC-1".into(),
+            operation_hash: fc_authz_request::OperationHash(vec![0xAB; 32]),
+            policy_version: 3,
+            scope: fc_authz_request::Scope::OneShot,
+            use_count: fc_authz_request::UseCount::OneShot,
+            expires_at: Some(1_800_000_000),
+        }
+    }
+
+    #[test]
+    fn capability_envelope_payload_is_deterministic() {
+        let cap = sample_capability();
+        let issuer = Principal::did_web("auth.example.com");
+        let a = capability_envelope_payload(&cap, &issuer, 1_700_000_000).unwrap();
+        let b = capability_envelope_payload(&cap, &issuer, 1_700_000_000).unwrap();
+        assert_eq!(a, b, "same input → same canonical CBOR");
+        assert!(!a.is_empty());
+    }
+
+    #[test]
+    fn capability_envelope_payload_starts_with_version_tag() {
+        let payload = capability_envelope_payload(
+            &sample_capability(),
+            &Principal::did_web("auth.example.com"),
+            1_700_000_000,
+        )
+        .unwrap();
+        let value: CborValue = ciborium::de::from_reader(payload.as_slice()).unwrap();
+        match &value {
+            CborValue::Array(items) => {
+                assert_eq!(items.len(), 4, "envelope is a 4-tuple");
+                // First entry is the version byte.
+                match &items[0] {
+                    CborValue::Integer(i) => {
+                        let v: i128 = (*i).into();
+                        assert_eq!(v, CAPABILITY_ENVELOPE_VERSION_1 as i128);
+                    }
+                    other => panic!("version slot must be an integer, got {other:?}"),
+                }
+            }
+            other => panic!("payload MUST decode to a CBOR array, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn issue_capability_envelope_produces_cose_sign_bytes_that_parse() {
+        let signer = StubSigner::new();
+        let bytes = issue_capability_envelope(
+            &sample_capability(),
+            &Principal::did_web("auth.example.com"),
+            1_700_000_000,
+            &signer,
+        )
+        .expect("issue_capability_envelope");
+        // The output is a tagged COSE_Sign — coset parses it and
+        // recovers the payload equal to capability_envelope_payload.
+        let cose = coset::CoseSign::from_tagged_slice(&bytes)
+            .expect("coset parses the envelope bytes");
+        let payload = cose.payload.expect("COSE_Sign carries a payload");
+        let expected = capability_envelope_payload(
+            &sample_capability(),
+            &Principal::did_web("auth.example.com"),
+            1_700_000_000,
+        )
+        .unwrap();
+        assert_eq!(
+            payload, expected,
+            "COSE_Sign payload MUST equal capability_envelope_payload output"
+        );
+        // Exactly one signature — the one from our stub signer.
+        assert_eq!(cose.signatures.len(), 1);
+    }
+
+    #[test]
+    fn issue_capability_envelope_rejects_signer_failures() {
+        struct FailingSigner;
+        impl Signer for FailingSigner {
+            fn algorithm(&self) -> Algorithm {
+                Algorithm::EdDSA
+            }
+            fn kid(&self) -> Vec<u8> {
+                Vec::new()
+            }
+            fn signer_principal(&self) -> Principal {
+                Principal::did_web("fail.example.com")
+            }
+            fn sign(&self, _: &[u8]) -> Result<Vec<u8>, SignerError> {
+                Err(SignerError::Backend("nope".into()))
+            }
+        }
+        let err = issue_capability_envelope(
+            &sample_capability(),
+            &Principal::did_web("auth.example.com"),
+            1_700_000_000,
+            &FailingSigner,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, IssuerError::Signer(_)),
+            "signer failure MUST bubble up as IssuerError::Signer, got {err:?}"
+        );
     }
 }
