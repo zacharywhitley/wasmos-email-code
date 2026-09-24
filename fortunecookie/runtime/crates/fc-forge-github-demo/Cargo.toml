@@ -1,0 +1,18 @@
+[package]
+name = "fc-forge-github-demo"
+description = "FC-0029 impl-plan §6 Phase 7 substantial-consumer demo — a GitHub-style 'create pull request against upstream' workflow that gates the merge on a human confirmation. Composes fc-authz-manager + fc-authz-cap + fc-resolver-test into a Rust-level demonstration of the FC-0029 prepared-action pattern; the wasm component variant is a follow-on arc."
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "fc-forge-github-demo"
+path = "src/main.rs"
+
+[dependencies]
+fc-authz-cap        = { path = "../fc-authz-cap" }
+fc-authz-manager    = { path = "../fc-authz-manager" }
+fc-authz-request    = { path = "../fc-authz-request" }
+fc-authz-store      = { path = "../fc-authz-store" }
+fc-resolver         = { path = "../fc-resolver" }
+fc-resolver-test    = { path = "../fc-resolver-test" }
