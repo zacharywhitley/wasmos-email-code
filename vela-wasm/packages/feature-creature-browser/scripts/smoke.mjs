@@ -27,6 +27,7 @@ import {
   ProbeRegistry,
   detectBrowser,
   registerBuiltinProbes,
+  runAsyncSubfeatureProbes,
 } from "../dist/index.js";
 import { probe as webgpuProbe } from "@tegmentum/browser-webgpu-js";
 
@@ -52,10 +53,14 @@ const [componentBytes, runtimeGuestBytes] = await Promise.all([
   readFile(runtimeGuestPath),
 ]);
 
-// Register built-in presence probes first (covers ~35 packages with a
-// `typeof` check apiece), then any real shim probes on top — the shim
-// probe overwrites the built-in for that package.
-const registry = registerBuiltinProbes(new ProbeRegistry()).register(
+// Pre-compute the async sub-feature signals (Ed25519 in SubtleCrypto
+// today) so the sync WIT probes can answer honestly.
+const asyncCache = await runAsyncSubfeatureProbes();
+
+// Register built-in presence + sub-feature probes first, then any real
+// shim probes on top — the shim probe overwrites the built-in for that
+// package.
+const registry = registerBuiltinProbes(new ProbeRegistry(), asyncCache).register(
   "browser:webgpu@0.9.0",
   webgpuProbe,
 );

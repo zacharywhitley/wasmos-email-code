@@ -46,7 +46,13 @@ export {
 } from "./environment-probes.js";
 export type { EnvironmentSnapshotBooleans } from "./environment-probes.js";
 
-export { BUILTIN_PROBES, registerBuiltinProbes } from "./builtin-probes.js";
+export {
+  BUILTIN_PROBES,
+  registerBuiltinProbes,
+  runAsyncSubfeatureProbes,
+  makeSubfeatureProbes,
+} from "./builtin-probes.js";
+export type { AsyncSubfeatureCache } from "./builtin-probes.js";
 
 export { ProbeRegistry } from "./probe-registry.js";
 export type {

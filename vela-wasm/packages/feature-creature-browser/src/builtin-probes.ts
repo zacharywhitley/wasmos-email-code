@@ -261,26 +261,64 @@ function probeWebauthnSubs(): { state: SubState; subfeatures: Record<string, Sub
   };
 }
 
-const CRYPTO_SUBS = ["basic", "get-random-values", "random-uuid", "ed25519"] as const;
-function probeCryptoSubs(): { state: SubState; subfeatures: Record<string, SubState> } {
-  const c = (globalThis as unknown as {
-    crypto?: { subtle?: unknown; getRandomValues?: unknown; randomUUID?: unknown };
-  }).crypto;
-  if (!c || !c.subtle) {
-    return { state: "browser-missing", subfeatures: forAllSub(CRYPTO_SUBS, "browser-missing") };
+/**
+ * Cache of async-detected sub-feature signals. WIT declares
+ * `browser-probe.probe` as sync, so probes that need `await`ing a
+ * SubtleCrypto call (Ed25519 today) can't answer directly. Callers
+ * pre-run `runAsyncSubfeatureProbes()` and hand the cache to
+ * `registerBuiltinProbes` — the crypto probe reads from it.
+ */
+export interface AsyncSubfeatureCache {
+  ed25519: boolean;
+}
+
+/**
+ * Run every browser-side sub-feature probe whose underlying API is
+ * async. Result feeds the sync probes below via
+ * `registerBuiltinProbes(registry, cache)`.
+ */
+export async function runAsyncSubfeatureProbes(): Promise<AsyncSubfeatureCache> {
+  const cache: AsyncSubfeatureCache = { ed25519: false };
+  const g = globalThis as unknown as {
+    crypto?: { subtle?: { generateKey?: (a: unknown, e: boolean, u: string[]) => Promise<unknown> } };
+  };
+  try {
+    if (g.crypto?.subtle?.generateKey) {
+      const kp = await g.crypto.subtle.generateKey(
+        { name: "Ed25519" },
+        false,
+        ["sign", "verify"],
+      );
+      cache.ed25519 = !!kp;
+    }
+  } catch {
+    // fall through — cache.ed25519 stays false
   }
-  const subtle = c.subtle as { supportedAlgorithms?: unknown };
-  return {
-    state: "available",
-    subfeatures: {
-      basic: "available",
-      "get-random-values": typeof c.getRandomValues === "function" ? "available" : "browser-missing",
-      "random-uuid": typeof c.randomUUID === "function" ? "available" : "browser-missing",
-      // No standard sync test for Ed25519 support; probe the
-      // non-standard `supportedAlgorithms` sentinel and fall back.
-      ed25519:
-        typeof subtle.supportedAlgorithms === "function" ? "available" : "browser-missing",
-    },
+  return cache;
+}
+
+const CRYPTO_SUBS = ["basic", "get-random-values", "random-uuid", "ed25519"] as const;
+function makeProbeCryptoSubs(asyncCache: AsyncSubfeatureCache) {
+  return function probeCryptoSubs(): {
+    state: SubState;
+    subfeatures: Record<string, SubState>;
+  } {
+    const c = (globalThis as unknown as {
+      crypto?: { subtle?: unknown; getRandomValues?: unknown; randomUUID?: unknown };
+    }).crypto;
+    if (!c || !c.subtle) {
+      return { state: "browser-missing", subfeatures: forAllSub(CRYPTO_SUBS, "browser-missing") };
+    }
+    return {
+      state: "available",
+      subfeatures: {
+        basic: "available",
+        "get-random-values":
+          typeof c.getRandomValues === "function" ? "available" : "browser-missing",
+        "random-uuid": typeof c.randomUUID === "function" ? "available" : "browser-missing",
+        ed25519: asyncCache.ed25519 ? "available" : "browser-missing",
+      },
+    };
   };
 }
 
@@ -578,29 +616,249 @@ function probeWebsocketSubs(): { state: SubState; subfeatures: Record<string, Su
   };
 }
 
+// -------------------------------------------------------------------
+// Chromium-only cluster: Web Bluetooth, WebHID, WebUSB, WebSerial,
+// Idle Detection. Firefox and WebKit report the whole package as
+// browser-missing; Chromium's per-method presence is the primary
+// discriminator.
+// -------------------------------------------------------------------
+
+const BT_SUBS = ["basic", "request-device", "get-availability", "get-devices"] as const;
+function probeBluetoothSubs(): { state: SubState; subfeatures: Record<string, SubState> } {
+  const bt = (globalThis as unknown as {
+    navigator?: {
+      bluetooth?: {
+        requestDevice?: unknown;
+        getAvailability?: unknown;
+        getDevices?: unknown;
+      };
+    };
+  }).navigator?.bluetooth;
+  if (!bt) return { state: "browser-missing", subfeatures: forAllSub(BT_SUBS, "browser-missing") };
+  return {
+    state: "available",
+    subfeatures: {
+      basic: "available",
+      "request-device": typeof bt.requestDevice === "function" ? "available" : "browser-missing",
+      "get-availability":
+        typeof bt.getAvailability === "function" ? "available" : "browser-missing",
+      "get-devices": typeof bt.getDevices === "function" ? "available" : "browser-missing",
+    },
+  };
+}
+
+const HID_SUBS = ["basic", "request-device", "get-devices"] as const;
+function probeHidSubs(): { state: SubState; subfeatures: Record<string, SubState> } {
+  const h = (globalThis as unknown as {
+    navigator?: { hid?: { requestDevice?: unknown; getDevices?: unknown } };
+  }).navigator?.hid;
+  if (!h) return { state: "browser-missing", subfeatures: forAllSub(HID_SUBS, "browser-missing") };
+  return {
+    state: "available",
+    subfeatures: {
+      basic: "available",
+      "request-device": typeof h.requestDevice === "function" ? "available" : "browser-missing",
+      "get-devices": typeof h.getDevices === "function" ? "available" : "browser-missing",
+    },
+  };
+}
+
+const USB_SUBS = ["basic", "request-device", "get-devices"] as const;
+function probeUsbSubs(): { state: SubState; subfeatures: Record<string, SubState> } {
+  const u = (globalThis as unknown as {
+    navigator?: { usb?: { requestDevice?: unknown; getDevices?: unknown } };
+  }).navigator?.usb;
+  if (!u) return { state: "browser-missing", subfeatures: forAllSub(USB_SUBS, "browser-missing") };
+  return {
+    state: "available",
+    subfeatures: {
+      basic: "available",
+      "request-device": typeof u.requestDevice === "function" ? "available" : "browser-missing",
+      "get-devices": typeof u.getDevices === "function" ? "available" : "browser-missing",
+    },
+  };
+}
+
+const SERIAL_SUBS = ["basic", "request-port", "get-ports"] as const;
+function probeSerialSubs(): { state: SubState; subfeatures: Record<string, SubState> } {
+  const s = (globalThis as unknown as {
+    navigator?: { serial?: { requestPort?: unknown; getPorts?: unknown } };
+  }).navigator?.serial;
+  if (!s) return { state: "browser-missing", subfeatures: forAllSub(SERIAL_SUBS, "browser-missing") };
+  return {
+    state: "available",
+    subfeatures: {
+      basic: "available",
+      "request-port": typeof s.requestPort === "function" ? "available" : "browser-missing",
+      "get-ports": typeof s.getPorts === "function" ? "available" : "browser-missing",
+    },
+  };
+}
+
+const IDLE_SUBS = ["basic", "permission"] as const;
+function probeIdleDetectionSubs(): { state: SubState; subfeatures: Record<string, SubState> } {
+  const ID = (globalThis as unknown as {
+    IdleDetector?: (Function & { requestPermission?: unknown }) | undefined;
+  }).IdleDetector;
+  if (typeof ID !== "function") {
+    return { state: "browser-missing", subfeatures: forAllSub(IDLE_SUBS, "browser-missing") };
+  }
+  const IDD = ID as Function & { requestPermission?: unknown };
+  return {
+    state: "available",
+    subfeatures: {
+      basic: "available",
+      permission: typeof IDD.requestPermission === "function" ? "available" : "browser-missing",
+    },
+  };
+}
+
+const MS_SUBS = ["basic", "action-handlers", "position-state"] as const;
+function probeMediaSessionSubs(): { state: SubState; subfeatures: Record<string, SubState> } {
+  const ms = (globalThis as unknown as {
+    navigator?: {
+      mediaSession?: { setActionHandler?: unknown; setPositionState?: unknown };
+    };
+  }).navigator?.mediaSession;
+  if (!ms) return { state: "browser-missing", subfeatures: forAllSub(MS_SUBS, "browser-missing") };
+  return {
+    state: "available",
+    subfeatures: {
+      basic: "available",
+      "action-handlers":
+        typeof ms.setActionHandler === "function" ? "available" : "browser-missing",
+      "position-state":
+        typeof ms.setPositionState === "function" ? "available" : "browser-missing",
+    },
+  };
+}
+
+const SS_SUBS = ["basic", "voices-available", "boundary-events"] as const;
+function probeSpeechSynthesisSubs(): { state: SubState; subfeatures: Record<string, SubState> } {
+  const g = globalThis as unknown as {
+    speechSynthesis?: { getVoices?: () => unknown[] };
+    SpeechSynthesisUtterance?: Function & { prototype?: object };
+  };
+  const ss = g.speechSynthesis;
+  if (!ss) return { state: "browser-missing", subfeatures: forAllSub(SS_SUBS, "browser-missing") };
+  let voiceCount = 0;
+  try {
+    const list = typeof ss.getVoices === "function" ? ss.getVoices() : [];
+    voiceCount = Array.isArray(list) ? list.length : 0;
+  } catch {
+    // fall through
+  }
+  let hasBoundary = false;
+  try {
+    const SSU = g.SpeechSynthesisUtterance;
+    hasBoundary =
+      typeof SSU === "function" &&
+      SSU.prototype != null &&
+      Object.getOwnPropertyDescriptor(SSU.prototype, "onboundary") !== undefined;
+  } catch {
+    // fall through
+  }
+  return {
+    state: "available",
+    subfeatures: {
+      basic: "available",
+      "voices-available": voiceCount > 0 ? "available" : "browser-missing",
+      "boundary-events": hasBoundary ? "available" : "browser-missing",
+    },
+  };
+}
+
+const WT_SUBS = [
+  "basic",
+  "datagrams",
+  "unidirectional-streams",
+  "bidirectional-streams",
+] as const;
+function probeWebTransportSubs(): { state: SubState; subfeatures: Record<string, SubState> } {
+  const WT = (globalThis as unknown as {
+    WebTransport?:
+      | (Function & {
+          prototype?: {
+            createUnidirectionalStream?: unknown;
+            createBidirectionalStream?: unknown;
+          };
+        })
+      | undefined;
+  }).WebTransport;
+  if (typeof WT !== "function") {
+    return { state: "browser-missing", subfeatures: forAllSub(WT_SUBS, "browser-missing") };
+  }
+  const proto = (WT as { prototype?: {
+    createUnidirectionalStream?: unknown;
+    createBidirectionalStream?: unknown;
+  } }).prototype;
+  let hasDatagrams = false;
+  let hasUni = false;
+  let hasBi = false;
+  try {
+    hasDatagrams =
+      proto != null &&
+      Object.getOwnPropertyDescriptor(proto, "datagrams") !== undefined;
+    hasUni = typeof proto?.createUnidirectionalStream === "function";
+    hasBi = typeof proto?.createBidirectionalStream === "function";
+  } catch {
+    // fall through
+  }
+  return {
+    state: "available",
+    subfeatures: {
+      basic: "available",
+      datagrams: hasDatagrams ? "available" : "browser-missing",
+      "unidirectional-streams": hasUni ? "available" : "browser-missing",
+      "bidirectional-streams": hasBi ? "available" : "browser-missing",
+    },
+  };
+}
+
 /**
- * Rich, sub-feature-aware probes. Registered by `registerBuiltinProbes`
- * with priority over the boolean BUILTIN_PROBES table so a package with
- * an entry here gets the per-layer answer instead of the presence-only
- * one. Full-shim probes still win — `register()` overwrites when a
- * shim's own probe is registered after.
+ * Build the rich, sub-feature-aware probe table. Closes over the async
+ * cache produced by `runAsyncSubfeatureProbes()` so probes that need
+ * an async underlying API (Ed25519 today) can answer authoritatively
+ * from a sync WIT call. Callers pass `runAsyncSubfeatureProbes()`'s
+ * result through `registerBuiltinProbes(registry, cache)`.
  */
-export const SUBFEATURE_PROBES: Record<string, () => ProbeResult> = {
-  "browser:service-worker": probeServiceWorker,
-  "browser:worker": probeWorkerSubs,
-  "browser:storage": probeStorageSubs,
-  "browser:webauthn": probeWebauthnSubs,
-  "browser:crypto": probeCryptoSubs,
-  "browser:media": probeMediaSubs,
-  "browser:performance": probePerformanceSubs,
-  "browser:web-audio": probeWebAudioSubs,
-  "browser:webrtc": probeWebrtcSubs,
-  "browser:fetch": probeFetchSubs,
-  "browser:file-system": probeFileSystemSubs,
-  "browser:indexeddb": probeIndexeddbSubs,
-  "browser:notifications": probeNotificationsSubs,
-  "browser:websocket": probeWebsocketSubs,
-};
+export function makeSubfeatureProbes(
+  asyncCache: AsyncSubfeatureCache,
+): Record<string, () => ProbeResult> {
+  return {
+    "browser:service-worker": probeServiceWorker,
+    "browser:worker": probeWorkerSubs,
+    "browser:storage": probeStorageSubs,
+    "browser:webauthn": probeWebauthnSubs,
+    "browser:crypto": makeProbeCryptoSubs(asyncCache),
+    "browser:media": probeMediaSubs,
+    "browser:performance": probePerformanceSubs,
+    "browser:web-audio": probeWebAudioSubs,
+    "browser:webrtc": probeWebrtcSubs,
+    "browser:fetch": probeFetchSubs,
+    "browser:file-system": probeFileSystemSubs,
+    "browser:indexeddb": probeIndexeddbSubs,
+    "browser:notifications": probeNotificationsSubs,
+    "browser:websocket": probeWebsocketSubs,
+    "browser:bluetooth": probeBluetoothSubs,
+    "browser:hid": probeHidSubs,
+    "browser:usb": probeUsbSubs,
+    "browser:serial": probeSerialSubs,
+    "browser:idle-detection": probeIdleDetectionSubs,
+    "browser:media-session": probeMediaSessionSubs,
+    "browser:speech-synthesis": probeSpeechSynthesisSubs,
+    "browser:web-transport": probeWebTransportSubs,
+  };
+}
+
+/**
+ * Back-compat static export. Prefer `makeSubfeatureProbes(asyncCache)`
+ * for the full sub-feature set (crypto's Ed25519 arm is only accurate
+ * with a pre-computed cache); the static one falls back to
+ * `browser-missing` for it.
+ */
+export const SUBFEATURE_PROBES: Record<string, () => ProbeResult> =
+  makeSubfeatureProbes({ ed25519: false });
 
 interface ProbeResult {
   state: SubState;
@@ -613,16 +871,24 @@ interface ProbeResult {
  * overwrite any built-in for that package, so a real shim's `probe(env)`
  * always wins.
  */
-export function registerBuiltinProbes(registry: ProbeRegistry): ProbeRegistry {
-  // Sub-feature-rich probes first — they'll be overwritten by any
-  // presence-only entry below, but the presence-only entries are only
-  // used when the rich probes don't exist for that package.
+export function registerBuiltinProbes(
+  registry: ProbeRegistry,
+  asyncCache?: AsyncSubfeatureCache,
+): ProbeRegistry {
+  // Rich sub-feature probes bound against the async cache so
+  // async-only signals (Ed25519 in SubtleCrypto today) answer
+  // authoritatively. Falls back to a zero cache when the caller
+  // hasn't run `runAsyncSubfeatureProbes()` — those signals then
+  // read `browser-missing` rather than throwing.
+  const rich = asyncCache
+    ? makeSubfeatureProbes(asyncCache)
+    : SUBFEATURE_PROBES;
   for (const [pkg, check] of Object.entries(BUILTIN_PROBES)) {
-    if (SUBFEATURE_PROBES[pkg]) continue;
+    if (rich[pkg]) continue;
     registry.register(pkg, toProbe(check));
   }
-  for (const [pkg, rich] of Object.entries(SUBFEATURE_PROBES)) {
-    registry.register(pkg, () => rich());
+  for (const [pkg, fn] of Object.entries(rich)) {
+    registry.register(pkg, () => fn());
   }
   return registry;
 }
