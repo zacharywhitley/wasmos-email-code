@@ -37,9 +37,10 @@ fn fail_closed_getrandom(_dest: &mut [u8]) -> Result<(), getrandom::Error> {
 use bindings::exports::fortunecookie::core::verify::Guest;
 use bindings::fortunecookie::authorization::grants as g;
 use bindings::fortunecookie::broker::registry as reg;
-use bindings::fortunecookie::core::types::{Decision, DenyReason};
+use bindings::fortunecookie::core::types::{ChallengeRequest, Decision, DenyReason};
 use bindings::fortunecookie::evidence::signatures as sigs;
 use bindings::fortunecookie::types::context::Ctx;
+use bindings::fortunecookie::types::types::{Attribute, AttributeValue};
 
 /// The Rego policy this bridge evaluates. Embedded at build time so
 /// the policy participates in FC-0002 component integrity.
@@ -77,7 +78,29 @@ impl Guest for Component {
         // Engine::set_input returns () in regorus 0.11 — no error path.
         engine.set_input(rego_input);
 
-        // ─── 3. Query `data.fc.allow` ───
+        // ─── 3. Query `data.fc.wait` (FC-0029 §54) ───────────
+        //
+        // A Rego policy that gates authorization on deferred
+        // evidence writes an array of `{attribute, resolver_kind}`
+        // objects to `data.fc.wait`. When present and non-empty,
+        // the bridge emits `Decision::Challenge(...)` with the
+        // required attributes encoded as challenge params — the
+        // executor's aggregator projects the challenge through
+        // FC-0005 § Aggregation and, when a Phase 1 executor
+        // wiring is in place, hands the requirements to the
+        // authorization-request manager.
+        //
+        // Missing / empty / absent `data.fc.wait` falls through to
+        // the classic allow / deny path — the policy is
+        // synchronous and the challenge machinery stays out of
+        // the way.
+        if let Some(reqs) = read_wait_requirements(&mut engine) {
+            if !reqs.is_empty() {
+                return Decision::Challenge(build_wait_challenge(&reqs));
+            }
+        }
+
+        // ─── 4. Query `data.fc.allow` ───
         //
         // FC-0028 §Output mapping requires the policy to define
         // `allow` (boolean). Abstain-on-error preserves FC-0005
@@ -107,6 +130,71 @@ impl Guest for Component {
                 message: reason_msg,
             })
         }
+    }
+}
+
+/// FC-0029 §54 — decode `data.fc.wait` into a
+/// `Vec<(attribute, resolver_kind)>` if the policy emitted an
+/// array. Returns `None` when the query errors, the value is
+/// absent, or the shape doesn't match. Empty-array is `Some(vec![])`
+/// — the caller distinguishes "no wait requested" from "policy
+/// deliberately emitted an empty array".
+fn read_wait_requirements(engine: &mut regorus::Engine) -> Option<Vec<(String, String)>> {
+    let qr = engine.eval_query("data.fc.wait".to_string(), false).ok()?;
+    let value = qr.result.first()?.expressions.first()?.value.clone();
+    let items = match value {
+        regorus::Value::Array(a) => a,
+        _ => return None,
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for entry in items.iter() {
+        // Each entry is an object with at least `attribute` and
+        // `resolver_kind` string fields. Missing fields are a
+        // policy shape error; we skip the malformed entry and
+        // press on so a single bad wait-clause doesn't collapse
+        // the whole projection.
+        let obj = match entry {
+            regorus::Value::Object(o) => o,
+            _ => continue,
+        };
+        let attribute = obj
+            .get(&regorus::Value::String("attribute".into()))
+            .and_then(|v| match v {
+                regorus::Value::String(s) => Some(s.to_string()),
+                _ => None,
+            })?;
+        let resolver_kind = obj
+            .get(&regorus::Value::String("resolver_kind".into()))
+            .and_then(|v| match v {
+                regorus::Value::String(s) => Some(s.to_string()),
+                _ => None,
+            })
+            .unwrap_or_else(|| "deterministic".into());
+        out.push((attribute, resolver_kind));
+    }
+    Some(out)
+}
+
+/// Compose a [`ChallengeRequest`] from the wait requirements
+/// `(attribute, resolver_kind)`. The bridge encodes each entry as
+/// an attribute param whose key is the required attribute name and
+/// whose value is the resolver-kind string — a downstream
+/// component projecting `Decision::Challenge` through FC-0005
+/// § Aggregation can hand these directly to
+/// `fc-authz-manager::AuthorizeInput` without touching this
+/// bridge.
+fn build_wait_challenge(reqs: &[(String, String)]) -> ChallengeRequest {
+    let params: Vec<Attribute> = reqs
+        .iter()
+        .map(|(attr, kind)| Attribute {
+            key: attr.clone(),
+            value: AttributeValue::String(kind.clone()),
+        })
+        .collect();
+    ChallengeRequest {
+        code: "fc.opa.wait".to_string(),
+        message: "policy requires deferred authorization".to_string(),
+        params,
     }
 }
 

@@ -60,3 +60,23 @@ allow if {
 deny_reason := "default deny: no allow rule matched" if {
     not allow
 }
+
+# FC-0029 §54 — deferred authorization. When present and non-empty,
+# `data.fc.wait` short-circuits the allow/deny path in the bridge:
+# the verifier emits `Decision::Challenge(ChallengeRequest)` with
+# each entry encoded as a challenge param (`key = attribute`,
+# `value = resolver_kind`). The FC-0029 authorization-request
+# manager consumes the challenge and provisions the corresponding
+# resolvers.
+#
+# The default scaffold produces no wait requirements — swap the
+# rule in your policy when adding deferred authorization. Example:
+#
+#     wait contains {"attribute": "human.confirmed",
+#                    "resolver_kind": "human"} if {
+#         input.attributes["github.upstream"] == "true"
+#     }
+#
+# would emit a wait for a human confirmation whenever the
+# ctx attribute bag flags an upstream operation.
+default wait := []
