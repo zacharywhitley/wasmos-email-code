@@ -397,6 +397,187 @@ function probeWebrtcSubs(): { state: SubState; subfeatures: Record<string, SubSt
   };
 }
 
+const FETCH_SUBS = [
+  "basic",
+  "abort-signal",
+  "streaming-request",
+  "keepalive",
+  "priority",
+] as const;
+function probeFetchSubs(): { state: SubState; subfeatures: Record<string, SubState> } {
+  const g = globalThis as unknown as {
+    fetch?: unknown;
+    AbortController?: unknown;
+    AbortSignal?: unknown;
+    Request?: new (input: string, init?: unknown) => unknown;
+  };
+  if (typeof g.fetch !== "function") {
+    return { state: "browser-missing", subfeatures: forAllSub(FETCH_SUBS, "browser-missing") };
+  }
+  let streaming: SubState = "browser-missing";
+  try {
+    if (g.Request) {
+      new g.Request("about:blank", { method: "POST", duplex: "half", body: null });
+      streaming = "available";
+    }
+  } catch {
+    // fall through
+  }
+  return {
+    state: "available",
+    subfeatures: {
+      basic: "available",
+      "abort-signal":
+        typeof g.AbortController === "function" && typeof g.AbortSignal === "function"
+          ? "available"
+          : "browser-missing",
+      "streaming-request": streaming,
+      keepalive: "available",
+      priority: "available",
+    },
+  };
+}
+
+const FS_SUBS = [
+  "basic",
+  "picker",
+  "save-picker",
+  "directory-picker",
+  "sync-access-handle",
+] as const;
+function probeFileSystemSubs(): { state: SubState; subfeatures: Record<string, SubState> } {
+  const g = globalThis as unknown as {
+    navigator?: { storage?: { getDirectory?: unknown } };
+    showOpenFilePicker?: unknown;
+    showSaveFilePicker?: unknown;
+    showDirectoryPicker?: unknown;
+    FileSystemFileHandle?: { prototype?: { createSyncAccessHandle?: unknown } };
+  };
+  const hasBasic = typeof g.navigator?.storage?.getDirectory === "function";
+  if (!hasBasic) {
+    return { state: "browser-missing", subfeatures: forAllSub(FS_SUBS, "browser-missing") };
+  }
+  return {
+    state: "available",
+    subfeatures: {
+      basic: "available",
+      picker: typeof g.showOpenFilePicker === "function" ? "available" : "browser-missing",
+      "save-picker":
+        typeof g.showSaveFilePicker === "function" ? "available" : "browser-missing",
+      "directory-picker":
+        typeof g.showDirectoryPicker === "function" ? "available" : "browser-missing",
+      "sync-access-handle":
+        typeof g.FileSystemFileHandle?.prototype?.createSyncAccessHandle === "function"
+          ? "available"
+          : "browser-missing",
+    },
+  };
+}
+
+const IDB_SUBS = ["basic", "explicit-commit", "durability", "observer"] as const;
+function probeIndexeddbSubs(): { state: SubState; subfeatures: Record<string, SubState> } {
+  const g = globalThis as unknown as {
+    indexedDB?: unknown;
+    IDBTransaction?: { prototype?: Record<string, unknown> };
+    IDBObserver?: unknown;
+  };
+  if (typeof g.indexedDB === "undefined") {
+    return { state: "browser-missing", subfeatures: forAllSub(IDB_SUBS, "browser-missing") };
+  }
+  const TX = g.IDBTransaction?.prototype;
+  return {
+    state: "available",
+    subfeatures: {
+      basic: "available",
+      "explicit-commit": TX && typeof TX["commit"] === "function" ? "available" : "browser-missing",
+      durability: TX && "durability" in TX ? "available" : "browser-missing",
+      observer: typeof g.IDBObserver === "function" ? "available" : "browser-missing",
+    },
+  };
+}
+
+const NOTIF_SUBS = ["basic", "actions", "badge", "image", "persistent"] as const;
+type NotificationLike = Function & { maxActions?: number; prototype?: object };
+function probeNotificationsSubs(): { state: SubState; subfeatures: Record<string, SubState> } {
+  const g = globalThis as unknown as {
+    Notification?: NotificationLike;
+    ServiceWorkerRegistration?: { prototype?: { showNotification?: unknown } };
+  };
+  const N = g.Notification;
+  if (typeof N !== "function") {
+    return { state: "browser-missing", subfeatures: forAllSub(NOTIF_SUBS, "browser-missing") };
+  }
+  const NN = N as NotificationLike;
+  const safe = <T>(fn: () => T, fallback: T): T => {
+    try {
+      return fn();
+    } catch {
+      return fallback;
+    }
+  };
+  const hasActions = safe(
+    () => typeof NN.maxActions === "number" && (NN.maxActions ?? 0) > 0,
+    false,
+  );
+  const hasBadge = safe(
+    () =>
+      NN.prototype
+        ? Object.getOwnPropertyDescriptor(NN.prototype, "badge") !== undefined
+        : false,
+    false,
+  );
+  const hasImage = safe(
+    () =>
+      NN.prototype
+        ? Object.getOwnPropertyDescriptor(NN.prototype, "image") !== undefined
+        : false,
+    false,
+  );
+  const swrp = g.ServiceWorkerRegistration?.prototype;
+  return {
+    state: "available",
+    subfeatures: {
+      basic: "available",
+      actions: hasActions ? "available" : "browser-missing",
+      badge: hasBadge ? "available" : "browser-missing",
+      image: hasImage ? "available" : "browser-missing",
+      persistent:
+        swrp && typeof swrp.showNotification === "function"
+          ? "available"
+          : "browser-missing",
+    },
+  };
+}
+
+const WS_SUBS = ["basic", "binary-type", "streams"] as const;
+type WebSocketLike = Function & { prototype?: object };
+function probeWebsocketSubs(): { state: SubState; subfeatures: Record<string, SubState> } {
+  const g = globalThis as unknown as {
+    WebSocket?: WebSocketLike;
+    WebSocketStream?: unknown;
+  };
+  const WS = g.WebSocket;
+  if (typeof WS !== "function") {
+    return { state: "browser-missing", subfeatures: forAllSub(WS_SUBS, "browser-missing") };
+  }
+  let hasBinaryType = false;
+  try {
+    hasBinaryType =
+      Object.getOwnPropertyDescriptor((WS as WebSocketLike).prototype as object, "binaryType") !==
+      undefined;
+  } catch {
+    // fall through
+  }
+  return {
+    state: "available",
+    subfeatures: {
+      basic: "available",
+      "binary-type": hasBinaryType ? "available" : "browser-missing",
+      streams: typeof g.WebSocketStream === "function" ? "available" : "browser-missing",
+    },
+  };
+}
+
 /**
  * Rich, sub-feature-aware probes. Registered by `registerBuiltinProbes`
  * with priority over the boolean BUILTIN_PROBES table so a package with
@@ -414,6 +595,11 @@ export const SUBFEATURE_PROBES: Record<string, () => ProbeResult> = {
   "browser:performance": probePerformanceSubs,
   "browser:web-audio": probeWebAudioSubs,
   "browser:webrtc": probeWebrtcSubs,
+  "browser:fetch": probeFetchSubs,
+  "browser:file-system": probeFileSystemSubs,
+  "browser:indexeddb": probeIndexeddbSubs,
+  "browser:notifications": probeNotificationsSubs,
+  "browser:websocket": probeWebsocketSubs,
 };
 
 interface ProbeResult {
