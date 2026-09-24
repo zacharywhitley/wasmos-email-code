@@ -261,6 +261,142 @@ function probeWebauthnSubs(): { state: SubState; subfeatures: Record<string, Sub
   };
 }
 
+const CRYPTO_SUBS = ["basic", "get-random-values", "random-uuid", "ed25519"] as const;
+function probeCryptoSubs(): { state: SubState; subfeatures: Record<string, SubState> } {
+  const c = (globalThis as unknown as {
+    crypto?: { subtle?: unknown; getRandomValues?: unknown; randomUUID?: unknown };
+  }).crypto;
+  if (!c || !c.subtle) {
+    return { state: "browser-missing", subfeatures: forAllSub(CRYPTO_SUBS, "browser-missing") };
+  }
+  const subtle = c.subtle as { supportedAlgorithms?: unknown };
+  return {
+    state: "available",
+    subfeatures: {
+      basic: "available",
+      "get-random-values": typeof c.getRandomValues === "function" ? "available" : "browser-missing",
+      "random-uuid": typeof c.randomUUID === "function" ? "available" : "browser-missing",
+      // No standard sync test for Ed25519 support; probe the
+      // non-standard `supportedAlgorithms` sentinel and fall back.
+      ed25519:
+        typeof subtle.supportedAlgorithms === "function" ? "available" : "browser-missing",
+    },
+  };
+}
+
+const MEDIA_SUBS = ["basic", "recorder", "get-user-media", "device-enumeration"] as const;
+function probeMediaSubs(): { state: SubState; subfeatures: Record<string, SubState> } {
+  const g = globalThis as unknown as {
+    MediaStream?: unknown;
+    MediaRecorder?: unknown;
+    navigator?: {
+      mediaDevices?: { getUserMedia?: unknown; enumerateDevices?: unknown };
+    };
+  };
+  const hasStream = typeof g.MediaStream === "function";
+  const md = g.navigator?.mediaDevices;
+  if (!hasStream && !md) {
+    return { state: "browser-missing", subfeatures: forAllSub(MEDIA_SUBS, "browser-missing") };
+  }
+  return {
+    state: "available",
+    subfeatures: {
+      basic: hasStream ? "available" : "browser-missing",
+      recorder: typeof g.MediaRecorder === "function" ? "available" : "browser-missing",
+      "get-user-media": typeof md?.getUserMedia === "function" ? "available" : "browser-missing",
+      "device-enumeration":
+        typeof md?.enumerateDevices === "function" ? "available" : "browser-missing",
+    },
+  };
+}
+
+const PERF_SUBS = ["basic", "observer", "memory", "longtask"] as const;
+function probePerformanceSubs(): { state: SubState; subfeatures: Record<string, SubState> } {
+  const g = globalThis as unknown as {
+    performance?: { now?: unknown; memory?: unknown };
+    PerformanceObserver?: { supportedEntryTypes?: unknown } & (new () => unknown);
+  };
+  const p = g.performance;
+  if (!p) {
+    return { state: "browser-missing", subfeatures: forAllSub(PERF_SUBS, "browser-missing") };
+  }
+  const PO = g.PerformanceObserver;
+  const supported = (PO?.supportedEntryTypes as string[] | undefined) ?? [];
+  return {
+    state: "available",
+    subfeatures: {
+      basic: typeof p.now === "function" ? "available" : "browser-missing",
+      observer: typeof PO === "function" ? "available" : "browser-missing",
+      memory: typeof p.memory !== "undefined" ? "available" : "browser-missing",
+      longtask:
+        Array.isArray(supported) && supported.includes("longtask")
+          ? "available"
+          : "browser-missing",
+    },
+  };
+}
+
+const AUDIO_SUBS = ["basic", "worklet", "offline", "analyser", "spatial"] as const;
+function probeWebAudioSubs(): { state: SubState; subfeatures: Record<string, SubState> } {
+  const g = globalThis as unknown as {
+    AudioContext?: unknown;
+    webkitAudioContext?: unknown;
+    AudioWorkletNode?: unknown;
+    OfflineAudioContext?: unknown;
+    AnalyserNode?: unknown;
+    PannerNode?: unknown;
+  };
+  const AC = g.AudioContext ?? g.webkitAudioContext;
+  if (typeof AC !== "function") {
+    return { state: "browser-missing", subfeatures: forAllSub(AUDIO_SUBS, "browser-missing") };
+  }
+  return {
+    state: "available",
+    subfeatures: {
+      basic: "available",
+      // `audioWorklet` is a getter with `this` assertion — accessing it
+      // on the prototype throws. `AudioWorkletNode` global is the
+      // portable presence marker.
+      worklet: typeof g.AudioWorkletNode === "function" ? "available" : "browser-missing",
+      offline: typeof g.OfflineAudioContext === "function" ? "available" : "browser-missing",
+      analyser: typeof g.AnalyserNode === "function" ? "available" : "browser-missing",
+      spatial: typeof g.PannerNode === "function" ? "available" : "browser-missing",
+    },
+  };
+}
+
+const WEBRTC_SUBS = ["basic", "data-channel", "media-streams", "insertable-streams"] as const;
+function probeWebrtcSubs(): { state: SubState; subfeatures: Record<string, SubState> } {
+  const g = globalThis as unknown as {
+    RTCPeerConnection?: { prototype?: { createDataChannel?: unknown } };
+    RTCDataChannel?: unknown;
+    RTCRtpScriptTransform?: unknown;
+    navigator?: { mediaDevices?: { getUserMedia?: unknown } };
+  };
+  const PC = g.RTCPeerConnection as
+    | (Function & { prototype?: { createDataChannel?: unknown } })
+    | undefined;
+  if (typeof PC !== "function") {
+    return { state: "browser-missing", subfeatures: forAllSub(WEBRTC_SUBS, "browser-missing") };
+  }
+  const md = g.navigator?.mediaDevices;
+  return {
+    state: "available",
+    subfeatures: {
+      basic: "available",
+      "data-channel":
+        typeof g.RTCDataChannel === "function" ||
+        typeof PC.prototype?.createDataChannel === "function"
+          ? "available"
+          : "browser-missing",
+      "media-streams":
+        typeof md?.getUserMedia === "function" ? "available" : "browser-missing",
+      "insertable-streams":
+        typeof g.RTCRtpScriptTransform === "function" ? "available" : "browser-missing",
+    },
+  };
+}
+
 /**
  * Rich, sub-feature-aware probes. Registered by `registerBuiltinProbes`
  * with priority over the boolean BUILTIN_PROBES table so a package with
@@ -273,6 +409,11 @@ export const SUBFEATURE_PROBES: Record<string, () => ProbeResult> = {
   "browser:worker": probeWorkerSubs,
   "browser:storage": probeStorageSubs,
   "browser:webauthn": probeWebauthnSubs,
+  "browser:crypto": probeCryptoSubs,
+  "browser:media": probeMediaSubs,
+  "browser:performance": probePerformanceSubs,
+  "browser:web-audio": probeWebAudioSubs,
+  "browser:webrtc": probeWebrtcSubs,
 };
 
 interface ProbeResult {
