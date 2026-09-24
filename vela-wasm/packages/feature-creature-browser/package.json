@@ -25,6 +25,10 @@
     "@wasmos/sdk": "workspace:*"
   },
   "devDependencies": {
-    "@tegmentum/browser-webgpu-js": "link:../../../browser-webgpu-js"
+    "@tegmentum/browser-webgpu-js": "link:../../../browser-webgpu-js",
+    "@tegmentum/browser-fetch-js": "link:../../../browser-fetch-js",
+    "@tegmentum/browser-crypto-js": "link:../../../browser-crypto-js",
+    "@tegmentum/browser-storage-js": "link:../../../browser-storage-js",
+    "@tegmentum/browser-service-worker-js": "link:../../../browser-service-worker-js"
   }
 }

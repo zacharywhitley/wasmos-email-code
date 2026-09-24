@@ -42,24 +42,56 @@ import type {
  * probe so shims run under injected globals rather than pulling
  * `navigator` / `document` from the ambient scope.
  */
-export function makeBrowserProbeImpls(
+/**
+ * Build the implementer for the WIT `browser-probe` interface, pre-
+ * computing every registered probe's result in parallel. Async probes
+ * (crypto, storage, etc.) get awaited during construction; the
+ * returned `probe(pkg)` function reads from the cache synchronously,
+ * matching the runtime-guest binding's sync-shape signature.
+ *
+ * The wit-js-bindgen runtime-guest role types `probe` as a sync
+ * function returning `CapabilityResult` (the WIT declares it sync).
+ * Async probes therefore can't be called mid-detection under the
+ * runtime-guest interpreter — this pre-compute wraps them into the
+ * sync shape the guest expects. For the transpile role (Pages demo),
+ * `--async-imports` lets the JS impl actually be async at call time.
+ */
+export async function makeBrowserProbeImpls(
   registry: ProbeRegistry,
   env: ProbeEnv,
 ) {
+  const cache = new Map<string, CapabilityResult>();
+
+  await Promise.all(
+    registry.knownPackages().map(async (pkg) => {
+      const fn = registry.lookup(pkg);
+      if (!fn) return;
+      try {
+        const raw = await fn(env);
+        const subfeatures: SubfeatureResult[] = raw.subfeatures
+          ? Object.entries(raw.subfeatures).map(([name, state]) => ({
+              name,
+              state,
+            }))
+          : [];
+        cache.set(pkg, { package_: pkg, state: raw.state, subfeatures });
+      } catch {
+        // A probe that threw is treated as browser-missing — the
+        // caller can't distinguish, but the report stays valid.
+        cache.set(pkg, {
+          package_: pkg,
+          state: "browser-missing",
+          subfeatures: [],
+        });
+      }
+    }),
+  );
+
   return {
     probe(pkg: string): CapabilityResult {
-      const fn = registry.lookup(pkg);
-      if (!fn) {
-        return { package_: pkg, state: "shim-missing", subfeatures: [] };
-      }
-      const raw = fn(env);
-      const subfeatures: SubfeatureResult[] = raw.subfeatures
-        ? Object.entries(raw.subfeatures).map(([name, state]) => ({
-            name,
-            state,
-          }))
-        : [];
-      return { package_: pkg, state: raw.state, subfeatures };
+      const cached = cache.get(pkg);
+      if (cached) return cached;
+      return { package_: pkg, state: "shim-missing", subfeatures: [] };
     },
   };
 }

@@ -122,8 +122,12 @@ export async function detectBrowser(
     { jspi: false },
   );
 
+  // Every async probe registered with `registry` is pre-computed here
+  // in parallel with the environment cache — by the time the wasm boots
+  // both bags answer synchronously.
+  const browserProbeBag = await makeBrowserProbeImpls(registry, env);
   const impls = {
-    [BROWSER_PROBE_INTERFACE]: makeBrowserProbeImpls(registry, env),
+    [BROWSER_PROBE_INTERFACE]: browserProbeBag,
     [ENVIRONMENT_INTERFACE]: makeEnvironmentImpls(environmentCache),
   };
   const providerHandles = registerHostProviders(runtimeBoot.driver, impls);

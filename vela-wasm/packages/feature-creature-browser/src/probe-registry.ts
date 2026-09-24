@@ -15,7 +15,14 @@ export interface ProbeResult {
   subfeatures?: Record<string, SubfeatureState>;
 }
 
-export type ProbeFn = (env: ProbeEnv) => ProbeResult;
+/**
+ * A probe function returns either the result directly (sync probe) or
+ * a Promise for it (async probe). Async probes are called via the
+ * `--async-imports`-wrapped WIT binding so the wasm guest's plain sync
+ * call transparently suspends while the probe awaits an underlying
+ * async browser API (SubtleCrypto, StorageManager.estimate, etc.).
+ */
+export type ProbeFn = (env: ProbeEnv) => ProbeResult | Promise<ProbeResult>;
 
 export interface ProbeEnv {
   navigator?: Navigator;

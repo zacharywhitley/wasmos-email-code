@@ -30,6 +30,10 @@ import {
   runAsyncSubfeatureProbes,
 } from "../dist/index.js";
 import { probe as webgpuProbe } from "@tegmentum/browser-webgpu-js";
+import { probe as fetchProbe } from "@tegmentum/browser-fetch-js";
+import { probe as cryptoProbe } from "@tegmentum/browser-crypto-js";
+import { probe as storageProbe } from "@tegmentum/browser-storage-js";
+import { probe as serviceWorkerProbe } from "@tegmentum/browser-service-worker-js";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const packageRoot = resolve(scriptDir, "..");
@@ -57,13 +61,16 @@ const [componentBytes, runtimeGuestBytes] = await Promise.all([
 // today) so the sync WIT probes can answer honestly.
 const asyncCache = await runAsyncSubfeatureProbes();
 
-// Register built-in presence + sub-feature probes first, then any real
-// shim probes on top — the shim probe overwrites the built-in for that
-// package.
-const registry = registerBuiltinProbes(new ProbeRegistry(), asyncCache).register(
-  "browser:webgpu@0.9.0",
-  webgpuProbe,
-);
+// Register built-in presence + sub-feature probes first, then real
+// shim probes on top — the shim probe overwrites the built-in for
+// that package. Every `@tegmentum/browser-<name>-js` package that
+// ships a `probe(env)` export goes here.
+const registry = registerBuiltinProbes(new ProbeRegistry(), asyncCache)
+  .register("browser:webgpu@0.9.0", webgpuProbe)
+  .register("browser:fetch", fetchProbe)
+  .register("browser:crypto", cryptoProbe)
+  .register("browser:storage", storageProbe)
+  .register("browser:service-worker", serviceWorkerProbe);
 
 // In Node, `navigator` and `document` are absent; every probe that
 // looks for them will return `browser-missing`, which is the correct

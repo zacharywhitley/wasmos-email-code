@@ -1239,6 +1239,18 @@ importers:
         specifier: workspace:*
         version: link:../sdk
     devDependencies:
+      '@tegmentum/browser-crypto-js':
+        specifier: link:../../../browser-crypto-js
+        version: link:../../../browser-crypto-js
+      '@tegmentum/browser-fetch-js':
+        specifier: link:../../../browser-fetch-js
+        version: link:../../../browser-fetch-js
+      '@tegmentum/browser-service-worker-js':
+        specifier: link:../../../browser-service-worker-js
+        version: link:../../../browser-service-worker-js
+      '@tegmentum/browser-storage-js':
+        specifier: link:../../../browser-storage-js
+        version: link:../../../browser-storage-js
       '@tegmentum/browser-webgpu-js':
         specifier: link:../../../browser-webgpu-js
         version: link:../../../browser-webgpu-js
