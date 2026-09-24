@@ -1,20 +1,29 @@
 //! FC-0029 §71 §Persistence — durability tests beyond the MVP
 //! restart-while-waiting case in `mvp_acceptance.rs`.
 //!
-//! Two scenarios cover the "response mid-flight" and "concurrent
-//! writers" invariants:
+//! Three scenarios cover the "response mid-flight",
+//! "restart during terminalization", and "concurrent writers"
+//! invariants:
 //!
 //! * `restart_after_response_before_reevaluation` — a response
 //!   value that reached the store but was NOT yet reevaluated by
 //!   the manager (e.g. a crash between store.submit_value and
 //!   manager reevaluate) MUST survive restart and reach terminal
 //!   state on the next reevaluation.
+//! * `restart_during_terminalization_preserves_terminal_state` —
+//!   a set_state → Allowed transition that completes and hits the
+//!   durable journal but whose caller crashes before observing
+//!   the return MUST leave the durable state as Allowed. On
+//!   restart, the request reads back as Allowed with its full
+//!   CapabilityReference outcome intact; a second attempt to
+//!   re-terminalise the same request is rejected as an illegal
+//!   transition (§46 no transition out of a terminal state).
 //! * `concurrent_responses_race_via_optimistic_concurrency` —
 //!   two writers observing the same version race for a state
 //!   transition; §47's compare_and_set_state accepts the first
 //!   and rejects the loser with StoreError::VersionMismatch.
 //!
-//! Both tests exercise only the sync store trait — no async,
+//! Tests exercise only the sync store trait — no async,
 //! no continuity feature, no cross-process signalling.
 
 use std::sync::Arc;
@@ -24,6 +33,7 @@ use fc_authz_request::{
     AuthorizationOutcome, OperationHash, Provenance, RequestState, Requirement, RequirementId,
     SatisfiedValue,
 };
+use fc_authz_request::{AuthzRequestError, CapabilityReference};
 use fc_authz_store::{AuthorizationStore, MemoryAuthorizationStore, StoreError};
 use fc_resolver::ResolverRegistry;
 use fc_resolver_test::DeterministicResolver;
@@ -232,5 +242,109 @@ fn concurrent_responses_race_via_optimistic_concurrency() {
         mgr.get(&request_id).unwrap().state,
         RequestState::Cancelled,
         "only the winning transition may be reflected in durable state"
+    );
+}
+
+/// §71 §Persistence "restart during terminalization".
+///
+/// Models the crash-just-after-terminalization case: the durable
+/// journal HAS recorded the Allowed transition (with its full
+/// CapabilityReference outcome) but the caller's process died
+/// before the return value reached them. On restart the durable
+/// state MUST read back as Allowed with the CapabilityReference
+/// intact; a second attempt to re-terminalise the same request
+/// MUST be rejected via §46 (no transitions out of a terminal
+/// state).
+#[test]
+fn restart_during_terminalization_preserves_terminal_state() {
+    // ─── Arrange: create + terminalise a request in one manager ───
+    let concrete = MemoryAuthorizationStore::new();
+    let store: Arc<dyn AuthorizationStore> = Arc::new(concrete.clone());
+    let mut registry = ResolverRegistry::new();
+    registry.register(Arc::new(DeterministicResolver::new()));
+    let mgr = AuthorizationRequestManager::new(store, registry, ticking_clock());
+    let (request_id, _) = mgr
+        .authorize(AuthorizeInput {
+            operation_hash: OperationHash(vec![0x99; 32]),
+            requirements: vec![requirement("R1")],
+            audit_context: None,
+            capability_policy: None,
+        })
+        .expect("authorize");
+    let outcome = mgr
+        .submit_fact(
+            &request_id,
+            &RequirementId::new("R1"),
+            SatisfiedValue::Boolean(true),
+            "deterministic",
+        )
+        .expect("submit_fact");
+    assert!(matches!(outcome, AuthorizationOutcome::Allowed(_)));
+    let pre_restart_cap: CapabilityReference = match outcome {
+        AuthorizationOutcome::Allowed(c) => c,
+        _ => unreachable!(),
+    };
+
+    // ─── Simulate crash: serialise the terminal state, drop the
+    // manager, rehydrate. ───────────────────────────────────────
+    let bytes = concrete.to_bytes();
+    drop(mgr);
+    drop(concrete);
+    let restored = MemoryAuthorizationStore::from_bytes(&bytes).expect("from_bytes");
+    let restored_store: Arc<dyn AuthorizationStore> = Arc::new(restored);
+    let mut restored_registry = ResolverRegistry::new();
+    restored_registry.register(Arc::new(DeterministicResolver::new()));
+    let restored_mgr = AuthorizationRequestManager::new(
+        restored_store,
+        restored_registry,
+        ticking_clock(),
+    );
+
+    // ─── Assert 1: durable state carries the Allowed terminal
+    // AND the CapabilityReference outcome, verbatim. ────────────
+    let snap = restored_mgr
+        .get(&request_id)
+        .expect("get across terminalization restart");
+    assert_eq!(snap.state, RequestState::Allowed);
+    match &snap.outcome {
+        Some(AuthorizationOutcome::Allowed(cap)) => {
+            assert_eq!(
+                cap.operation_hash.0, pre_restart_cap.operation_hash.0,
+                "CapabilityReference.operation_hash must survive the crash"
+            );
+            assert_eq!(cap.id, pre_restart_cap.id);
+            assert_eq!(cap.policy_version, pre_restart_cap.policy_version);
+        }
+        other => panic!(
+            "restored outcome MUST carry the Allowed CapabilityReference, got {other:?}"
+        ),
+    }
+
+    // ─── Assert 2: re-terminalising the same request is rejected.
+    // §46 forbids transitions out of a terminal state; the store
+    // reports IllegalTransition. Guards the crash-and-retry path
+    // where a well-meaning caller re-invokes a terminal call. ───
+    let retry = restored_mgr.cancel(&request_id);
+    match retry {
+        Err(fc_authz_manager::ManagerError::Store(StoreError::Request(
+            AuthzRequestError::IllegalTransition(_),
+        ))) => {
+            // Expected — a durable-Allowed request cannot become
+            // durable-Cancelled without violating §46.
+        }
+        other => panic!(
+            "re-terminalising a durable Allowed request MUST fail with \
+             IllegalTransition, got {other:?}"
+        ),
+    }
+
+    // ─── Assert 3: durable state is STILL Allowed after the
+    // rejected retry. The store must reject illegal transitions
+    // atomically — no partial mutation. ─────────────────────────
+    let snap = restored_mgr.get(&request_id).unwrap();
+    assert_eq!(
+        snap.state,
+        RequestState::Allowed,
+        "rejected retry MUST NOT disturb the durable Allowed state"
     );
 }
