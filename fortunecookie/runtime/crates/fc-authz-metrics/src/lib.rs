@@ -63,7 +63,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use fc_audit::{AuditEvent, AuditSink, EventKind, InterfaceId};
+use fc_audit::{AuditEvent, AuditSink, EventKind};
 
 /// Atomic counters for every FC-0029 §58 lifecycle event.
 ///
@@ -90,7 +90,43 @@ pub struct AuthzMetrics {
     /// non-zero `ignored` count means the metrics sink is
     /// receiving events it did not sign up for.
     ignored: AtomicU64,
+    /// FC-0029 §59 `authorization_wait_duration_seconds`
+    /// histogram — cumulative bucket counters
+    /// (`_bucket{le="..."}`), summed observed seconds
+    /// (`_sum`), and total observation count (`_count`). The
+    /// bucket boundaries are seconds-scale FC-0029-tailored
+    /// (100ms → 1s → 10s → 1m → 5m → 30m → 2h → 24h → +Inf)
+    /// covering everything from an immediately-satisfied
+    /// automated resolver to a human-review workflow that
+    /// spans a business day.
+    ///
+    /// Populated by callers via
+    /// [`AuthzMetrics::observe_wait_duration_ms`] — the manager
+    /// invokes it on every terminal transition once it has both
+    /// `created_at` (from the request snapshot) and the
+    /// terminal event's `at`. Deployments without wait-duration
+    /// stamping leave the histogram empty and the reporter
+    /// still emits a zero-count histogram.
+    wait_duration_buckets: [AtomicU64; WAIT_DURATION_BUCKET_COUNT],
+    wait_duration_sum_ms: AtomicU64,
+    wait_duration_count: AtomicU64,
 }
+
+/// Number of finite bucket boundaries in the wait-duration
+/// histogram — the `+Inf` bucket is a cumulative total tracked
+/// separately as `wait_duration_count`. Kept `pub const` so
+/// downstream renderers (e.g. `fc-authz-metrics-prometheus`)
+/// can size their loops without hardcoding the number.
+pub const WAIT_DURATION_BUCKET_COUNT: usize = 8;
+
+/// Finite bucket upper bounds (seconds, ascending). The
+/// convention matches Prometheus histogram
+/// `le` (less-than-or-equal) semantics — every observation
+/// increments EVERY bucket whose upper bound is ≥ the
+/// observed value. The `+Inf` bucket = total count and is
+/// tracked separately.
+pub const WAIT_DURATION_BUCKET_SECONDS: [f64; WAIT_DURATION_BUCKET_COUNT] =
+    [0.1, 1.0, 10.0, 60.0, 300.0, 1_800.0, 7_200.0, 86_400.0];
 
 impl AuthzMetrics {
     /// Construct an empty metrics counter.
@@ -106,6 +142,10 @@ impl AuthzMetrics {
     /// tolerate slight inconsistency in exchange for lock-free
     /// increment.
     pub fn snapshot(&self) -> AuthzMetricsSnapshot {
+        let mut wait_duration_buckets = [0u64; WAIT_DURATION_BUCKET_COUNT];
+        for (i, b) in self.wait_duration_buckets.iter().enumerate() {
+            wait_duration_buckets[i] = b.load(Ordering::Relaxed);
+        }
         AuthzMetricsSnapshot {
             requests_created: self.requests_created.load(Ordering::Relaxed),
             evaluations_started: self.evaluations_started.load(Ordering::Relaxed),
@@ -120,6 +160,40 @@ impl AuthzMetrics {
             challenges_created: self.challenges_created.load(Ordering::Relaxed),
             responses_received: self.responses_received.load(Ordering::Relaxed),
             ignored: self.ignored.load(Ordering::Relaxed),
+            wait_duration_buckets,
+            wait_duration_sum_ms: self.wait_duration_sum_ms.load(Ordering::Relaxed),
+            wait_duration_count: self.wait_duration_count.load(Ordering::Relaxed),
+        }
+    }
+
+    /// FC-0029 §59 `authorization_wait_duration_seconds` — record
+    /// one observation of the elapsed time between an
+    /// [`fc_audit::EventKind::RequestCreated`] and the request's
+    /// terminal event. The manager invokes this on every terminal
+    /// transition once it has both `created_at` and the terminal
+    /// event's `at`; deployments that do not wire this simply
+    /// leave the histogram empty (the Prometheus reporter still
+    /// emits a zero-count histogram).
+    ///
+    /// Per-bucket updates use `Relaxed` ordering (same rationale
+    /// as the plain counters above — hot-path counters accept
+    /// slight cross-counter inconsistency for lock-free writes).
+    /// A single observation increments the `+Inf` count exactly
+    /// once, adds `duration_ms` to `_sum`, and increments every
+    /// finite bucket whose upper bound (in seconds) is ≥
+    /// `duration_ms / 1000`. Cumulative bucket semantics match
+    /// Prometheus histogram convention — a downstream renderer
+    /// reads bucket `i` as "observations with `le = bucket[i]`
+    /// seconds".
+    pub fn observe_wait_duration_ms(&self, duration_ms: u64) {
+        self.wait_duration_count.fetch_add(1, Ordering::Relaxed);
+        self.wait_duration_sum_ms
+            .fetch_add(duration_ms, Ordering::Relaxed);
+        let duration_secs = duration_ms as f64 / 1000.0;
+        for (i, &bound) in WAIT_DURATION_BUCKET_SECONDS.iter().enumerate() {
+            if duration_secs <= bound {
+                self.wait_duration_buckets[i].fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 }
@@ -152,7 +226,7 @@ impl AuditSink for AuthzMetrics {
 /// time. Passed to a reporter (Prometheus text encoder, OTel
 /// exporter, statsd client, …) that formats it into the
 /// deployment's wire form.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthzMetricsSnapshot {
     /// Number of `RequestCreated` events observed.
     pub requests_created: u64,
@@ -182,12 +256,47 @@ pub struct AuthzMetricsSnapshot {
     /// dropped. Non-zero means the sink is receiving events
     /// out-of-scope.
     pub ignored: u64,
+    /// FC-0029 §59 `authorization_wait_duration_seconds`
+    /// histogram — cumulative bucket counts (index `i`
+    /// corresponds to [`WAIT_DURATION_BUCKET_SECONDS`] `[i]`).
+    pub wait_duration_buckets: [u64; WAIT_DURATION_BUCKET_COUNT],
+    /// Sum of all observed durations, in milliseconds. The
+    /// reporter converts to seconds for the Prometheus `_sum`
+    /// series.
+    pub wait_duration_sum_ms: u64,
+    /// Total number of observations. Matches the `+Inf` bucket
+    /// count for a Prometheus histogram and drives the `_count`
+    /// series.
+    pub wait_duration_count: u64,
+}
+
+impl Default for AuthzMetricsSnapshot {
+    fn default() -> Self {
+        Self {
+            requests_created: 0,
+            evaluations_started: 0,
+            reevaluations_started: 0,
+            requirements_satisfied: 0,
+            requirements_added: 0,
+            capabilities_issued: 0,
+            requests_allowed: 0,
+            requests_denied: 0,
+            requests_expired: 0,
+            requests_cancelled: 0,
+            challenges_created: 0,
+            responses_received: 0,
+            ignored: 0,
+            wait_duration_buckets: [0; WAIT_DURATION_BUCKET_COUNT],
+            wait_duration_sum_ms: 0,
+            wait_duration_count: 0,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fc_audit::AuditEvent;
+    use fc_audit::{AuditEvent, InterfaceId};
 
     fn event(kind: EventKind) -> AuditEvent {
         AuditEvent {
@@ -311,5 +420,59 @@ mod tests {
         let m = AuthzMetrics::new();
         assert_eq!(m.dropped(), 0);
         assert!(m.last_error().is_none());
+    }
+
+    #[test]
+    fn wait_duration_histogram_starts_empty() {
+        let m = AuthzMetrics::new();
+        let s = m.snapshot();
+        assert_eq!(s.wait_duration_count, 0);
+        assert_eq!(s.wait_duration_sum_ms, 0);
+        assert_eq!(
+            s.wait_duration_buckets,
+            [0u64; WAIT_DURATION_BUCKET_COUNT]
+        );
+    }
+
+    #[test]
+    fn observe_wait_duration_increments_count_and_sum() {
+        let m = AuthzMetrics::new();
+        m.observe_wait_duration_ms(500); // 0.5s
+        m.observe_wait_duration_ms(1_500); // 1.5s
+        m.observe_wait_duration_ms(30_000); // 30s
+        let s = m.snapshot();
+        assert_eq!(s.wait_duration_count, 3);
+        assert_eq!(s.wait_duration_sum_ms, 32_000);
+    }
+
+    #[test]
+    fn observe_wait_duration_follows_cumulative_bucket_semantics() {
+        let m = AuthzMetrics::new();
+        m.observe_wait_duration_ms(50); // <= 0.1s → every bucket
+        m.observe_wait_duration_ms(500); // <= 1s → 7 buckets
+        m.observe_wait_duration_ms(30_000); // <= 60s → 5 buckets
+        let s = m.snapshot();
+        // buckets = [0.1, 1.0, 10.0, 60.0, 300.0, 1_800.0, 7_200.0, 86_400.0]
+        // 50ms → 8, 500ms → 7 (skip 0.1), 30_000ms → 5 (skip 0.1, 1.0, 10.0)
+        assert_eq!(s.wait_duration_buckets[0], 1); // 0.1s: 50ms only
+        assert_eq!(s.wait_duration_buckets[1], 2); // 1.0s: 50ms + 500ms
+        assert_eq!(s.wait_duration_buckets[2], 2); // 10s: same as 1s
+        assert_eq!(s.wait_duration_buckets[3], 3); // 60s: all three
+        assert_eq!(s.wait_duration_buckets[4], 3); // 300s: cumulative
+        assert_eq!(s.wait_duration_buckets[5], 3);
+        assert_eq!(s.wait_duration_buckets[6], 3);
+        assert_eq!(s.wait_duration_buckets[7], 3);
+        assert_eq!(s.wait_duration_count, 3);
+    }
+
+    #[test]
+    fn observe_wait_duration_rejects_no_observation_over_max_bucket() {
+        let m = AuthzMetrics::new();
+        m.observe_wait_duration_ms(90_000_000); // 25h — exceeds max finite bucket
+        let s = m.snapshot();
+        assert_eq!(s.wait_duration_count, 1);
+        // +Inf counts (via _count) but no finite bucket does.
+        assert_eq!(s.wait_duration_buckets, [0u64; WAIT_DURATION_BUCKET_COUNT]);
+        assert_eq!(s.wait_duration_sum_ms, 90_000_000);
     }
 }

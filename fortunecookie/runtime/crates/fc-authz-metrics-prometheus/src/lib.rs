@@ -77,6 +77,7 @@ pub fn render(snapshot: &AuthzMetricsSnapshot) -> String {
     for entry in ENTRIES {
         write_counter(&mut out, entry, entry.value(snapshot));
     }
+    write_wait_duration_histogram(&mut out, snapshot);
     out
 }
 
@@ -201,6 +202,46 @@ fn write_counter(out: &mut String, entry: &Entry, value: u64) {
     );
 }
 
+/// FC-0029 §59 `authorization_wait_duration_seconds` histogram —
+/// render cumulative bucket lines, sum, and count. The
+/// [`fc_authz_metrics::AuthzMetrics::observe_wait_duration_ms`]
+/// method is what populates the observations; deployments that
+/// have not wired it observe every bucket at 0 (still valid
+/// Prometheus).
+fn write_wait_duration_histogram(out: &mut String, snapshot: &AuthzMetricsSnapshot) {
+    use fc_authz_metrics::WAIT_DURATION_BUCKET_SECONDS;
+
+    let metric = format!("{METRIC_NAMESPACE}_wait_duration_seconds");
+    let _ = writeln!(
+        out,
+        "# HELP {metric} Elapsed seconds between RequestCreated and \
+         the request's terminal event. Buckets follow FC-0029 §59; \
+         populate via AuthzMetrics::observe_wait_duration_ms."
+    );
+    let _ = writeln!(out, "# TYPE {metric} histogram");
+    // Cumulative bucket lines. Prometheus convention: bucket
+    // values are strictly non-decreasing; the +Inf bucket equals
+    // the total observation count.
+    for (i, &bound) in WAIT_DURATION_BUCKET_SECONDS.iter().enumerate() {
+        let _ = writeln!(
+            out,
+            "{metric}_bucket{{le=\"{bound}\"}} {value}",
+            value = snapshot.wait_duration_buckets[i],
+        );
+    }
+    let _ = writeln!(
+        out,
+        "{metric}_bucket{{le=\"+Inf\"}} {count}",
+        count = snapshot.wait_duration_count,
+    );
+    // Sum — Prometheus expects seconds; the snapshot carries
+    // milliseconds. Render with three decimal places so
+    // millisecond precision survives the conversion.
+    let sum_seconds = snapshot.wait_duration_sum_ms as f64 / 1000.0;
+    let _ = writeln!(out, "{metric}_sum {sum_seconds:.3}");
+    let _ = writeln!(out, "{metric}_count {}", snapshot.wait_duration_count);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,6 +261,7 @@ mod tests {
             challenges_created: 15,
             responses_received: 15,
             ignored: 0,
+            ..AuthzMetricsSnapshot::default()
         }
     }
 
@@ -331,5 +373,76 @@ mod tests {
                 entry.suffix
             );
         }
+    }
+
+    // ── Wait-duration histogram ──────────────────────────────
+
+    fn histogram_snapshot() -> AuthzMetricsSnapshot {
+        // Buckets = [0.1, 1.0, 10.0, 60.0, 300.0, 1_800.0, 7_200.0, 86_400.0]
+        // Model 3 observations at 50ms / 500ms / 30_000ms, matching the
+        // fc-authz-metrics test:
+        //   50ms → 8 buckets
+        //   500ms → 7 buckets (skip 0.1)
+        //   30_000ms → 5 buckets (skip 0.1, 1.0, 10.0)
+        // Cumulative bucket counts: 1, 2, 2, 3, 3, 3, 3, 3.
+        AuthzMetricsSnapshot {
+            wait_duration_buckets: [1, 2, 2, 3, 3, 3, 3, 3],
+            wait_duration_sum_ms: 30_550,
+            wait_duration_count: 3,
+            ..AuthzMetricsSnapshot::default()
+        }
+    }
+
+    #[test]
+    fn histogram_emits_help_and_type_lines() {
+        let out = render(&histogram_snapshot());
+        assert!(
+            out.contains("# HELP fortunecookie_authorization_wait_duration_seconds "),
+            "HELP line for the histogram missing: {out}"
+        );
+        assert!(
+            out.contains("# TYPE fortunecookie_authorization_wait_duration_seconds histogram"),
+            "TYPE line for the histogram missing: {out}"
+        );
+    }
+
+    #[test]
+    fn histogram_emits_bucket_lines_including_plus_inf() {
+        let out = render(&histogram_snapshot());
+        assert!(out
+            .contains("fortunecookie_authorization_wait_duration_seconds_bucket{le=\"0.1\"} 1"));
+        assert!(out
+            .contains("fortunecookie_authorization_wait_duration_seconds_bucket{le=\"1\"} 2"));
+        assert!(out.contains(
+            "fortunecookie_authorization_wait_duration_seconds_bucket{le=\"86400\"} 3"
+        ));
+        assert!(out.contains(
+            "fortunecookie_authorization_wait_duration_seconds_bucket{le=\"+Inf\"} 3"
+        ));
+    }
+
+    #[test]
+    fn histogram_sum_converts_ms_to_seconds() {
+        let out = render(&histogram_snapshot());
+        // 30_550ms → 30.550s.
+        assert!(
+            out.contains("fortunecookie_authorization_wait_duration_seconds_sum 30.550"),
+            "sum line missing or wrong: {out}"
+        );
+        assert!(out.contains("fortunecookie_authorization_wait_duration_seconds_count 3"));
+    }
+
+    #[test]
+    fn empty_histogram_still_renders_valid_prometheus() {
+        let out = render(&AuthzMetricsSnapshot::default());
+        // Every bucket + sum + count line must be present with 0.
+        assert!(out.contains(
+            "fortunecookie_authorization_wait_duration_seconds_bucket{le=\"0.1\"} 0"
+        ));
+        assert!(out.contains(
+            "fortunecookie_authorization_wait_duration_seconds_bucket{le=\"+Inf\"} 0"
+        ));
+        assert!(out.contains("fortunecookie_authorization_wait_duration_seconds_sum 0.000"));
+        assert!(out.contains("fortunecookie_authorization_wait_duration_seconds_count 0"));
     }
 }
