@@ -522,6 +522,26 @@ impl WasiEnvironment {
         self.stdin = Some(pipe);
         self
     }
+
+    /// Feed the guest a fixed byte payload as stdin. Convenience
+    /// over the [`WasiStdinPipe`] + `push` + `close` sequence for
+    /// consumers whose stdin bytes are known up-front — matches
+    /// the shape of sqlink-host's `run_cli_capture` and ChimeraDB
+    /// in-process bridge, which construct the SQL script before
+    /// instantiation and never need incremental push.
+    ///
+    /// Closes the pipe immediately so the guest sees EOF after
+    /// draining the bytes.
+    ///
+    /// Landed at ADR-0030 Phase 2 (WASI capability sketch) —
+    /// intent-shape IS1 from
+    /// `docs/design/wasmos-api-redesign/walkthrough-p1-wasi-capability-sqlink.md`.
+    pub fn with_stdin_bytes(self, bytes: impl Into<Bytes>) -> Self {
+        let pipe = WasiStdinPipe::new();
+        pipe.push(bytes);
+        pipe.close();
+        self.with_stdin(pipe)
+    }
 }
 
 /// A preopen entry — a host filesystem path exposed to the guest at
@@ -665,6 +685,19 @@ mod tests {
         let pipe = WasiStdinPipe::new();
         let env = WasiEnvironment::sandboxed().with_stdin(pipe.clone());
         assert!(env.stdin.is_some());
+    }
+
+    #[test]
+    fn with_stdin_bytes_pushes_then_closes() {
+        let env = WasiEnvironment::sandboxed().with_stdin_bytes(b"hello".to_vec());
+        let pipe = env.stdin.expect("stdin set");
+        // Bytes should be readable, then the next read returns EOF
+        // (empty payload) because with_stdin_bytes closes the pipe.
+        let popped = pipe
+            .try_pop(64)
+            .expect("first pop yields the payload");
+        assert_eq!(&popped[..], b"hello");
+        assert!(pipe.is_closed(), "pipe should be closed after with_stdin_bytes");
     }
 
     #[test]

@@ -62,6 +62,10 @@ pub mod sync_runtime;
 pub mod sync_store_state;
 mod tuning;
 mod value;
+/// Escape hatch: build a raw `wasmtime_wasi::WasiCtx` from a portable
+/// [`wasmos_runtime_api::WasiEnvironment`]. See the module for the
+/// §23 usage policy.
+pub mod wasi;
 
 pub use sync_store_state::SyncStoreState;
 
