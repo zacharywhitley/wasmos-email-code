@@ -93,3 +93,17 @@ default wait := []
 wait := [{"attribute": "human.confirmed", "resolver_kind": "human"}] if {
     input.attributes["fc.opa.request-human-wait"] == "true"
 }
+
+# Test-only abstain-trigger: exercises the FC-0028 §Security
+# 'broken-policy → Decision::Abstain' safety valve. When the ctx
+# flag is set, this rule's body calls a nonexistent custom
+# builtin; regorus adds the policy at parse-time but errors at
+# eval-time when `data.fc.allow` is queried. The bridge's
+# `Err(_) => Decision::Abstain` arm catches the error.
+#
+# Production policies MUST NOT rely on this — a real deployment
+# never wires `fc.opa.trigger-abstain` in the attribute bag.
+allow if {
+    input.attributes["fc.opa.trigger-abstain"] == "true"
+    __fc_opa_bridge_nonexistent_builtin__("boom") == true
+}

@@ -194,13 +194,55 @@ fn allow_when_grants_list_non_empty() {
     }
 }
 
-// Abstain branch: the default policy has no path that produces
-// abstain — the bridge only returns `Decision::Abstain` when the
-// `data.fc.allow` query fails outright (a broken policy). That's
-// hard to trigger without rebuilding fc-opa-bridge with a bad
-// policy, so skip until the harness supports swapping the embedded
-// policy at load time. Documented here so the omission is
-// intentional, not an oversight.
+// Abstain branch: the bridge returns `Decision::Abstain` when the
+// `data.fc.allow` query itself errors — the FC-0028 §Security
+// safety valve for a broken policy. The default policy at
+// fc-opa-bridge/policy.rego carries a test-only opt-in rule that
+// calls a nonexistent custom builtin when `fc.opa.trigger-abstain
+// == "true"` is in the attribute bag; regorus accepts the policy
+// at parse-time but errors on eval, taking the bridge's
+// `Err(_) => Decision::Abstain` arm.
+
+#[test]
+fn abstain_when_policy_eval_errors() {
+    let harness = Harness::from_default_path();
+    let ctx = CtxState::new().with_attribute(
+        "fc.opa.trigger-abstain",
+        AttributeValue::String("true".to_string()),
+    );
+    match harness.verify(ctx) {
+        Decision::Abstain => {}
+        Decision::Allow => panic!(
+            "eval-error MUST take the Abstain safety valve, not Allow — check the \
+             bridge's `Err(_) => Decision::Abstain` arm and the policy's opt-in \
+             error-trigger rule"
+        ),
+        Decision::Deny(r) => panic!(
+            "eval-error MUST take Abstain, not Deny — got code={} message={}",
+            r.code, r.message
+        ),
+        Decision::Challenge(_) => panic!("expected Abstain, got Challenge"),
+    }
+}
+
+#[test]
+fn abstain_trigger_only_fires_when_attribute_is_set() {
+    // Negative case: without the opt-in attribute, the
+    // error-triggering rule's body short-circuits at the first
+    // condition and the eval succeeds normally. With no allow rule
+    // matched either, we get Deny — proving the Abstain path is
+    // strictly opt-in and doesn't leak into normal evaluation.
+    let harness = Harness::from_default_path();
+    let ctx = CtxState::new(); // no attributes → no trigger
+    match harness.verify(ctx) {
+        Decision::Deny(_) => {}
+        Decision::Abstain => panic!(
+            "Abstain trigger fired for a bare ctx — the opt-in guard leaked into \
+             normal evaluation"
+        ),
+        other => panic!("expected Deny, got {other:?}"),
+    }
+}
 
 // ── FC-0029 §54 Wait{reqs} emission ─────────────────────────────
 
