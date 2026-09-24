@@ -41,8 +41,8 @@ embed = ["dep:libsqlite3-sys", "dep:sqlite-embed"]
 wit-bindgen = { version = "0.44", features = ["macros"] }
 wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
 libsqlite3-sys = { version = "0.38", optional = true, default-features = false }
-sqlite-embed = { path = "../../sqlite-wasm/sqlite-embed", optional = true }
+sqlite-embed = { path = "../../../../sqlite-wasm/sqlite-embed", optional = true }
 # Shared, DB-agnostic changeset codec + capability declaration. The shim
 # below is GENERATED from this core via the sqlite_shim! / embed_shim! macros.
-changeset-core = { path = "../../../datalink/extensions/changeset-core" }
-datalink-extcore = { path = "../../../datalink/crates/datalink-extcore" }
+changeset-core = { path = "../../../../datalink/extensions/changeset-core" }
+datalink-extcore = { path = "../../../../datalink/crates/datalink-extcore" }

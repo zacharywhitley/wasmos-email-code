@@ -1,0 +1,60 @@
+[workspace]
+resolver = "2"
+
+# WebAssembly implementation of the SQLink SQLite + extension
+# ecosystem. Consolidated into wasmos/ 2026-09-24 as a partial
+# extract of tegmentum/sqlink: the wasm-target crates + WIT
+# contracts + wac composition plans live here; the native side
+# (host runner, sqlink-native binary, sqlink-extension cdylib,
+# sqlink-httpd, sqlink-parsers, sqlite-cas-cache, and the native
+# test suite) remains at ~/git/sqlink/ as a live repo. See the
+# top-level exclude comment in wasmos/Cargo.toml for the
+# cross-boundary path-dep discipline.
+#
+# Sibling submodule repos (kept at ~/git/ per user's consolidation
+# rules): sqlite-wit, sqlite-wasm, tvm-wasm, compression-multiplexer,
+# datalink. wasm-side crates in this workspace reach them via
+# `../../../../<repo>/…` (+2 vs. the pre-extract in-sqlink path
+# for former-submodules, +1 for former-siblings).
+members = [
+    "cli",
+    "sqlink-cli-argv",
+    "extensions/json1",
+    "extensions/csv",
+    "extensions/math",
+    "extensions/crypto",
+    "extensions/uuid",
+    "extensions/regexp",
+    "extensions/stats",
+    "extensions/postgis-bridge",
+    "examples/rust/runnable-sqlite-demo",
+]
+exclude = [
+    # extensions/* with their own [workspace] are intentionally
+    # standalone — matches the pre-extract sqlink layout.
+    "extensions/color",
+    "extensions/formats",
+    "extensions/iban",
+    "extensions/sys-compat",
+    "extensions/list",
+]
+
+# `cargo build` / `cargo test` at this workspace root operates on
+# the wasm-target members; every workspace member here targets
+# wasm32-wasip2 (cli, sqlink-cli-argv) or wasm32-unknown-unknown
+# via its own [package.build-target] / .cargo/config.toml. Build
+# a specific crate explicitly:
+#
+#   cargo build -p sqlite-cli --target wasm32-wasip2
+
+# Workspace-level release-profile tuning. LTO collapses sqlite3 +
+# rust glue + extension thunks across crate boundaries; codegen-units=1
+# unlocks more aggressive inlining at the cost of build parallelism
+# (~30 s slower clean builds, but the cli's hot loop is sqlite3
+# internal code where every fold helps).
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = 3
+debug = false
+strip = true

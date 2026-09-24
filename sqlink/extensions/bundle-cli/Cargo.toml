@@ -42,4 +42,4 @@ blake3 = { version = "1", default-features = false }
 hex = { version = "0.4", default-features = false, features = ["alloc"] }
 # no_std + alloc-only so it compiles for wasm32-wasip2; the
 # `load_args` module behind the std feature stays unbuilt here.
-sqlink-parsers = { path = "../../sqlink-parsers", default-features = false }
+sqlink-parsers = { path = "../../../../sqlink/sqlink-parsers", default-features = false }

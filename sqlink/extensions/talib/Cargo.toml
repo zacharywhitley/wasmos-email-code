@@ -28,5 +28,5 @@ crate-type = ["cdylib", "rlib"]
 wit-bindgen = { version = "0.44", features = ["macros"] }
 wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
 # Shared, DB-agnostic logic + capability declaration (datalink pull-up).
-talib-core = { path = "../../../datalink/extensions/talib-core" }
-datalink-extcore = { path = "../../../datalink/crates/datalink-extcore" }
+talib-core = { path = "../../../../datalink/extensions/talib-core" }
+datalink-extcore = { path = "../../../../datalink/crates/datalink-extcore" }

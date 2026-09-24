@@ -39,7 +39,7 @@ mod wasm_export {
 
     mod bindings {
         wit_bindgen::generate!({
-            path: "../../sqlite-wit/wit/sqlite-extension",
+            path: "../../../../sqlite-wit/wit/sqlite-extension",
             world: "minimal",
             generate_all,
         });

@@ -69,7 +69,7 @@ pub fn stem_one(word: &str, lang: &str) -> Result<String, String> {
 mod wasm_export {
     mod bindings {
         wit_bindgen::generate!({
-            path: "../../sqlite-wit/wit/sqlite-extension",
+            path: "../../../../sqlite-wit/wit/sqlite-extension",
             world: "minimal",
             generate_all,
         });

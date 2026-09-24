@@ -30,5 +30,5 @@ wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
 # capability declaration (datalink pull-up). This shim is GENERATED from
 # the core by datalink-extcore's sqlite_shim! — the same scalar codegen
 # the rest of the catalog uses; no bespoke parser glue.
-ggsql-core = { path = "../../../datalink/extensions/ggsql-core" }
-datalink-extcore = { path = "../../../datalink/crates/datalink-extcore" }
+ggsql-core = { path = "../../../../datalink/extensions/ggsql-core" }
+datalink-extcore = { path = "../../../../datalink/crates/datalink-extcore" }

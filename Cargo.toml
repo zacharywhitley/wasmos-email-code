@@ -182,6 +182,25 @@ exclude = [
     # browser package in vela-wasm consumes detector.wasm at runtime,
     # not the crate source). Nested per convention.
     "feature-creature",
+    # Nested workspace — sqlink/ carries the WebAssembly implementation
+    # of the SQLink SQLite + extension ecosystem (cli, wit contracts,
+    # ~110 extension components, sqlink-cli-argv, wac composition
+    # plans, and the wasm examples). Consolidated 2026-09-24 via
+    # `git filter-repo` on a fresh clone of tegmentum/sqlink to the
+    # extract subset, then `git subtree add --prefix=sqlink` — 459
+    # commits preserved. **Partial extract:** the native side of the
+    # sqlink repo (host, sqlink-native, sqlink-extension, sqlink-httpd,
+    # sqlink-parsers, sqlite-cas-cache, and their tests/tooling)
+    # remains at ~/git/sqlink/ as a live repo, since the user's
+    # boundary was "webassembly implementation only; native with an
+    # embedded wasm runtime remains outside". Cross-boundary path
+    # deps: sqlink-side host/Cargo.toml and fuzz/Cargo.toml reach
+    # outward into wasmos/sqlink/{extensions,sqlink-cli-argv} via
+    # `../../wasmos/sqlink/…`; wasmos-side extensions reach outward
+    # into the still-sibling submodule repos at ~/git/sqlite-wit/,
+    # ~/git/sqlite-wasm/, ~/git/tvm-wasm/,
+    # ~/git/compression-multiplexer/ via `../../../../<repo>/…`.
+    "sqlink",
     # Isolated workspace root — the wasmos-audit-provider crate is a
     # wasm32-wasip2 cdylib built with `cargo build --target wasm32-wasip2`
     # (not `cargo build --workspace`). Its own [workspace] block plus

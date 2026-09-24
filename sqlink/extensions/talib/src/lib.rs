@@ -21,7 +21,7 @@ extern crate alloc;
 mod wasm_export {
     mod bindings {
         wit_bindgen::generate!({
-            path: "../../sqlite-wit/wit/sqlite-extension",
+            path: "../../../../sqlite-wit/wit/sqlite-extension",
             world: "stateful",
             generate_all,
         });
