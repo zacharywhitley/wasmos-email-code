@@ -1,0 +1,27 @@
+[package]
+name = "security-model-v1-invariants"
+description = "FC-0031 §46 Required V1 Invariants — mechanical test suite. Each invariant (I1–I12) is asserted end-to-end through the substrate + integration crates the spec cites."
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dev-dependencies]
+security-model-core                    = { path = "../security-model-core" }
+security-model-wit                     = { path = "../security-model-wit" }
+security-model-compiler                = { path = "../security-model-compiler" }
+security-model-iam                     = { path = "../security-model-iam" }
+security-model-fc-verify               = { path = "../security-model-fc-verify" }
+security-model-interposer              = { path = "../security-model-interposer" }
+security-model-interposer-wasmos       = { path = "../security-model-interposer-wasmos" }
+security-model-predicate-wasmos        = { path = "../security-model-predicate-wasmos" }
+security-model-approval-fc             = { path = "../security-model-approval-fc" }
+fc-authz-cap                           = { path = "../fc-authz-cap" }
+fc-authz-manager                       = { path = "../fc-authz-manager" }
+fc-authz-request                       = { path = "../fc-authz-request" }
+fc-authz-store                         = { path = "../fc-authz-store" }
+fc-manifest                            = { path = "../fc-manifest" }
+wasmos-runtime-api                     = { path = "../../../../runtime/api" }
+async-trait                            = "0.1"
