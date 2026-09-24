@@ -712,19 +712,40 @@ function _lower_CapabilityResult(m, r, p, v) {
     _lower_anon3(m, r, p + 12, v.subfeatures);
 }
 
-const _size_anon5 = 8;
-const _align_anon5 = 4;
-const _elemSize_anon5 = 20;
-const _elemAlign_anon5 = 4;
-const _readElem_anon5 = (m, p) => _lift_CapabilityResult(m, p);
-const _writeElem_anon5 = (m, r, p, v) => { _lower_CapabilityResult(m, r, p, v); };
-function _lift_anon5(m, p) {
+const _size_EnvironmentSnapshot = 6;
+const _align_EnvironmentSnapshot = 1;
+function _lift_EnvironmentSnapshot(m, p) {
+    return {
+        sharedMemory: (_readU8(m, p + 0) !== 0),
+        sharedMemoryTransferable: (_readU8(m, p + 1) !== 0),
+        bigintIntegration: (_readU8(m, p + 2) !== 0),
+        jsStringBuiltins: (_readU8(m, p + 3) !== 0),
+        streamingCompilation: (_readU8(m, p + 4) !== 0),
+        jspi: (_readU8(m, p + 5) !== 0),
+    };
+}
+function _lower_EnvironmentSnapshot(m, r, p, v) {
+    _writeU8(m, p + 0, (v.sharedMemory) ? 1 : 0);
+    _writeU8(m, p + 1, (v.sharedMemoryTransferable) ? 1 : 0);
+    _writeU8(m, p + 2, (v.bigintIntegration) ? 1 : 0);
+    _writeU8(m, p + 3, (v.jsStringBuiltins) ? 1 : 0);
+    _writeU8(m, p + 4, (v.streamingCompilation) ? 1 : 0);
+    _writeU8(m, p + 5, (v.jspi) ? 1 : 0);
+}
+
+const _size_anon6 = 8;
+const _align_anon6 = 4;
+const _elemSize_anon6 = 20;
+const _elemAlign_anon6 = 4;
+const _readElem_anon6 = (m, p) => _lift_CapabilityResult(m, p);
+const _writeElem_anon6 = (m, r, p, v) => { _lower_CapabilityResult(m, r, p, v); };
+function _lift_anon6(m, p) {
     const ptr = _readU32(m, p);
     const len = _readU32(m, p + 4);
-    return _readList(m, ptr, len, _elemSize_anon5, _elemAlign_anon5, _readElem_anon5);
+    return _readList(m, ptr, len, _elemSize_anon6, _elemAlign_anon6, _readElem_anon6);
 }
-function _lower_anon5(m, r, p, v) {
-    const [ptr, len] = _writeList(m, r, v, _elemSize_anon5, _elemAlign_anon5, _writeElem_anon5);
+function _lower_anon6(m, r, p, v) {
+    const [ptr, len] = _writeList(m, r, v, _elemSize_anon6, _elemAlign_anon6, _writeElem_anon6);
     _writeU32(m, p, ptr);
     _writeU32(m, p + 4, len);
 }
@@ -745,7 +766,37 @@ export function createImportBag(impls = {}, memoryProvider) {
     _wasmImports["feature-creature:engine/browser-report@0.2.0"]["detect-browser"] = (...args) => {
         const _memory = _mp.memory(); const _realloc = _mp.realloc;
         const _r = (((impls["feature-creature:engine/browser-report@0.2.0"] ?? {})["detectBrowser"]) ?? (() => { throw new Error("missing import: feature-creature:engine/browser-report@0.2.0.detect-browser"); }))();
-        _lower_anon5(_memory, _realloc, args[0], _r);
+        _lower_anon6(_memory, _realloc, args[0], _r);
+    };
+    _wasmImports["feature-creature:engine/browser-report@0.2.0"]["detect-environment"] = (...args) => {
+        const _memory = _mp.memory(); const _realloc = _mp.realloc;
+        const _r = (((impls["feature-creature:engine/browser-report@0.2.0"] ?? {})["detectEnvironment"]) ?? (() => { throw new Error("missing import: feature-creature:engine/browser-report@0.2.0.detect-environment"); }))();
+        _lower_EnvironmentSnapshot(_memory, _realloc, args[0], _r);
+    };
+    _wasmImports["feature-creature:engine/environment@0.2.0"] = {};
+    _wasmImports["feature-creature:engine/environment@0.2.0"]["shared-memory"] = (...args) => {
+        const _memory = _mp.memory(); const _realloc = _mp.realloc;
+        return ((((impls["feature-creature:engine/environment@0.2.0"] ?? {})["sharedMemory"]) ?? (() => { throw new Error("missing import: feature-creature:engine/environment@0.2.0.shared-memory"); }))()) ? 1 : 0;
+    };
+    _wasmImports["feature-creature:engine/environment@0.2.0"]["shared-memory-transferable"] = (...args) => {
+        const _memory = _mp.memory(); const _realloc = _mp.realloc;
+        return ((((impls["feature-creature:engine/environment@0.2.0"] ?? {})["sharedMemoryTransferable"]) ?? (() => { throw new Error("missing import: feature-creature:engine/environment@0.2.0.shared-memory-transferable"); }))()) ? 1 : 0;
+    };
+    _wasmImports["feature-creature:engine/environment@0.2.0"]["bigint-integration"] = (...args) => {
+        const _memory = _mp.memory(); const _realloc = _mp.realloc;
+        return ((((impls["feature-creature:engine/environment@0.2.0"] ?? {})["bigintIntegration"]) ?? (() => { throw new Error("missing import: feature-creature:engine/environment@0.2.0.bigint-integration"); }))()) ? 1 : 0;
+    };
+    _wasmImports["feature-creature:engine/environment@0.2.0"]["js-string-builtins"] = (...args) => {
+        const _memory = _mp.memory(); const _realloc = _mp.realloc;
+        return ((((impls["feature-creature:engine/environment@0.2.0"] ?? {})["jsStringBuiltins"]) ?? (() => { throw new Error("missing import: feature-creature:engine/environment@0.2.0.js-string-builtins"); }))()) ? 1 : 0;
+    };
+    _wasmImports["feature-creature:engine/environment@0.2.0"]["streaming-compilation"] = (...args) => {
+        const _memory = _mp.memory(); const _realloc = _mp.realloc;
+        return ((((impls["feature-creature:engine/environment@0.2.0"] ?? {})["streamingCompilation"]) ?? (() => { throw new Error("missing import: feature-creature:engine/environment@0.2.0.streaming-compilation"); }))()) ? 1 : 0;
+    };
+    _wasmImports["feature-creature:engine/environment@0.2.0"]["jspi"] = (...args) => {
+        const _memory = _mp.memory(); const _realloc = _mp.realloc;
+        return ((((impls["feature-creature:engine/environment@0.2.0"] ?? {})["jspi"]) ?? (() => { throw new Error("missing import: feature-creature:engine/environment@0.2.0.jspi"); }))()) ? 1 : 0;
     };
     return _wasmImports;
 }

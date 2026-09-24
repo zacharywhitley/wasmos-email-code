@@ -595,6 +595,28 @@ function _decode_capability_result(v) {
     };
 }
 
+function _encode_environment_snapshot(x) {
+    return { tag: "record", fields: [
+        { name: "shared-memory", value: _encBool(x["sharedMemory"]) },
+        { name: "shared-memory-transferable", value: _encBool(x["sharedMemoryTransferable"]) },
+        { name: "bigint-integration", value: _encBool(x["bigintIntegration"]) },
+        { name: "js-string-builtins", value: _encBool(x["jsStringBuiltins"]) },
+        { name: "streaming-compilation", value: _encBool(x["streamingCompilation"]) },
+        { name: "jspi", value: _encBool(x["jspi"]) },
+    ] };
+}
+function _decode_environment_snapshot(v) {
+    _requireTag(v, "record", "environment-snapshot");
+    return {
+        sharedMemory: _asBool(_fieldByName(v.fields, "shared-memory")),
+        sharedMemoryTransferable: _asBool(_fieldByName(v.fields, "shared-memory-transferable")),
+        bigintIntegration: _asBool(_fieldByName(v.fields, "bigint-integration")),
+        jsStringBuiltins: _asBool(_fieldByName(v.fields, "js-string-builtins")),
+        streamingCompilation: _asBool(_fieldByName(v.fields, "streaming-compilation")),
+        jspi: _asBool(_fieldByName(v.fields, "jspi")),
+    };
+}
+
 // ---- bindRuntimeGuest -----------------------------------------------
 
 /**
@@ -620,6 +642,16 @@ export function bindRuntimeGuest(driver, instanceHandle) {
             if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
             const _v = _vs[0];
             return _asList(_v).map(((_v) => (_decode_capability_result(_v))));
+        },
+        async detectEnvironment() {
+            const _args = encodeFrame([
+            ]);
+            const _raw = await driver.callExport(instanceHandle, "feature-creature:engine/browser-report@0.2.0#detect-environment", _args);
+            const _vs = decodeFrame(_raw);
+            if (_vs.length === 0) return undefined;
+            if (_vs.length !== 1) throw new _JsError("runtime-guest: expected 1 return, got " + _vs.length);
+            const _v = _vs[0];
+            return _decode_environment_snapshot(_v);
         },
     });
     return _api;
@@ -678,7 +710,7 @@ export function registerHostProviders(driver, impls = {}, opts = {}) {
     }
     {
         const _iface = "feature-creature:engine/browser-report@0.2.0";
-        const _providerHandle = driver.registerHostProvider(_iface, 1);
+        const _providerHandle = driver.registerHostProvider(_iface, 2);
         const _impl = impls[_iface] ?? impls["feature-creature:engine/browser-report@0.2.0"] ?? {};
         const _handlers = {};
         _handlers["detect-browser"] = (_vals) => {
@@ -687,7 +719,69 @@ export function registerHostProviders(driver, impls = {}, opts = {}) {
             if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([{ tag: "list", items: Array.from(_v, ((_x) => (_encode_capability_result(_x)))) }])); }
             return encodeFrame([{ tag: "list", items: Array.from(_r, ((_x) => (_encode_capability_result(_x)))) }]);
         };
-        const _positional = ["detect-browser"];
+        _handlers["detect-environment"] = (_vals) => {
+            if (typeof _impl["detectEnvironment"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "detectEnvironment");
+            const _r = _impl["detectEnvironment"]();
+            if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encode_environment_snapshot(_v)])); }
+            return encodeFrame([_encode_environment_snapshot(_r)]);
+        };
+        const _positional = ["detect-browser", "detect-environment"];
+        let _funcNames = null;
+        driver.registerRouter(_providerHandle, (funcIdx, argsFrame) => {
+            const _vals = decodeFrame(argsFrame);
+            if (_funcNames === null) {
+                _funcNames = (_resolveFuncNames && _resolveFuncNames(_iface)) || _positional;
+            }
+            const _name = _funcNames[funcIdx];
+            if (_name === undefined) throw new _JsError("registerHostProviders(" + _iface + "): funcIdx " + funcIdx + " out of range (funcNames.length=" + _funcNames.length + ")");
+            const _h = _handlers[_name];
+            if (_h === undefined) throw new _JsError("registerHostProviders(" + _iface + "): no handler for name " + _name + " at funcIdx " + funcIdx);
+            return _h(_vals);
+        });
+        _handles[_iface] = _providerHandle;
+    }
+    {
+        const _iface = "feature-creature:engine/environment@0.2.0";
+        const _providerHandle = driver.registerHostProvider(_iface, 6);
+        const _impl = impls[_iface] ?? impls["feature-creature:engine/environment@0.2.0"] ?? {};
+        const _handlers = {};
+        _handlers["shared-memory"] = (_vals) => {
+            if (typeof _impl["sharedMemory"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "sharedMemory");
+            const _r = _impl["sharedMemory"]();
+            if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encBool(_v)])); }
+            return encodeFrame([_encBool(_r)]);
+        };
+        _handlers["shared-memory-transferable"] = (_vals) => {
+            if (typeof _impl["sharedMemoryTransferable"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "sharedMemoryTransferable");
+            const _r = _impl["sharedMemoryTransferable"]();
+            if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encBool(_v)])); }
+            return encodeFrame([_encBool(_r)]);
+        };
+        _handlers["bigint-integration"] = (_vals) => {
+            if (typeof _impl["bigintIntegration"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "bigintIntegration");
+            const _r = _impl["bigintIntegration"]();
+            if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encBool(_v)])); }
+            return encodeFrame([_encBool(_r)]);
+        };
+        _handlers["js-string-builtins"] = (_vals) => {
+            if (typeof _impl["jsStringBuiltins"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "jsStringBuiltins");
+            const _r = _impl["jsStringBuiltins"]();
+            if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encBool(_v)])); }
+            return encodeFrame([_encBool(_r)]);
+        };
+        _handlers["streaming-compilation"] = (_vals) => {
+            if (typeof _impl["streamingCompilation"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "streamingCompilation");
+            const _r = _impl["streamingCompilation"]();
+            if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encBool(_v)])); }
+            return encodeFrame([_encBool(_r)]);
+        };
+        _handlers["jspi"] = (_vals) => {
+            if (typeof _impl["jspi"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "jspi");
+            const _r = _impl["jspi"]();
+            if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encBool(_v)])); }
+            return encodeFrame([_encBool(_r)]);
+        };
+        const _positional = ["shared-memory", "shared-memory-transferable", "bigint-integration", "js-string-builtins", "streaming-compilation", "jspi"];
         let _funcNames = null;
         driver.registerRouter(_providerHandle, (funcIdx, argsFrame) => {
             const _vals = decodeFrame(argsFrame);

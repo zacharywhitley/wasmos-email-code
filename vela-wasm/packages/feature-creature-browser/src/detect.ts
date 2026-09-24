@@ -1,18 +1,22 @@
 // Boot the browser-detector wasm component and run one detection pass.
 //
 // Flow:
-//   1. Fresh-boot the wasm-cm runtime-guest interpreter from bytes the
+//   1. Pre-compute the six environment probes (SharedArrayBuffer, JSPI,
+//      JS String Builtins, streaming compilation, BigInt-i64, SAB-
+//      transferable). Some are inherently async — the WIT declares them
+//      as sync bool-returning funcs, so we cache the results before boot
+//      and expose sync wrappers to the wasm imports.
+//   2. Fresh-boot the wasm-cm runtime-guest interpreter from bytes the
 //      caller supplies (@tegmentum/wasmos-browser's `wasmcm_runtime_guest.wasm`
 //      is the canonical asset). The runtime-guest is what actually parses
 //      + instantiates component-model wasm inside the page.
-//   2. Register the `browser-probe` import provider on the runtime-guest
-//      driver, bridging feature-creature's WIT to the ProbeRegistry
-//      via `makeBrowserProbeImpls`.
-//   3. Boot the browser-detector component ON TOP of the runtime-guest
-//      bundle (reusing the interpreter — cheaper than re-booting), passing
-//      the provider handle as the sole import binding.
-//   4. Call `detectBrowser()` on the typed export surface and return the
-//      resulting `CapabilityResult[]`.
+//   3. Register both host-provider bags on the runtime-guest driver: the
+//      browser-probe bridge (dispatching to the ProbeRegistry) and the
+//      environment bag (reading from the pre-computed cache).
+//   4. Boot the browser-detector component ON TOP of the runtime-guest
+//      bundle (reusing the interpreter — cheaper than re-booting).
+//   5. Call `detectBrowser()` + `detectEnvironment()` on the typed export
+//      surface and return both.
 
 import {
   bootComponentGuest,
@@ -24,10 +28,18 @@ import {
   bindRuntimeGuest,
   registerHostProviders,
 } from "./generated/browser-detector.runtime-guest.mjs";
-import type { CapabilityResult } from "./generated/browser-detector.runtime-guest.mjs";
+import type {
+  CapabilityResult,
+  EnvironmentSnapshot,
+} from "./generated/browser-detector.runtime-guest.mjs";
 
 import { makeBrowserProbeImpls } from "./probe-import.js";
 import type { ProbeEnv, ProbeRegistry } from "./probe-registry.js";
+import {
+  makeEnvironmentImpls,
+  runDefaultEnvironmentProbes,
+  type EnvironmentSnapshotBooleans,
+} from "./environment-probes.js";
 
 /**
  * Interface names declared by the `browser-detector` world in
@@ -39,6 +51,7 @@ const BROWSER_PROBE_INTERFACE =
   "feature-creature:engine/browser-probe@0.2.0";
 const BROWSER_REPORT_INTERFACE =
   "feature-creature:engine/browser-report@0.2.0";
+const ENVIRONMENT_INTERFACE = "feature-creature:engine/environment@0.2.0";
 
 export interface DetectBrowserOptions {
   /** The `browser-detector` wasm component (encoded, not a raw core module). */
@@ -46,9 +59,7 @@ export interface DetectBrowserOptions {
   /**
    * The wasm-cm runtime-guest interpreter bytes. Ship this from
    * `@tegmentum/wasmos-browser/runtime-guest/wasmcm_runtime_guest.wasm`
-   * or a precompiled module of the same. Passing a pre-booted
-   * runtime-guest bundle for reuse across several detector runs is a
-   * future optimisation — keep this API path simple for now.
+   * or a precompiled module of the same.
    */
   runtimeGuestBytes: Uint8Array | ArrayBuffer | WebAssembly.Module;
   /** Probe registry keyed by browser:* WIT package identifier. */
@@ -60,6 +71,23 @@ export interface DetectBrowserOptions {
    * relevant substitutes.
    */
   env?: ProbeEnv;
+  /**
+   * Pre-computed environment snapshot to feed into the WIT `environment`
+   * import. If omitted, `runDefaultEnvironmentProbes(globalThis)` is
+   * invoked before the wasm boot. Supply an explicit value when the
+   * caller wants to inject a mock or share a cache across runs.
+   */
+  environment?: EnvironmentSnapshotBooleans;
+}
+
+/**
+ * Combined result of one detection pass. `browser` is the tri-state
+ * list mirroring the guest-side catalog; `environment` is the packed
+ * six-field snapshot the guest returns via `detect-environment`.
+ */
+export interface DetectionResult {
+  browser: CapabilityResult[];
+  environment: EnvironmentSnapshot;
 }
 
 /**
@@ -69,7 +97,7 @@ export interface DetectBrowserOptions {
  */
 export async function detectBrowser(
   options: DetectBrowserOptions,
-): Promise<CapabilityResult[]> {
+): Promise<DetectionResult> {
   const {
     componentBytes,
     runtimeGuestBytes,
@@ -77,12 +105,18 @@ export async function detectBrowser(
     env = defaultEnv(),
   } = options;
 
-  // JSPI-off: feature-creature's `browser-probe.probe` is declared as a
-  // synchronous WIT `func`, and every registered per-package probe returns
-  // a plain record. There is nothing to suspend on, and forcing the sync
-  // driver keeps the type surface narrow — the generated
-  // `registerHostProviders` / `bindRuntimeGuest` are typed against
-  // `RuntimeGuestDriver`, not the JSPI-widened union.
+  // The WIT declares each environment probe as a sync bool-returning
+  // func, but the actual JS implementations for SAB-transferable, BigInt
+  // integration, JSPI, and js-string-builtins are inherently async
+  // (MessageChannel round-trip, live wasm instantiate). Pre-compute
+  // before boot and hand sync wrappers to the wasm import bag.
+  const environmentCache =
+    options.environment ?? (await runDefaultEnvironmentProbes());
+
+  // JSPI-off: every WIT import here is a plain sync func returning a
+  // record or boolean. Forcing the sync driver keeps the type surface
+  // narrow — `registerHostProviders` / `bindRuntimeGuest` are typed
+  // against `RuntimeGuestDriver`, not the JSPI-widened union.
   const runtimeBoot: RuntimeGuestBoot = await bootRuntimeGuest(
     runtimeGuestBytes,
     { jspi: false },
@@ -90,6 +124,7 @@ export async function detectBrowser(
 
   const impls = {
     [BROWSER_PROBE_INTERFACE]: makeBrowserProbeImpls(registry, env),
+    [ENVIRONMENT_INTERFACE]: makeEnvironmentImpls(environmentCache),
   };
   const providerHandles = registerHostProviders(runtimeBoot.driver, impls);
   const imports = Object.entries(providerHandles).map(
@@ -106,7 +141,18 @@ export async function detectBrowser(
     componentBoot.driver,
     componentBoot.instanceHandle,
   );
-  return exportsBag[BROWSER_REPORT_INTERFACE].detectBrowser();
+  const bag = exportsBag[BROWSER_REPORT_INTERFACE];
+  // The runtime-guest .d.ts types both exports as `Promise<T>` even
+  // under the sync driver (the widened JSPI-any typedef doesn't split
+  // by driver mode). Under jspi:false the driver actually calls
+  // synchronously, but the compile-time type is Promise-shaped so we
+  // await both — a no-op on the sync path, still correct if the caller
+  // ever flips to JSPI.
+  const [browser, environment] = await Promise.all([
+    bag.detectBrowser(),
+    bag.detectEnvironment(),
+  ]);
+  return { browser, environment };
 }
 
 function defaultEnv(): ProbeEnv {

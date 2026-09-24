@@ -25,9 +25,19 @@ export interface CapabilityResult {
     subfeatures: SubfeatureResult[];
 }
 
+export interface EnvironmentSnapshot {
+    sharedMemory: boolean;
+    sharedMemoryTransferable: boolean;
+    bigintIntegration: boolean;
+    jsStringBuiltins: boolean;
+    streamingCompilation: boolean;
+    jspi: boolean;
+}
+
 export interface BrowserDetectorExports {
     "feature-creature:engine/browser-report@0.2.0": {
         detectBrowser(): Promise<CapabilityResult[]>;
+        detectEnvironment(): Promise<EnvironmentSnapshot>;
     };
 }
 
@@ -39,6 +49,15 @@ export interface BrowserDetectorImports {
     };
     "feature-creature:engine/browser-report@0.2.0"?: {
         "detectBrowser"(): CapabilityResult[];
+        "detectEnvironment"(): EnvironmentSnapshot;
+    };
+    "feature-creature:engine/environment@0.2.0"?: {
+        "sharedMemory"(): boolean;
+        "sharedMemoryTransferable"(): boolean;
+        "bigintIntegration"(): boolean;
+        "jsStringBuiltins"(): boolean;
+        "streamingCompilation"(): boolean;
+        "jspi"(): boolean;
     };
 }
 

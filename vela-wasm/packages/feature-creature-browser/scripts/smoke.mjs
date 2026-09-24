@@ -70,7 +70,7 @@ const env = {
   document: typeof document !== "undefined" ? document : undefined,
 };
 
-const results = await detectBrowser({
+const { browser: results, environment } = await detectBrowser({
   componentBytes,
   runtimeGuestBytes,
   registry,
@@ -83,4 +83,8 @@ for (const r of results) {
     ? ` [${r.subfeatures.map((s) => `${s.name}=${s.state}`).join(", ")}]`
     : "";
   console.log(`  ${r.package_.padEnd(38)} ${r.state}${subs}`);
+}
+console.log("\nenvironment snapshot:");
+for (const [name, value] of Object.entries(environment)) {
+  console.log(`  ${name.padEnd(30)} ${value}`);
 }

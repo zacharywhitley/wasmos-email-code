@@ -38,7 +38,13 @@
 //     }
 
 export { detectBrowser } from "./detect.js";
-export type { DetectBrowserOptions } from "./detect.js";
+export type { DetectBrowserOptions, DetectionResult } from "./detect.js";
+
+export {
+  makeEnvironmentImpls,
+  runDefaultEnvironmentProbes,
+} from "./environment-probes.js";
+export type { EnvironmentSnapshotBooleans } from "./environment-probes.js";
 
 export { BUILTIN_PROBES, registerBuiltinProbes } from "./builtin-probes.js";
 

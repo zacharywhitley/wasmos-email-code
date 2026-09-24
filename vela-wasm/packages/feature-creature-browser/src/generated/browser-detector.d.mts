@@ -14,17 +14,37 @@ export interface CapabilityResult {
     subfeatures: SubfeatureResult[];
 }
 
+export interface EnvironmentSnapshot {
+    sharedMemory: boolean;
+    sharedMemoryTransferable: boolean;
+    bigintIntegration: boolean;
+    jsStringBuiltins: boolean;
+    streamingCompilation: boolean;
+    jspi: boolean;
+}
+
 export interface FeatureCreatureEngineBrowserProbe {
     probe: (pkg: string) => CapabilityResult;
 }
 
 export interface FeatureCreatureEngineBrowserReport {
     detectBrowser: () => CapabilityResult[];
+    detectEnvironment: () => EnvironmentSnapshot;
+}
+
+export interface FeatureCreatureEngineEnvironment {
+    sharedMemory: () => boolean;
+    sharedMemoryTransferable: () => boolean;
+    bigintIntegration: () => boolean;
+    jsStringBuiltins: () => boolean;
+    streamingCompilation: () => boolean;
+    jspi: () => boolean;
 }
 
 export interface Imports {
     "feature-creature:engine/browser-probe@0.2.0": FeatureCreatureEngineBrowserProbe;
     "feature-creature:engine/browser-report@0.2.0": FeatureCreatureEngineBrowserReport;
+    "feature-creature:engine/environment@0.2.0": FeatureCreatureEngineEnvironment;
 }
 
 export interface Exports {
