@@ -1,0 +1,12 @@
+[package]
+name = "fc-authz-metrics-prometheus"
+description = "FC-0029 §59 authorization-metrics Prometheus text-exposition reporter. Formats an fc-authz-metrics `AuthzMetricsSnapshot` into a Prometheus text-format string ready for a /metrics endpoint. Zero external deps by design — the parent crate deliberately keeps the substrate reporter-agnostic; this crate owns the wire form."
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+fc-authz-metrics = { path = "../fc-authz-metrics" }
