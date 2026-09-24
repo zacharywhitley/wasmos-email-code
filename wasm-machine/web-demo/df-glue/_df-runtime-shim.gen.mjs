@@ -774,7 +774,7 @@ export function registerHostProviders(driver, impls = {}, opts = {}) {
     }
     {
         const _iface = "df:runtime/spill-store@0.1.0";
-        const _providerHandle = driver.registerHostProvider(_iface, 6);
+        const _providerHandle = driver.registerHostProvider(_iface, 5);
         const _impl = impls[_iface] ?? impls["df:runtime/spill-store@0.1.0"] ?? {};
         const _handlers = {};
         _handlers["store-blob"] = (_vals) => {
@@ -804,12 +804,16 @@ export function registerHostProviders(driver, impls = {}, opts = {}) {
             if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encU64(_v)])); }
             return encodeFrame([_encU64(_r)]);
         };
-        _handlers["memory-budget"] = (_vals) => {
-            if (typeof _impl["memoryBudget"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "memoryBudget");
-            const _r = _impl["memoryBudget"]();
-            if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encU64(_v)])); }
-            return encodeFrame([_encU64(_r)]);
-        };
+        // Slice 6c fix (2026-09-24): dropped `memory-budget` — it was
+        // in the wit-js-bindgen output from an older spill-store WIT
+        // revision. The current WIT (imported by browser-host as of
+        // wit-bindgen 0.44) declares only 5 functions and set-budget
+        // sits at funcIdx=4. Leaving memory-budget in the _positional
+        // list shifted set-budget to idx=5, so the wasm's idx=4 call
+        // routed to memory-budget's handler — which returned u64 for
+        // a declared-void func, tripping "declared no result but
+        // dispatcher returned 1 values" inside with_local's plan-mode
+        // canon-lower trampoline.
         _handlers["set-budget"] = (_vals) => {
             const _arg0 = _asU64(_vals[0]);
             if (typeof _impl["setBudget"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "setBudget");
@@ -818,7 +822,7 @@ export function registerHostProviders(driver, impls = {}, opts = {}) {
             void _r;
             return encodeFrame([]);
         };
-        const _positional = ["store-blob", "load-blob", "drop-blob", "resident-bytes", "memory-budget", "set-budget"];
+        const _positional = ["store-blob", "load-blob", "drop-blob", "resident-bytes", "set-budget"];
         let _funcNames = null;
         driver.registerRouter(_providerHandle, (funcIdx, argsFrame) => {
             const _vals = decodeFrame(argsFrame);
