@@ -42,6 +42,7 @@ use std::path::PathBuf;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 
 pub mod audit;
+pub mod authz;
 pub mod conform;
 pub mod delegate;
 pub mod inspect;
@@ -98,6 +99,22 @@ pub enum Command {
     /// Assemble a signed delegate `.fc` envelope from a parent envelope
     /// plus a JSON delegation spec plus a signing key.
     Delegate(DelegateArgs),
+    /// FC-0029 §17 durable-request query — enumerate, filter, or
+    /// inspect authorization requests in a persisted store.
+    #[command(subcommand)]
+    Request(RequestCommand),
+    /// FC-0029 §17 — submit a satisfied value for a requirement on
+    /// a Waiting authorization request. Reads / mutates a store
+    /// file directly.
+    Respond(authz::RespondArgs),
+}
+
+/// Subcommands under `fc request`.
+#[derive(Debug, Subcommand)]
+pub enum RequestCommand {
+    /// List the requests in a store, optionally filtered to those
+    /// currently Waiting.
+    List(authz::RequestListArgs),
 }
 
 /// Subcommands under `fc revoke`.
@@ -841,6 +858,10 @@ pub fn run(cli: Cli, stdout: &mut dyn std::io::Write, stderr: &mut dyn std::io::
             None => issue::run(&args, stdout, stderr),
         },
         Command::Delegate(args) => delegate::run(&args, stdout, stderr),
+        Command::Request(RequestCommand::List(args)) => {
+            authz::run_list(&args, stdout, stderr)
+        }
+        Command::Respond(args) => authz::run_respond(&args, stdout, stderr),
     }
 }
 

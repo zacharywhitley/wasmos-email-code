@@ -350,6 +350,21 @@ impl MemoryAuthorizationStore {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    /// Enumerate every request id currently in the store, sorted
+    /// deterministically. Convenience for CLI enumeration (`fc
+    /// request list`) and diagnostic tooling. Order matches the
+    /// `BTreeMap` iteration order, so callers can rely on stable
+    /// output across identical snapshots.
+    pub fn ids(&self) -> Vec<RequestId> {
+        self.inner
+            .lock()
+            .expect("MemoryStore mutex poisoned")
+            .requests
+            .keys()
+            .cloned()
+            .collect()
+    }
 }
 
 impl AuthorizationStore for MemoryAuthorizationStore {

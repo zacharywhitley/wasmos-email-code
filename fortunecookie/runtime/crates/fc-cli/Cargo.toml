@@ -64,6 +64,13 @@ ureq = { version = "2", default-features = false, features = ["tls"] }
 # with the real check.
 fc-constraints      = { path = "../fc-constraints" }
 fc-broker           = { path = "../fc-broker" }
+# FC-0029 §17/§22 CLI subcommands: `fc respond` submits values to
+# requirements on a locally-persisted MemoryAuthorizationStore;
+# `fc request list` enumerates requests. Both talk to the store
+# directly (not a running daemon) so the CLI works in operator +
+# test contexts without needing a separate service.
+fc-authz-store      = { path = "../fc-authz-store" }
+fc-authz-request    = { path = "../fc-authz-request" }
 # FC-0031 §6: the `--security-model` flag on `fc issue` / `fc delegate`
 # accepts a 64-hex ModelId and threads it into `Manifest.security_model_id`;
 # `fc inspect` renders the same id back out. Only ModelId parsing/rendering
@@ -101,6 +108,11 @@ hex.workspace  = true
 coset.workspace = true
 ciborium.workspace = true
 tempfile.workspace = true
+# FC-0029 CLI integration tests: seed a real MemoryAuthorizationStore
+# and drive it through `fc request list` / `fc respond`.
+fc-authz-manager  = { path = "../fc-authz-manager" }
+fc-resolver       = { path = "../fc-resolver" }
+fc-resolver-test  = { path = "../fc-resolver-test" }
 # `insta` powers the `tests/help_snapshots.rs` snapshot suite. Each test
 # runs `fc <sub> --help` as a subprocess and diffs the captured stdout
 # against a committed `.snap` baseline under `tests/snapshots/`, so any
