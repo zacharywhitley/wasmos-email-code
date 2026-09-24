@@ -39,6 +39,15 @@ fc-runtime          = { path = "../fc-runtime" }
 # slice lands the wire-up as parallel infrastructure so the executor
 # can switch over one interface at a time.
 fc-runtime-host     = { path = "../fc-runtime-host" }
+# FC-0029 §22 — the runtime-neutral RequestsHost (`#[host_iface(sync)]`
+# over a WakingManager). The `wasmos_install` module below hosts an
+# `install_requests_via_wasmos` helper that plumbs an `Arc<RequestsHost>`
+# onto a wasmtime linker at
+# `fortunecookie:authorization-request/requests@0.1.0` — parallels the
+# other FortuneCookie sibling-package install helpers. Feature-gate the
+# `wasmos-host-bindings` slice so the WitRecord derives + host_iface
+# emit only when we actually reach for them.
+fc-authz-wasi       = { path = "../fc-authz-wasi", features = ["wasmos-host-bindings"] }
 # wasmos-runtime-api — the RuntimeResult + SyncHostCall trait the
 # sync-bridge install fns take. Pulled in explicitly so the
 # `wasmos_install` module can reference the trait; other consumers

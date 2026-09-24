@@ -55,14 +55,21 @@
 
 use std::sync::Arc;
 
+use fc_authz_wasi::wasmos_bindings::RequestsHost;
 use fc_runtime_host::{
     CtxHost, GrantsHost, RegistryHost, SignaturesHost, CONTEXT_INTERFACE_NAME,
     GRANTS_INTERFACE_NAME, REGISTRY_INTERFACE_NAME, SIGNATURES_INTERFACE_NAME,
 };
 use wasmos_runtime_api::{RuntimeResult, SyncHostCall};
-use wasmos_runtime_wasmtime_v48::{sync_bridge, sync_bridge_resource};
 use wasmos_runtime_wasmtime_v48::sync_bridge_resource::InstalledResources;
+use wasmos_runtime_wasmtime_v48::{sync_bridge, sync_bridge_resource};
 use wasmtime::component::{Component, Linker};
+
+/// Canonical WIT identity of the FC-0029 §22 `requests` interface —
+/// mirrors the `INTERFACE_NAME` constants exported by
+/// `fc_runtime_host` for the other FortuneCookie sibling packages.
+pub const REQUESTS_INTERFACE_NAME: &str =
+    "fortunecookie:authorization-request/requests@0.1.0";
 
 /// Install `fortunecookie:authorization/grants@0.1.0` onto `linker`
 /// via the wasmos sync stateless bridge.
@@ -150,6 +157,45 @@ pub fn install_context_via_wasmos<S: Send + 'static>(
     )
 }
 
+/// FC-0029 §22 — install
+/// `fortunecookie:authorization-request/requests@0.1.0` onto
+/// `linker` via the wasmos sync stateless bridge.
+///
+/// [`RequestsHost`] carries an
+/// [`fc_authz_wasi::WakingManager`] handle; every guest call the
+/// bridge dispatches (`authorize`, `submit-fact`, `cancel`,
+/// `expire`, `get-state`, `derive-operation-hash`, …) reaches the
+/// same [`fc_authz_manager::AuthorizationRequestManager`] the host
+/// otherwise owns, so the guest observes state consistent with any
+/// out-of-band callers (CLI daemon, direct manager API, other
+/// guests sharing the WakingManager).
+///
+/// No-op when `component` does not import the interface — the
+/// bridge inspects `component`'s imports and skips silently. This
+/// matches the pattern of every other `install_*_via_wasmos` helper
+/// in this module, so a caller that always calls this helper (even
+/// when the current guest doesn't need it) pays only the linker
+/// walk.
+///
+/// Wiring this into `WasmtimeExecutor::prepare_pre` alongside the
+/// other four sibling-package installs is the outstanding
+/// end-to-end acceptance-test step for FC-0029 Phase 1; the helper
+/// itself is the runtime-agnostic bridge point.
+pub fn install_requests_via_wasmos<S: Send + 'static>(
+    engine: &wasmtime::Engine,
+    linker: &mut Linker<S>,
+    component: &Component,
+    host: Arc<RequestsHost>,
+) -> RuntimeResult<()> {
+    sync_bridge::install_stateless_host_call(
+        engine,
+        linker,
+        component,
+        REQUESTS_INTERFACE_NAME,
+        host as Arc<dyn SyncHostCall>,
+    )
+}
+
 /// Convenience: install every wasmos-side host at once. Returns the
 /// [`InstalledResources`] handle from the context bridge so the
 /// caller can mint the ctx handle it threads into role exports.
@@ -211,5 +257,26 @@ mod tests {
         }
         // Nothing to run — the compile-time check is the payload.
         let _ = _accepts::<()>;
+    }
+
+    /// Companion to the above for FC-0029 §22
+    /// [`install_requests_via_wasmos`]. Compile-time signature check
+    /// only — asserts the helper is generic over `S: Send + 'static`
+    /// via a function pointer reference. Full runtime construction
+    /// of `Arc<RequestsHost>` requires an `AuthorizationRequestManager`
+    /// dev-dep, which lives one level up (executor integration
+    /// tests) rather than in this substrate crate.
+    #[test]
+    fn install_requests_helper_is_generic_over_store_data() {
+        fn _accepts<S: Send + 'static>() {
+            let _fn_ptr: fn(
+                &wasmtime::Engine,
+                &mut Linker<S>,
+                &Component,
+                Arc<RequestsHost>,
+            ) -> RuntimeResult<()> = install_requests_via_wasmos::<S>;
+        }
+        let _ = _accepts::<()>;
+        let _ = _accepts::<u32>;
     }
 }
