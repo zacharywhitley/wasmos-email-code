@@ -815,6 +815,503 @@ function probeWebTransportSubs(): { state: SubState; subfeatures: Record<string,
   };
 }
 
+// -------------------------------------------------------------------
+// Second batch of taxonomies. Same shape as the ones above, condensed
+// where the API surface is uniform. Each function returns
+// { state, subfeatures } — the surrounding `registerBuiltinProbes`
+// contract is unchanged.
+// -------------------------------------------------------------------
+
+type Sub = Record<string, SubState>;
+
+function sf(names: readonly string[], picks: Sub): { state: SubState; subfeatures: Sub } {
+  const out: Sub = {};
+  for (const n of names) out[n] = picks[n] ?? "browser-missing";
+  return { state: "available", subfeatures: out };
+}
+const miss = (names: readonly string[]): { state: SubState; subfeatures: Sub } =>
+  ({ state: "browser-missing", subfeatures: forAllSub(names, "browser-missing") });
+
+const ANIM_SUBS = ["basic", "timeline", "keyframe-effect", "group-effects"] as const;
+function probeAnimation() {
+  const g = globalThis as unknown as {
+    Element?: { prototype?: { animate?: unknown } };
+    DocumentTimeline?: unknown;
+    KeyframeEffect?: unknown;
+    GroupEffect?: unknown;
+  };
+  if (typeof g.Element?.prototype?.animate !== "function") return miss(ANIM_SUBS);
+  return sf(ANIM_SUBS, {
+    basic: "available",
+    timeline: typeof g.DocumentTimeline === "function" ? "available" : "browser-missing",
+    "keyframe-effect": typeof g.KeyframeEffect === "function" ? "available" : "browser-missing",
+    "group-effects": typeof g.GroupEffect === "function" ? "available" : "browser-missing",
+  });
+}
+
+const CACHE_SUBS = ["basic", "open", "match", "keys", "delete"] as const;
+function probeCache() {
+  const c = (globalThis as unknown as {
+    caches?: { open?: unknown; match?: unknown; keys?: unknown; delete?: unknown };
+  }).caches;
+  if (!c) return miss(CACHE_SUBS);
+  return sf(CACHE_SUBS, {
+    basic: "available",
+    open: typeof c.open === "function" ? "available" : "browser-missing",
+    match: typeof c.match === "function" ? "available" : "browser-missing",
+    keys: typeof c.keys === "function" ? "available" : "browser-missing",
+    delete: typeof c.delete === "function" ? "available" : "browser-missing",
+  });
+}
+
+const CANVAS_SUBS = ["basic", "context-2d", "offscreen", "image-data", "blob-export"] as const;
+function probeCanvas() {
+  const g = globalThis as unknown as {
+    HTMLCanvasElement?: Function & { prototype?: { getContext?: unknown; toBlob?: unknown } };
+    OffscreenCanvas?: unknown;
+    ImageData?: unknown;
+  };
+  const HC = g.HTMLCanvasElement;
+  if (typeof HC !== "function") return miss(CANVAS_SUBS);
+  const proto = (HC as { prototype?: { getContext?: unknown; toBlob?: unknown } }).prototype;
+  return sf(CANVAS_SUBS, {
+    basic: "available",
+    "context-2d": typeof proto?.getContext === "function" ? "available" : "browser-missing",
+    offscreen: typeof g.OffscreenCanvas === "function" ? "available" : "browser-missing",
+    "image-data": typeof g.ImageData === "function" ? "available" : "browser-missing",
+    "blob-export": typeof proto?.toBlob === "function" ? "available" : "browser-missing",
+  });
+}
+
+const CLIP_SUBS = ["basic", "read-text", "write-text", "read-items", "write-items"] as const;
+function probeClipboard() {
+  const c = (globalThis as unknown as {
+    navigator?: { clipboard?: { readText?: unknown; writeText?: unknown; read?: unknown; write?: unknown } };
+  }).navigator?.clipboard;
+  if (!c) return miss(CLIP_SUBS);
+  return sf(CLIP_SUBS, {
+    basic: "available",
+    "read-text": typeof c.readText === "function" ? "available" : "browser-missing",
+    "write-text": typeof c.writeText === "function" ? "available" : "browser-missing",
+    "read-items": typeof c.read === "function" ? "available" : "browser-missing",
+    "write-items": typeof c.write === "function" ? "available" : "browser-missing",
+  });
+}
+
+const CONTACTS_SUBS = ["basic", "select", "get-properties"] as const;
+function probeContacts() {
+  const c = (globalThis as unknown as {
+    navigator?: { contacts?: { select?: unknown; getProperties?: unknown } };
+  }).navigator?.contacts;
+  if (!c) return miss(CONTACTS_SUBS);
+  return sf(CONTACTS_SUBS, {
+    basic: "available",
+    select: typeof c.select === "function" ? "available" : "browser-missing",
+    "get-properties": typeof c.getProperties === "function" ? "available" : "browser-missing",
+  });
+}
+
+const COOKIE_SUBS = ["basic", "get", "set", "delete", "change-events"] as const;
+function probeCookieStore() {
+  const g = globalThis as unknown as {
+    cookieStore?: { get?: unknown; set?: unknown; delete?: unknown };
+    CookieStore?: Function & { prototype?: object };
+  };
+  const cs = g.cookieStore;
+  if (!cs) return miss(COOKIE_SUBS);
+  let hasChange = false;
+  try {
+    const CS = g.CookieStore;
+    hasChange =
+      typeof CS === "function" &&
+      CS.prototype != null &&
+      Object.getOwnPropertyDescriptor(CS.prototype, "onchange") !== undefined;
+  } catch {}
+  return sf(COOKIE_SUBS, {
+    basic: "available",
+    get: typeof cs.get === "function" ? "available" : "browser-missing",
+    set: typeof cs.set === "function" ? "available" : "browser-missing",
+    delete: typeof cs.delete === "function" ? "available" : "browser-missing",
+    "change-events": hasChange ? "available" : "browser-missing",
+  });
+}
+
+const CM_SUBS = ["basic", "password-credential", "federated-credential", "store", "prevent-silent-access"] as const;
+function probeCredentialManagement() {
+  const g = globalThis as unknown as {
+    navigator?: { credentials?: { store?: unknown; preventSilentAccess?: unknown } };
+    PasswordCredential?: unknown;
+    FederatedCredential?: unknown;
+  };
+  const cred = g.navigator?.credentials;
+  if (!cred) return miss(CM_SUBS);
+  return sf(CM_SUBS, {
+    basic: "available",
+    "password-credential": typeof g.PasswordCredential === "function" ? "available" : "browser-missing",
+    "federated-credential": typeof g.FederatedCredential === "function" ? "available" : "browser-missing",
+    store: typeof cred.store === "function" ? "available" : "browser-missing",
+    "prevent-silent-access": typeof cred.preventSilentAccess === "function" ? "available" : "browser-missing",
+  });
+}
+
+const DOM_SUBS = ["basic", "custom-elements", "shadow-dom", "form-associated", "popover", "dialog"] as const;
+function probeDom() {
+  const g = globalThis as unknown as {
+    document?: unknown;
+    Element?: { prototype?: { attachShadow?: unknown } };
+    customElements?: unknown;
+    ElementInternals?: unknown;
+    HTMLElement?: { prototype?: { showPopover?: unknown } };
+    HTMLDialogElement?: unknown;
+  };
+  if (!g.document || typeof g.Element === "undefined") return miss(DOM_SUBS);
+  return sf(DOM_SUBS, {
+    basic: "available",
+    "custom-elements": typeof g.customElements !== "undefined" ? "available" : "browser-missing",
+    "shadow-dom":
+      typeof g.Element?.prototype?.attachShadow === "function" ? "available" : "browser-missing",
+    "form-associated":
+      typeof g.ElementInternals === "function" ? "available" : "browser-missing",
+    popover:
+      typeof g.HTMLElement?.prototype?.showPopover === "function" ? "available" : "browser-missing",
+    dialog: typeof g.HTMLDialogElement === "function" ? "available" : "browser-missing",
+  });
+}
+
+const EME_SUBS = ["basic", "hdcp-policy", "persistent-license"] as const;
+function probeEme() {
+  const g = globalThis as unknown as {
+    navigator?: { requestMediaKeySystemAccess?: unknown };
+    MediaKeys?: { prototype?: { getStatusForPolicy?: unknown } };
+  };
+  if (typeof g.navigator?.requestMediaKeySystemAccess !== "function") return miss(EME_SUBS);
+  return sf(EME_SUBS, {
+    basic: "available",
+    "hdcp-policy":
+      typeof g.MediaKeys?.prototype?.getStatusForPolicy === "function"
+        ? "available"
+        : "browser-missing",
+    "persistent-license": "available",
+  });
+}
+
+const EVENTS_SUBS = ["basic", "custom-event", "abort-signal", "options-object"] as const;
+function probeEvents() {
+  const g = globalThis as unknown as {
+    EventTarget?: new () => EventTarget;
+    AbortController?: new () => AbortController;
+    Event?: new (t: string) => Event;
+    CustomEvent?: unknown;
+  };
+  if (typeof g.EventTarget !== "function") return miss(EVENTS_SUBS);
+  let hasSignal = false, hasOptions = false;
+  try {
+    const et = new g.EventTarget();
+    const ctrl = new (g.AbortController as new () => AbortController)();
+    let called = false;
+    et.addEventListener("x", () => (called = true), { signal: ctrl.signal });
+    ctrl.abort();
+    et.dispatchEvent(new (g.Event as new (t: string) => Event)("x"));
+    hasSignal = !called;
+    et.addEventListener("y", () => {}, { once: true, passive: true });
+    hasOptions = true;
+  } catch {}
+  return sf(EVENTS_SUBS, {
+    basic: "available",
+    "custom-event": typeof g.CustomEvent === "function" ? "available" : "browser-missing",
+    "abort-signal": hasSignal ? "available" : "browser-missing",
+    "options-object": hasOptions ? "available" : "browser-missing",
+  });
+}
+
+const FEDCM_SUBS = ["basic", "active-mode", "disconnect"] as const;
+function probeFedcm() {
+  const g = globalThis as unknown as {
+    IdentityCredential?: { disconnect?: unknown };
+    IdentityProvider?: unknown;
+  };
+  const IC = g.IdentityCredential;
+  if (typeof IC === "undefined") return miss(FEDCM_SUBS);
+  return sf(FEDCM_SUBS, {
+    basic: "available",
+    "active-mode": typeof g.IdentityProvider !== "undefined" ? "available" : "browser-missing",
+    disconnect: typeof IC.disconnect === "function" ? "available" : "browser-missing",
+  });
+}
+
+const FS_UI_SUBS = ["basic", "request-element", "orientation-lock"] as const;
+function probeFullscreen() {
+  const g = globalThis as unknown as {
+    document?: { exitFullscreen?: unknown };
+    Element?: { prototype?: { requestFullscreen?: unknown } };
+    screen?: { orientation?: { lock?: unknown } };
+  };
+  if (typeof g.document?.exitFullscreen !== "function") return miss(FS_UI_SUBS);
+  return sf(FS_UI_SUBS, {
+    basic: "available",
+    "request-element":
+      typeof g.Element?.prototype?.requestFullscreen === "function" ? "available" : "browser-missing",
+    "orientation-lock":
+      typeof g.screen?.orientation?.lock === "function" ? "available" : "browser-missing",
+  });
+}
+
+const GP_SUBS = ["basic", "vibration-actuator", "haptic-actuators"] as const;
+function probeGamepad() {
+  const g = globalThis as unknown as {
+    navigator?: { getGamepads?: unknown };
+    Gamepad?: { prototype?: object };
+  };
+  if (typeof g.navigator?.getGamepads !== "function") return miss(GP_SUBS);
+  const proto = g.Gamepad?.prototype;
+  let hasVib = false, hasHap = false;
+  try {
+    hasVib = proto ? Object.getOwnPropertyDescriptor(proto, "vibrationActuator") !== undefined : false;
+    hasHap = proto ? Object.getOwnPropertyDescriptor(proto, "hapticActuators") !== undefined : false;
+  } catch {}
+  return sf(GP_SUBS, {
+    basic: "available",
+    "vibration-actuator": hasVib ? "available" : "browser-missing",
+    "haptic-actuators": hasHap ? "available" : "browser-missing",
+  });
+}
+
+const GEO_SUBS = ["basic", "get-current-position", "watch-position", "high-accuracy"] as const;
+function probeGeolocation() {
+  const geo = (globalThis as unknown as {
+    navigator?: { geolocation?: { getCurrentPosition?: unknown; watchPosition?: unknown } };
+  }).navigator?.geolocation;
+  if (!geo) return miss(GEO_SUBS);
+  return sf(GEO_SUBS, {
+    basic: "available",
+    "get-current-position": typeof geo.getCurrentPosition === "function" ? "available" : "browser-missing",
+    "watch-position": typeof geo.watchPosition === "function" ? "available" : "browser-missing",
+    "high-accuracy": "available",
+  });
+}
+
+const HIST_SUBS = ["basic", "push-state", "replace-state", "navigation-api"] as const;
+function probeHistory() {
+  const g = globalThis as unknown as {
+    history?: { pushState?: unknown; replaceState?: unknown };
+    navigation?: unknown;
+  };
+  const h = g.history;
+  if (!h) return miss(HIST_SUBS);
+  return sf(HIST_SUBS, {
+    basic: "available",
+    "push-state": typeof h.pushState === "function" ? "available" : "browser-missing",
+    "replace-state": typeof h.replaceState === "function" ? "available" : "browser-missing",
+    "navigation-api": typeof g.navigation !== "undefined" ? "available" : "browser-missing",
+  });
+}
+
+const MIDI_SUBS = ["basic", "sysex", "software-synth"] as const;
+function probeMidi() {
+  const nav = (globalThis as unknown as { navigator?: { requestMIDIAccess?: unknown } }).navigator;
+  if (typeof nav?.requestMIDIAccess !== "function") return miss(MIDI_SUBS);
+  return sf(MIDI_SUBS, { basic: "available", sysex: "available", "software-synth": "available" });
+}
+
+const NI_SUBS = ["basic", "effective-type", "downlink", "rtt", "save-data"] as const;
+function probeNetworkInfo() {
+  const c = (globalThis as unknown as {
+    navigator?: {
+      connection?: object;
+    };
+  }).navigator?.connection;
+  if (!c) return miss(NI_SUBS);
+  return sf(NI_SUBS, {
+    basic: "available",
+    "effective-type": "effectiveType" in c ? "available" : "browser-missing",
+    downlink: "downlink" in c ? "available" : "browser-missing",
+    rtt: "rtt" in c ? "available" : "browser-missing",
+    "save-data": "saveData" in c ? "available" : "browser-missing",
+  });
+}
+
+const PAY_SUBS = ["basic", "can-make-payment", "show", "abort", "update-events"] as const;
+function probePayment() {
+  const g = globalThis as unknown as {
+    PaymentRequest?: Function & { prototype?: { canMakePayment?: unknown; show?: unknown; abort?: unknown } };
+    PaymentRequestUpdateEvent?: unknown;
+  };
+  const PR = g.PaymentRequest;
+  if (typeof PR !== "function") return miss(PAY_SUBS);
+  const proto = (PR as { prototype?: { canMakePayment?: unknown; show?: unknown; abort?: unknown } }).prototype;
+  return sf(PAY_SUBS, {
+    basic: "available",
+    "can-make-payment": typeof proto?.canMakePayment === "function" ? "available" : "browser-missing",
+    show: typeof proto?.show === "function" ? "available" : "browser-missing",
+    abort: typeof proto?.abort === "function" ? "available" : "browser-missing",
+    "update-events":
+      typeof g.PaymentRequestUpdateEvent === "function" ? "available" : "browser-missing",
+  });
+}
+
+const PH_SUBS = ["basic", "user-hint", "instruments"] as const;
+function probePaymentHandler() {
+  const g = globalThis as unknown as {
+    PaymentManager?: Function & { prototype?: object };
+    PaymentInstruments?: unknown;
+  };
+  const PM = g.PaymentManager;
+  if (typeof PM !== "function") return miss(PH_SUBS);
+  const proto = (PM as { prototype?: object }).prototype;
+  let hasHint = false;
+  try {
+    hasHint = proto ? Object.getOwnPropertyDescriptor(proto, "userHint") !== undefined : false;
+  } catch {}
+  return sf(PH_SUBS, {
+    basic: "available",
+    "user-hint": hasHint ? "available" : "browser-missing",
+    instruments: typeof g.PaymentInstruments === "function" ? "available" : "browser-missing",
+  });
+}
+
+const PRES_SUBS = ["basic", "controller", "receiver", "default-request"] as const;
+function probePresentation() {
+  const g = globalThis as unknown as {
+    navigator?: { presentation?: object };
+    PresentationRequest?: unknown;
+    PresentationReceiver?: unknown;
+  };
+  const p = g.navigator?.presentation;
+  if (!p) return miss(PRES_SUBS);
+  return sf(PRES_SUBS, {
+    basic: "available",
+    controller: typeof g.PresentationRequest === "function" ? "available" : "browser-missing",
+    receiver: typeof g.PresentationReceiver === "function" ? "available" : "browser-missing",
+    "default-request": "defaultRequest" in p ? "available" : "browser-missing",
+  });
+}
+
+const PUSH_SUBS = ["basic", "subscribe", "get-subscription", "permission-state", "supported-encodings"] as const;
+function probePush() {
+  const PM = (globalThis as unknown as {
+    PushManager?: Function & {
+      prototype?: { subscribe?: unknown; getSubscription?: unknown; permissionState?: unknown };
+      supportedContentEncodings?: unknown;
+    };
+  }).PushManager;
+  if (typeof PM !== "function") return miss(PUSH_SUBS);
+  const PMC = PM as {
+    prototype?: { subscribe?: unknown; getSubscription?: unknown; permissionState?: unknown };
+    supportedContentEncodings?: unknown;
+  };
+  const proto = PMC.prototype;
+  return sf(PUSH_SUBS, {
+    basic: "available",
+    subscribe: typeof proto?.subscribe === "function" ? "available" : "browser-missing",
+    "get-subscription": typeof proto?.getSubscription === "function" ? "available" : "browser-missing",
+    "permission-state": typeof proto?.permissionState === "function" ? "available" : "browser-missing",
+    "supported-encodings": Array.isArray(PMC.supportedContentEncodings) ? "available" : "browser-missing",
+  });
+}
+
+const SCREEN_SUBS = ["basic", "orientation", "capture", "multi-screen"] as const;
+function probeScreen() {
+  const g = globalThis as unknown as {
+    screen?: { orientation?: unknown };
+    navigator?: { mediaDevices?: { getDisplayMedia?: unknown } };
+    getScreenDetails?: unknown;
+  };
+  const s = g.screen;
+  if (!s) return miss(SCREEN_SUBS);
+  return sf(SCREEN_SUBS, {
+    basic: "available",
+    orientation: s.orientation ? "available" : "browser-missing",
+    capture:
+      typeof g.navigator?.mediaDevices?.getDisplayMedia === "function" ? "available" : "browser-missing",
+    "multi-screen": typeof g.getScreenDetails === "function" ? "available" : "browser-missing",
+  });
+}
+
+const SENSOR_SUBS = [
+  "basic",
+  "accelerometer",
+  "gyroscope",
+  "linear-acceleration",
+  "orientation",
+  "absolute-orientation",
+  "magnetometer",
+  "ambient-light",
+  "gravity",
+] as const;
+function probeSensor() {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const hasBasic = typeof g["Sensor"] === "function";
+  const hasAccel = typeof g["Accelerometer"] === "function";
+  if (!hasBasic && !hasAccel) return miss(SENSOR_SUBS);
+  return sf(SENSOR_SUBS, {
+    basic: hasBasic ? "available" : "browser-missing",
+    accelerometer: hasAccel ? "available" : "browser-missing",
+    gyroscope: typeof g["Gyroscope"] === "function" ? "available" : "browser-missing",
+    "linear-acceleration":
+      typeof g["LinearAccelerationSensor"] === "function" ? "available" : "browser-missing",
+    orientation:
+      typeof g["RelativeOrientationSensor"] === "function" ? "available" : "browser-missing",
+    "absolute-orientation":
+      typeof g["AbsoluteOrientationSensor"] === "function" ? "available" : "browser-missing",
+    magnetometer: typeof g["Magnetometer"] === "function" ? "available" : "browser-missing",
+    "ambient-light": typeof g["AmbientLightSensor"] === "function" ? "available" : "browser-missing",
+    gravity: typeof g["GravitySensor"] === "function" ? "available" : "browser-missing",
+  });
+}
+
+const SR_SUBS = ["basic", "continuous", "interim-results", "grammars"] as const;
+function probeSpeechRecognition() {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const SR = (g["SpeechRecognition"] ?? g["webkitSpeechRecognition"]) as
+    | (Function & { prototype?: object })
+    | undefined;
+  if (typeof SR !== "function") return miss(SR_SUBS);
+  const proto = (SR as { prototype?: object }).prototype;
+  let hasCont = false, hasInterim = false;
+  try {
+    hasCont = proto ? Object.getOwnPropertyDescriptor(proto, "continuous") !== undefined : false;
+    hasInterim = proto ? Object.getOwnPropertyDescriptor(proto, "interimResults") !== undefined : false;
+  } catch {}
+  return sf(SR_SUBS, {
+    basic: "available",
+    continuous: hasCont ? "available" : "browser-missing",
+    "interim-results": hasInterim ? "available" : "browser-missing",
+    grammars:
+      typeof g["SpeechGrammarList"] === "function" || typeof g["webkitSpeechGrammarList"] === "function"
+        ? "available"
+        : "browser-missing",
+  });
+}
+
+const WL_SUBS = ["basic", "screen-lock", "system-lock"] as const;
+function probeWakeLock() {
+  const wl = (globalThis as unknown as {
+    navigator?: { wakeLock?: { request?: unknown } };
+  }).navigator?.wakeLock;
+  if (!wl) return miss(WL_SUBS);
+  return sf(WL_SUBS, {
+    basic: "available",
+    "screen-lock": typeof wl.request === "function" ? "available" : "browser-missing",
+    "system-lock": "browser-missing",
+  });
+}
+
+const WEBLOCK_SUBS = ["basic", "request", "query", "if-available", "steal"] as const;
+function probeWebLocks() {
+  const l = (globalThis as unknown as {
+    navigator?: { locks?: { request?: unknown; query?: unknown } };
+  }).navigator?.locks;
+  if (!l) return miss(WEBLOCK_SUBS);
+  const hasReq = typeof l.request === "function";
+  return sf(WEBLOCK_SUBS, {
+    basic: "available",
+    request: hasReq ? "available" : "browser-missing",
+    query: typeof l.query === "function" ? "available" : "browser-missing",
+    "if-available": hasReq ? "available" : "browser-missing",
+    steal: hasReq ? "available" : "browser-missing",
+  });
+}
+
 /**
  * Build the rich, sub-feature-aware probe table. Closes over the async
  * cache produced by `runAsyncSubfeatureProbes()` so probes that need
@@ -848,6 +1345,32 @@ export function makeSubfeatureProbes(
     "browser:media-session": probeMediaSessionSubs,
     "browser:speech-synthesis": probeSpeechSynthesisSubs,
     "browser:web-transport": probeWebTransportSubs,
+    "browser:animation": probeAnimation,
+    "browser:cache": probeCache,
+    "browser:canvas@0.1.0": probeCanvas,
+    "browser:clipboard": probeClipboard,
+    "browser:contacts": probeContacts,
+    "browser:cookie-store": probeCookieStore,
+    "browser:credential-management": probeCredentialManagement,
+    "browser:dom": probeDom,
+    "browser:eme": probeEme,
+    "browser:events": probeEvents,
+    "browser:fedcm": probeFedcm,
+    "browser:fullscreen": probeFullscreen,
+    "browser:gamepad": probeGamepad,
+    "browser:geolocation": probeGeolocation,
+    "browser:history": probeHistory,
+    "browser:midi": probeMidi,
+    "browser:network-info": probeNetworkInfo,
+    "browser:payment": probePayment,
+    "browser:payment-handler": probePaymentHandler,
+    "browser:presentation": probePresentation,
+    "browser:push": probePush,
+    "browser:screen": probeScreen,
+    "browser:sensor": probeSensor,
+    "browser:speech-recognition": probeSpeechRecognition,
+    "browser:wake-lock": probeWakeLock,
+    "browser:web-locks": probeWebLocks,
   };
 }
 
