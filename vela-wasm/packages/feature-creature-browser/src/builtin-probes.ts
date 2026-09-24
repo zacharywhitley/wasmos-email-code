@@ -147,6 +147,139 @@ function toProbe(check: PresenceCheck): ProbeFn {
     check(env) ? { state: "available" } : { state: "browser-missing" };
 }
 
+// -------------------------------------------------------------------
+// Sub-feature-aware probes for packages whose taxonomy is documented in
+// feature-creature's `browser-subfeatures.toml`. Mirrors the
+// SUBFEATURE_PROBES table in `web/js/browser-report.js`.
+// -------------------------------------------------------------------
+
+type SubState = "available" | "browser-missing";
+
+function forAllSub(names: readonly string[], state: SubState): Record<string, SubState> {
+  const out: Record<string, SubState> = {};
+  for (const n of names) out[n] = state;
+  return out;
+}
+
+const SW_SUBS = ["basic", "sync", "periodic-sync", "push"] as const;
+function probeServiceWorker(): { state: SubState; subfeatures: Record<string, SubState> } {
+  const nav = (globalThis as unknown as { navigator?: Navigator }).navigator;
+  if (!nav?.serviceWorker) {
+    return { state: "browser-missing", subfeatures: forAllSub(SW_SUBS, "browser-missing") };
+  }
+  const swrp = (globalThis as unknown as {
+    ServiceWorkerRegistration?: { prototype?: Record<string, unknown> };
+  }).ServiceWorkerRegistration?.prototype;
+  return {
+    state: "available",
+    subfeatures: {
+      basic: "available",
+      sync: swrp && "sync" in swrp ? "available" : "browser-missing",
+      "periodic-sync": swrp && "periodicSync" in swrp ? "available" : "browser-missing",
+      push: swrp && "pushManager" in swrp ? "available" : "browser-missing",
+    },
+  };
+}
+
+const WORKER_SUBS = ["dedicated", "shared", "module"] as const;
+function probeWorkerSubs(): { state: SubState; subfeatures: Record<string, SubState> } {
+  if (typeof Worker !== "function") {
+    return { state: "browser-missing", subfeatures: forAllSub(WORKER_SUBS, "browser-missing") };
+  }
+  const hasShared =
+    typeof (globalThis as unknown as { SharedWorker?: unknown }).SharedWorker ===
+    "function";
+  return {
+    state: "available",
+    subfeatures: {
+      dedicated: "available",
+      shared: hasShared ? "available" : "browser-missing",
+      // Module workers are supported wherever Worker is on modern engines;
+      // detecting for real requires instantiating one.
+      module: "available",
+    },
+  };
+}
+
+const STORAGE_SUBS = ["basic", "estimate", "persist", "directory"] as const;
+function probeStorageSubs(): { state: SubState; subfeatures: Record<string, SubState> } {
+  const nav = (globalThis as unknown as { navigator?: Navigator }).navigator;
+  const s = nav?.storage;
+  if (!s) {
+    return { state: "browser-missing", subfeatures: forAllSub(STORAGE_SUBS, "browser-missing") };
+  }
+  const sm = s as unknown as {
+    estimate?: unknown;
+    persist?: unknown;
+    getDirectory?: unknown;
+  };
+  return {
+    state: "available",
+    subfeatures: {
+      basic: "available",
+      estimate: typeof sm.estimate === "function" ? "available" : "browser-missing",
+      persist: typeof sm.persist === "function" ? "available" : "browser-missing",
+      directory: typeof sm.getDirectory === "function" ? "available" : "browser-missing",
+    },
+  };
+}
+
+const WEBAUTHN_SUBS = [
+  "basic",
+  "conditional-mediation",
+  "platform-auth",
+  "client-capabilities",
+] as const;
+function probeWebauthnSubs(): { state: SubState; subfeatures: Record<string, SubState> } {
+  const PKC = (globalThis as unknown as {
+    PublicKeyCredential?: {
+      isConditionalMediationAvailable?: unknown;
+      isUserVerifyingPlatformAuthenticatorAvailable?: unknown;
+      getClientCapabilities?: unknown;
+    };
+  }).PublicKeyCredential;
+  if (typeof PKC === "undefined") {
+    return { state: "browser-missing", subfeatures: forAllSub(WEBAUTHN_SUBS, "browser-missing") };
+  }
+  return {
+    state: "available",
+    subfeatures: {
+      basic: "available",
+      "conditional-mediation":
+        typeof PKC.isConditionalMediationAvailable === "function"
+          ? "available"
+          : "browser-missing",
+      "platform-auth":
+        typeof PKC.isUserVerifyingPlatformAuthenticatorAvailable === "function"
+          ? "available"
+          : "browser-missing",
+      "client-capabilities":
+        typeof PKC.getClientCapabilities === "function"
+          ? "available"
+          : "browser-missing",
+    },
+  };
+}
+
+/**
+ * Rich, sub-feature-aware probes. Registered by `registerBuiltinProbes`
+ * with priority over the boolean BUILTIN_PROBES table so a package with
+ * an entry here gets the per-layer answer instead of the presence-only
+ * one. Full-shim probes still win — `register()` overwrites when a
+ * shim's own probe is registered after.
+ */
+export const SUBFEATURE_PROBES: Record<string, () => ProbeResult> = {
+  "browser:service-worker": probeServiceWorker,
+  "browser:worker": probeWorkerSubs,
+  "browser:storage": probeStorageSubs,
+  "browser:webauthn": probeWebauthnSubs,
+};
+
+interface ProbeResult {
+  state: SubState;
+  subfeatures?: Record<string, SubState>;
+}
+
 /**
  * Register every built-in presence probe on the given registry. Returns
  * the registry for chaining. Later `registry.register(pkg, fn)` calls
@@ -154,8 +287,15 @@ function toProbe(check: PresenceCheck): ProbeFn {
  * always wins.
  */
 export function registerBuiltinProbes(registry: ProbeRegistry): ProbeRegistry {
+  // Sub-feature-rich probes first — they'll be overwritten by any
+  // presence-only entry below, but the presence-only entries are only
+  // used when the rich probes don't exist for that package.
   for (const [pkg, check] of Object.entries(BUILTIN_PROBES)) {
+    if (SUBFEATURE_PROBES[pkg]) continue;
     registry.register(pkg, toProbe(check));
+  }
+  for (const [pkg, rich] of Object.entries(SUBFEATURE_PROBES)) {
+    registry.register(pkg, () => rich());
   }
   return registry;
 }
