@@ -20,37 +20,39 @@ the actual implementation session doesn't have to re-derive it.
   stale). Slice 6b is a small change to `tools/browser-host/
   package.json`: add a `build:wasmos` script that runs `build:cargo`
   alone (skips `jco transpile` + `wasm-opt` + `rewrite-imports`).
-- **Slice 6c — df-glue loader flip** — landing pattern:
-  `worker-main-wasmos.mjs` alongside `worker-main.js`. Same message
-  protocol on the page-facing side; internally boots via
-  `bootWasmosComponent` + `registerDfRuntimeShim` instead of the
-  jco-transpiled bundle. Legacy deletion follows once the wasmos
-  path is verified.
+- **Slice 6c — df-glue loader flip — LANDED (2026-09-24).**
+  `worker-main-wasmos.mjs` is spawned by `index.html` in place of
+  `worker-main.js`. Same page-facing message protocol; internally
+  boots via `bootWasmosRuntime` → `registerDfRuntimeShim` →
+  `bootComponentGuest` (three-stage — the one-shot
+  `bootWasmosComponent` call was insufficient because provider
+  registration MUST land BEFORE instantiation to satisfy component-
+  level imports). Verified end-to-end via `check-call-wasmos.mjs`
+  running against the compiled wasm-cm browser-host — api.init() →
+  session-new-with-spill → three SELECT queries → session-drop, all
+  green. `@tegmentum/wasi-polyfill` removed from
+  `datafission/tools/browser-host/package.json`.
+
+  The trap that stalled Slice 6c investigation for two sessions
+  turned out to be a one-line bug in `_df-runtime-shim.gen.mjs`:
+  the pre-generated spill-store router carried a stale
+  `memory-budget` positional entry, shifting `set-budget`'s funcIdx
+  by one. Fixed in-tree; needs a proper regeneration from current
+  WIT (follow-up).
 - **Kmeans — Path 2 selected.** `kmeans-direct-plugin-wasmos.js` now
   targets `~/git/kmeans-wasm/` (Rust linfa-backed component). The
   CPython reactor path (Path 1) is retired.
-- **Typed-client swap — architectural divergence surfaced 2026-09-23.**
-  wit-js-bindgen's typed-client emitter (D-003) now generates cleanly
-  for both `postgis-world` (17,357 LOC) and `browser-host` (206 LOC)
-  after the emitter's anonymous-tuple fix (`4c1b2abc feat(wit-js-
-  bindgen/typed-client): extend emitter to cover postgis-world's
-  shapes`). BUT the generated bindings import `@wasmos/codec`'s
-  `encodeFrame`/`decodeFrame` and call `live.callTopLevel(exportName,
-  frame)` on a `LiveInstance` from `@wasmos/sdk`. That's a different
-  execution stack from df-glue's current path, which boots via
-  `bootWasmosComponent` and calls `driver.callExport(instanceHandle,
-  exportName, args)` on the raw runtime-guest driver.
-  Two paths for future swap:
-    A. Rebuild df-glue's boot on @wasmos/sdk's LiveInstance
-       (align with vela). Enables typed-client for postgis + route +
-       kmeans + browser-host uniformly. Real dep-tree change.
-    B. Add a small adapter: get a `LiveInstance`-shaped facade over
-       `driver.callExport`, so typed-client output works over the
-       runtime-guest driver too. Smaller change; contained to
-       runtime-shim-wasmos.js.
-  Either lands as its own slice — not "part of Slice 6". Until then,
-  both `postgis-plugin-wasmos.js` and `worker-main-wasmos.mjs` keep
-  their hand-written `driver.callExport` boundaries.
+- **Typed-client swap — deferred as its own future slice.**
+  wit-js-bindgen's typed-client emitter (D-003) is a viable
+  alternative to the hand-written `driver.callExport` boundaries in
+  `worker-main-wasmos.mjs` / `postgis-plugin-wasmos.js`, but
+  requires either (A) rebuilding the boot on `@wasmos/sdk`'s
+  LiveInstance abstraction, or (B) adding a small `LiveInstance`-
+  shaped adapter over `driver.callExport`. See
+  `runtime-shim-wasmos.js::makeLiveInstance` (already exported) —
+  option B is groundwork-complete. Migration lands when a future
+  slice re-emits the plugin bindings via typed-client. Not
+  blocking Slice 6c or Slice 7.
 - **Two-copy resolution — LANDED.** `datafission@22204542
   refactor(browser-host): collapse df-glue duplicates to canonical
   wasmos copy` deletes 8 duplicate files from
