@@ -50,7 +50,9 @@ use wasmos_runtime_api::{
     HostCall, HostCallContext, HostCallCtxImpl, HostImports, RuntimeError, RuntimeResult, Value,
 };
 use wasmtime::AsContextMut;
-use wasmtime::component::{Component, Linker, ResourceType, Val, types::ComponentItem};
+use wasmtime::component::{
+    Component, Linker, ResourceAny, ResourceDynamic, ResourceType, Val, types::ComponentItem,
+};
 
 use crate::error::instantiation;
 use crate::sync_bridge_resource::{
@@ -89,6 +91,47 @@ pub fn install_host_call<S: Send + 'static>(
     component: &Component,
     iface_name: &str,
     handler: Arc<dyn HostCall>,
+) -> RuntimeResult<InstalledResources> {
+    install_host_call_multi(engine, linker, component, &[iface_name], handler)
+}
+
+/// Async mirror of
+/// [`crate::sync_bridge_resource::install_host_call_multi`]: install
+/// one `handler` onto multiple interface aliases at once, with shared
+/// resource-type identity. See that fn's docs for semantics; the only
+/// difference here is that method + destructor closures are async and
+/// dispatch through the [`HostCall`] async trait rather than the sync
+/// [`SyncHostCall`].
+pub fn install_host_call_multi<S: Send + 'static>(
+    engine: &wasmtime::Engine,
+    linker: &mut Linker<S>,
+    component: &Component,
+    iface_names: &[&str],
+    handler: Arc<dyn HostCall>,
+) -> RuntimeResult<InstalledResources> {
+    let mut shared_discs: HashMap<String, u32> = HashMap::new();
+    for iface_name in iface_names {
+        install_host_call_impl(
+            engine,
+            linker,
+            component,
+            iface_name,
+            Arc::clone(&handler),
+            &mut shared_discs,
+        )?;
+    }
+    Ok(InstalledResources {
+        resource_discs: shared_discs,
+    })
+}
+
+fn install_host_call_impl<S: Send + 'static>(
+    engine: &wasmtime::Engine,
+    linker: &mut Linker<S>,
+    component: &Component,
+    iface_name: &str,
+    handler: Arc<dyn HostCall>,
+    shared_discs: &mut HashMap<String, u32>,
 ) -> RuntimeResult<()> {
     let iface = match find_imported_interface(engine, component, iface_name) {
         Some(inst) => inst,
@@ -103,7 +146,9 @@ pub fn install_host_call<S: Send + 'static>(
         if !matches!(item.ty, ComponentItem::Resource(_)) {
             continue;
         }
-        let disc = NEXT_RESOURCE_DISCRIMINANT.fetch_add(1, Ordering::Relaxed);
+        let disc = *shared_discs.entry(item_name.to_string()).or_insert_with(|| {
+            NEXT_RESOURCE_DISCRIMINANT.fetch_add(1, Ordering::Relaxed)
+        });
         let ty = ResourceType::host_dynamic(disc);
 
         let dtor_handler = Arc::clone(&handler);
@@ -283,6 +328,46 @@ pub fn install_host_imports_auto<S: Send + 'static>(
         }
     }
     Ok(())
+}
+
+/// Async mirror of
+/// [`crate::sync_bridge_resource::InstalledResources`]. See that
+/// type's docs for the design rationale; the shape here is identical
+/// (only the async bridge's methods are async). Callers use
+/// [`mint_resource_any`](Self::mint_resource_any) to construct a
+/// host-owned `ResourceAny` whose type identity matches the bridge's
+/// registrations.
+#[derive(Clone)]
+pub struct InstalledResources {
+    resource_discs: HashMap<String, u32>,
+}
+
+impl InstalledResources {
+    /// Mint an owned `ResourceAny` whose type identity matches the
+    /// bridge's registration for `resource_name`, wrapping the caller-
+    /// provided `rep`. See
+    /// [`crate::sync_bridge_resource::InstalledResources::mint_resource_any`]
+    /// for the full contract; this method is synchronous — the async
+    /// bridge only affects method / destructor dispatch, not host-side
+    /// resource construction.
+    pub fn mint_resource_any(
+        &self,
+        resource_name: &str,
+        rep: u32,
+        mut store: impl AsContextMut,
+    ) -> Option<Result<ResourceAny, wasmtime::Error>> {
+        let disc = self.resource_discs.get(resource_name).copied()?;
+        let rd = ResourceDynamic::new_own(rep, disc);
+        Some(rd.try_into_resource_any(store.as_context_mut()))
+    }
+
+    /// True if the interface declared no resources (or was not imported
+    /// by the component). Useful for callers that need to distinguish
+    /// "nothing to install" from "installed but empty".
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.resource_discs.is_empty()
+    }
 }
 
 /// `true` if `component` imports `iface_name` and its declaration
