@@ -57,10 +57,15 @@ fn emit_js(ctx: &Ctx<'_>) -> Result<String> {
     writeln!(out)?;
     writeln!(out, "// The generated code marshals through the wasm-cm value-frame codec.")?;
     writeln!(out, "// Callers pass in a `LiveInstance` (from `@wasmos/sdk`) on every entry point.")?;
-    writeln!(out, "// The codec itself lives in `@wasmos/codec` — extracted from @wasmos/sdk")?;
-    writeln!(out, "// so this generated client can consume it without cycling back through")?;
-    writeln!(out, "// the SDK (see docs/decisions.md#d-003 for the typed-client story).")?;
-    writeln!(out, "import {{ encodeFrame, decodeFrame }} from \"@wasmos/codec\";")?;
+    writeln!(out, "//")?;
+    writeln!(out, "// The codec is inlined below (byte-identical to `@wasmos/codec`)")?;
+    writeln!(out, "// so this generated module has zero runtime deps — importable in")?;
+    writeln!(out, "// Web Workers / bundler-less runtimes that can't resolve bare")?;
+    writeln!(out, "// specifiers. Same choice the runtime-guest emitter (--role")?;
+    writeln!(out, "// runtime-guest) already made; see docs/decisions.md#d-003.")?;
+    writeln!(out)?;
+
+    super::runtime_guest::emit_codec_runtime(&mut out)?;
     writeln!(out)?;
 
     emit_runtime_helpers(&mut out)?;

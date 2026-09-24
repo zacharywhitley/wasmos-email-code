@@ -181,7 +181,7 @@ fn emit_js(ctx: &Ctx<'_>, class_names: &HashMap<TypeId, String>) -> Result<Strin
 // caller side but this codec block stays freestanding).
 // -----------------------------------------------------------------------------
 
-fn emit_codec_runtime(out: &mut String) -> Result<()> {
+pub(super) fn emit_codec_runtime(out: &mut String) -> Result<()> {
     let src = r#"// ---- inlined byte-frame codec ---------------------------------------
 // Mirror of wasm-cm/crates/wasmcm-runtime-guest/src/codec.rs (tags 0-24).
 // Frame envelope: `[u32 total_bytes LE][u32 count LE][value * count]`.
