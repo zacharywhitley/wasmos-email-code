@@ -201,3 +201,78 @@ fn allow_when_grants_list_non_empty() {
 // policy, so skip until the harness supports swapping the embedded
 // policy at load time. Documented here so the omission is
 // intentional, not an oversight.
+
+// ── FC-0029 §54 Wait{reqs} emission ─────────────────────────────
+
+#[test]
+fn wait_emits_challenge_with_encoded_requirement_params() {
+    // The policy's opt-in wait rule fires when
+    // `fc.opa.request-human-wait == "true"` is in the ctx bag.
+    // The bridge short-circuits the allow/deny path and emits
+    // `Decision::Challenge(ChallengeRequest)` with one Attribute
+    // param per (attribute, resolver_kind) tuple.
+    let harness = Harness::from_default_path();
+    let ctx = CtxState::new().with_attribute(
+        "fc.opa.request-human-wait",
+        AttributeValue::String("true".to_string()),
+    );
+    match harness.verify(ctx) {
+        Decision::Challenge(req) => {
+            // Bridge stamps `fc.opa.wait` as the challenge code.
+            assert_eq!(
+                req.code, "fc.opa.wait",
+                "challenge code MUST identify this as the FC-0029 wait projection"
+            );
+            assert_eq!(
+                req.params.len(),
+                1,
+                "one wait requirement → one Attribute param, got {req:?}"
+            );
+            let param = &req.params[0];
+            assert_eq!(
+                param.key, "human.confirmed",
+                "Attribute key MUST equal the wait tuple's attribute name"
+            );
+            match &param.value {
+                AttributeValue::String(v) => assert_eq!(
+                    v, "human",
+                    "Attribute value MUST equal the wait tuple's resolver_kind"
+                ),
+                other => panic!(
+                    "wait param value MUST be AttributeValue::String(<resolver_kind>), \
+                     got {other:?}"
+                ),
+            }
+        }
+        Decision::Allow => panic!(
+            "expected Challenge (wait short-circuit), got Allow — did the wait \
+             rule fail to fire?"
+        ),
+        Decision::Deny(r) => panic!(
+            "expected Challenge, got Deny code={} message={}",
+            r.code, r.message
+        ),
+        Decision::Abstain => panic!("expected Challenge, got Abstain"),
+    }
+}
+
+#[test]
+fn wait_omitted_falls_through_to_default_deny() {
+    // Without `fc.opa.request-human-wait`, `data.fc.wait` is the
+    // empty default and the bridge falls through to allow/deny.
+    // With no allow rule triggered either, we get Deny.
+    let harness = Harness::from_default_path();
+    let ctx = CtxState::new(); // no attributes → nothing matches
+    match harness.verify(ctx) {
+        Decision::Deny(r) => {
+            assert_eq!(
+                r.code, "fc.opa.denied",
+                "with no wait AND no allow rule, bridge takes the classic default-deny path"
+            );
+        }
+        Decision::Challenge(_) => {
+            panic!("wait rule fired unexpectedly — should be empty for a bare ctx")
+        }
+        other => panic!("expected Deny, got {other:?}"),
+    }
+}

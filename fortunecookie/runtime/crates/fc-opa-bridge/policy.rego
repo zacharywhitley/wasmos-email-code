@@ -69,14 +69,27 @@ deny_reason := "default deny: no allow rule matched" if {
 # manager consumes the challenge and provisions the corresponding
 # resolvers.
 #
-# The default scaffold produces no wait requirements — swap the
-# rule in your policy when adding deferred authorization. Example:
+# The default is an empty array — swap the rule for your own policy
+# when adding deferred authorization. Example:
 #
 #     wait contains {"attribute": "human.confirmed",
 #                    "resolver_kind": "human"} if {
 #         input.attributes["github.upstream"] == "true"
 #     }
 #
-# would emit a wait for a human confirmation whenever the
-# ctx attribute bag flags an upstream operation.
+# would emit a wait for a human confirmation whenever the ctx
+# attribute bag flags an upstream operation.
 default wait := []
+
+# Test-only wait witness: when the ctx attribute bag carries
+# `fc.opa.request-human-wait == "true"`, emit a single-requirement
+# wait for a human confirmation. Exercised by the
+# fc-opa-bridge-tests suite's FC-0029 §54 Harness test; production
+# policies replace this rule with their own domain conditions.
+#
+# Written as a complete rule (`wait := [...]`) rather than the
+# incremental `wait contains {...}` shape because regorus 0.11
+# does not yet support the `contains`+`default X := []` pairing.
+wait := [{"attribute": "human.confirmed", "resolver_kind": "human"}] if {
+    input.attributes["fc.opa.request-human-wait"] == "true"
+}
