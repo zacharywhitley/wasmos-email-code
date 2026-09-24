@@ -25,6 +25,26 @@ const TRIVIAL_POLICY: &str = "package fc\n\
 default allow := false\n\
 allow if { input.attributes[\"compile.test-allow\"] == \"true\" }\n";
 
+/// FC-0029 §54 demo policy shipped at
+/// `fortunecookie/spec/examples/fc0029-forge-upstream-merge.rego`.
+/// Loaded at test time via `include_str!` so a policy edit is
+/// caught by a re-run instead of silently drifting from the
+/// checked-in shape.
+const FORGE_UPSTREAM_MERGE_POLICY: &str = include_str!(
+    "../../../../spec/examples/fc0029-forge-upstream-merge.rego"
+);
+
+#[test]
+fn forge_upstream_merge_demo_policy_parses() {
+    // Sanity check — the FC-0029 §54 demo policy at
+    // spec/examples/fc0029-forge-upstream-merge.rego is a
+    // syntactically valid Rego source that regorus's `add_policy`
+    // parser accepts. Guards against silent drift when the demo
+    // policy is edited.
+    fc_opa_bridge_compile::validate_policy(FORGE_UPSTREAM_MERGE_POLICY)
+        .expect("demo policy must parse");
+}
+
 fn cargo_component_available() -> bool {
     Command::new("cargo")
         .arg("component")
