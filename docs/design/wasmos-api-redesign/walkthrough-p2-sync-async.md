@@ -228,11 +228,11 @@ The three-way sync/async/preemption split is really **three orthogonal axes**:
 
 ---
 
-## 9. Code-sketch findings (2026-09-24 addendum)
+## 9. Code-sketch findings (2026-09-24 addendum + retraction)
 
-Attempting to execute the §8 code-sketch plan surfaced evidence that **partially refutes the walkthrough's own conclusions**. Recorded here so subsequent readers don't repeat the attempt.
+**This section was originally a "refute + refuse" verdict against §8's plan. It was wrong.** The reasoning below preserves the surface findings but the operating principle — "measure the code churn at consumer sites" — turned out to be the wrong axis. The user pointed out mid-review: *"why would we need anything from wasmtime 48 directly? We shouldn't be depending directly on the underlying engine."* That reframes everything below. See §9.6 for the corrected verdict; §9.1–9.4 are kept as *observations that misled the initial verdict*.
 
-### 9.1 Wasmtime 48 does not expose `Config::async_support` post-construction
+### 9.1 Wasmtime 48 does not expose `Config::async_support` post-construction — but the check was wrong-scoped
 
 Verified against `~/.cargo/registry/src/index.crates.io-*/wasmtime-48.0.2/src/config.rs`:
 
@@ -240,47 +240,52 @@ Verified against `~/.cargo/registry/src/index.crates.io-*/wasmtime-48.0.2/src/co
 - `Config::async_support(&mut self, enable: bool) -> &mut Self` (line 429) is a builder setter only. No matching getter.
 - `Engine::config(&self) -> &Config` (engine.rs:176) returns `&Config`, but the returned `Config` has no way to read whether async_support was flipped on.
 
-**Consequence:** the §S2 proposal ("`WasmtimeV48Runtime::from_engine(engine, config)` inspects the passed-in engine at construction time: if `engine.config().async_support() == false`, set the adapter's internal sync-dispatch flag") **is not implementable in wasmtime 48**. The walkthrough's own §7 open question #3 anticipated the fallback: "if it doesn't [expose that on Engine at runtime], fall back to explicit config knob with clearer documentation."
+**Original conclusion (wrong):** §S2 auto-derivation is not implementable in wasmtime 48.
 
-### 9.2 `sync_dispatch` isn't derivable from engine config even in principle
+**Corrected conclusion:** the wasmtime introspection question is only load-bearing on the **`from_engine` escape-hatch path**, where the consumer passes a raw `wasmtime::Engine` in. On the normal `WasmtimeV48Runtime::new(config: RuntimeConfig)` path, the config is wasmos-owned and has its own `async_support` field — derivable from the wasmos API, zero wasmtime dependency needed. The design doc's §1 thesis is precisely that consumers shouldn't need wasmtime introspection; framing the sketch around it is measuring the wrong thing.
 
-Reading the existing regression test `runtime/wasmtime/v48/tests/sync_dispatch_from_engine.rs` (added at wasmos commit `46fb1ba6`, 2026-09-22) reframes the axis:
+### 9.2 `sync_dispatch` — semantic-vs-wire axis revisited
 
-> Root cause: wasmos's async wire (`add_to_linker_async`, `func_new_async`) makes the InstancePre's asyncness `Yes` because at least one linker-registered method is async. Wasmtime then flips the store's `async_required` flag at instantiate time, and sync `Func::call` is refused thereafter.
+The regression test `runtime/wasmtime/v48/tests/sync_dispatch_from_engine.rs` (46fb1ba6) does surface a legitimate constraint: a consumer that plans to call `SyncInstance::call_export_reentrant` needs the sync wire even if `async_support: true`. That's true.
 
-`sync_dispatch: bool` isn't a shadow of the engine's `async_support` flag — it's a **wire choice** the consumer makes based on downstream usage. A consumer that will call `SyncInstance::call_export_reentrant` must set `sync_dispatch: true` even on an engine whose `async_support: true`, because otherwise the async wire wins and the store's `async_required` blocks the sync call. Auto-derivation from engine config isn't just unavailable — it would be wrong.
+But it's true **specifically because `SyncInstance::call_export_reentrant` is a wasmtime-shaped concept** — sync-Func-call reentry. Under the design doc's §7 Instance abstraction (Priority 3), that call would go away or route through a wasmos-owned scheduling primitive that hides the sync/async wire underneath. `sync_dispatch: bool` is not an eternal wasmos concept; it's a **workaround for a downstream API that hasn't been redesigned yet**.
 
-The right shape here is not auto-derivation; it's better documentation on `RuntimeConfig::sync_dispatch` explaining when to set it (any downstream `SyncInstance::call_export_reentrant`) and when to leave it (all downstream async).
+For the current API surface, `sync_dispatch` can be **derived from `RuntimeConfig::async_support`** at `WasmtimeV48Runtime::new(config)` construction. Consumers hitting the `SyncInstance` edge case belong on the from_engine escape-hatch path, which explicitly opts out of the portable abstraction — so `sync_dispatch: bool` moves to `WasmtimeV48Tuning` (adapter-native tuning per ADR §17), not `RuntimeConfig` (portable).
 
-### 9.3 The `register_sync` → `register(iface, Arc::new(SyncHostCallAdapter::new(x)))` migration is API churn without semantic gain
+### 9.3 `register_sync` migration — wrong target
 
-Concrete before/after at any of the 22 sites — e.g. ducklink `lib.rs:11302`:
+**Original conclusion (wrong):** post-migration form `register(iface, Arc::new(SyncHostCallAdapter::new(x)))` is longer than `register_sync(iface, x)`, therefore churn.
 
-- **Current:** `.register_sync(TVM_BYTES_IFACE, TvmBytesHost)`
-- **Post-migration:** `.register(TVM_BYTES_IFACE, Arc::new(SyncHostCallAdapter::new(TvmBytesHost)))`
+**Corrected conclusion:** the right migration target is `#[host_iface(sync)] impl` + `register(iface, Arc::new(HostType))` — shorter than either. Consumers who name `SyncHostCallAdapter` directly ARE the leak; measuring the mechanical rewrite as "post-migration" was measuring the wrong migration. The correct comparison is:
 
-The post-migration form is **longer and less clear**. `register_sync` communicates "my body is sync" as a single verb; the post-migration form re-exposes `SyncHostCallAdapter` at every consumer site while adding `Arc::new` boilerplate. The walkthrough's framing of `register_sync` as a "wasmtime-shape choice" is questionable — sync-vs-async body IS a semantic distinction the consumer legitimately makes, and the two-verb API surface (`register` for async, `register_sync` for sync) matches that.
+- **Current (leaky):** `impl SyncHostCall for TypesHost { ... }` + `.register_sync(IFACE, TypesHost)` (or the manual `Arc::new(SyncHostCallAdapter::new(TypesHost))` pattern at 10 sites in ducklink extension_wasmos.rs)
+- **Post-migration (clean):** `#[host_iface(sync)] impl TypesHost { ... }` + `.register(IFACE, Arc::new(TypesHost))`
 
-### 9.4 Retiring `pub SyncHostCallAdapter` requires per-host refactor across 10+ consumers
+The post-migration site is a single line and names only wasmos-owned types. That IS the redesign's goal.
 
-`ducklink-runtime/src/extension_wasmos.rs` alone names `SyncHostCallAdapter` at 10 sites (TypesHost, EncodingHost, CompressionHost, FilesRegHost, ParserHost, OptimizerHost, SettingsHost, IndexHost, CollationHost — one per DuckDB extension surface). Each of these is a `struct XxxHost` that today `impl SyncHostCall for XxxHost` and gets wrapped explicitly as `Arc::new(SyncHostCallAdapter::new(...))`. Migrating them to `#[host_iface(sync)]` requires:
+### 9.4 10+ hosts to refactor — that's the work, not a reason to skip it
 
-- The `#[host_iface(sync)]` proc-macro to accept the interface name as an argument (it currently does, but each host has to be rewritten to use it).
-- Each host's method signatures to match the interface's WIT-generated shape (they already do — that's why the manual wrap works).
-- Each host's Cargo.toml to add the macro as a dep if not already present.
+`ducklink-runtime/src/extension_wasmos.rs` names `SyncHostCallAdapter` at 10 sites. Original framing: "not days not weeks, closer to a per-consumer arc, therefore too big." Corrected framing: **that's exactly the consumer-visible wasmtime-shape leak the redesign exists to retire.** Ten `Arc::new(SyncHostCallAdapter::new(XxxHost))` sites in one file is not scope creep — it's ten measurements of the leak, all in one place, all mechanical to migrate.
 
-That's a real 10-host consumer PR against ducklink, plus similar smaller ones against fortunecookie brokers (3 hosts) and wasmos service crates (5 hosts). Not "days not weeks" — closer to a per-consumer arc.
+### 9.5 What the wrong-axis findings actually pointed at
 
-### 9.5 Verdict — do not ship a Priority 2 code sketch
+Kept from the retracted verdict, correctly this time:
 
-Combining 9.1–9.4:
+- **Preemption is orthogonal.** Right — preemption stays out of Priority 2.
+- **`from_engine` is an escape hatch.** Right — it's §23 shape, and any consumer using it consciously opts out of the portable API. Its interaction with `sync_dispatch` belongs on the escape-hatch side, not the portable-API side.
+- **`register_sync` communicates "my body is sync" as a single verb.** Half-right — the sync-body semantics ARE real; the mistake was thinking `.register_sync` was the right verb-carrying shape. `#[host_iface(sync)]` on the impl block carries that semantic *and* keeps the registration API single-verb.
 
-- Axis A (`register_sync` vs `register`): the current API is defensible. Retiring `register_sync` adds churn. **Do not retire.** Optionally deprecate with a doc note once a mature replacement path exists — but at present the `Arc::new(SyncHostCallAdapter::new(x))` shape isn't clearly better.
-- Axis B (`RuntimeConfig::sync_dispatch`): not derivable. Documentation improvement is the only viable move. **Do not remove.**
-- Axis C (preemption): already scoped out. Correct call.
+### 9.6 Corrected verdict — proceed to code sketch on the right axis
 
-The walkthrough's conclusion — "§14 holds partially" — was itself partially right and partially wrong. Priority 1 shrank because most of the redesign was already done. Priority 2 shrinks harder: some of the redesign is not implementable, some of it would add churn without semantic gain, and the axis the design doc §14 named is not the axis the code actually turns on.
+Priority 2 code work is worth executing, with the sketch scoped to:
 
-**Recommendation:** do not execute a Priority 2 code sketch against wasmos-runtime-api. Improve the docstring on `RuntimeConfig::sync_dispatch` and `HostImports::register_sync` to explain the semantic distinction and when to pick which. Move Phase 2 momentum to Priority 3 (Instance abstraction), where sqlink-host's actual leaks concentrate and the design doc's §7 evidence base is strongest.
+- **A. `WasmtimeV48Runtime::new` auto-derives `sync_dispatch` from `RuntimeConfig::async_support`.** No wasmtime introspection. Drop `RuntimeConfig::sync_dispatch` public field; move the escape-hatch equivalent to `WasmtimeV48Tuning` where the `from_engine` path already lives.
+- **B. Migrate 10 `Arc::new(SyncHostCallAdapter::new(x))` sites in ducklink-runtime/extension_wasmos.rs to `#[host_iface(sync)]` + `Arc::new(x)`.** That's the concrete evidence-base site; verify the abstraction shape holds before touching other consumers.
+- **C. Migrate 22 `register_sync` call sites** to `register` once the impls are `#[host_iface(sync)]`-annotated.
+- **D. Retire `pub SyncHostCallAdapter`, `pub SyncHostCall`, `pub SyncHostCallBuilder`, etc.** — downgrade to `pub(crate)` after the consumer sites drop.
+- **E. Preemption stays.** §S3 was right.
+- **F. Escape hatch (`sync_bridge::install_stateless_host_call`) stays.** Consumers who own a raw Linker are consciously off the portable path.
 
-**Do NOT** treat this coda as invalidating the walkthrough — the walkthrough correctly surfaced the evidence, and this addendum is the walkthrough methodology's third stage (code-sketch attempt) working exactly as §30 intended: translate mechanism back to intent, and when the proposed mechanism doesn't deliver clearer intent, refuse to ship the churn.
+Estimated scope: closer to the walkthrough's original ~110-lines-wasmos + consumer PRs, sequenced with the ducklink extension_wasmos.rs migration as the smoke test. Not "days not weeks" — **days per consumer PR, weeks sequenced across consumers.** Longer than the walkthrough estimated, but the work is real and the axis is now the correct one.
+
+**Do NOT** treat §9.1–§9.4's original verdict as authoritative. This §9.6 replaces it. The observations survive; the verdict was wrong because it measured churn at consumer sites without asking whether those sites should exist at all.
