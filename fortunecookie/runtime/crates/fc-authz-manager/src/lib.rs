@@ -198,6 +198,47 @@ impl CapabilityPolicyState {
     }
 }
 
+/// FC-0029 §59 — the seam a downstream observation crate
+/// implements to receive the elapsed time between `authorize` and
+/// each terminal transition (Allowed / Denied / Expired /
+/// Cancelled). Kept deliberately narrow — one method, one scalar —
+/// so a Prometheus / OTel / log-based observer wires in without
+/// pulling any specific metrics crate into `fc-authz-manager`.
+///
+/// The `fc-authz-metrics::AuthzMetrics` counter implements this
+/// trait; its Prometheus reporter surfaces the observation as the
+/// `fortunecookie_authorization_wait_duration_seconds` histogram
+/// per FC-0029 §59.
+pub trait WaitDurationObserver: Send + Sync {
+    /// Record one observation of the elapsed request lifetime.
+    /// Called at MOST once per request — on the terminal
+    /// transition.
+    fn observe_wait_duration_ms(&self, duration_ms: u64);
+}
+
+/// State the manager carries so terminal transitions can compute
+/// the elapsed request lifetime for
+/// [`WaitDurationObserver::observe_wait_duration_ms`]. Populated
+/// on [`AuthorizationRequestManager::authorize`], drained on
+/// terminal transitions. Shared via `Arc` so manager clones see
+/// the same table.
+#[derive(Default)]
+struct CreatedAtState {
+    entries: Mutex<BTreeMap<RequestId, i64>>,
+}
+
+impl CreatedAtState {
+    fn remember(&self, id: RequestId, at: i64) {
+        if let Ok(mut guard) = self.entries.lock() {
+            guard.insert(id, at);
+        }
+    }
+
+    fn take(&self, id: &RequestId) -> Option<i64> {
+        self.entries.lock().ok().and_then(|mut g| g.remove(id))
+    }
+}
+
 /// FC-0029 §62 orchestrator.
 ///
 /// Cloneable — the underlying store handle is an `Arc` and the
@@ -231,6 +272,17 @@ pub struct AuthorizationRequestManager {
     /// default so pre-Phase-1 callers see no behavioural
     /// change.
     wake_registry: Option<Arc<WakeRegistry>>,
+    /// FC-0029 §59 wait-duration observer. When present, every
+    /// terminal transition (Allowed / Denied / Expired /
+    /// Cancelled) computes `duration_ms = (now - created_at) *
+    /// 1000` and hands it to the observer. Absent by default —
+    /// pre-Phase-8 callers see no behavioural change.
+    wait_duration_observer: Option<Arc<dyn WaitDurationObserver>>,
+    /// Per-request created_at stamps for the wait-duration
+    /// observation path. Populated on `authorize`, drained on
+    /// terminal transitions (regardless of whether the observer
+    /// is wired — the map does not grow unbounded).
+    created_at_state: Arc<CreatedAtState>,
 }
 
 impl AuthorizationRequestManager {
@@ -254,6 +306,8 @@ impl AuthorizationRequestManager {
             audit_state: Arc::new(AuditBridgeState::default()),
             policy_state: Arc::new(CapabilityPolicyState::default()),
             wake_registry: None,
+            wait_duration_observer: None,
+            created_at_state: Arc::new(CreatedAtState::default()),
         }
     }
 
@@ -280,6 +334,48 @@ impl AuthorizationRequestManager {
     pub fn with_wake_registry(mut self, registry: Arc<WakeRegistry>) -> Self {
         self.wake_registry = Some(registry);
         self
+    }
+
+    /// FC-0029 §59 — attach a [`WaitDurationObserver`]. When
+    /// present, every terminal transition computes `duration_ms =
+    /// (terminal_at - created_at) * 1000` and hands it to the
+    /// observer. Absent by default so pre-Phase-8 callers see no
+    /// behavioural change.
+    ///
+    /// The `fc-authz-metrics::AuthzMetrics` counter implements
+    /// [`WaitDurationObserver`]; wire the same handle here that
+    /// downstream reporters (Prometheus, OTel, statsd) read
+    /// snapshots from.
+    pub fn with_wait_duration_observer(
+        mut self,
+        observer: Arc<dyn WaitDurationObserver>,
+    ) -> Self {
+        self.wait_duration_observer = Some(observer);
+        self
+    }
+
+    /// Compute the wait duration for `request_id` and hand it to
+    /// the observer, if wired. Also drains the created_at
+    /// side-table regardless of observer presence so the map does
+    /// not grow unbounded.
+    ///
+    /// Called on every terminal transition (Allowed / Denied /
+    /// Expired / Cancelled). No-op when the created_at entry is
+    /// missing (a request that entered a terminal state without
+    /// going through `authorize` on this manager instance — e.g.
+    /// after a restart from a Continuity snapshot).
+    fn observe_terminal_duration(&self, request_id: &RequestId, terminal_at: i64) {
+        if let Some(created_at) = self.created_at_state.take(request_id) {
+            if let Some(observer) = &self.wait_duration_observer {
+                let elapsed = terminal_at.saturating_sub(created_at).max(0) as u64;
+                // Convert seconds → milliseconds. FC-0029 §60 keeps
+                // the clock at seconds resolution so millisecond
+                // precision beyond `elapsed * 1000` isn't
+                // available at this layer — the histogram buckets
+                // (0.1s → 24h) are the operating scale anyway.
+                observer.observe_wait_duration_ms(elapsed.saturating_mul(1_000));
+            }
+        }
     }
 
     /// Fire the wake registry (if any) for `request_id`. Called
@@ -321,6 +417,10 @@ impl AuthorizationRequestManager {
             input.requirements.clone(),
             now,
         )?;
+        // FC-0029 §59 — stamp the created_at side-table so a
+        // terminal transition can compute the elapsed wait
+        // duration for the observer.
+        self.created_at_state.remember(id.clone(), now);
         // Bridge the FC-0029 §58 `Created` event to the audit sink
         // before evaluation runs, so operators see the request even
         // if a resolver panics.
@@ -374,6 +474,8 @@ impl AuthorizationRequestManager {
             self.audit_state.forget(request_id);
         }
         self.policy_state.forget(request_id);
+        // FC-0029 §59 — hand the elapsed wait to the observer.
+        self.observe_terminal_duration(request_id, now);
         // FC-0029 §63 wake registry — a request that moves out
         // of Waiting is one every live subscriber wants to hear
         // about immediately.
@@ -404,6 +506,8 @@ impl AuthorizationRequestManager {
             self.audit_state.forget(request_id);
         }
         self.policy_state.forget(request_id);
+        // FC-0029 §59 — Expired is terminal; observe the wait.
+        self.observe_terminal_duration(request_id, now);
         // FC-0029 §63 wake registry — Expired is terminal.
         self.notify_wake(request_id);
         Ok(())
@@ -547,6 +651,8 @@ impl AuthorizationRequestManager {
                         self.audit_state.forget(request_id);
                     }
                     self.policy_state.forget(request_id);
+                    // FC-0029 §59 — Denied is terminal; observe.
+                    self.observe_terminal_duration(request_id, now);
                     // FC-0029 §63 wake registry — Denied is terminal.
                     self.notify_wake(request_id);
                     return Ok(AuthorizationOutcome::Denied(denial));
@@ -625,6 +731,8 @@ impl AuthorizationRequestManager {
                 self.audit_state.forget(request_id);
             }
             self.policy_state.forget(request_id);
+            // FC-0029 §59 — Allowed is terminal; observe.
+            self.observe_terminal_duration(request_id, now);
             // FC-0029 §63 wake registry — Allowed is terminal.
             self.notify_wake(request_id);
             Ok(outcome)

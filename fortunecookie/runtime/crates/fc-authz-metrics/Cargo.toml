@@ -10,3 +10,7 @@ publish = false
 
 [dependencies]
 fc-audit         = { path = "../fc-audit" }
+# FC-0029 §59 — implement `WaitDurationObserver` so the manager
+# can hand the elapsed request lifetime directly to this counter
+# on every terminal transition.
+fc-authz-manager = { path = "../fc-authz-manager" }

@@ -64,6 +64,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use fc_audit::{AuditEvent, AuditSink, EventKind};
+use fc_authz_manager::WaitDurationObserver;
 
 /// Atomic counters for every FC-0029 §58 lifecycle event.
 ///
@@ -195,6 +196,18 @@ impl AuthzMetrics {
                 self.wait_duration_buckets[i].fetch_add(1, Ordering::Relaxed);
             }
         }
+    }
+}
+
+/// FC-0029 §59 — receive elapsed wait time from the manager on
+/// every terminal transition. Feeds the same
+/// `wait_duration_*` slots [`observe_wait_duration_ms`] populates,
+/// so `snapshot()` surfaces every observation regardless of
+/// whether the caller invoked the method directly or wired the
+/// counter as a [`WaitDurationObserver`] on the manager.
+impl WaitDurationObserver for AuthzMetrics {
+    fn observe_wait_duration_ms(&self, duration_ms: u64) {
+        AuthzMetrics::observe_wait_duration_ms(self, duration_ms);
     }
 }
 

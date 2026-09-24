@@ -31,3 +31,6 @@ fc-resolver-test = { path = "../fc-resolver-test" }
 # clarity so a reader knows the test file's `fc_authz_cap::…` calls
 # resolve.
 fc-authz-cap     = { path = "../fc-authz-cap" }
+# FC-0029 §59 — wait_duration_observer.rs proves AuthzMetrics's
+# WaitDurationObserver impl wires end-to-end through the manager.
+fc-authz-metrics = { path = "../fc-authz-metrics" }
