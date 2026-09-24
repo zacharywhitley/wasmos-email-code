@@ -2219,3 +2219,83 @@ fn broker_registry_reflection_guest_sees_empty_registry_as_absent() {
         "empty registry must report every interface as absent",
     );
 }
+
+// -------------------------------------------------------------------------
+// FC-0029 §22 — with_waking_manager wiring.
+//
+// Two smoke tests:
+//   1. A guest that DOES NOT import the authorization-request
+//      interface still executes cleanly when the executor carries a
+//      WakingManager (the install helper's no-op-when-not-imported
+//      guarantee).
+//   2. Storing + reading back the WakingManager handle via the
+//      accessor round-trips as expected.
+//
+// A guest that imports authorization-request and drives requests
+// through the WakingManager is a fuller integration test that lives
+// as a follow-on (needs a longer WAT + real Requirement setup).
+// -------------------------------------------------------------------------
+
+fn build_waking_manager_for_test() -> std::sync::Arc<fc_authz_wasi::WakingManager> {
+    use fc_authz_manager::AuthorizationRequestManager;
+    use fc_authz_store::MemoryAuthorizationStore;
+    use fc_authz_wasi::{WakeRegistry, WakingManager};
+    use fc_resolver::ResolverRegistry;
+
+    let store = std::sync::Arc::new(MemoryAuthorizationStore::new());
+    let mgr = std::sync::Arc::new(AuthorizationRequestManager::new(
+        store,
+        ResolverRegistry::new(),
+        std::sync::Arc::new(|| 0),
+    ));
+    std::sync::Arc::new(WakingManager::new(mgr, WakeRegistry::new()))
+}
+
+#[test]
+fn with_waking_manager_no_op_for_guest_that_does_not_import_it() {
+    // A vanilla verify guest — doesn't import authorization-request.
+    // The install helper's no-op-when-not-imported guarantee means the
+    // guest executes exactly as it did without the waking manager.
+    let bytes = constant_verify_component(0);
+    let decl = comp_decl(&bytes, "verify-allow-with-waking", ComponentRole::Verify);
+    let mut bag = BTreeMap::new();
+    bag.insert(decl.id, bytes);
+    let ver = setup_verification(manifest(vec![decl]), bag);
+
+    let executor = WasmtimeExecutor::new()
+        .expect("engine")
+        .with_waking_manager(build_waking_manager_for_test());
+    let out = executor.execute(&ver).expect("execute");
+    assert_eq!(
+        out.decision,
+        Decision::Allow,
+        "with_waking_manager must not disturb a guest that doesn't import authorization-request",
+    );
+}
+
+#[test]
+fn with_waking_manager_accessor_round_trips_the_handle() {
+    let waking = build_waking_manager_for_test();
+    let executor = WasmtimeExecutor::new()
+        .expect("engine")
+        .with_waking_manager(std::sync::Arc::clone(&waking));
+    let round_trip = executor
+        .waking_manager()
+        .expect("executor must expose the installed handle");
+    // Arc pointer identity — the executor must not clone the manager
+    // into a new one; every embedder-side action against the original
+    // handle must be visible executor-side.
+    assert!(
+        std::sync::Arc::ptr_eq(round_trip, &waking),
+        "waking_manager() must return the same Arc the embedder installed"
+    );
+}
+
+#[test]
+fn without_waking_manager_the_accessor_returns_none() {
+    let executor = WasmtimeExecutor::new().expect("engine");
+    assert!(
+        executor.waking_manager().is_none(),
+        "no with_waking_manager call → accessor must return None"
+    );
+}

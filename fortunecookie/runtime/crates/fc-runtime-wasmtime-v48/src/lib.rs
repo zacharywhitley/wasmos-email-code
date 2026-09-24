@@ -307,6 +307,22 @@ pub struct WasmtimeExecutor {
     /// `None` by default: absent registry means verify uses only
     /// [`fc_verify::VerifierBuilder::trusted_signer_key`] as today.
     principal_resolver_registry: Option<Arc<PrincipalResolverRegistry>>,
+    /// FC-0029 §22 optional wake-registry / manager handle.
+    ///
+    /// When present, [`prepare_pre`](Self::prepare_pre) installs
+    /// `fortunecookie:authorization-request/requests@0.1.0` onto
+    /// the linker via
+    /// [`crate::wasmos_install::install_requests_via_wasmos`], so
+    /// a guest that imports the interface can `authorize` /
+    /// `submit-fact` / `cancel` / `expire` / `get-state` /
+    /// `wait-for-terminal` against the shared
+    /// [`fc_authz_manager::AuthorizationRequestManager`] the
+    /// [`WakingManager`] wraps.
+    ///
+    /// `None` by default — pre-FC-0029 callers see no behavioural
+    /// change. Embedders opt in via
+    /// [`Self::with_waking_manager`].
+    waking_manager: Option<Arc<fc_authz_wasi::WakingManager>>,
 }
 
 impl std::fmt::Debug for WasmtimeExecutor {
@@ -364,6 +380,10 @@ impl WasmtimeExecutor {
             // unless the embedder explicitly opts in via
             // [`Self::with_principal_resolver_registry`].
             principal_resolver_registry: None,
+            // No FC-0029 waking manager by default — guests that
+            // import authorization-request/requests need an opt-in
+            // via [`Self::with_waking_manager`].
+            waking_manager: None,
         })
     }
 
@@ -454,6 +474,36 @@ impl WasmtimeExecutor {
     /// call so admission and evidence surfacing share one registry.
     pub fn principal_resolver_registry(&self) -> Option<&Arc<PrincipalResolverRegistry>> {
         self.principal_resolver_registry.as_ref()
+    }
+
+    /// Install an FC-0029 [`fc_authz_wasi::WakingManager`] — the
+    /// runtime-agnostic wrapper around the shared
+    /// [`fc_authz_manager::AuthorizationRequestManager`] whose
+    /// resolvers, store, and audit sinks the embedder configured.
+    ///
+    /// When present, [`prepare_pre`](Self::prepare_pre) installs
+    /// `fortunecookie:authorization-request/requests@0.1.0` on
+    /// the linker via
+    /// [`crate::wasmos_install::install_requests_via_wasmos`], so
+    /// a guest that imports the interface can `authorize` /
+    /// `submit-fact` / `cancel` / `expire` / `get-state` /
+    /// `wait-for-terminal` against the shared manager. The
+    /// install is a no-op for guests that do not import the
+    /// interface — the bridge inspects `component`'s imports and
+    /// skips silently.
+    ///
+    /// Absent (the default) is behaviourally unchanged: a guest
+    /// that imports the interface fails to link at
+    /// `instantiate_pre`, matching the pre-Phase-1 shape.
+    pub fn with_waking_manager(mut self, waking: Arc<fc_authz_wasi::WakingManager>) -> Self {
+        self.waking_manager = Some(waking);
+        self
+    }
+
+    /// A shared reference to the executor's optional
+    /// [`fc_authz_wasi::WakingManager`].
+    pub fn waking_manager(&self) -> Option<&Arc<fc_authz_wasi::WakingManager>> {
+        self.waking_manager.as_ref()
     }
 
     /// A shared reference to the executor's [`wasmtime::Engine`].
@@ -1289,6 +1339,28 @@ impl WasmtimeExecutor {
             Arc::clone(&ctx_host),
         )
         .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+
+        // FC-0029 §22 — optional authorization-request wiring. When
+        // an embedder has installed a WakingManager via
+        // [`Self::with_waking_manager`], plumb its RequestsHost onto
+        // the linker so guests importing
+        // `fortunecookie:authorization-request/requests@0.1.0` can
+        // drive the shared manager. Absent WakingManager is a
+        // no-op — guests that don't import the interface see no
+        // change; guests that DO import it fail cleanly at
+        // instantiate_pre, matching pre-Phase-1 behaviour.
+        if let Some(waking) = &self.waking_manager {
+            let host = Arc::new(fc_authz_wasi::wasmos_bindings::RequestsHost::new(
+                (**waking).clone(),
+            ));
+            crate::wasmos_install::install_requests_via_wasmos(
+                &self.engine,
+                &mut linker,
+                &component,
+                host,
+            )
+            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+        }
 
         // Mint the `ResourceAny` carrying the ctx handle. `None` means
         // the component imports no ctx-declaring interface — legitimate

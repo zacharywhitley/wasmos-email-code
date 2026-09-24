@@ -93,6 +93,12 @@ fc-broker-fs          = { path = "../fc-broker-fs" }
 fc-broker-http        = { path = "../fc-broker-http" }
 fc-broker-attenuation = { path = "../fc-broker-attenuation" }
 fc-signer-software    = { path = "../fc-signer-software" }
+# FC-0029 §22 with_waking_manager smoke tests: build a real
+# WakingManager over a MemoryAuthorizationStore, install it on the
+# executor, verify a normal guest still executes cleanly.
+fc-authz-manager      = { path = "../fc-authz-manager" }
+fc-authz-store        = { path = "../fc-authz-store" }
+fc-resolver           = { path = "../fc-resolver" }
 tempfile.workspace    = true
 # `tracing-subscriber` — installed only in tests to capture the
 # `fc.registry:` start-up event the executor emits and assert on its
