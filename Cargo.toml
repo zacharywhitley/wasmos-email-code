@@ -169,6 +169,19 @@ exclude = [
     #
     # See docs/design/wasm-machine-consolidation.md.
     "wasm-machine",
+    # Nested workspace — feature-creature/ has its own [workspace] block
+    # (5 members: detector, detector-component, browser-detector-component,
+    # full-detector-component, host-wasmtime). Portable WebAssembly
+    # feature-detection substrate — detector.wasm carries its own probe
+    # modules and reports back a stable feature bitmap; the same binary
+    # runs unchanged under browser / Node / Wasmtime / any host willing
+    # to supply `engine.validate(bytes) -> bool`. Consolidated 2026-09-24
+    # via `git subtree add --prefix=feature-creature` from
+    # tegmentum/feature-creature main; zero cross-repo path deps in
+    # either direction on import (the wasmos-side @wasmos/feature-creature-
+    # browser package in vela-wasm consumes detector.wasm at runtime,
+    # not the crate source). Nested per convention.
+    "feature-creature",
     # Isolated workspace root — the wasmos-audit-provider crate is a
     # wasm32-wasip2 cdylib built with `cargo build --target wasm32-wasip2`
     # (not `cargo build --workspace`). Its own [workspace] block plus
