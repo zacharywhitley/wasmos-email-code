@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/detector",
+    "crates/detector-component",
+    "crates/browser-detector-component",
+    "crates/full-detector-component",
+    "crates/host-wasmtime",
+]
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/tegmentum/feature-creature"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

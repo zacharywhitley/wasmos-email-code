@@ -1,0 +1,198 @@
+package feature-creature:engine@0.2.0;
+
+/// Host-provided validation primitive. This is the sole capability the
+/// portable detector needs from its environment; everything else it can
+/// answer by constructing minimal probe modules internally.
+interface engine {
+    /// Return true if `bytes` is a valid WebAssembly module under the
+    /// current engine's active feature set.
+    validate: func(bytes: list<u8>) -> bool;
+}
+
+/// Optional environment-level probes the detector cannot answer on its
+/// own (JS/Web APIs, WASI capabilities, etc.). Implementations may
+/// leave any of these unimplemented; the bootstrap decides whether to
+/// bind them.
+interface environment {
+    /// SharedArrayBuffer constructor is available.
+    shared-memory: func() -> bool;
+    /// SharedArrayBuffer additionally survives a postMessage structured
+    /// clone — the real precondition for using Wasm threads under a
+    /// browser without cross-origin isolation, and the guarantee
+    /// GoogleChromeLabs/wasm-feature-detect's threads probe upholds.
+    shared-memory-transferable: func() -> bool;
+    bigint-integration: func() -> bool;
+    js-string-builtins: func() -> bool;
+    streaming-compilation: func() -> bool;
+    /// JavaScript Promise Integration: `WebAssembly.promising` exists
+    /// and, when applied to a Wasm export, produces a JS wrapper whose
+    /// invocation yields a Promise.
+    jspi: func() -> bool;
+}
+
+/// Browser-capability report — the export surface of the browser-detector
+/// component. Bundles the type taxonomy with the `detect-browser` function
+/// that produces a report against it, so downstream tools (and the imported
+/// `browser-probe` interface) can `use` the types from a single source
+/// without triggering a cross-import type-resolution path in wasm-cm's
+/// runtime-guest (`resolve_type_def` at the current milestone can follow
+/// `Origin::Definition` only, not `Origin::Import`, so the export function
+/// must be defined in the same interface that defines its return type).
+///
+/// Loaders (wasmbrowsers, wasmworkers, native embedders) consume the
+/// returned report to decide whether it is safe to instantiate a component
+/// whose imports reference a given `browser:*` package on this platform.
+interface browser-report {
+    /// Tri-state outcome for one catalog entry. The distinction between
+    /// `browser-missing` and `shim-missing` matters: a loader with a shim
+    /// but no backing API will bind the import and then trap on first call,
+    /// whereas a loader with no shim cannot bind the import at all — the
+    /// two failure modes need different loader responses (refuse, stub,
+    /// or degrade).
+    enum capability-state {
+        /// Backing browser API is present AND the loader ships a shim
+        /// for it. A component that imports this WIT package can be
+        /// instantiated safely.
+        available,
+        /// Loader ships a shim, but the browser lacks the underlying
+        /// API — instantiation would bind, then trap on first call.
+        browser-missing,
+        /// Loader has no shim registered for this package on this
+        /// platform — a component importing it must be refused,
+        /// stubbed, or degraded by the loader before instantiation.
+        shim-missing,
+    }
+
+    /// Optional per-method or per-layer sub-capability result. Used for
+    /// packages that grew incrementally in WasmOS's WIT lineage and whose
+    /// docstrings enumerate progressive layers (`browser:webgpu` v0.1–v0.9
+    /// is the canonical example: triangle-path, buffers, bind-groups,
+    /// vertex/index, textures/samplers, depth/stencil/blend, compute +
+    /// bundles, polish, introspection). Browsers ship these piecewise, so
+    /// interface-level detection is insufficient for surfaces of that
+    /// shape.
+    record subfeature-result {
+        /// Stable slug matching a `[browser.<pkg>.subfeatures.<name>]`
+        /// entry in the guest-side catalog (`features.toml`).
+        name: string,
+        state: capability-state,
+    }
+
+    /// Result of probing one browser WIT package. `subfeatures` is empty
+    /// for packages that expose no progressive layering (`browser:fetch`,
+    /// `browser:console`, etc.).
+    record capability-result {
+        /// WIT package identifier as it appears in `wit/deps/browser-*/`,
+        /// e.g. `browser:webgpu@0.9.0`. Unversioned surfaces omit the `@`
+        /// (e.g. `browser:fetch`). Escaped as `%package` because `package`
+        /// is a WIT keyword; the wire discriminant remains `"package"`.
+        %package: string,
+        state: capability-state,
+        subfeatures: list<subfeature-result>,
+    }
+
+    /// Probe every browser WIT package the detector knows about and return
+    /// one result per catalog entry. Report order matches the guest-side
+    /// catalog (alphabetical by package name), so a diff between two runs
+    /// on the same guest wasm is stable.
+    detect-browser: func() -> list<capability-result>;
+
+    /// Snapshot of the six `environment` interface probes gathered in one
+    /// shot. Every field mirrors the same-named function in `environment`
+    /// (the guest calls each one and packs the booleans into this record)
+    /// so consumers can lift the whole environment axis with a single
+    /// exported call, instead of chaining six imports on the host side.
+    record environment-snapshot {
+        /// `SharedArrayBuffer` constructor is available.
+        shared-memory: bool,
+        /// SharedArrayBuffer additionally survives a `postMessage`
+        /// structured clone — the real precondition for using Wasm
+        /// threads under a browser without cross-origin isolation.
+        shared-memory-transferable: bool,
+        /// The BigInt↔i64 boundary at the wasm ABI works end-to-end.
+        bigint-integration: bool,
+        /// JS String Builtins proposal is available on the platform.
+        js-string-builtins: bool,
+        /// `WebAssembly.compileStreaming` / `instantiateStreaming` exist.
+        streaming-compilation: bool,
+        /// JavaScript Promise Integration: `WebAssembly.promising` exists
+        /// and produces a JS wrapper whose invocation yields a Promise.
+        jspi: bool,
+    }
+
+    /// Poll every `environment` probe on the host in one call and return
+    /// the packed snapshot. Loaders read this alongside `detect-browser`
+    /// to fill out the JS/Web capability axis of a CapabilitySet without
+    /// running six separate imports.
+    detect-environment: func() -> environment-snapshot;
+}
+
+/// Per-platform browser capability probe, implemented by the loader
+/// (wasmbrowsers, wasmworkers, native embedders). The loader dispatches
+/// each call to a per-shim `probe()` function that lives next to the
+/// polyfill entrypoint for that package. A package the loader has no
+/// registered probe for returns `capability-state::shim-missing`
+/// unconditionally — that state is synthesised by the loader, never
+/// returned by a probe function.
+interface browser-probe {
+    use browser-report.{capability-result};
+    /// Probe one WIT package by identifier. `pkg` MUST match the form
+    /// used in the guest-side catalog (`browser:webgpu@0.9.0`,
+    /// `browser:fetch`, etc.). Parameter is spelled `pkg` because
+    /// `package` is a WIT keyword.
+    ///
+    /// The WIT signature is deliberately sync — the guest calls this
+    /// with a plain call, no `await`. On the JS host, transpile with
+    /// `--async-imports feature-creature:engine/browser-probe#probe`
+    /// so wit-js-bindgen wraps the JS impl with `WebAssembly.Suspending`
+    /// on JSPI hosts: the guest's sync call transparently suspends
+    /// while the JS impl awaits the underlying browser API
+    /// (SubtleCrypto, WebAuthn, WebGPU, StorageManager, MediaDevices,
+    /// etc.), then resumes with the resolved capability-result.
+    ///
+    /// This is a JS-side transpile choice rather than a WIT-level
+    /// `async func` — Preview 3 async is currently gated on runtime
+    /// support the wasm-cm scheduler doesn't have stable end-to-end.
+    /// JSPI + Suspending gives us the same runtime shape with a
+    /// simpler ABI.
+    probe: func(pkg: string) -> capability-result;
+}
+
+/// World for a core-only detector wrapped as a component. Unchanged from
+/// 0.1.0 apart from the package version bump — kept as its own world so
+/// native embedders that only need core-wasm feature detection can target
+/// a minimal import surface.
+world detector {
+    import engine;
+    /// Detect all core-engine features and return a little-endian bitmap
+    /// indexed by the `bit` field in `features.toml`.
+    export detect-core: func() -> list<u8>;
+}
+
+/// World for a browser-capability detector. The guest iterates its
+/// bundled catalog (the `[browser.*]` section of `features.toml`) and
+/// calls `browser-probe.probe` once per entry; the returned `browser-report`
+/// interface exposes `detect-browser` alongside the type taxonomy so the
+/// export function and its return type are defined in the same origin,
+/// which the wasm-cm runtime-guest resolver requires at this milestone.
+world browser-detector {
+    import browser-probe;
+    /// Environment probes the guest bundles into `detect-environment`;
+    /// the host supplies the six checks (SharedArrayBuffer, JSPI, JS
+    /// String Builtins, streaming compilation, etc.). Optional at the
+    /// binding level — hosts that don't wire this up will fault at
+    /// call time only, not at instantiation.
+    import environment;
+    export browser-report;
+}
+
+/// World combining core and browser detection — the shape a full loader
+/// (wasmbrowsers, wasmworkers) imports so it can build a complete
+/// CapabilitySet snapshot from one component instantiation.
+world full-detector {
+    import engine;
+    import environment;
+    import browser-probe;
+    export browser-report;
+    export detect-core: func() -> list<u8>;
+}

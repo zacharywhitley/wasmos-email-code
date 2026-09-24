@@ -1,0 +1,751 @@
+# Hand-authored subfeature taxonomies for browser WIT packages whose
+# docstrings enumerate progressive growth layers. The auto-generator
+# (`scripts/gen-browser-catalog.mjs`) never touches this file.
+#
+# Each `[[subfeature-set]]` entry names a `package` (matching the
+# `package` field of a `[[browser]]` entry in `browser-features.toml`)
+# and lists the ordered `names` of its documented layers. Names are
+# stable slugs — never renumber, only append.
+#
+# Loaders' per-shim `probe()` functions in the polyfill layer report
+# subfeatures using these exact slugs. A slug listed here but absent
+# from a probe's response is treated as `browser-missing` on that
+# platform; a slug present in a probe's response but not listed here
+# is reported to the loader as an unknown-subfeature warning (the
+# taxonomy needs updating).
+
+# browser:animation — Web Animations API. Base + keyframe-effect are
+# universal on modern engines; group effects (part of a later spec
+# proposal) don't ship anywhere yet.
+[[subfeature-set]]
+package = "browser:animation"
+names = [
+    # `Element.prototype.animate`.
+    "basic",
+    # `DocumentTimeline` constructor.
+    "timeline",
+    # `KeyframeEffect` constructor — reusable effect building block.
+    "keyframe-effect",
+    # `GroupEffect` — not shipping anywhere.
+    "group-effects",
+]
+
+# browser:cache — Cache API (CacheStorage).
+[[subfeature-set]]
+package = "browser:cache"
+names = ["basic", "open", "match", "keys", "delete"]
+
+# browser:canvas@0.1.0 — HTMLCanvasElement + 2D.
+[[subfeature-set]]
+package = "browser:canvas@0.1.0"
+names = [
+    # `HTMLCanvasElement` constructor.
+    "basic",
+    # `getContext('2d')`.
+    "context-2d",
+    # `OffscreenCanvas` constructor.
+    "offscreen",
+    # `ImageData` constructor.
+    "image-data",
+    # `canvas.toBlob()`.
+    "blob-export",
+]
+
+# browser:clipboard — Async Clipboard API.
+[[subfeature-set]]
+package = "browser:clipboard"
+names = [
+    "basic",
+    "read-text",
+    "write-text",
+    # Full read/write of ClipboardItem — rich clipboard content
+    # (Chromium ships this; Firefox and WebKit have text-only surfaces).
+    "read-items",
+    "write-items",
+]
+
+# browser:contacts — Contacts Picker API. Chromium-only, mobile-only in
+# practice.
+[[subfeature-set]]
+package = "browser:contacts"
+names = ["basic", "select", "get-properties"]
+
+# browser:cookie-store — async cookie API. Chromium-only.
+[[subfeature-set]]
+package = "browser:cookie-store"
+names = ["basic", "get", "set", "delete", "change-events"]
+
+# browser:credential-management — the Credential Management API base
+# surface (PasswordCredential, FederatedCredential, get/store/preventSilent).
+[[subfeature-set]]
+package = "browser:credential-management"
+names = [
+    "basic",
+    "password-credential",
+    "federated-credential",
+    "store",
+    "prevent-silent-access",
+]
+
+# browser:dom — a slice of DOM surface that's genuinely cross-browser-
+# discriminating. Custom Elements, Shadow DOM, form-associated custom
+# elements, popover / dialog, all ship differently.
+[[subfeature-set]]
+package = "browser:dom"
+names = [
+    "basic",
+    # `customElements.define`.
+    "custom-elements",
+    # `Element.prototype.attachShadow`.
+    "shadow-dom",
+    # `ElementInternals` for form-associated custom elements.
+    "form-associated",
+    # `HTMLElement.prototype.showPopover` — Popover API.
+    "popover",
+    # `HTMLDialogElement`.
+    "dialog",
+]
+
+# browser:eme — Encrypted Media Extensions.
+[[subfeature-set]]
+package = "browser:eme"
+names = [
+    # `navigator.requestMediaKeySystemAccess`.
+    "basic",
+    # `MediaKeys.prototype.getStatusForPolicy` — HDCP policy queries.
+    "hdcp-policy",
+    # `MediaKeys.prototype.createSession` with `persistent-license`.
+    "persistent-license",
+]
+
+# browser:events — DOM Events + additions. Base + CustomEvent are
+# universal; AbortSignal-as-event-signal is now widely shipping.
+[[subfeature-set]]
+package = "browser:events"
+names = [
+    "basic",
+    "custom-event",
+    # `addEventListener(..., { signal })` — AbortSignal integration.
+    "abort-signal",
+    # `{ passive, once, capture }` option object.
+    "options-object",
+]
+
+# browser:fedcm — Federated Credential Management. IdentityCredential
+# is the primary surface; the API has been Chromium-only historically.
+[[subfeature-set]]
+package = "browser:fedcm"
+names = [
+    "basic",
+    # `IdentityProvider` global — the active-mode surface.
+    "active-mode",
+    # `IdentityCredential.disconnect` — logout support.
+    "disconnect",
+]
+
+# browser:fullscreen — Fullscreen API + Screen Orientation Lock.
+[[subfeature-set]]
+package = "browser:fullscreen"
+names = [
+    # `document.exitFullscreen` presence.
+    "basic",
+    # `Element.prototype.requestFullscreen` (per-element).
+    "request-element",
+    # `screen.orientation.lock` — orientation locking during fullscreen.
+    "orientation-lock",
+]
+
+# browser:gamepad — Gamepad API. Base surface universal;
+# HapticActuator / vibrationActuator differ.
+[[subfeature-set]]
+package = "browser:gamepad"
+names = [
+    "basic",
+    # `Gamepad.prototype.vibrationActuator` — modern spec shape.
+    "vibration-actuator",
+    # Older `Gamepad.prototype.hapticActuators` array shape.
+    "haptic-actuators",
+]
+
+# browser:geolocation.
+[[subfeature-set]]
+package = "browser:geolocation"
+names = [
+    "basic",
+    "get-current-position",
+    "watch-position",
+    # `{ enableHighAccuracy: true }` option support (universal on
+    # engines that ship the API at all).
+    "high-accuracy",
+]
+
+# browser:history — History API + newer Navigation API.
+[[subfeature-set]]
+package = "browser:history"
+names = [
+    # `history` object presence.
+    "basic",
+    "push-state",
+    "replace-state",
+    # The Navigation API (`navigation` global) — Chromium-only.
+    "navigation-api",
+]
+
+# browser:midi — Web MIDI.
+[[subfeature-set]]
+package = "browser:midi"
+names = [
+    # `navigator.requestMIDIAccess` presence.
+    "basic",
+    # SysEx access — `requestMIDIAccess({ sysex: true })`.
+    "sysex",
+    # Software-synth support — `requestMIDIAccess({ software: true })`.
+    "software-synth",
+]
+
+# browser:network-info — Network Information API. Chromium + partial
+# Safari support.
+[[subfeature-set]]
+package = "browser:network-info"
+names = [
+    "basic",
+    "effective-type",
+    "downlink",
+    "rtt",
+    # `save-data` header hint.
+    "save-data",
+]
+
+# browser:payment — Payment Request API.
+[[subfeature-set]]
+package = "browser:payment"
+names = [
+    "basic",
+    "can-make-payment",
+    "show",
+    "abort",
+    # `PaymentRequestUpdateEvent` for dynamic total updates.
+    "update-events",
+]
+
+# browser:payment-handler — Payment Handler API (service-worker side
+# of Payment Request). Chromium-only.
+[[subfeature-set]]
+package = "browser:payment-handler"
+names = [
+    "basic",
+    "user-hint",
+    # PaymentInstruments.set/get/keys/has.
+    "instruments",
+]
+
+# browser:presentation — Presentation API. Chromium-only for
+# controllers; receiver side is Chromium-only too and requires a
+# separate context.
+[[subfeature-set]]
+package = "browser:presentation"
+names = [
+    "basic",
+    # `PresentationRequest` constructor.
+    "controller",
+    # `PresentationReceiver` — the presenting-tab side.
+    "receiver",
+    # `presentation.defaultRequest` — one-tap start.
+    "default-request",
+]
+
+# browser:push — Push API.
+[[subfeature-set]]
+package = "browser:push"
+names = [
+    "basic",
+    "subscribe",
+    "get-subscription",
+    # `PushManager.prototype.permissionState`.
+    "permission-state",
+    # `PushManager.supportedContentEncodings`.
+    "supported-encodings",
+]
+
+# browser:screen — Screen + Screen Capture + Multi-Screen Placement.
+[[subfeature-set]]
+package = "browser:screen"
+names = [
+    "basic",
+    "orientation",
+    # `navigator.mediaDevices.getDisplayMedia` — Screen Capture.
+    "capture",
+    # `window.getScreenDetails` — Multi-Screen Window Placement API.
+    "multi-screen",
+]
+
+# browser:sensor — Generic Sensor API. Chromium-only cluster.
+[[subfeature-set]]
+package = "browser:sensor"
+names = [
+    "basic",
+    "accelerometer",
+    "gyroscope",
+    "linear-acceleration",
+    "orientation",
+    "absolute-orientation",
+    "magnetometer",
+    "ambient-light",
+    "gravity",
+]
+
+# browser:speech-recognition — SpeechRecognition (webkit-prefixed in
+# WebKit and Chromium). Firefox ships no-prefix Recognition still
+# partially.
+[[subfeature-set]]
+package = "browser:speech-recognition"
+names = [
+    "basic",
+    # `continuous` toggle on the recognition instance.
+    "continuous",
+    # `interimResults` toggle.
+    "interim-results",
+    # `SpeechGrammarList` support.
+    "grammars",
+]
+
+# browser:wake-lock — Screen Wake Lock.
+[[subfeature-set]]
+package = "browser:wake-lock"
+names = [
+    # `navigator.wakeLock` presence.
+    "basic",
+    # `navigator.wakeLock.request('screen')` — the standard type.
+    "screen-lock",
+    # `navigator.wakeLock.request('system')` — non-standard proposal,
+    # never actually shipping in a stable release.
+    "system-lock",
+]
+
+# browser:web-locks — Web Locks API.
+[[subfeature-set]]
+package = "browser:web-locks"
+names = [
+    "basic",
+    "request",
+    "query",
+    # `{ ifAvailable: true }` — non-blocking acquire.
+    "if-available",
+    # `{ steal: true }` — preempt existing holder.
+    "steal",
+]
+
+# browser:bluetooth — Web Bluetooth. Chromium-only cluster. All four
+# layers move together on that engine; the whole package reports
+# browser-missing everywhere else.
+[[subfeature-set]]
+package = "browser:bluetooth"
+names = [
+    # `navigator.bluetooth` presence.
+    "basic",
+    # `navigator.bluetooth.requestDevice(filters)` — interactive picker.
+    "request-device",
+    # `navigator.bluetooth.getAvailability()` — adapter presence.
+    "get-availability",
+    # `navigator.bluetooth.getDevices()` — persisted device list.
+    "get-devices",
+]
+
+# browser:hid — WebHID. Chromium-only.
+[[subfeature-set]]
+package = "browser:hid"
+names = [
+    "basic",
+    "request-device",
+    "get-devices",
+]
+
+# browser:usb — WebUSB. Chromium-only.
+[[subfeature-set]]
+package = "browser:usb"
+names = [
+    "basic",
+    "request-device",
+    "get-devices",
+]
+
+# browser:serial — WebSerial. Chromium-only.
+[[subfeature-set]]
+package = "browser:serial"
+names = [
+    "basic",
+    "request-port",
+    "get-ports",
+]
+
+# browser:idle-detection — Idle Detection API. Chromium-only. `basic`
+# (IdleDetector constructor) tracks the API; `permission` is the
+# static `IdleDetector.requestPermission()` gate.
+[[subfeature-set]]
+package = "browser:idle-detection"
+names = [
+    "basic",
+    "permission",
+]
+
+# browser:media-session — Media Session API. All three ship the base
+# navigator.mediaSession surface; `set-position-state` and
+# `set-microphone-active` (part of Screen Capture integration) are
+# newer additions that ship incrementally.
+[[subfeature-set]]
+package = "browser:media-session"
+names = [
+    # `navigator.mediaSession` presence.
+    "basic",
+    # `mediaSession.setActionHandler(action, handler)` for play/pause
+    # / seek / stop / etc.
+    "action-handlers",
+    # `mediaSession.setPositionState({ duration, playbackRate,
+    # position })` — media scrubber support.
+    "position-state",
+]
+
+# browser:speech-synthesis — SpeechSynthesis. Base is universal; voice
+# count varies wildly across engines. `utterance-events` covers the
+# per-utterance boundary/mark event surface.
+[[subfeature-set]]
+package = "browser:speech-synthesis"
+names = [
+    # `speechSynthesis` global + `SpeechSynthesisUtterance`.
+    "basic",
+    # `speechSynthesis.getVoices()` returns a non-empty list.
+    "voices-available",
+    # `SpeechSynthesisUtterance.prototype.onboundary` presence — word
+    # / sentence boundary events during speaking.
+    "boundary-events",
+]
+
+# browser:web-transport — WebTransport. Base + datagrams + streams all
+# ship together on engines that ship the API (Chromium + Firefox);
+# WebKit doesn't yet.
+[[subfeature-set]]
+package = "browser:web-transport"
+names = [
+    # `WebTransport` constructor.
+    "basic",
+    # `WebTransport.prototype.datagrams` — unreliable, unordered
+    # datagram channels.
+    "datagrams",
+    # `createUnidirectionalStream` — one-way reliable ordered stream.
+    "unidirectional-streams",
+    # `createBidirectionalStream` — two-way reliable ordered stream.
+    "bidirectional-streams",
+]
+
+# browser:fetch — Fetch API tiers. Base surface + AbortSignal + keepalive
+# are universal on modern engines; streaming request body historically
+# only in Chromium; `priority` hint is recent and still shipping.
+[[subfeature-set]]
+package = "browser:fetch"
+names = [
+    # `fetch` function.
+    "basic",
+    # `AbortSignal` / `AbortController` for request cancellation.
+    "abort-signal",
+    # Request body as `ReadableStream` — real streaming upload.
+    # Chromium-only for a long time; still not universal.
+    "streaming-request",
+    # `{ keepalive: true }` option — small requests that outlive the
+    # page (analytics beacons, unload events).
+    "keepalive",
+    # `{ priority: 'high' | 'low' | 'auto' }` — Fetch Priority hint.
+    "priority",
+]
+
+# browser:file-system — File System Access API. OPFS
+# (`navigator.storage.getDirectory`) is universal on modern engines,
+# but the three "show*Picker" entry points are Chromium-only.
+# `createSyncAccessHandle` is workers-only for many years — now shipping
+# in Chromium + Firefox + WebKit.
+[[subfeature-set]]
+package = "browser:file-system"
+names = [
+    # `navigator.storage.getDirectory()` — Origin Private File System.
+    "basic",
+    # `showOpenFilePicker` — user-visible file open dialog. Chromium.
+    "picker",
+    # `showSaveFilePicker` — user-visible file save dialog. Chromium.
+    "save-picker",
+    # `showDirectoryPicker` — user-visible directory picker. Chromium.
+    "directory-picker",
+    # `FileSystemFileHandle.createSyncAccessHandle` — workers-only
+    # synchronous handle for random-access I/O.
+    "sync-access-handle",
+]
+
+# browser:indexeddb — IndexedDB modern extensions. Base surface is
+# universal. Recent additions: transaction.commit() (universal now),
+# transaction durability option (Chromium-first), IDBObserver (no
+# engine ships it yet).
+[[subfeature-set]]
+package = "browser:indexeddb"
+names = [
+    # `indexedDB` global + `open`.
+    "basic",
+    # `IDBTransaction.commit()` for explicit commit control.
+    "explicit-commit",
+    # `{ durability: 'strict' | 'relaxed' }` option on transactions.
+    "durability",
+    # `IDBObserver` — no engine ships this yet; here for future.
+    "observer",
+]
+
+# browser:notifications — Notification API tiers. Base constructor is
+# universal on modern engines; the richer options (actions, badge,
+# image) discriminate — historically Chromium only.
+[[subfeature-set]]
+package = "browser:notifications"
+names = [
+    # `Notification` constructor.
+    "basic",
+    # `Notification.maxActions` presence — signals actions button
+    # support in this engine's notification surface.
+    "actions",
+    # Notification badge — badging option in the constructor.
+    "badge",
+    # Notification image — image option.
+    "image",
+    # Persistent notifications via ServiceWorkerRegistration.showNotification.
+    "persistent",
+]
+
+# browser:websocket — WebSocket base surface + the streams-based
+# `WebSocketStream` extension. Base is universal on modern engines;
+# `WebSocketStream` is a Chromium-only extension for backpressure-aware
+# streaming.
+[[subfeature-set]]
+package = "browser:websocket"
+names = [
+    # `WebSocket` constructor.
+    "basic",
+    # `binaryType` property on WebSocket instances (defaults to
+    # `blob`; `arraybuffer` for typed-array frames). Universal on
+    # modern engines.
+    "binary-type",
+    # `WebSocketStream` constructor — streams-based API with
+    # backpressure. Chromium-only.
+    "streams",
+]
+
+# browser:crypto — WebCrypto tiers. Base surface is universal; UUID
+# generation and Ed25519 signing/verification are newer additions that
+# ship incrementally across engines.
+[[subfeature-set]]
+package = "browser:crypto"
+names = [
+    # `crypto` + `crypto.subtle` presence.
+    "basic",
+    # `crypto.getRandomValues(view)` — universally available.
+    "get-random-values",
+    # `crypto.randomUUID()` — newer than the base surface but now
+    # widely deployed.
+    "random-uuid",
+    # `crypto.subtle` support for Ed25519 sign / verify / generateKey.
+    # Very recent addition, ships incrementally.
+    "ed25519",
+]
+
+# browser:media — the getUserMedia + MediaStream + MediaRecorder trio.
+# Base MediaStream is available everywhere; MediaRecorder needs the
+# spec-defined recorder shape; getUserMedia needs the modern
+# navigator.mediaDevices surface; enumerateDevices is often gated on
+# permission.
+[[subfeature-set]]
+package = "browser:media"
+names = [
+    # `MediaStream` constructor.
+    "basic",
+    # `MediaRecorder` constructor.
+    "recorder",
+    # `navigator.mediaDevices.getUserMedia` presence.
+    "get-user-media",
+    # `navigator.mediaDevices.enumerateDevices` presence.
+    "device-enumeration",
+    # Async pre-await: enumerateDevices() reported at least one
+    # `audioinput` device. Labels are permission-gated but `kind` is
+    # always populated.
+    "audio-input-devices",
+    # Async pre-await: at least one `videoinput` device present.
+    "video-input-devices",
+    # Async pre-await: at least one `audiooutput` device present.
+    "audio-output-devices",
+]
+
+# browser:performance — Performance API tiers. Base timing is universal;
+# `PerformanceObserver` is universal; `performance.memory` is Chromium-
+# only (non-standard); `longtask` observability was Chromium-only for
+# years and now ships more broadly.
+[[subfeature-set]]
+package = "browser:performance"
+names = [
+    # `performance.now` / `timeOrigin`.
+    "basic",
+    # `PerformanceObserver` constructor.
+    "observer",
+    # `performance.memory` — non-standard, historically Chromium-only.
+    "memory",
+    # LongTask API observability — `PerformanceObserver` for entry type
+    # `"longtask"`. Chromium-only for years, now shipping wider.
+    "longtask",
+]
+
+# browser:web-audio — AudioContext tiers. Base surface is universal on
+# modern engines; AudioWorklet is universal on modern engines but was
+# a real gap for years; OfflineAudioContext is universal; PannerNode
+# provides spatial audio.
+[[subfeature-set]]
+package = "browser:web-audio"
+names = [
+    # `AudioContext` constructor.
+    "basic",
+    # `AudioWorklet` — modern low-latency processing extension.
+    "worklet",
+    # `OfflineAudioContext` — non-realtime rendering.
+    "offline",
+    # `AnalyserNode` — FFT / time-domain analysis.
+    "analyser",
+    # `PannerNode` + `AudioListener` — 3D spatial audio.
+    "spatial",
+]
+
+# browser:webrtc — RTCPeerConnection tiers. Base peer connection +
+# data channel are universal on modern engines. Insertable Streams
+# (RTCRtpScriptTransform) is Chromium + Safari; Firefox historically
+# not. getUserMedia is gated on permission but the API surface itself
+# is universal.
+[[subfeature-set]]
+package = "browser:webrtc"
+names = [
+    # `RTCPeerConnection` constructor.
+    "basic",
+    # `RTCDataChannel` — either as constructor or via peer connection.
+    "data-channel",
+    # `navigator.mediaDevices.getUserMedia` presence (media stream feed).
+    "media-streams",
+    # `RTCRtpScriptTransform` — Insertable Streams for encoded
+    # media frames. Chromium + Safari ship it; Firefox historically not.
+    "insertable-streams",
+]
+
+# browser:service-worker — spec sub-capabilities. Background Sync,
+# Periodic Sync, and Push are separate APIs bolted onto ServiceWorker;
+# browsers ship them independently. Chromium ships all four today;
+# Firefox and Safari ship the base + `push` but not the two sync APIs.
+[[subfeature-set]]
+package = "browser:service-worker"
+names = [
+    # Base ServiceWorker registration + lifecycle.
+    "basic",
+    # Background Sync API — `registration.sync.register`.
+    "sync",
+    # Periodic Background Sync — `registration.periodicSync.register`.
+    "periodic-sync",
+    # Push API — `registration.pushManager.subscribe`.
+    "push",
+]
+
+# browser:worker — three flavours of Worker constructor. Dedicated
+# Worker is universal, SharedWorker is missing on Safari (Playwright
+# WebKit ships it now but historically not), module workers (built via
+# `new Worker(url, { type: 'module' })`) are universal on modern
+# browsers.
+[[subfeature-set]]
+package = "browser:worker"
+names = [
+    # Base `Worker` constructor.
+    "dedicated",
+    # `SharedWorker` constructor.
+    "shared",
+    # ES module workers — `new Worker(url, { type: 'module' })`.
+    "module",
+]
+
+# browser:storage — the four tiers of the modern StorageManager API.
+# `navigator.storage` is universally available; `estimate`, `persist`,
+# and OPFS `getDirectory` came in later spec versions and browsers
+# ship them independently.
+[[subfeature-set]]
+package = "browser:storage"
+names = [
+    # `navigator.storage` presence.
+    "basic",
+    # `navigator.storage.estimate()` method presence.
+    "estimate",
+    # Async pre-await: estimate() actually returns quota + usage
+    # numbers, not just that the method is exposed.
+    "estimate-values",
+    # Async pre-await: estimate().usageDetails object populated — per-
+    # store breakdown (indexedDB / caches / fileSystem). Chromium
+    # exposes this; Firefox and WebKit don't.
+    "usage-details",
+    # `navigator.storage.persist()`.
+    "persist",
+    # Origin Private File System — `navigator.storage.getDirectory()`.
+    "directory",
+]
+
+# browser:webauthn — spec tiers that ship independently across browsers.
+[[subfeature-set]]
+package = "browser:webauthn"
+names = [
+    # `PublicKeyCredential` + `navigator.credentials.get`/`create`.
+    "basic",
+    # Conditional mediation. Async pre-await:
+    # `isConditionalMediationAvailable()` actually returns true — not
+    # just that the method exists.
+    "conditional-mediation",
+    # Platform authenticator. Async pre-await:
+    # `isUserVerifyingPlatformAuthenticatorAvailable()` actually
+    # returns true — a real Touch ID / Windows Hello / etc. is present.
+    "platform-auth",
+    # `PublicKeyCredential.getClientCapabilities()` — very recent
+    # addition, ships incrementally across browsers.
+    "client-capabilities",
+]
+
+# browser:webgpu — progressive layers documented at the top of
+# `wit/deps/browser-webgpu/webgpu.wit` in the WasmOS repo.
+[[subfeature-set]]
+package = "browser:webgpu@0.9.0"
+names = [
+    # v0.1 — the "triangle path": adapter, device, WGSL shader module,
+    # render pipeline with implicit layout, canvas context, per-frame
+    # texture + view, command encoder, render pass, submit.
+    "triangle",
+    # v0.2 — the "buffers layer": buffer resource + map-async, buffer
+    # descriptor, buffer-usage flags, map-mode, device.create-buffer,
+    # queue.write-buffer, copy-buffer-to-buffer / -texture.
+    "buffers",
+    # v0.3 — bind groups + explicit pipeline layouts (breaking against
+    # v0.2 because render-pipeline-descriptor grows a required layout
+    # field).
+    "bind-groups",
+    # v0.4 — vertex and index buffers wired into pipelines.
+    "vertex-index",
+    # v0.5 — textures beyond the swapchain + samplers.
+    "textures-samplers",
+    # v0.6 — depth/stencil, blend state, cull/front-face pipeline
+    # state.
+    "depth-stencil-blend",
+    # v0.7 — compute pipelines + render bundles.
+    "compute-bundles",
+    # v0.8 — the "polish batch": features/limits at device creation,
+    # adapter.info(), queue.on-submitted-work-done, present-mode on
+    # canvas configuration, compressed texture formats.
+    "polish",
+    # v0.9 — the "introspection batch": adapter.get-info() returning
+    # the full backend-type/adapter-type/vendor-id/device-id record,
+    # adapter.get-features() enumerating supported feature-name arms,
+    # adapter.get-limits() / device.get-limits() returning the full
+    # 32-field limits record.
+    "introspection",
+    # Async pre-await: adapter.getInfo() / adapter.info actually
+    # returns a non-empty vendor string. Chromium populates the fields;
+    # Firefox and WebKit largely mask them.
+    "adapter-info-content",
+]

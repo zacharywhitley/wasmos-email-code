@@ -1,0 +1,5 @@
+# Freshness digest for browser-detector.transpiled.mjs.
+# Verified by scripts/check-transpile-drift.mjs; regenerated alongside
+# the .mjs whenever the WIT or the catalog changes.
+transpile d2f91672eb5c4c98420217e0967dff5926796758183abbe2e40e3fff75c3f1ef
+sources   7aa9efee8c297fb665cd9baf36d06459327260bf67cd2bff11326830526f7d27

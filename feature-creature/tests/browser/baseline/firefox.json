@@ -1,0 +1,483 @@
+{
+  "environment": {
+    "shared-memory": true,
+    "shared-memory-transferable": true,
+    "bigint-integration": true,
+    "js-string-builtins": true,
+    "streaming-compilation": true,
+    "jspi": true
+  },
+  "browser": {
+    "browser:animation": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "timeline": "available",
+        "keyframe-effect": "available",
+        "group-effects": "browser-missing"
+      }
+    },
+    "browser:battery": {
+      "state": "browser-missing",
+      "subfeatures": {}
+    },
+    "browser:bluetooth": {
+      "state": "browser-missing",
+      "subfeatures": {
+        "basic": "browser-missing",
+        "request-device": "browser-missing",
+        "get-availability": "browser-missing",
+        "get-devices": "browser-missing"
+      }
+    },
+    "browser:broadcast-channel": {
+      "state": "available",
+      "subfeatures": {}
+    },
+    "browser:cache": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "open": "available",
+        "match": "available",
+        "keys": "available",
+        "delete": "available"
+      }
+    },
+    "browser:canvas@0.1.0": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "context-2d": "available",
+        "offscreen": "available",
+        "image-data": "available",
+        "blob-export": "available"
+      }
+    },
+    "browser:clipboard": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "read-text": "available",
+        "write-text": "available",
+        "read-items": "available",
+        "write-items": "available"
+      }
+    },
+    "browser:console": {
+      "state": "available",
+      "subfeatures": {}
+    },
+    "browser:contacts": {
+      "state": "browser-missing",
+      "subfeatures": {
+        "basic": "browser-missing",
+        "select": "browser-missing",
+        "get-properties": "browser-missing"
+      }
+    },
+    "browser:cookie-store": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "get": "available",
+        "set": "available",
+        "delete": "available",
+        "change-events": "available"
+      }
+    },
+    "browser:credential-management": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "password-credential": "browser-missing",
+        "federated-credential": "browser-missing",
+        "store": "available",
+        "prevent-silent-access": "available"
+      }
+    },
+    "browser:crypto": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "get-random-values": "available",
+        "random-uuid": "available",
+        "ed25519": "available"
+      }
+    },
+    "browser:dom": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "custom-elements": "available",
+        "shadow-dom": "available",
+        "form-associated": "available",
+        "popover": "available",
+        "dialog": "available"
+      }
+    },
+    "browser:eme": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "hdcp-policy": "available",
+        "persistent-license": "available"
+      }
+    },
+    "browser:events": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "custom-event": "available",
+        "abort-signal": "available",
+        "options-object": "available"
+      }
+    },
+    "browser:fedcm": {
+      "state": "browser-missing",
+      "subfeatures": {
+        "basic": "browser-missing",
+        "active-mode": "browser-missing",
+        "disconnect": "browser-missing"
+      }
+    },
+    "browser:fetch": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "abort-signal": "available",
+        "streaming-request": "available",
+        "keepalive": "available",
+        "priority": "available"
+      }
+    },
+    "browser:file-system": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "picker": "browser-missing",
+        "save-picker": "browser-missing",
+        "directory-picker": "browser-missing",
+        "sync-access-handle": "browser-missing"
+      }
+    },
+    "browser:fullscreen": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "request-element": "available",
+        "orientation-lock": "available"
+      }
+    },
+    "browser:gamepad": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "vibration-actuator": "browser-missing",
+        "haptic-actuators": "available"
+      }
+    },
+    "browser:geolocation": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "get-current-position": "available",
+        "watch-position": "available",
+        "high-accuracy": "available"
+      }
+    },
+    "browser:hid": {
+      "state": "browser-missing",
+      "subfeatures": {
+        "basic": "browser-missing",
+        "request-device": "browser-missing",
+        "get-devices": "browser-missing"
+      }
+    },
+    "browser:history": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "push-state": "available",
+        "replace-state": "available",
+        "navigation-api": "available"
+      }
+    },
+    "browser:idle-detection": {
+      "state": "browser-missing",
+      "subfeatures": {
+        "basic": "browser-missing",
+        "permission": "browser-missing"
+      }
+    },
+    "browser:indexeddb": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "explicit-commit": "available",
+        "durability": "available",
+        "observer": "browser-missing"
+      }
+    },
+    "browser:media": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "recorder": "available",
+        "get-user-media": "available",
+        "device-enumeration": "available",
+        "audio-input-devices": "available",
+        "video-input-devices": "available",
+        "audio-output-devices": "browser-missing"
+      }
+    },
+    "browser:media-session": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "action-handlers": "available",
+        "position-state": "available"
+      }
+    },
+    "browser:midi": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "sysex": "available",
+        "software-synth": "available"
+      }
+    },
+    "browser:network-info": {
+      "state": "browser-missing",
+      "subfeatures": {
+        "basic": "browser-missing",
+        "effective-type": "browser-missing",
+        "downlink": "browser-missing",
+        "rtt": "browser-missing",
+        "save-data": "browser-missing"
+      }
+    },
+    "browser:notifications": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "actions": "available",
+        "badge": "browser-missing",
+        "image": "browser-missing",
+        "persistent": "available"
+      }
+    },
+    "browser:payment": {
+      "state": "browser-missing",
+      "subfeatures": {
+        "basic": "browser-missing",
+        "can-make-payment": "browser-missing",
+        "show": "browser-missing",
+        "abort": "browser-missing",
+        "update-events": "browser-missing"
+      }
+    },
+    "browser:payment-handler": {
+      "state": "browser-missing",
+      "subfeatures": {
+        "basic": "browser-missing",
+        "user-hint": "browser-missing",
+        "instruments": "browser-missing"
+      }
+    },
+    "browser:performance": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "observer": "available",
+        "memory": "browser-missing",
+        "longtask": "browser-missing"
+      }
+    },
+    "browser:presentation": {
+      "state": "browser-missing",
+      "subfeatures": {
+        "basic": "browser-missing",
+        "controller": "browser-missing",
+        "receiver": "browser-missing",
+        "default-request": "browser-missing"
+      }
+    },
+    "browser:push": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "subscribe": "available",
+        "get-subscription": "available",
+        "permission-state": "available",
+        "supported-encodings": "available"
+      }
+    },
+    "browser:screen": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "orientation": "available",
+        "capture": "available",
+        "multi-screen": "browser-missing"
+      }
+    },
+    "browser:sensor": {
+      "state": "browser-missing",
+      "subfeatures": {
+        "basic": "browser-missing",
+        "accelerometer": "browser-missing",
+        "gyroscope": "browser-missing",
+        "linear-acceleration": "browser-missing",
+        "orientation": "browser-missing",
+        "absolute-orientation": "browser-missing",
+        "magnetometer": "browser-missing",
+        "ambient-light": "browser-missing",
+        "gravity": "browser-missing"
+      }
+    },
+    "browser:serial": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "request-port": "available",
+        "get-ports": "available"
+      }
+    },
+    "browser:service-worker": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "sync": "browser-missing",
+        "periodic-sync": "browser-missing",
+        "push": "available"
+      }
+    },
+    "browser:speech-recognition": {
+      "state": "browser-missing",
+      "subfeatures": {
+        "basic": "browser-missing",
+        "continuous": "browser-missing",
+        "interim-results": "browser-missing",
+        "grammars": "browser-missing"
+      }
+    },
+    "browser:speech-synthesis": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "voices-available": "browser-missing",
+        "boundary-events": "available"
+      }
+    },
+    "browser:storage": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "estimate": "available",
+        "estimate-values": "available",
+        "usage-details": "browser-missing",
+        "persist": "available",
+        "directory": "available"
+      }
+    },
+    "browser:usb": {
+      "state": "browser-missing",
+      "subfeatures": {
+        "basic": "browser-missing",
+        "request-device": "browser-missing",
+        "get-devices": "browser-missing"
+      }
+    },
+    "browser:vibration": {
+      "state": "browser-missing",
+      "subfeatures": {}
+    },
+    "browser:wake-lock": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "screen-lock": "available",
+        "system-lock": "browser-missing"
+      }
+    },
+    "browser:web-audio": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "worklet": "available",
+        "offline": "available",
+        "analyser": "available",
+        "spatial": "available"
+      }
+    },
+    "browser:web-locks": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "request": "available",
+        "query": "available",
+        "if-available": "available",
+        "steal": "available"
+      }
+    },
+    "browser:web-transport": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "datagrams": "available",
+        "unidirectional-streams": "available",
+        "bidirectional-streams": "available"
+      }
+    },
+    "browser:webauthn": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "conditional-mediation": "available",
+        "platform-auth": "browser-missing",
+        "client-capabilities": "available"
+      }
+    },
+    "browser:webgpu@0.9.0": {
+      "state": "available",
+      "subfeatures": {
+        "triangle": "available",
+        "buffers": "available",
+        "bind-groups": "available",
+        "vertex-index": "available",
+        "textures-samplers": "available",
+        "depth-stencil-blend": "available",
+        "compute-bundles": "available",
+        "polish": "available",
+        "introspection": "browser-missing",
+        "adapter-info-content": "browser-missing"
+      }
+    },
+    "browser:webrtc": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "data-channel": "available",
+        "media-streams": "available",
+        "insertable-streams": "available"
+      }
+    },
+    "browser:websocket": {
+      "state": "available",
+      "subfeatures": {
+        "basic": "available",
+        "binary-type": "available",
+        "streams": "browser-missing"
+      }
+    },
+    "browser:worker": {
+      "state": "available",
+      "subfeatures": {
+        "dedicated": "available",
+        "shared": "available",
+        "module": "available"
+      }
+    }
+  }
+}
