@@ -10,22 +10,25 @@ name = "feature-creature"
 path = "src/main.rs"
 
 [dependencies]
-wasmtime = { version = "47", default-features = false, features = [
-    "std",
-    "anyhow",
-    "cranelift",
-    "runtime",
-    "gc",
-    "gc-drc",
-    "component-model",
-    "threads",
-    "wat",
-] }
+# ADR-0029: this host consumes the wasmos runtime abstraction rather
+# than raw wasmtime. wasmos-runtime-wasmtime-v48 is the reference
+# adapter that supplies a WasmtimeV48Runtime, and wasmos-runtime-api
+# is the abstraction the host actually talks to (compile_module +
+# instantiate_module + call_function + read_memory / compile_component
+# + instantiate + call_export + register core-imports + register
+# host-imports). Bumping wasmos's own wasmtime pin propagates here for
+# free — this crate never names a wasmtime version at all.
+wasmos-runtime-api          = { path = "../../../runtime/api" }
+wasmos-runtime-wasmtime-v48 = { path = "../../../runtime/wasmtime/v48" }
+tokio                       = { version = "1", features = ["macros", "rt"] }
+async-trait                 = "0.1"
+bytes                       = "1"
 anyhow     = "1"
 serde      = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 toml       = { version = "0.9", default-features = false, features = ["parse", "serde"] }
 # Used only by the `--component` path to encode a raw core wasm (with
 # a `component-type` custom section from wit-bindgen) into a valid
-# component-model artifact at runtime.
+# component-model artifact at runtime. Independent of the runtime
+# abstraction — pure encoder, no engine.
 wit-component = "0.254"

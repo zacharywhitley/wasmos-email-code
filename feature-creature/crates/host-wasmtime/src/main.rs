@@ -11,17 +11,24 @@
 //!
 //! Both modes emit the same feature bitmap, decoded against
 //! `features.toml`.
+//!
+//! Runtime routing: this binary consumes the wasmos runtime
+//! abstraction (`wasmos_runtime_api::Runtime`) rather than raw
+//! wasmtime. The reference adapter is `wasmos-runtime-wasmtime-v48`;
+//! bumping wasmos's own wasmtime pin propagates here without any
+//! version change in this crate.
 
 use anyhow::{anyhow, Context, Result};
+use async_trait::async_trait;
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
-use std::{env, fs, path::PathBuf, process::ExitCode};
-use wasmtime::{Caller, Config, Engine, Linker, Module, Store};
-
-/// Resolved wasmtime version, read from Cargo.lock at build time by
-/// `build.rs`. Wasmtime doesn't expose a `VERSION` constant to source
-/// this from at runtime.
-const WASMTIME_VERSION: &str = env!("WASMTIME_VERSION");
+use serde_json::{json, Map, Value as JsonValue};
+use std::{env, fs, path::PathBuf, process::ExitCode, sync::Arc};
+use wasmos_runtime_api::{
+    CompileOptions, ComponentSource, CoreImportContext, CoreImportFn, CoreImports, CoreValue,
+    ExecutionContext, HostCall, HostCallContext, HostImports, Runtime, RuntimeConfig,
+    RuntimeResult, Value,
+};
+use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
 
 #[derive(Deserialize)]
 struct Registry {
@@ -36,8 +43,9 @@ struct Feature {
     probe: String,
 }
 
-fn main() -> ExitCode {
-    match run() {
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
+    match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e:#}");
@@ -46,7 +54,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<()> {
+async fn run() -> Result<()> {
     let Args {
         detector_path,
         json,
@@ -60,7 +68,7 @@ fn run() -> Result<()> {
 
     // --emit-component runs a build-time-style step (read raw
     // wit-bindgen output, encode via wit-component, write to disk).
-    // Registry / engine construction aren't needed, so short-circuit
+    // Registry / runtime construction aren't needed, so short-circuit
     // before doing them.
     if emit_component {
         let input = detector_path.unwrap_or_else(|| default_component_path(&workspace_root));
@@ -73,11 +81,11 @@ fn run() -> Result<()> {
     let mut registry: Registry = toml::from_str(&registry_src).context("parse features.toml")?;
     registry.feature.sort_by_key(|f| f.bit);
 
-    let engine = build_engine()?;
+    let runtime = build_runtime()?;
 
     if self_check {
         let detector_path = detector_path.unwrap_or_else(|| default_detector_path(&workspace_root));
-        let ok = detect_and_self_check(&engine, &detector_path, &registry.feature)?;
+        let ok = detect_and_self_check(&runtime, &detector_path, &registry.feature).await?;
         if ok {
             println!("self-check: PASS");
             return Ok(());
@@ -89,14 +97,14 @@ fn run() -> Result<()> {
     let bitmap = if component {
         let detector_path =
             detector_path.unwrap_or_else(|| default_component_path(&workspace_root));
-        detect_via_component(&engine, &detector_path)?
+        detect_via_component(&runtime, &detector_path).await?
     } else {
         let detector_path = detector_path.unwrap_or_else(|| default_detector_path(&workspace_root));
-        detect_via_core_module(&engine, &detector_path, registry.feature.len())?
+        detect_via_core_module(&runtime, &detector_path, registry.feature.len()).await?
     };
 
     if json {
-        emit_json(&registry.feature, &bitmap)?;
+        emit_json(&runtime, &registry.feature, &bitmap)?;
     } else {
         emit_pretty(&registry.feature, &bitmap);
     }
@@ -104,99 +112,165 @@ fn run() -> Result<()> {
     Ok(())
 }
 
-/// Turn every proposal Wasmtime knows about on so probes get their
-/// fairest shot at validating. Retries once with stack-switching off if
-/// the linked wasmtime + compiler combination refuses to build (as
-/// historically happened for `wasm_stack_switching` under Cranelift).
-fn build_engine() -> Result<Engine> {
-    let mut cfg = Config::new();
-    cfg.wasm_simd(true)
-        .wasm_relaxed_simd(true)
-        .wasm_bulk_memory(true)
-        .wasm_multi_value(true)
-        .wasm_multi_memory(true)
-        .wasm_reference_types(true)
-        .wasm_tail_call(true)
-        .wasm_threads(true)
-        .wasm_memory64(true)
-        .wasm_gc(true)
-        .wasm_function_references(true)
-        .wasm_exceptions(true)
-        .wasm_extended_const(true)
-        .wasm_custom_page_sizes(true)
-        .wasm_wide_arithmetic(true)
-        .wasm_stack_switching(true);
-    // The component runner also needs the component-model on. It's
-    // already enabled by the crate's feature flags, but flip the config
-    // bit explicitly so future refactors don't quietly disable it.
-    cfg.wasm_component_model(true);
-    match Engine::new(&cfg) {
-        Ok(e) => Ok(e),
-        Err(_) => {
-            cfg.wasm_stack_switching(false);
-            Engine::new(&cfg).map_err(|e| anyhow!("construct wasmtime engine: {e}"))
+/// Construct the wasmos runtime this binary uses. The abstraction
+/// picks the reference wasmtime adapter (v48); which proposals are
+/// enabled is a function of the adapter's defaults plus whatever
+/// portable knobs `RuntimeConfig` exposes.
+fn build_runtime() -> Result<Arc<WasmtimeV48Runtime>> {
+    let config = RuntimeConfig::default()
+        .with_wasm_exceptions(true)
+        .with_wasm_memory64(true)
+        .with_wasm_multi_memory(true);
+    let runtime = WasmtimeV48Runtime::new(config)
+        .map_err(|e| anyhow!("construct wasmos wasmtime runtime: {e}"))?;
+    Ok(Arc::new(runtime))
+}
+
+/// Core-module `engine.validate` handler. Reads `(ptr, len)` from
+/// guest memory and asks the runtime whether the enclosed bytes
+/// compile as a core module.
+struct ValidateCoreImport {
+    runtime: Arc<WasmtimeV48Runtime>,
+}
+
+#[async_trait]
+impl CoreImportFn for ValidateCoreImport {
+    async fn call(
+        &self,
+        ctx: &mut CoreImportContext<'_>,
+        args: Vec<CoreValue>,
+    ) -> RuntimeResult<Vec<CoreValue>> {
+        // Signature: validate(ptr: i32, len: i32) -> i32
+        let ptr = match args.first() {
+            Some(CoreValue::I32(v)) => *v as u32,
+            _ => return Ok(vec![CoreValue::I32(0)]),
+        };
+        let len = match args.get(1) {
+            Some(CoreValue::I32(v)) => *v as u32,
+            _ => return Ok(vec![CoreValue::I32(0)]),
+        };
+        let mut buf = vec![0u8; len as usize];
+        if ctx
+            .guest_memory_read("memory", ptr as u64, &mut buf)
+            .is_err()
+        {
+            return Ok(vec![CoreValue::I32(0)]);
         }
+        let ok = self
+            .runtime
+            .compile_module(
+                ComponentSource::Bytes {
+                    bytes: buf.into(),
+                    name: Some("probe".into()),
+                },
+                CompileOptions::default(),
+            )
+            .await
+            .is_ok();
+        Ok(vec![CoreValue::I32(if ok { 1 } else { 0 })])
     }
 }
 
-fn detect_via_core_module(
-    engine: &Engine,
+/// Component-model `feature-creature:engine/engine.validate` handler.
+/// Same intent as the core-module sibling: given a `list<u8>` of
+/// candidate module bytes, ask the runtime whether it compiles.
+struct ValidateHost {
+    runtime: Arc<WasmtimeV48Runtime>,
+}
+
+#[async_trait]
+impl HostCall for ValidateHost {
+    async fn call(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        method: &str,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        if method != "validate" {
+            return Ok(vec![Value::Bool(false)]);
+        }
+        // list<u8> lifts to Value::Bytes per the wasmos value-marshal
+        // convention (see runtime/api/src/value.rs docs).
+        let bytes = match args.into_iter().next() {
+            Some(Value::Bytes(b)) => b,
+            _ => return Ok(vec![Value::Bool(false)]),
+        };
+        let ok = self
+            .runtime
+            .compile_module(
+                ComponentSource::Bytes {
+                    bytes,
+                    name: Some("probe".into()),
+                },
+                CompileOptions::default(),
+            )
+            .await
+            .is_ok();
+        Ok(vec![Value::Bool(ok)])
+    }
+}
+
+async fn detect_via_core_module(
+    runtime: &Arc<WasmtimeV48Runtime>,
     detector_path: &std::path::Path,
     registry_len: usize,
 ) -> Result<Vec<u8>> {
-    let module = Module::from_file(engine, detector_path)
+    let detector_bytes = fs::read(detector_path)
         .map_err(|e| anyhow!("load {}: {e}", detector_path.display()))?;
 
-    let mut linker: Linker<()> = Linker::new(engine);
-    linker.func_wrap(
+    let module = runtime
+        .compile_module(
+            ComponentSource::Bytes {
+                bytes: detector_bytes.into(),
+                name: Some("detector".into()),
+            },
+            CompileOptions::default(),
+        )
+        .await
+        .map_err(|e| anyhow!("compile detector core module: {e}"))?;
+
+    let imports = CoreImports::new().register(
         "engine",
         "validate",
-        |mut caller: Caller<'_, ()>, ptr: u32, len: u32| -> i32 {
-            let mem = match caller.get_export("memory").and_then(|e| e.into_memory()) {
-                Some(m) => m,
-                None => return 0,
-            };
-            let data = mem.data(&caller);
-            let start = ptr as usize;
-            let end = start.saturating_add(len as usize);
-            if end > data.len() {
-                return 0;
-            }
-            let bytes = &data[start..end];
-            match Module::validate(caller.engine(), bytes) {
-                Ok(()) => 1,
-                Err(_) => 0,
-            }
-        },
-    )?;
+        Arc::new(ValidateCoreImport {
+            runtime: runtime.clone(),
+        }),
+    );
+    let ctx = ExecutionContext::new().with_core_imports(imports);
 
-    let mut store = Store::new(engine, ());
-    let instance = linker.instantiate(&mut store, &module)?;
-    let memory = instance
-        .get_memory(&mut store, "memory")
-        .ok_or_else(|| anyhow!("detector did not export memory"))?;
-    let feature_count = instance
-        .get_typed_func::<(), u32>(&mut store, "feature_count")?
-        .call(&mut store, ())?;
-    let result_buffer = instance
-        .get_typed_func::<(), u32>(&mut store, "result_buffer")?
-        .call(&mut store, ())?;
-    let result_capacity = instance
-        .get_typed_func::<(), u32>(&mut store, "result_capacity")?
-        .call(&mut store, ())?;
+    let mut instance = runtime
+        .instantiate_module(&module, ctx)
+        .await
+        .map_err(|e| anyhow!("instantiate detector: {e}"))?;
 
-    let written = instance
-        .get_typed_func::<(u32, u32), i32>(&mut store, "detect")?
-        .call(&mut store, (result_buffer, result_capacity))?;
+    let feature_count = call_u32(&mut instance, "feature_count").await?;
+    let result_buffer = call_u32(&mut instance, "result_buffer").await?;
+    let result_capacity = call_u32(&mut instance, "result_capacity").await?;
+
+    let ret = instance
+        .call_function(
+            "detect",
+            &[
+                CoreValue::I32(result_buffer as i32),
+                CoreValue::I32(result_capacity as i32),
+            ],
+        )
+        .await
+        .map_err(|e| anyhow!("call detect: {e}"))?;
+    let written = match ret.first() {
+        Some(CoreValue::I32(v)) => *v,
+        other => return Err(anyhow!("detect returned unexpected shape: {other:?}")),
+    };
     if written < 0 {
         return Err(anyhow!("detect returned {written}"));
     }
     let written = written as usize;
 
     let mut bitmap = vec![0u8; written];
-    memory
-        .read(&mut store, result_buffer as usize, &mut bitmap)
-        .context("read result bitmap")?;
+    instance
+        .read_memory("memory", result_buffer as u64, &mut bitmap)
+        .await
+        .map_err(|e| anyhow!("read result bitmap: {e}"))?;
 
     if feature_count as usize != registry_len {
         eprintln!(
@@ -212,54 +286,57 @@ fn detect_via_core_module(
 /// component or a raw core wasm produced by wit-bindgen (in which case
 /// it embeds the WIT metadata into a component in-memory via
 /// `wit-component`).
-fn detect_via_component(engine: &Engine, detector_path: &std::path::Path) -> Result<Vec<u8>> {
-    use wasmtime::component::{Component, Linker as CLinker};
-
+async fn detect_via_component(
+    runtime: &Arc<WasmtimeV48Runtime>,
+    detector_path: &std::path::Path,
+) -> Result<Vec<u8>> {
     let raw =
         fs::read(detector_path).map_err(|e| anyhow!("read {}: {e}", detector_path.display()))?;
     let encoded = ensure_component(raw).context("encode core module as component")?;
 
-    let component = Component::from_binary(engine, &encoded)
-        .map_err(|e| anyhow!("load component {}: {e}", detector_path.display()))?;
-
-    let validator_engine = engine.clone();
-    let mut linker: CLinker<()> = CLinker::new(engine);
-    // `feature-creature:engine` is the WIT package name and `engine`
-    // is the interface name inside it — see `wit/engine.wit`. The world
-    // pulls the interface in via `import engine;` so components see it
-    // at this fully-qualified path.
-    // Wasmtime's component `Linker::instance` returns `wasmtime::Error`,
-    // which doesn't implement `StdError` in this build, so
-    // `anyhow::Context` won't attach. Use `map_err` instead.
-    let mut iface = linker
-        .instance("feature-creature:engine/engine@0.1.0")
-        .map_err(|e| anyhow!("declare engine import instance: {e}"))?;
-    iface
-        .func_wrap(
-            "validate",
-            // `component::LinkerInstance::func_wrap` requires the
-            // closure to return `wasmtime::Result`, not `anyhow::Result`.
-            move |_store, (bytes,): (Vec<u8>,)| -> wasmtime::Result<(bool,)> {
-                Ok((Module::validate(&validator_engine, &bytes).is_ok(),))
+    let component = runtime
+        .compile_component(
+            ComponentSource::Bytes {
+                bytes: encoded.into(),
+                name: Some("detector".into()),
             },
+            CompileOptions::default(),
         )
-        .map_err(|e| anyhow!("wire engine.validate import: {e}"))?;
+        .await
+        .map_err(|e| anyhow!("compile detector component: {e}"))?;
 
-    let mut store = Store::new(engine, ());
-    let instance = linker
-        .instantiate(&mut store, &component)
+    let imports = HostImports::new().register(
+        // WIT package + interface + version — see `wit/engine.wit`.
+        "feature-creature:engine/engine@0.2.0",
+        Arc::new(ValidateHost {
+            runtime: runtime.clone(),
+        }),
+    );
+    let ctx = ExecutionContext::new().with_host_imports(imports);
+
+    let mut instance = runtime
+        .instantiate(&component, ctx)
+        .await
         .map_err(|e| anyhow!("instantiate detector component: {e}"))?;
 
-    // The `detect-core` export is defined at the world root, so it
-    // lives directly on the instance's root exports.
-    let detect_core = instance
-        .get_typed_func::<(), (Vec<u8>,)>(&mut store, "detect-core")
-        .map_err(|e| anyhow!("lookup detect-core export: {e}"))?;
-    let (bitmap,) = detect_core
-        .call(&mut store, ())
+    let ret = instance
+        .call_export("detect-core", &[])
+        .await
         .map_err(|e| anyhow!("call detect-core: {e}"))?;
-    // Wasmtime 47's component TypedFunc handles post-return implicitly;
-    // an explicit call is deprecated as a no-op.
+    let bitmap = match ret.into_iter().next() {
+        Some(Value::Bytes(b)) => b.to_vec(),
+        Some(Value::List(items)) => items
+            .into_iter()
+            .map(|v| match v {
+                Value::U8(b) => Ok(b),
+                other => Err(anyhow!(
+                    "detect-core returned non-u8 list element: {}",
+                    other.kind()
+                )),
+            })
+            .collect::<Result<Vec<u8>>>()?,
+        other => return Err(anyhow!("detect-core returned unexpected shape: {other:?}")),
+    };
 
     Ok(bitmap)
 }
@@ -284,84 +361,51 @@ fn ensure_component(bytes: Vec<u8>) -> Result<Vec<u8>> {
 /// Exercise the detector's `feature_bit_index` / `feature_name` exports and
 /// cross-check them against `features.toml`. Prints per-check diagnostics to
 /// stderr; returns `true` iff every check passed.
-fn detect_and_self_check(
-    engine: &Engine,
+async fn detect_and_self_check(
+    runtime: &Arc<WasmtimeV48Runtime>,
     detector_path: &std::path::Path,
     features: &[Feature],
 ) -> Result<bool> {
-    let module = Module::from_file(engine, detector_path)
+    let detector_bytes = fs::read(detector_path)
         .map_err(|e| anyhow!("load {}: {e}", detector_path.display()))?;
 
-    let mut linker: Linker<()> = Linker::new(engine);
-    linker.func_wrap(
+    let module = runtime
+        .compile_module(
+            ComponentSource::Bytes {
+                bytes: detector_bytes.into(),
+                name: Some("detector".into()),
+            },
+            CompileOptions::default(),
+        )
+        .await
+        .map_err(|e| anyhow!("compile detector core module: {e}"))?;
+
+    let imports = CoreImports::new().register(
         "engine",
         "validate",
-        |mut caller: Caller<'_, ()>, ptr: u32, len: u32| -> i32 {
-            let mem = match caller.get_export("memory").and_then(|e| e.into_memory()) {
-                Some(m) => m,
-                None => return 0,
-            };
-            let data = mem.data(&caller);
-            let start = ptr as usize;
-            let end = start.saturating_add(len as usize);
-            if end > data.len() {
-                return 0;
-            }
-            let bytes = &data[start..end];
-            match Module::validate(caller.engine(), bytes) {
-                Ok(()) => 1,
-                Err(_) => 0,
-            }
-        },
-    )?;
+        Arc::new(ValidateCoreImport {
+            runtime: runtime.clone(),
+        }),
+    );
+    let ctx = ExecutionContext::new().with_core_imports(imports);
 
-    let mut store = Store::new(engine, ());
-    let instance = linker.instantiate(&mut store, &module)?;
-    let memory = instance
-        .get_memory(&mut store, "memory")
-        .ok_or_else(|| anyhow!("detector did not export memory"))?;
-    let result_buffer = instance
-        .get_typed_func::<(), u32>(&mut store, "result_buffer")?
-        .call(&mut store, ())?;
-    let result_capacity = instance
-        .get_typed_func::<(), u32>(&mut store, "result_capacity")?
-        .call(&mut store, ())?;
+    let mut instance = runtime
+        .instantiate_module(&module, ctx)
+        .await
+        .map_err(|e| anyhow!("instantiate detector: {e}"))?;
 
-    Ok(run_self_check(
-        &mut store,
-        &instance,
-        &memory,
-        result_buffer,
-        result_capacity,
-        features,
-    ))
+    let result_buffer = call_u32(&mut instance, "result_buffer").await?;
+    let result_capacity = call_u32(&mut instance, "result_capacity").await?;
+
+    Ok(run_self_check(&mut instance, result_buffer, result_capacity, features).await)
 }
 
-fn run_self_check(
-    store: &mut Store<()>,
-    instance: &wasmtime::Instance,
-    memory: &wasmtime::Memory,
+async fn run_self_check(
+    instance: &mut wasmos_runtime_api::ModuleInstance,
     result_buffer: u32,
     result_capacity: u32,
     features: &[Feature],
 ) -> bool {
-    let feature_bit_index =
-        match instance.get_typed_func::<(u32, u32), i32>(&mut *store, "feature_bit_index") {
-            Ok(f) => f,
-            Err(e) => {
-                eprintln!("self-check: missing export feature_bit_index: {e}");
-                return false;
-            }
-        };
-    let feature_name =
-        match instance.get_typed_func::<(u32, u32, u32), i32>(&mut *store, "feature_name") {
-            Ok(f) => f,
-            Err(e) => {
-                eprintln!("self-check: missing export feature_name: {e}");
-                return false;
-            }
-        };
-
     // 1) feature_bit_index("simd") must match features.toml.
     let expected_simd_bit = match features.iter().find(|f| f.name == "simd") {
         Some(f) => f.bit as i32,
@@ -371,11 +415,23 @@ fn run_self_check(
         }
     };
     let needle = b"simd";
-    if let Err(e) = memory.write(&mut *store, result_buffer as usize, needle) {
+    if let Err(e) = instance
+        .write_memory("memory", result_buffer as u64, needle)
+        .await
+    {
         eprintln!("self-check: write needle failed: {e}");
         return false;
     }
-    let got = match feature_bit_index.call(&mut *store, (result_buffer, needle.len() as u32)) {
+    let got = match call_i32(
+        instance,
+        "feature_bit_index",
+        &[
+            CoreValue::I32(result_buffer as i32),
+            CoreValue::I32(needle.len() as i32),
+        ],
+    )
+    .await
+    {
         Ok(v) => v,
         Err(e) => {
             eprintln!("self-check: feature_bit_index call failed: {e}");
@@ -389,11 +445,23 @@ fn run_self_check(
 
     // 2) An unknown feature name must return -1.
     let unknown = b"definitely-not-a-real-feature";
-    if let Err(e) = memory.write(&mut *store, result_buffer as usize, unknown) {
+    if let Err(e) = instance
+        .write_memory("memory", result_buffer as u64, unknown)
+        .await
+    {
         eprintln!("self-check: write unknown-needle failed: {e}");
         return false;
     }
-    let got = match feature_bit_index.call(&mut *store, (result_buffer, unknown.len() as u32)) {
+    let got = match call_i32(
+        instance,
+        "feature_bit_index",
+        &[
+            CoreValue::I32(result_buffer as i32),
+            CoreValue::I32(unknown.len() as i32),
+        ],
+    )
+    .await
+    {
         Ok(v) => v,
         Err(e) => {
             eprintln!("self-check: feature_bit_index(unknown) failed: {e}");
@@ -407,14 +475,23 @@ fn run_self_check(
 
     // 3) feature_name(idx) must round-trip for every entry in features.toml.
     for feature in features {
-        let written =
-            match feature_name.call(&mut *store, (feature.bit, result_buffer, result_capacity)) {
-                Ok(v) => v,
-                Err(e) => {
-                    eprintln!("self-check: feature_name({}) failed: {e}", feature.bit);
-                    return false;
-                }
-            };
+        let written = match call_i32(
+            instance,
+            "feature_name",
+            &[
+                CoreValue::I32(feature.bit as i32),
+                CoreValue::I32(result_buffer as i32),
+                CoreValue::I32(result_capacity as i32),
+            ],
+        )
+        .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("self-check: feature_name({}) failed: {e}", feature.bit);
+                return false;
+            }
+        };
         if written < 0 {
             eprintln!(
                 "self-check: feature_name({}) returned {written}, expected bytes-written",
@@ -423,7 +500,10 @@ fn run_self_check(
             return false;
         }
         let mut buf = vec![0u8; written as usize];
-        if let Err(e) = memory.read(&mut *store, result_buffer as usize, &mut buf) {
+        if let Err(e) = instance
+            .read_memory("memory", result_buffer as u64, &mut buf)
+            .await
+        {
             eprintln!("self-check: read name bytes failed: {e}");
             return false;
         }
@@ -440,7 +520,17 @@ fn run_self_check(
 
     // 4) feature_name(out-of-range) must return -1.
     let oor = features.len() as u32;
-    let got = match feature_name.call(&mut *store, (oor, result_buffer, result_capacity)) {
+    let got = match call_i32(
+        instance,
+        "feature_name",
+        &[
+            CoreValue::I32(oor as i32),
+            CoreValue::I32(result_buffer as i32),
+            CoreValue::I32(result_capacity as i32),
+        ],
+    )
+    .await
+    {
         Ok(v) => v,
         Err(e) => {
             eprintln!("self-check: feature_name(out-of-range) failed: {e}");
@@ -453,7 +543,17 @@ fn run_self_check(
     }
 
     // 5) feature_name with too-small cap must return -2.
-    let got = match feature_name.call(&mut *store, (expected_simd_bit as u32, result_buffer, 0)) {
+    let got = match call_i32(
+        instance,
+        "feature_name",
+        &[
+            CoreValue::I32(expected_simd_bit),
+            CoreValue::I32(result_buffer as i32),
+            CoreValue::I32(0),
+        ],
+    )
+    .await
+    {
         Ok(v) => v,
         Err(e) => {
             eprintln!("self-check: feature_name(cap=0) failed: {e}");
@@ -466,6 +566,32 @@ fn run_self_check(
     }
 
     true
+}
+
+async fn call_u32(instance: &mut wasmos_runtime_api::ModuleInstance, name: &str) -> Result<u32> {
+    let ret = instance
+        .call_function(name, &[])
+        .await
+        .map_err(|e| anyhow!("call {name}: {e}"))?;
+    match ret.first() {
+        Some(CoreValue::I32(v)) => Ok(*v as u32),
+        other => Err(anyhow!("{name} returned unexpected shape: {other:?}")),
+    }
+}
+
+async fn call_i32(
+    instance: &mut wasmos_runtime_api::ModuleInstance,
+    name: &str,
+    args: &[CoreValue],
+) -> Result<i32> {
+    let ret = instance
+        .call_function(name, args)
+        .await
+        .map_err(|e| anyhow!("call {name}: {e}"))?;
+    match ret.first() {
+        Some(CoreValue::I32(v)) => Ok(*v),
+        other => Err(anyhow!("{name} returned unexpected shape: {other:?}")),
+    }
 }
 
 struct Args {
@@ -559,24 +685,30 @@ fn emit_pretty(features: &[Feature], bitmap: &[u8]) {
     }
 }
 
-fn emit_json(features: &[Feature], bitmap: &[u8]) -> Result<()> {
+fn emit_json(
+    runtime: &Arc<WasmtimeV48Runtime>,
+    features: &[Feature],
+    bitmap: &[u8],
+) -> Result<()> {
     // Preserve insertion order (features arrive sorted by bit) — requires
     // serde_json's `preserve_order` feature.
     let mut feature_map = Map::new();
     for feature in features {
         feature_map.insert(
             feature.name.clone(),
-            Value::Bool(bit_is_set(bitmap, feature.bit)),
+            JsonValue::Bool(bit_is_set(bitmap, feature.bit)),
         );
     }
+    let metadata = runtime.metadata();
     let manifest = json!({
         "schema": "feature-creature/capability-manifest/v1",
         "namespace": "wasm.core",
         "host": {
-            "engine": "wasmtime",
-            "version": WASMTIME_VERSION,
+            "engine": metadata.implementation.as_ref(),
+            "version": metadata.implementation_version.as_ref(),
+            "adapter": metadata.adapter.as_ref(),
         },
-        "features": Value::Object(feature_map),
+        "features": JsonValue::Object(feature_map),
     });
     let out = serde_json::to_string_pretty(&manifest).context("serialize manifest")?;
     println!("{out}");

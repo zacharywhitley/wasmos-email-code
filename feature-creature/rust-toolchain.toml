@@ -1,8 +1,9 @@
-# Minimum toolchain the workspace can build under. Bumped from 1.93 to
-# 1.94 for `crates/host-wasmtime`, whose `wasmtime-internal-*` deps at
-# 47.0.2 require it; every other crate in the workspace builds cleanly
-# on 1.75+ but pins to a single toolchain here so contributors get a
-# consistent build without hunting the version.
+# Minimum toolchain the workspace can build under. `host-wasmtime`
+# now consumes the wasmos runtime abstraction (which pins wasmtime 48
+# upstream), so the rustc floor is whatever wasmos's wasmtime pin
+# requires — 1.95 at the time of the port. Every other crate in the
+# workspace builds on much older toolchains, but pinning here keeps
+# contributors on one version.
 #
 # Note: this workspace has a native/wasm target split — `host-wasmtime`
 # is checked with the default target (aarch64/x86_64 native), while the
@@ -14,5 +15,5 @@
 #         --target wasm32-unknown-unknown
 #     cargo check -p host-wasmtime
 [toolchain]
-channel = "1.94"
+channel = "1.95"
 targets = ["wasm32-unknown-unknown"]
