@@ -136,207 +136,43 @@ use fc_verify::Verification;
 // the Algorithm variant moved to fc-runtime-host's SignaturesHost.
 use thiserror::Error;
 
-use wasmtime::component::{Component, InstancePre, Linker, Resource, ResourceTable};
+use wasmtime::component::{Component, InstancePre, Linker, ResourceTable};
 use wasmtime::{Engine, Store};
 
 // ---------------------------------------------------------------------------
-// Generated bindings — the FC-0004 verifier world sourced from the
-// workspace-canonical `wit/core/` (`fortunecookie:core@0.1.0`).
+// Store data — WASI baseline only
 // ---------------------------------------------------------------------------
-
-// The wasmtime::component::bindgen! macro expands into a tree of pub
-// modules, traits, and enum types the crate-level `#![deny(missing_docs)]`
-// would reject one-by-one. Wrapping the expansion in a private module
-// lets us `#[allow(missing_docs)]` the generated surface once, without
-// leaking that allowance to the rest of the crate.
-#[allow(missing_docs)]
-mod generated {
-    // The `with:` mapping points the resource `ctx` at our host-side
-    // [`super::Ctx`] type. Wrapped in a submodule so [`super`] resolves
-    // to the crate root where [`super::Ctx`] lives.
-    //
-    // The `path` argument is resolved by bindgen relative to
-    // `CARGO_MANIFEST_DIR` (i.e. this crate's directory). Reaching up
-    // three levels lands at the repository root, so `wit/core` is the
-    // canonical FC-0004 slice under `fortunecookie:core@0.1.0`.
-    wasmtime::component::bindgen!({
-        // ADR-0029 §Slice-4b — bindgen! now targets a narrower world
-        // that excludes `fortunecookie:authorization/grants`,
-        // `fortunecookie:broker/registry`, and
-        // `fortunecookie:evidence/signatures`. Those three interfaces
-        // install onto the wasmtime linker through the wasmos-native
-        // sync-bridge path in `crate::wasmos_install` — see the
-        // linker-setup call site in `prepare_pre`.
-        //
-        // Guest components still target the wide `verifier` world;
-        // wasmtime matches guest imports against linker offerings by
-        // interface type identity, not world identity, so the narrow
-        // world here does not affect what a guest can import.
-        world: "verifier-runtime-lite",
-        // The widened `verifier` world imports WASI clocks, random,
-        // and the `wasi:io/poll` transitive dep pulled in by
-        // `wasi:clocks/monotonic-clock`. Their WIT lives in
-        // `wit/core/deps/{clocks,random,io}/`, materialised by
-        // `make wit-deps` per FC-0009 § WASI version pins. The
-        // FortuneCookie sibling packages the verifier world also
-        // imports (`fortunecookie:evidence`,
-        // `fortunecookie:authorization`) are linked under
-        // `wit/core/deps/{evidence,authorization}/` by the
-        // `wit-deps-link` Makefile target. The deps tree is
-        // gitignored — a fresh clone runs `make wit-deps` before
-        // `cargo build`.
-        path: "../../../wit/core",
-        with: {
-            // The bindgen `with` walker (see
-            // `wasmtime_wit_bindgen::lookup_keys`) renders resource keys
-            // as `<ns>:<pkg>/<interface>[@<version>].<resource>`.
-            //
-            // The `ctx` resource now lives in the shared
-            // `fortunecookie:types@0.1.0` sibling package (see
-            // `wit/types/context.wit`). `fortunecookie:core/context`
-            // remains as a re-export shim so downstream `use context.{ctx}`
-            // calls under `wit/core/` still resolve — but the owning
-            // interface (and thus the bindgen key) is the one in the
-            // shared package. Placing `ctx` here was what previously
-            // held the FC-0009 authorize interface from taking a
-            // `borrow<ctx>`: authorization couldn't reach into core
-            // without closing a package-level dependency cycle.
-            "fortunecookie:types/context@0.1.0.ctx": super::Ctx,
-            // Reuse wasmtime-wasi's canonical bindings for the widened
-            // WASI baseline imports declared in the `verifier` world
-            // (FC-0004 § World). The `Host` traits are implemented on
-            // wasmtime-wasi's own context types; the trivial delegating
-            // impls on [`WasmtimeHost`] below forward those calls to
-            // `WasiCtx::random()` / `WasiCtx::clocks()` / the wasi-io
-            // `ResourceTable` so the bindgen-generated
-            // `Verifier::add_to_linker` succeeds.
-            //
-            // Aliasing `wasi:io/poll` to wasmtime-wasi's sync bindings
-            // is what lets `wasi:clocks/monotonic-clock` return a
-            // pollable whose resource identity — `DynPollable` — is
-            // shared with the pollables that `add_to_linker_sync`
-            // registers, so a guest that mixes both sources of
-            // pollables observes a single, consistent resource table.
-            "wasi:random/random@0.2.6": wasmtime_wasi::p2::bindings::random::random,
-            "wasi:clocks/wall-clock@0.2.6": wasmtime_wasi::p2::bindings::clocks::wall_clock,
-            "wasi:clocks/monotonic-clock@0.2.6": wasmtime_wasi::p2::bindings::clocks::monotonic_clock,
-            "wasi:io/poll@0.2.6": wasmtime_wasi::p2::bindings::sync::io::poll,
-        },
-        // The generated ctx host trait methods can fail (bad resource
-        // handle → wasmtime::Error). Mark imports trappable so the
-        // trait signatures return `wasmtime::Result<T>` instead of a
-        // bare `T`.
-        imports: { default: trappable },
-    });
-}
-
-// ADR-0029 §Slice-5 — the five `wit_*_export` aliases (verify, produce,
-// explain, delegate, authorizer) previously named bindgen's typed guest
-// wrappers; every role call now goes through raw
-// `Instance::get_export` + `Func::call` (see `call_role_via_val` and the
-// per-role invocation sites) and lifts return values via
-// `crate::values`, so the aliases are gone with the wrappers.
-use generated::fortunecookie::authorization::grants as wit_grants;
-use generated::fortunecookie::core::{context as wit_context, types as wit_types};
-// ADR-0029 §Slice-4b — `wit_registry` and `wit_signatures` were the
-// bindgen-generated aliases for the `fortunecookie:broker/registry`
-// and `fortunecookie:evidence/signatures` Host traits. Those two
-// interfaces now install via `crate::wasmos_install`, so bindgen no
-// longer generates their modules under the narrower
-// `verifier-runtime-lite` world. The Host impls that referenced these
-// aliases are also gone (moved to `fc-runtime-host`'s `RegistryHost`
-// and `SignaturesHost`).
-// The `ctx` resource now sits in the shared `fortunecookie:types`
-// sibling package (see `wit/types/context.wit` and the module-level
-// comment on the bindgen `with` mapping). `wit_context` (above) is the
-// re-export shim in `fortunecookie:core/context` and carries no `HostCtx`
-// trait — that lives on the owning interface bindgen path aliased here.
-use generated::fortunecookie::types::context as wit_shared_context;
-// `fortunecookie:types@0.1.0` is the shared FC-0004 vocabulary
-// (`component-id`, `posix-time`, `severity`, `explanation-detail`,
-// `explanation`). `fortunecookie:core/types` `use`-imports the same
-// symbols and downstream `wit/core/` files continue to reference them
-// through `wit_types`; the alias here exists so the trivial
-// bindgen-required marker `impl` further down can name the new
-// generated Host trait.
-use generated::fortunecookie::types::types as wit_shared_types;
-// Bindgen names the world-struct after the world; the narrower
-// `verifier-runtime-lite` world produces `VerifierRuntimeLite`. Alias
-// it back to `Verifier` so the rest of this crate (add_to_linker
-// call, tests) reads unchanged.
-use generated::VerifierRuntimeLite as Verifier;
-
-/// Host-owned state for a single `fortunecookie:core/context.ctx`
-/// resource handle. The runtime constructs one per Verify invocation and
-/// hands the guest a borrowed handle for the duration of `verify`.
-///
-/// Cross-Verify state (framing attributes, config) lives on
-/// [`WasmtimeHost`]; this struct is deliberately lean — a resource handle
-/// pointing at that shared state, plus the running component's name.
-#[derive(Debug)]
-pub struct Ctx {
-    /// Declared name of the component this ctx belongs to
-    /// (matches [`fc_manifest::ComponentDecl::name`]).
-    component_name: String,
-    /// Per-component config declared in the manifest.
-    config: std::collections::BTreeMap<String, fc_manifest::ConfigValue>,
-}
+//
+// ADR-0029 §Slice-6 — `wasmtime::component::bindgen!` is fully retired.
+// Every guest-facing interface (grants, registry, signatures, context)
+// installs through `crate::wasmos_install`; the ctx resource state
+// (cookie id, delegation chain, wall clock, framing, per-component
+// name + config) now lives on `fc_runtime_host::CtxHost` rather than
+// on the wasmtime Store data. All that remains here is the WASI
+// baseline plumbing `wasmtime_wasi::p2::add_to_linker_sync` requires.
 
 /// Host state stored in the wasmtime [`wasmtime::Store`] for every
-/// Verify invocation. Owns the `ctx` resource table plus the WASI
-/// baseline, and carries per-verification framing (cookie id, wall
-/// clock, framing attribute bag), the parsed FC-0006 signature table,
-/// and the FC-0009 effective grant set the guest observes through
-/// `fortunecookie:evidence/signatures` and
-/// `fortunecookie:authorization/grants`.
+/// Verify invocation. Post-Slice-6 this only carries what
+/// `wasmtime_wasi::WasiView` demands: a resource table (used by the
+/// wasi-io poll surface and any other resource-declaring WASI import
+/// the guest reaches for) and a WASI context. All FortuneCookie
+/// sibling-package state lives on `fc-runtime-host` (registered
+/// against the linker through the wasmos sync-bridge path).
 pub struct WasmtimeHost {
-    /// Resource-table backing the guest-visible `ctx` handle. Guests
-    /// receive a [`Resource<Ctx>`] and the host resolves it back through
-    /// this table.
+    /// Resource-table backing the WASI poll surface and any other
+    /// resource-declaring WASI import the guest reaches for.
     table: ResourceTable,
     /// WASI baseline (clocks + random) — configured via
     /// [`wasmtime_wasi::WasiCtxBuilder`] once per Verify.
     wasi_ctx: wasmtime_wasi::WasiCtx,
-    /// SHA-256 of the manifest under verification. Surfaced to the
-    /// guest through `ctx.cookie-id()`.
-    cookie_id: [u8; 32],
-    /// Ancestry chain of the cookie under verification, root-first,
-    /// excluding the current cookie. Sourced from
-    /// [`fc_verify::Verification::delegation_chain`] and surfaced to
-    /// the guest through `ctx.delegation-chain()`.
-    delegation_chain: Vec<[u8; 32]>,
-    /// `now` value the guest sees through `ctx.now()`. Sourced from
-    /// [`WasmtimeExecutor::with_now`].
-    now: i64,
-    /// The framing attribute bag — seeded with `fc.cookie.id` and
-    /// `fc.cookie.issuer`. Surfaced to the guest through `ctx.get()`
-    /// and `ctx.all()`.
-    attributes: std::collections::BTreeMap<String, fc_context::AttributeValue>,
 }
 
 impl WasmtimeHost {
     /// Construct a fresh host state for one Verify invocation.
-    ///
-    /// ADR-0029 §Slice-4b state audit + §Slice-4d follow-up: only
-    /// the fields the remaining bindgen `HostCtx` impl reads live on
-    /// this struct (cookie_id, delegation_chain, now, attributes).
-    /// All FortuneCookie sibling-package host state
-    /// (signatures/trust/AAD/registry/grants) moved to
-    /// `fc-runtime-host`; the executor passes those directly into
-    /// the wasmos install path in `prepare_pre`.
-    fn new(
-        cookie_id: [u8; 32],
-        delegation_chain: Vec<[u8; 32]>,
-        now: i64,
-        attributes: std::collections::BTreeMap<String, fc_context::AttributeValue>,
-    ) -> Self {
+    fn new() -> Self {
         Self {
             table: ResourceTable::new(),
             wasi_ctx: wasmtime_wasi::WasiCtxBuilder::new().build(),
-            cookie_id,
-            delegation_chain,
-            now,
-            attributes,
         }
     }
 }
@@ -347,440 +183,6 @@ impl wasmtime_wasi::WasiView for WasmtimeHost {
             ctx: &mut self.wasi_ctx,
             table: &mut self.table,
         }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Host trait implementations — bind bindgen-generated Host / HostCtx onto
-// WasmtimeHost so the ctx resource methods reach the state above.
-// ---------------------------------------------------------------------------
-
-impl wit_types::Host for WasmtimeHost {}
-
-// Bindgen requires a marker `Host` impl for every interface the
-// generated tree touches, even when the interface only exports type
-// aliases (no functions). The shared FC-0004 vocabulary now lives in
-// `fortunecookie:types@0.1.0`; this empty impl satisfies the bindgen
-// bound the same way `wit_types::Host` does above.
-impl wit_shared_types::Host for WasmtimeHost {}
-
-impl wit_context::Host for WasmtimeHost {}
-
-// The owning interface for the `ctx` resource lives in
-// `fortunecookie:types/context`; bindgen requires a marker `Host` impl
-// for it in addition to the empty core-side re-export shim above.
-impl wit_shared_context::Host for WasmtimeHost {}
-
-// Delegate the widened FC-0004 `wasi:random/random@0.2.6` import onto
-// wasmtime-wasi's own `WasiRandomCtx` implementation, sourced from the
-// [`wasmtime_wasi::WasiCtx`] this host already carries. Guests that
-// import `wasi:random/random` see the standard CSPRNG-backed
-// implementation; guests that don't reference it pay no cost.
-impl wasmtime_wasi::p2::bindings::random::random::Host for WasmtimeHost {
-    fn get_random_bytes(&mut self, len: u64) -> wasmtime::Result<Vec<u8>> {
-        wasmtime_wasi::p2::bindings::random::random::Host::get_random_bytes(
-            self.wasi_ctx.random(),
-            len,
-        )
-    }
-
-    fn get_random_u64(&mut self) -> wasmtime::Result<u64> {
-        wasmtime_wasi::p2::bindings::random::random::Host::get_random_u64(self.wasi_ctx.random())
-    }
-}
-
-// Delegate the widened FC-0004 `wasi:clocks/wall-clock@0.2.6` import
-// onto wasmtime-wasi's `WasiClocksCtxView` implementation. The
-// underlying wall-clock provider is configured by the
-// [`wasmtime_wasi::WasiCtxBuilder`] this host constructs at startup;
-// guests observe the process wall clock unless the runtime is
-// reconfigured with an alternative implementation.
-impl wasmtime_wasi::p2::bindings::clocks::wall_clock::Host for WasmtimeHost {
-    fn now(
-        &mut self,
-    ) -> wasmtime::Result<wasmtime_wasi::p2::bindings::clocks::wall_clock::Datetime> {
-        let mut view = wasmtime_wasi::clocks::WasiClocksCtxView {
-            table: &mut self.table,
-            ctx: self.wasi_ctx.clocks(),
-        };
-        wasmtime_wasi::p2::bindings::clocks::wall_clock::Host::now(&mut view)
-    }
-
-    fn resolution(
-        &mut self,
-    ) -> wasmtime::Result<wasmtime_wasi::p2::bindings::clocks::wall_clock::Datetime> {
-        let mut view = wasmtime_wasi::clocks::WasiClocksCtxView {
-            table: &mut self.table,
-            ctx: self.wasi_ctx.clocks(),
-        };
-        wasmtime_wasi::p2::bindings::clocks::wall_clock::Host::resolution(&mut view)
-    }
-}
-
-// Delegate the widened FC-0004 `wasi:clocks/monotonic-clock@0.2.6`
-// import the same way `wall-clock` above is delegated. The
-// bindgen-generated Host trait signatures use
-// `Instant`/`Duration` type aliases from the aliased module and
-// return `Resource<DynPollable>` — the pollable resource identity
-// wasmtime-wasi's own `wasi:io/poll` registration also uses, so
-// guests that mix pollables from both sources see one coherent
-// resource table.
-impl wasmtime_wasi::p2::bindings::clocks::monotonic_clock::Host for WasmtimeHost {
-    fn now(
-        &mut self,
-    ) -> wasmtime::Result<wasmtime_wasi::p2::bindings::clocks::monotonic_clock::Instant> {
-        let mut view = wasmtime_wasi::clocks::WasiClocksCtxView {
-            table: &mut self.table,
-            ctx: self.wasi_ctx.clocks(),
-        };
-        wasmtime_wasi::p2::bindings::clocks::monotonic_clock::Host::now(&mut view)
-    }
-
-    fn resolution(
-        &mut self,
-    ) -> wasmtime::Result<wasmtime_wasi::p2::bindings::clocks::monotonic_clock::Instant> {
-        let mut view = wasmtime_wasi::clocks::WasiClocksCtxView {
-            table: &mut self.table,
-            ctx: self.wasi_ctx.clocks(),
-        };
-        wasmtime_wasi::p2::bindings::clocks::monotonic_clock::Host::resolution(&mut view)
-    }
-
-    fn subscribe_instant(
-        &mut self,
-        when: wasmtime_wasi::p2::bindings::clocks::monotonic_clock::Instant,
-    ) -> wasmtime::Result<Resource<wasmtime_wasi::p2::DynPollable>> {
-        let mut view = wasmtime_wasi::clocks::WasiClocksCtxView {
-            table: &mut self.table,
-            ctx: self.wasi_ctx.clocks(),
-        };
-        wasmtime_wasi::p2::bindings::clocks::monotonic_clock::Host::subscribe_instant(
-            &mut view, when,
-        )
-    }
-
-    fn subscribe_duration(
-        &mut self,
-        duration: wasmtime_wasi::p2::bindings::clocks::monotonic_clock::Duration,
-    ) -> wasmtime::Result<Resource<wasmtime_wasi::p2::DynPollable>> {
-        let mut view = wasmtime_wasi::clocks::WasiClocksCtxView {
-            table: &mut self.table,
-            ctx: self.wasi_ctx.clocks(),
-        };
-        wasmtime_wasi::p2::bindings::clocks::monotonic_clock::Host::subscribe_duration(
-            &mut view, duration,
-        )
-    }
-}
-
-// Delegate the aliased `wasi:io/poll@0.2.6` Host + HostPollable
-// traits onto wasmtime-wasi's `ResourceTable` implementation. Only
-// the sync poll surface is aliased here — the `Verifier::add_to_linker`
-// bindgen call uses the sync signatures, and the runtime never spins
-// an async executor.
-impl wasmtime_wasi::p2::bindings::sync::io::poll::Host for WasmtimeHost {
-    fn poll(
-        &mut self,
-        pollables: Vec<Resource<wasmtime_wasi::p2::DynPollable>>,
-    ) -> wasmtime::Result<Vec<u32>> {
-        wasmtime_wasi::p2::bindings::sync::io::poll::Host::poll(&mut self.table, pollables)
-    }
-}
-
-impl wasmtime_wasi::p2::bindings::sync::io::poll::HostPollable for WasmtimeHost {
-    fn block(
-        &mut self,
-        pollable: Resource<wasmtime_wasi::p2::DynPollable>,
-    ) -> wasmtime::Result<()> {
-        wasmtime_wasi::p2::bindings::sync::io::poll::HostPollable::block(&mut self.table, pollable)
-    }
-
-    fn ready(
-        &mut self,
-        pollable: Resource<wasmtime_wasi::p2::DynPollable>,
-    ) -> wasmtime::Result<bool> {
-        wasmtime_wasi::p2::bindings::sync::io::poll::HostPollable::ready(&mut self.table, pollable)
-    }
-
-    fn drop(&mut self, pollable: Resource<wasmtime_wasi::p2::DynPollable>) -> wasmtime::Result<()> {
-        wasmtime_wasi::p2::bindings::sync::io::poll::HostPollable::drop(&mut self.table, pollable)
-    }
-}
-
-// ADR-0029 §Slice-4d — `fortunecookie:authorization/grants` routes
-// through `fc-runtime-host::GrantsHost` via `crate::wasmos_install::
-// install_grants_via_wasmos` at linker-setup time. bindgen! still
-// generates the Host trait because the `authorizer` export's WIT
-// (`use grants.{interface-id, constraint}`) transitively refers to
-// grants types. The impl below is a compile-satisfying stub — none of
-// its methods are ever called at guest-call time because
-// `linker.allow_shadowing(true)` lets the wasmos install path's
-// registrations override these ones. The stub returns
-// deliberately-obvious sentinels (`unreachable!`) so a regression
-// that ever routes here surfaces loudly.
-impl wit_grants::Host for WasmtimeHost {
-    fn list(&mut self) -> wasmtime::Result<Vec<wit_grants::EffectiveGrant>> {
-        unreachable!(
-            "wit_grants::Host::list should be shadowed by \
-             wasmos_install::install_grants_via_wasmos — bindgen path is a compile-time stub only"
-        );
-    }
-
-    fn grant_for(
-        &mut self,
-        _iface: wit_grants::InterfaceId,
-    ) -> wasmtime::Result<Option<wit_grants::EffectiveGrant>> {
-        unreachable!(
-            "wit_grants::Host::grant_for should be shadowed by \
-             wasmos_install::install_grants_via_wasmos — bindgen path is a compile-time stub only"
-        );
-    }
-}
-
-impl wit_shared_context::HostCtx for WasmtimeHost {
-    fn self_name(&mut self, this: Resource<Ctx>) -> wasmtime::Result<String> {
-        let ctx = self.table.get(&this)?;
-        Ok(ctx.component_name.clone())
-    }
-
-    fn cookie_id(&mut self, _this: Resource<Ctx>) -> wasmtime::Result<Vec<u8>> {
-        Ok(self.cookie_id.to_vec())
-    }
-
-    fn delegation_chain(&mut self, _this: Resource<Ctx>) -> wasmtime::Result<Vec<Vec<u8>>> {
-        Ok(self.delegation_chain.iter().map(|id| id.to_vec()).collect())
-    }
-
-    fn now(&mut self, _this: Resource<Ctx>) -> wasmtime::Result<i64> {
-        Ok(self.now)
-    }
-
-    fn get(
-        &mut self,
-        _this: Resource<Ctx>,
-        key: String,
-    ) -> wasmtime::Result<Option<wit_types::AttributeValue>> {
-        Ok(self.attributes.get(&key).cloned().map(attribute_to_wit))
-    }
-
-    fn all(&mut self, _this: Resource<Ctx>) -> wasmtime::Result<wit_types::Attributes> {
-        let mut entries: Vec<wit_types::Attribute> = self
-            .attributes
-            .iter()
-            .map(|(k, v)| wit_types::Attribute {
-                key: k.clone(),
-                value: attribute_to_wit(v.clone()),
-            })
-            .collect();
-        entries.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(wit_types::Attributes { entries })
-    }
-
-    fn config(
-        &mut self,
-        this: Resource<Ctx>,
-        key: String,
-    ) -> wasmtime::Result<Option<wit_types::AttributeValue>> {
-        let ctx = self.table.get(&this)?;
-        Ok(ctx.config.get(&key).and_then(config_value_to_wit))
-    }
-
-    fn log(
-        &mut self,
-        _this: Resource<Ctx>,
-        _severity: wit_types::Severity,
-        _message: String,
-    ) -> wasmtime::Result<()> {
-        // Advisory sink — scaffold discards. A follow-on pass routes to
-        // fc_audit.
-        Ok(())
-    }
-
-    fn drop(&mut self, this: Resource<Ctx>) -> wasmtime::Result<()> {
-        let _ = self.table.delete(this)?;
-        Ok(())
-    }
-}
-
-/// Register the ctx resource and every ctx method under the
-/// `fortunecookie:core/context@0.1.0` shim path. The wave-10 WIT move
-/// put the ctx resource in `fortunecookie:types/context@0.1.0` so the
-/// FC-0009 authorize export could take `borrow<ctx>` without closing a
-/// package-level cycle; the `wit/core/context.wit` shim still
-/// re-exports the resource so downstream `use context.{ctx}` in
-/// `wit/core/` keeps resolving, but bindgen only registers the
-/// resource-drop and ctx methods under the owning types-package path.
-///
-/// Guest components — including the hand-authored WAT fixtures in this
-/// crate's tests, the wave-9 `wasm-fs-cookie` example, and any earlier
-/// build authored against the pre-move WIT — still import
-/// `[resource-drop]ctx` and every `[method]ctx.*` func from the shim
-/// path. Aliasing them under the shim's linker instance keeps both
-/// spellings resolvable while `ResourceType::host::<Ctx>()` guarantees
-/// a shared type identity so a handle handed to a guest is
-/// method-callable through either import path. Each alias forwards to
-/// the same `wit_shared_context::HostCtx` impl the owning-path
-/// registration would call.
-fn register_ctx_alias(linker: &mut Linker<WasmtimeHost>) -> wasmtime::Result<()> {
-    register_ctx_at(linker, "fortunecookie:core/context@0.1.0")?;
-    // FC-0009 authorize test guests import ctx methods and the ctx
-    // resource-drop from a dedicated `fortunecookie:authorization/
-    // authorize-ctx@0.1.0` interface: the exported `authorizer`
-    // interface cannot itself declare or import ctx (wit-component
-    // rejects a guest that imports from an exported interface, and
-    // pulling `use fortunecookie:core/context.{ctx}` would close a
-    // package cycle wit-parser rejects). Alias the same host-side
-    // [`Ctx`] under that instance so the widened FC-0009 signature
-    // `authorize: func(c: borrow<ctx>)` still links.
-    register_ctx_at(linker, "fortunecookie:authorization/authorize-ctx@0.1.0")?;
-    Ok(())
-}
-
-fn register_ctx_at(
-    linker: &mut Linker<WasmtimeHost>,
-    instance: &'static str,
-) -> wasmtime::Result<()> {
-    let mut inst = linker.instance(instance)?;
-    inst.resource(
-        "ctx",
-        wasmtime::component::ResourceType::host::<Ctx>(),
-        |mut store, rep| -> wasmtime::Result<()> {
-            let resource = Resource::<Ctx>::new_own(rep);
-            <WasmtimeHost as wit_shared_context::HostCtx>::drop(store.data_mut(), resource)
-        },
-    )?;
-    inst.func_wrap(
-        "[method]ctx.self-name",
-        |mut caller: wasmtime::StoreContextMut<'_, WasmtimeHost>,
-         (this,): (Resource<Ctx>,)|
-         -> wasmtime::Result<(String,)> {
-            let r =
-                <WasmtimeHost as wit_shared_context::HostCtx>::self_name(caller.data_mut(), this)?;
-            Ok((r,))
-        },
-    )?;
-    inst.func_wrap(
-        "[method]ctx.cookie-id",
-        |mut caller: wasmtime::StoreContextMut<'_, WasmtimeHost>,
-         (this,): (Resource<Ctx>,)|
-         -> wasmtime::Result<(Vec<u8>,)> {
-            let r =
-                <WasmtimeHost as wit_shared_context::HostCtx>::cookie_id(caller.data_mut(), this)?;
-            Ok((r,))
-        },
-    )?;
-    inst.func_wrap(
-        "[method]ctx.delegation-chain",
-        |mut caller: wasmtime::StoreContextMut<'_, WasmtimeHost>,
-         (this,): (Resource<Ctx>,)|
-         -> wasmtime::Result<(Vec<Vec<u8>>,)> {
-            let r = <WasmtimeHost as wit_shared_context::HostCtx>::delegation_chain(
-                caller.data_mut(),
-                this,
-            )?;
-            Ok((r,))
-        },
-    )?;
-    inst.func_wrap(
-        "[method]ctx.now",
-        |mut caller: wasmtime::StoreContextMut<'_, WasmtimeHost>,
-         (this,): (Resource<Ctx>,)|
-         -> wasmtime::Result<(i64,)> {
-            let r = <WasmtimeHost as wit_shared_context::HostCtx>::now(caller.data_mut(), this)?;
-            Ok((r,))
-        },
-    )?;
-    inst.func_wrap(
-        "[method]ctx.get",
-        |mut caller: wasmtime::StoreContextMut<'_, WasmtimeHost>,
-         (this, key): (Resource<Ctx>, String)|
-         -> wasmtime::Result<(Option<wit_shared_types::AttributeValue>,)> {
-            let r =
-                <WasmtimeHost as wit_shared_context::HostCtx>::get(caller.data_mut(), this, key)?;
-            Ok((r,))
-        },
-    )?;
-    inst.func_wrap(
-        "[method]ctx.all",
-        |mut caller: wasmtime::StoreContextMut<'_, WasmtimeHost>,
-         (this,): (Resource<Ctx>,)|
-         -> wasmtime::Result<(wit_shared_types::Attributes,)> {
-            let r = <WasmtimeHost as wit_shared_context::HostCtx>::all(caller.data_mut(), this)?;
-            Ok((r,))
-        },
-    )?;
-    inst.func_wrap(
-        "[method]ctx.config",
-        |mut caller: wasmtime::StoreContextMut<'_, WasmtimeHost>,
-         (this, key): (Resource<Ctx>, String)|
-         -> wasmtime::Result<(Option<wit_shared_types::AttributeValue>,)> {
-            let r = <WasmtimeHost as wit_shared_context::HostCtx>::config(
-                caller.data_mut(),
-                this,
-                key,
-            )?;
-            Ok((r,))
-        },
-    )?;
-    inst.func_wrap(
-        "[method]ctx.log",
-        |mut caller: wasmtime::StoreContextMut<'_, WasmtimeHost>,
-         (this, severity, message): (Resource<Ctx>, wit_shared_types::Severity, String)|
-         -> wasmtime::Result<()> {
-            <WasmtimeHost as wit_shared_context::HostCtx>::log(
-                caller.data_mut(),
-                this,
-                severity,
-                message,
-            )
-        },
-    )?;
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// Value bridges — fc_context <-> generated wit types.
-// ---------------------------------------------------------------------------
-
-fn attribute_to_wit(v: fc_context::AttributeValue) -> wit_types::AttributeValue {
-    match v {
-        fc_context::AttributeValue::Boolean(b) => wit_types::AttributeValue::Boolean(b),
-        fc_context::AttributeValue::Integer(i) => wit_types::AttributeValue::Integer(i),
-        fc_context::AttributeValue::String(s) => wit_types::AttributeValue::String(s),
-        fc_context::AttributeValue::Bytes(b) => wit_types::AttributeValue::Bytes(b),
-        fc_context::AttributeValue::ListString(v) => wit_types::AttributeValue::ListString(v),
-    }
-}
-
-fn config_value_to_wit(v: &fc_manifest::ConfigValue) -> Option<wit_types::AttributeValue> {
-    // The manifest's [`fc_manifest::ConfigValue`] (a `MetadataValue`)
-    // is a superset of [`wit_types::AttributeValue`]: it can hold
-    // arbitrarily-nested arrays/maps, CBOR null, and 128-bit integers
-    // that would overflow the s64 attribute-value slot. Cases that
-    // cannot round-trip losslessly are surfaced to the guest as
-    // `option::none`, matching the "config key is unset or
-    // uninterpretable" semantics FC-0011 leaves to the runtime.
-    match v {
-        fc_manifest::MetadataValue::Bool(b) => Some(wit_types::AttributeValue::Boolean(*b)),
-        fc_manifest::MetadataValue::Int(i) => i64::try_from(*i)
-            .ok()
-            .map(wit_types::AttributeValue::Integer),
-        fc_manifest::MetadataValue::Text(s) => Some(wit_types::AttributeValue::String(s.clone())),
-        fc_manifest::MetadataValue::Bytes(b) => Some(wit_types::AttributeValue::Bytes(b.clone())),
-        fc_manifest::MetadataValue::Array(items) => {
-            // Best-effort: only surface arrays whose entries are all
-            // text — the FC-0011 `list-string` value type. Other
-            // shapes are silently dropped for now.
-            let mut strings = Vec::with_capacity(items.len());
-            for item in items {
-                match item {
-                    fc_manifest::MetadataValue::Text(s) => strings.push(s.clone()),
-                    _ => return None,
-                }
-            }
-            Some(wit_types::AttributeValue::ListString(strings))
-        }
-        fc_manifest::MetadataValue::Null | fc_manifest::MetadataValue::Map(_) => None,
     }
 }
 
@@ -1338,7 +740,7 @@ impl WasmtimeExecutor {
         external_aad: Vec<u8>,
         grants: Vec<EffectiveGrant>,
     ) -> Result<Decision, WasmtimeExecutorError> {
-        let (mut store, pre, ctx_handle) = self.prepare_pre(
+        let (mut store, pre, ctx_any) = self.prepare_pre(
             bytes,
             &decl.name,
             decl.config.clone(),
@@ -1352,21 +754,17 @@ impl WasmtimeExecutor {
             grants,
         )?;
 
-        // ADR-0029 §Slice-5 — verify's guest export invocation went
-        // off the bindgen `wit_verify_export::GuestIndices` /
-        // `.call_verify(&mut store, ctx_handle)` path onto raw
-        // `Instance::get_func("verify")` + `Func::call(store, args,
-        // returns)` + `crate::values::lift_decision`. ctx is still
-        // registered by bindgen's `HostCtx` impl (Slice 4c blocker
-        // unaddressed), so the `Resource<Ctx>` handle constructed in
-        // prepare_pre stays bindgen-typed; we convert it to a
-        // `ResourceAny` via wasmtime's `into_any` and pass in as a
-        // Val::Resource.
-        //
-        // The other four exports (produce/explain/delegate/authorize)
-        // stay on the bindgen wrappers this slice. Follow-on commits
-        // migrate them one at a time so any behavioural drift lands
-        // in a small, bisectable diff.
+        // ADR-0029 §Slice-6 — bindgen! is gone. Verify goes through
+        // raw `Instance::get_export` + `Func::call` with the ctx
+        // `ResourceAny` (minted in `prepare_pre` via the wasmos
+        // sync-bridge resource install) as the only arg.
+        let ctx_any = ctx_any.ok_or_else(|| {
+            WasmtimeExecutorError::ComponentParse(
+                "FC-0004 verifier component must import a FortuneCookie \
+                 context interface (verify: func(borrow<ctx>) -> decision)"
+                    .to_string(),
+            )
+        })?;
         let instance = pre
             .instantiate(&mut store)
             .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
@@ -1399,9 +797,6 @@ impl WasmtimeExecutor {
                     "core/verify.verify export resolved but is not a function".to_string(),
                 )
             })?;
-        let ctx_any = ctx_handle
-            .try_into_resource_any(&mut store)
-            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
         let mut returns = [wasmtime::component::Val::Bool(false)];
         verify_func
             .call(
@@ -1440,7 +835,7 @@ impl WasmtimeExecutor {
         external_aad: Vec<u8>,
         grants: Vec<EffectiveGrant>,
     ) -> Result<Option<Vec<Attribute>>, WasmtimeExecutorError> {
-        let (mut store, pre, ctx_handle) = self.prepare_pre(
+        let (mut store, pre, ctx_any) = self.prepare_pre(
             bytes,
             &decl.name,
             decl.config.clone(),
@@ -1460,7 +855,7 @@ impl WasmtimeExecutor {
             &pre,
             "fortunecookie:core/produce@0.1.0",
             "produce",
-            ctx_handle,
+            ctx_any,
             |v| {
                 crate::values::lift_result(
                     v,
@@ -1494,7 +889,7 @@ impl WasmtimeExecutor {
         external_aad: Vec<u8>,
         grants: Vec<EffectiveGrant>,
     ) -> Result<Option<Explanation>, WasmtimeExecutorError> {
-        let (mut store, pre, ctx_handle) = self.prepare_pre(
+        let (mut store, pre, ctx_any) = self.prepare_pre(
             bytes,
             &decl.name,
             decl.config.clone(),
@@ -1513,7 +908,7 @@ impl WasmtimeExecutor {
             &pre,
             "fortunecookie:core/explain@0.1.0",
             "explain",
-            ctx_handle,
+            ctx_any,
             |v| {
                 crate::values::lift_result(
                     v,
@@ -1547,7 +942,7 @@ impl WasmtimeExecutor {
         external_aad: Vec<u8>,
         grants: Vec<EffectiveGrant>,
     ) -> Result<Option<DelegationResult>, WasmtimeExecutorError> {
-        let (mut store, pre, ctx_handle) = self.prepare_pre(
+        let (mut store, pre, ctx_any) = self.prepare_pre(
             bytes,
             &decl.name,
             decl.config.clone(),
@@ -1566,7 +961,7 @@ impl WasmtimeExecutor {
             &pre,
             "fortunecookie:core/delegate@0.1.0",
             "delegate",
-            ctx_handle,
+            ctx_any,
             |v| {
                 crate::values::lift_result(
                     v,
@@ -1608,7 +1003,7 @@ impl WasmtimeExecutor {
         external_aad: Vec<u8>,
         grants: Vec<EffectiveGrant>,
     ) -> Result<Option<Vec<RequestedGrant>>, WasmtimeExecutorError> {
-        let (mut store, pre, ctx_handle) = self.prepare_pre(
+        let (mut store, pre, ctx_any) = self.prepare_pre(
             bytes,
             &decl.name,
             decl.config.clone(),
@@ -1628,7 +1023,7 @@ impl WasmtimeExecutor {
             &pre,
             "fortunecookie:authorization/authorizer@0.1.0",
             "authorize",
-            ctx_handle,
+            ctx_any,
             crate::values::lift_authorize_result,
         )? {
             None => Ok(None),
@@ -1664,7 +1059,7 @@ impl WasmtimeExecutor {
         &self,
         envelope: &[u8],
     ) -> Result<Option<Vec<Attribute>>, WasmtimeExecutorError> {
-        let (mut store, pre, ctx_handle) = self.prepare_pre_minimal(envelope, "produce")?;
+        let (mut store, pre, ctx_any) = self.prepare_pre_minimal(envelope, "produce")?;
 
         // A guest that doesn't export produce surfaces as `Ok(None)`.
         match call_role_via_val(
@@ -1672,7 +1067,7 @@ impl WasmtimeExecutor {
             &pre,
             "fortunecookie:core/produce@0.1.0",
             "produce",
-            ctx_handle,
+            ctx_any,
             |v| {
                 crate::values::lift_result(
                     v,
@@ -1702,14 +1097,14 @@ impl WasmtimeExecutor {
         &self,
         envelope: &[u8],
     ) -> Result<Option<Explanation>, WasmtimeExecutorError> {
-        let (mut store, pre, ctx_handle) = self.prepare_pre_minimal(envelope, "explain")?;
+        let (mut store, pre, ctx_any) = self.prepare_pre_minimal(envelope, "explain")?;
 
         match call_role_via_val(
             &mut store,
             &pre,
             "fortunecookie:core/explain@0.1.0",
             "explain",
-            ctx_handle,
+            ctx_any,
             |v| {
                 crate::values::lift_result(
                     v,
@@ -1740,14 +1135,14 @@ impl WasmtimeExecutor {
         &self,
         envelope: &[u8],
     ) -> Result<Option<DelegationResult>, WasmtimeExecutorError> {
-        let (mut store, pre, ctx_handle) = self.prepare_pre_minimal(envelope, "delegate")?;
+        let (mut store, pre, ctx_any) = self.prepare_pre_minimal(envelope, "delegate")?;
 
         match call_role_via_val(
             &mut store,
             &pre,
             "fortunecookie:core/delegate@0.1.0",
             "delegate",
-            ctx_handle,
+            ctx_any,
             |v| {
                 crate::values::lift_result(
                     v,
@@ -1797,14 +1192,14 @@ impl WasmtimeExecutor {
         &self,
         envelope: &[u8],
     ) -> Result<Option<Vec<RequestedGrant>>, WasmtimeExecutorError> {
-        let (mut store, pre, ctx_handle) = self.prepare_pre_minimal(envelope, "authorize")?;
+        let (mut store, pre, ctx_any) = self.prepare_pre_minimal(envelope, "authorize")?;
 
         match call_role_via_val(
             &mut store,
             &pre,
             "fortunecookie:authorization/authorizer@0.1.0",
             "authorize",
-            ctx_handle,
+            ctx_any,
             crate::values::lift_authorize_result,
         )? {
             None => Ok(None),
@@ -1816,13 +1211,21 @@ impl WasmtimeExecutor {
     }
 
     /// Compile `bytes` into a component, set up a fresh Store with a
-    /// fully-populated [`WasmtimeHost`], build the linker (FC-0004
-    /// verifier world + WASI baseline), push the `ctx` resource, and
-    /// return an [`InstancePre`] ready for a caller to check for
-    /// specific per-interface exports and instantiate.
+    /// fully-populated [`WasmtimeHost`], build the linker (WASI baseline
+    /// + all four FortuneCookie sibling-package hosts via the wasmos
+    /// path), register a fresh `ctx` handle for this component through
+    /// [`CtxHost::register_component`], and return an [`InstancePre`]
+    /// alongside the [`ResourceAny`] the caller threads into every
+    /// FC-0004 role export.
     ///
-    /// Shared by [`Self::run_verify`] and the Phase 6 role-export
-    /// methods below so the linker configuration lives in one place.
+    /// ADR-0029 §Slice-6: `wasmtime::component::bindgen!` is retired.
+    /// Every guest-facing interface is installed via
+    /// [`crate::wasmos_install`]; the ctx resource type identity comes
+    /// from the wasmos sync-bridge resource install, and the two WIT
+    /// shim aliases (`fortunecookie:core/context@0.1.0` and
+    /// `fortunecookie:authorization/authorize-ctx@0.1.0`) share the
+    /// primary install's discriminant so guests may import ctx methods
+    /// from either path.
     #[allow(clippy::too_many_arguments)]
     fn prepare_pre(
         &self,
@@ -1841,156 +1244,67 @@ impl WasmtimeExecutor {
         (
             Store<WasmtimeHost>,
             InstancePre<WasmtimeHost>,
-            Resource<Ctx>,
+            Option<wasmtime::component::ResourceAny>,
         ),
         WasmtimeExecutorError,
     > {
         let component = Component::new(&self.engine, bytes)
             .map_err(|e| WasmtimeExecutorError::ComponentParse(e.to_string()))?;
 
-        // ADR-0029 §Slice-4b-remainder — signatures/trust
-        // bookkeeping/external-AAD/broker-registry/grants state moved
-        // to fc-runtime-host; the executor now hands those directly to
-        // the wasmos install path below. `WasmtimeHost` only carries
-        // what the remaining bindgen `HostCtx` impl reads (cookie_id,
-        // delegation_chain, now, attributes) — retires alongside the
-        // context-resource cutover (Slice 4c).
-
-        let host = WasmtimeHost::new(cookie_id, delegation_chain, self.now, framing);
-        let mut store = Store::new(&self.engine, host);
+        let mut store = Store::new(&self.engine, WasmtimeHost::new());
 
         let mut linker: Linker<WasmtimeHost> = Linker::new(&self.engine);
-        // The widened FC-0004 world declares `wasi:random/random` as a
-        // baseline import; the bindgen-generated
-        // `Verifier::add_to_linker` registers it via the delegating
-        // `Host` impl below. `wasmtime_wasi::p2::add_to_linker_sync`
-        // (called next) registers the same interface — the two hits
-        // are semver-compatible from the linker's perspective, so we
-        // opt into shadowing to let the second (broader) registration
-        // win for the interfaces this crate does not itself declare.
-        linker.allow_shadowing(true);
-        // Link the FC-0004 world (types + context + `wasi:random`).
-        // `Verifier` is the bindgen-generated struct for our
-        // `verifier` world. `add_to_linker` only wires imports; the
-        // exports are looked up per-interface below so a guest that
-        // opts into a subset of role exports is not required to
-        // implement every export the wide `verifier` world declares.
-        Verifier::add_to_linker::<_, wasmtime::component::HasSelf<_>>(&mut linker, |s| s)
-            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
-        // Compatibility alias — the `wit/core/context.wit` shim now
-        // re-exports `ctx` from `wit/types/context.wit` (see the
-        // module-level comment on the bindgen `with` mapping). Guests
-        // built against the shim path still import `[resource-drop]ctx`
-        // and the ctx methods from `fortunecookie:core/context@0.1.0`;
-        // bindgen only registers those under the owning
-        // `fortunecookie:types/context@0.1.0` instance. Duplicate the
-        // registration under the shim's path so guests that spell the
-        // resource either way link cleanly. Both spellings point at the
-        // same host `Ctx` (identity is carried by `ResourceType::host`),
-        // so the two aliases share one table entry per handle.
-        register_ctx_alias(&mut linker)
-            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
-        // ADR-0029 §Slice-4b partial cutover — install the two
-        // clean stateless FortuneCookie sibling-package hosts via the
-        // wasmos-native path. Placed AFTER `Verifier::add_to_linker`
-        // so `linker.allow_shadowing(true)` lets these registrations
-        // override the bindgen-generated ones. The runtime therefore
-        // routes `fortunecookie:broker/registry` and
-        // `fortunecookie:evidence/signatures` through the fc-runtime-
-        // host impls; the bindgen Host trait impls further down in
-        // this file are now dead code for those two interfaces.
-        //
-        // `fortunecookie:authorization/grants` stays on the bindgen
-        // path in this slice. The FC-0009 `constraint` variant uses
-        // `tuple<string, X>` payloads on the wire; fc-runtime-host
-        // (following the fc-broker-attenuation-host precedent)
-        // represents each case as a named-field record because
-        // `WitVariant` cannot classify a bare two-tuple case shape.
-        // Installing GrantsHost here would surface a wasmtime
-        // "type mismatch: expected tuple, found record" trap on any
-        // guest that reads a grant. Retiring grants from bindgen!
-        // requires either extending wasmos-runtime-api's WitVariant
-        // classifier to synthesise tuple wire shapes for two-tuple
-        // cases, or an FC-0009 WIT revision that aligns the wire form
-        // to records (`record { key, value }`). Follow-on arc.
-        use crate::wasmos_install::{
-            install_grants_via_wasmos, install_registry_via_wasmos,
-            install_signatures_via_wasmos,
-        };
-        install_grants_via_wasmos(
-            &self.engine,
-            &mut linker,
-            &component,
-            fc_runtime_host::GrantsHost::new(grants),
-        )
-        .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
-        install_registry_via_wasmos(
-            &self.engine,
-            &mut linker,
-            &component,
-            fc_runtime_host::RegistryHost::new(Arc::clone(&self.broker_registry)),
-        )
-        .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
-        install_signatures_via_wasmos(
-            &self.engine,
-            &mut linker,
-            &component,
-            fc_runtime_host::SignaturesHost::new(
-                signatures,
-                verified_signatures.into_iter().collect(),
-                trusted_signers.into_iter().collect(),
-                external_aad,
-            ),
-        )
-        .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
-
-        // ADR-0029 §Slice-4c — the `fortunecookie:types/context@0.1.0`
-        // interface (ctx resource) stays on the bindgen! HostCtx path.
-        // Confirmed 2026-09-23 via a `CtxHost::cookie_id` sentinel test:
-        // installing `CtxHost` via `wasmos_install::install_context_via_wasmos`
-        // AFTER `Verifier::add_to_linker` compiles and yields passing
-        // tests, but the sentinel never fires — bindgen's method
-        // registrations under `ResourceType::host::<Ctx>()` outrank the
-        // wasmos-side registrations under `ResourceType::host_dynamic(disc)`
-        // because wasmtime tracks resource-method dispatch by
-        // ResourceType identity, not by interface name string.
-        //
-        // Retiring the bindgen HostCtx impl therefore needs a genuine
-        // migration path: either the wasmos sync-bridge resource-aware
-        // install grows a "share the caller's ResourceType" option, or
-        // fc-runtime-wasmtime-v48 stops handing the guest a
-        // wasmtime-typed `Resource<Ctx>` and instead constructs the
-        // handle via `CtxHost::register_component` (whose returned
-        // `Resource<CtxResource>` carries the wasmos discriminant).
-        // The second path requires refactoring `Verifier`'s bindgen-
-        // generated `call_verify(&mut store, Resource<Ctx>)` shape
-        // into a raw `Instance::get_typed_func` invocation (Slice 5
-        // work), because bindgen bakes `Resource<Ctx>` into the export
-        // wrappers.
-
         // Link the WASI baseline. Guests that never import any wasi
         // interface are unaffected; guests that do get a working
         // clocks + random implementation.
         wasmtime_wasi::p2::add_to_linker_sync(&mut linker)
             .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
 
-        // Push a fresh ctx into the resource table and hand the guest
-        // a borrowed handle for the duration of the call.
-        let ctx = Ctx {
-            component_name: component_name.into(),
-            config,
+        // Install all four FortuneCookie sibling-package hosts through
+        // the wasmos-native path. Ctx state lives on `CtxHost`; the
+        // returned `InstalledResources` carries the ctx resource
+        // discriminant so we can mint a matching `ResourceAny` for the
+        // guest below.
+        let ctx_host = Arc::new(fc_runtime_host::CtxHost::new(
+            cookie_id,
+            delegation_chain,
+            self.now,
+            framing,
+        ));
+        let ctx_rep = ctx_host
+            .register_component(component_name.to_string(), config)
+            .handle();
+        let installed = crate::wasmos_install::install_all_wasmos_hosts(
+            &self.engine,
+            &mut linker,
+            &component,
+            fc_runtime_host::GrantsHost::new(grants),
+            fc_runtime_host::RegistryHost::new(Arc::clone(&self.broker_registry)),
+            fc_runtime_host::SignaturesHost::new(
+                signatures,
+                verified_signatures.into_iter().collect(),
+                trusted_signers.into_iter().collect(),
+                external_aad,
+            ),
+            Arc::clone(&ctx_host),
+        )
+        .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+
+        // Mint the `ResourceAny` carrying the ctx handle. `None` means
+        // the component imports no ctx-declaring interface — legitimate
+        // for a role-only or role-empty guest that never receives a
+        // ctx. The callers below convert `None` to the appropriate
+        // "no export to call" or "ctx-required but missing" outcome.
+        let ctx_any = match installed.mint_resource_any("ctx", ctx_rep, &mut store) {
+            Some(res) => Some(res.map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?),
+            None => None,
         };
-        let ctx_handle = store
-            .data_mut()
-            .table
-            .push(ctx)
-            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
 
         let pre = linker
             .instantiate_pre(&component)
             .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
 
-        Ok((store, pre, ctx_handle))
+        Ok((store, pre, ctx_any))
     }
 
     /// Convenience variant of [`Self::prepare_pre`] for the Phase 6
@@ -2007,7 +1321,7 @@ impl WasmtimeExecutor {
         (
             Store<WasmtimeHost>,
             InstancePre<WasmtimeHost>,
-            Resource<Ctx>,
+            Option<wasmtime::component::ResourceAny>,
         ),
         WasmtimeExecutorError,
     > {
@@ -2098,15 +1412,14 @@ fn render_error_chain(err: &wasmtime::Error) -> String {
 /// otherwise drop.
 /// ADR-0029 §Slice-5 — shared plumbing for Phase 6 role-export invocations
 /// via raw `Func::call`. Handles the `Ok(None)` shortcut when the guest
-/// doesn't export the interface / method, marshals the ctx handle into a
-/// `ResourceAny`, calls the func, runs `post_return`, and hands the return
-/// `Val` to the caller's `lift_return` closure for lifting.
+/// doesn't export the interface / method, calls the func, and hands the
+/// return `Val` to the caller's `lift_return` closure for lifting.
 fn call_role_via_val<T>(
     store: &mut Store<WasmtimeHost>,
     pre: &InstancePre<WasmtimeHost>,
     iface_name: &str,
     method_name: &str,
-    ctx_handle: Resource<Ctx>,
+    ctx_any: Option<wasmtime::component::ResourceAny>,
     lift_return: impl FnOnce(&wasmtime::component::Val) -> Result<T, WasmtimeExecutorError>,
 ) -> Result<Option<T>, WasmtimeExecutorError> {
     let instance = pre
@@ -2127,9 +1440,16 @@ fn call_role_via_val<T>(
                 "{iface_name}#{method_name} export resolved but is not a function"
             ))
         })?;
-    let ctx_any = ctx_handle
-        .try_into_resource_any(&mut *store)
-        .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+    // Guest exports this role, so it must have a ctx handle — the WIT
+    // signature is `func(borrow<ctx>) -> …`. `ctx_any: None` here means
+    // the guest exported a role but didn't import the context
+    // interface; that's a WIT contract violation.
+    let ctx_any = ctx_any.ok_or_else(|| {
+        WasmtimeExecutorError::Wasmtime(format!(
+            "{iface_name}#{method_name} export requires a ctx handle but the guest \
+             does not import any FortuneCookie context interface"
+        ))
+    })?;
     let mut returns = [wasmtime::component::Val::Bool(false)];
     func.call(
         &mut *store,

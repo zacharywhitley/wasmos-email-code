@@ -120,6 +120,80 @@ pub fn install_host_call<S: Send + 'static>(
     component: &Component,
     iface_name: &str,
     handler: Arc<dyn SyncHostCall>,
+) -> RuntimeResult<InstalledResources> {
+    install_host_call_multi(engine, linker, component, &[iface_name], handler)
+}
+
+/// Install one `handler` onto multiple interface aliases at once,
+/// with **shared resource-type identity** across all of them.
+///
+/// Use when a WIT world exposes the same resource through multiple
+/// interface re-export paths (a compat shim; a cycle-break shim
+/// interface that redeclares a resource to avoid a package cycle in
+/// wit-parser; two interfaces that legitimately name the same
+/// resource). Guest components may import methods from any of the
+/// listed interfaces; all must resolve to resources of the same
+/// wasmtime [`ResourceType`], otherwise wasmtime rejects the handle
+/// at dispatch time.
+///
+/// Semantics:
+///
+/// - Discriminants are allocated per **resource name**, not per
+///   interface: every alias that declares a resource of the same
+///   name gets the same discriminant.
+/// - Any alias `component` does not import is a **no-op** for that
+///   alias (the shape of the alias list is not required to match the
+///   guest's imports 1:1).
+/// - The returned [`InstalledResources`] covers every resource name
+///   registered across the alias set — callers use it to mint
+///   `ResourceAny` values that guests may pass through methods
+///   imported from any of the interfaces.
+/// - Method closures on every alias dispatch through the same
+///   `handler`.
+///
+/// The single-interface [`install_host_call`] is a thin wrapper over
+/// this: `install_host_call_multi(&[iface], handler)`.
+///
+/// # Errors
+///
+/// * Aliases declare the same resource name with incompatible shapes
+///   — currently this is not diagnosed structurally, but shows up as
+///   a wasmtime linker error when the second registration disagrees.
+/// * Any wasmtime linker registration fails.
+pub fn install_host_call_multi<S: Send + 'static>(
+    engine: &wasmtime::Engine,
+    linker: &mut Linker<S>,
+    component: &Component,
+    iface_names: &[&str],
+    handler: Arc<dyn SyncHostCall>,
+) -> RuntimeResult<InstalledResources> {
+    // Cross-alias shared disc allocator: resource `name` → disc. The
+    // first alias to declare a given resource name mints the disc;
+    // subsequent aliases reuse it, giving all aliases the same
+    // wasmtime type identity for that resource.
+    let mut shared_discs: HashMap<String, u32> = HashMap::new();
+    for iface_name in iface_names {
+        install_host_call_impl(
+            engine,
+            linker,
+            component,
+            iface_name,
+            Arc::clone(&handler),
+            &mut shared_discs,
+        )?;
+    }
+    Ok(InstalledResources {
+        resource_discs: shared_discs,
+    })
+}
+
+fn install_host_call_impl<S: Send + 'static>(
+    engine: &wasmtime::Engine,
+    linker: &mut Linker<S>,
+    component: &Component,
+    iface_name: &str,
+    handler: Arc<dyn SyncHostCall>,
+    shared_discs: &mut HashMap<String, u32>,
 ) -> RuntimeResult<()> {
     let iface = match find_imported_interface(engine, component, iface_name) {
         Some(inst) => inst,
@@ -139,7 +213,9 @@ pub fn install_host_call<S: Send + 'static>(
         if !matches!(item.ty, ComponentItem::Resource(_)) {
             continue;
         }
-        let disc = NEXT_RESOURCE_DISCRIMINANT.fetch_add(1, Ordering::Relaxed);
+        let disc = *shared_discs.entry(item_name.to_string()).or_insert_with(|| {
+            NEXT_RESOURCE_DISCRIMINANT.fetch_add(1, Ordering::Relaxed)
+        });
         let ty = ResourceType::host_dynamic(disc);
 
         let dtor_handler = Arc::clone(&handler);
@@ -166,6 +242,10 @@ pub fn install_host_call<S: Send + 'static>(
             .map_err(instantiation)?;
         resource_discs.insert(item_name.to_string(), disc);
     }
+    // Freeze the per-alias discs map for the method closures.
+    // Cross-alias sharing is handled by the caller (see
+    // `install_host_call_multi`), which weaves `shared_discs` across
+    // successive `install_host_call_impl` invocations.
     let resource_discs = Arc::new(resource_discs);
 
     // Second pass: register methods.
@@ -256,6 +336,75 @@ pub fn install_host_call<S: Send + 'static>(
     }
 
     Ok(())
+}
+
+/// Handles the caller receives back from [`install_host_call`] so it
+/// can mint host-owned `Resource<T>` instances whose type identity
+/// matches the bridge's registrations.
+///
+/// ## Why this exists
+///
+/// The bridge internally allocates a `ResourceType::host_dynamic(disc)`
+/// for each resource declared on the interface (see
+/// [`sync_bridge_resource`](self)'s module comment on the design pivot).
+/// Guests received from `Val::Resource` lifts and guests sent through
+/// `Value::Resource` lowers are covered by the closures the bridge
+/// registers. Any host-owned resource the *caller* wants to hand the
+/// guest as a starting seed — for example a per-invocation ctx — must
+/// carry the same discriminant, otherwise wasmtime rejects the
+/// `Val::Resource(ResourceAny)` at call time with a type mismatch.
+///
+/// [`mint_resource_any`](Self::mint_resource_any) closes that gap:
+/// given a `(resource_name, rep)` pair, it constructs a
+/// `ResourceDynamic::new_own(rep, disc)` with the discriminant the
+/// bridge registered and converts it into a `ResourceAny` on `store`.
+/// Callers pass that `ResourceAny` verbatim into `Func::call` args.
+///
+/// The map exposed here is bridge-local: it names only the resources
+/// this bridge invocation registered. Discriminants for other bridges
+/// (or the guest's own state) are not in scope, matching the
+/// per-invocation isolation the bridge already provides.
+#[derive(Clone)]
+pub struct InstalledResources {
+    resource_discs: HashMap<String, u32>,
+}
+
+impl InstalledResources {
+    /// Mint an owned `ResourceAny` whose type identity matches the
+    /// bridge's registration for `resource_name`, wrapping the caller-
+    /// provided `rep`. Returns:
+    ///
+    /// * `None` — the interface did not declare a resource by that name
+    ///   (or the interface was not imported by the component). The
+    ///   caller should treat this as "guest never actually asks for the
+    ///   resource, nothing to hand it".
+    /// * `Some(Ok(any))` — the resource was minted. Pass it into
+    ///   `Func::call` args wrapped in
+    ///   [`wasmtime::component::Val::Resource`].
+    /// * `Some(Err(_))` — the underlying wasmtime conversion failed.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the [`wasmtime::Error`] from
+    /// [`ResourceDynamic::try_into_resource_any`].
+    pub fn mint_resource_any(
+        &self,
+        resource_name: &str,
+        rep: u32,
+        mut store: impl AsContextMut,
+    ) -> Option<Result<ResourceAny, wasmtime::Error>> {
+        let disc = self.resource_discs.get(resource_name).copied()?;
+        let rd = ResourceDynamic::new_own(rep, disc);
+        Some(rd.try_into_resource_any(store.as_context_mut()))
+    }
+
+    /// True if the interface declared no resources (or was not imported
+    /// by the component). Useful for callers that need to distinguish
+    /// "nothing to install" from "installed but empty".
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.resource_discs.is_empty()
+    }
 }
 
 /// Find `iface_name` among `component`'s imports.

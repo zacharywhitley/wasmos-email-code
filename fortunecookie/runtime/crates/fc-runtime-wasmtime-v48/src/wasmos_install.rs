@@ -61,6 +61,7 @@ use fc_runtime_host::{
 };
 use wasmos_runtime_api::{RuntimeResult, SyncHostCall};
 use wasmos_runtime_wasmtime_v48::{sync_bridge, sync_bridge_resource};
+use wasmos_runtime_wasmtime_v48::sync_bridge_resource::InstalledResources;
 use wasmtime::component::{Component, Linker};
 
 /// Install `fortunecookie:authorization/grants@0.1.0` onto `linker`
@@ -117,28 +118,41 @@ pub fn install_signatures_via_wasmos<S: Send + 'static>(
     )
 }
 
-/// Install `fortunecookie:types/context@0.1.0` onto `linker` via the
-/// wasmos resource-aware sync bridge (the `context` interface
-/// declares the `ctx` resource).
+/// Install the ctx resource onto `linker` under the canonical
+/// owning path (`fortunecookie:types/context@0.1.0`) plus the two WIT
+/// shim re-export aliases (`fortunecookie:core/context@0.1.0` and
+/// `fortunecookie:authorization/authorize-ctx@0.1.0`) with shared
+/// `ctx` resource-type identity across all three.
+///
+/// Returns the [`InstalledResources`] handle the bridge produced so
+/// the caller can mint a `ResourceAny` for the `ctx` resource whose
+/// type identity matches the bridge's registration — that handle is
+/// what the executor threads into `Func::call` as the first arg on
+/// every FC-0004 role export.
+///
+/// Any alias `component` does not import is silently skipped.
 pub fn install_context_via_wasmos<S: Send + 'static>(
     engine: &wasmtime::Engine,
     linker: &mut Linker<S>,
     component: &Component,
-    host: CtxHost,
-) -> RuntimeResult<()> {
-    sync_bridge_resource::install_host_call(
+    host: Arc<CtxHost>,
+) -> RuntimeResult<InstalledResources> {
+    sync_bridge_resource::install_host_call_multi(
         engine,
         linker,
         component,
-        CONTEXT_INTERFACE_NAME,
-        Arc::new(host) as Arc<dyn SyncHostCall>,
+        &[
+            CONTEXT_INTERFACE_NAME,
+            "fortunecookie:core/context@0.1.0",
+            "fortunecookie:authorization/authorize-ctx@0.1.0",
+        ],
+        host as Arc<dyn SyncHostCall>,
     )
 }
 
-/// Convenience: install every wasmos-side host at once. Kept for
-/// callers whose bindgen! world has already excluded all four
-/// interfaces (Slice 4c-and-later state). Individual helpers above
-/// are the right choice while the migration is partial.
+/// Convenience: install every wasmos-side host at once. Returns the
+/// [`InstalledResources`] handle from the context bridge so the
+/// caller can mint the ctx handle it threads into role exports.
 pub fn install_all_wasmos_hosts<S: Send + 'static>(
     engine: &wasmtime::Engine,
     linker: &mut Linker<S>,
@@ -146,13 +160,12 @@ pub fn install_all_wasmos_hosts<S: Send + 'static>(
     grants: GrantsHost,
     registry: RegistryHost,
     signatures: SignaturesHost,
-    context: CtxHost,
-) -> RuntimeResult<()> {
+    context: Arc<CtxHost>,
+) -> RuntimeResult<InstalledResources> {
     install_grants_via_wasmos(engine, linker, component, grants)?;
     install_registry_via_wasmos(engine, linker, component, registry)?;
     install_signatures_via_wasmos(engine, linker, component, signatures)?;
-    install_context_via_wasmos(engine, linker, component, context)?;
-    Ok(())
+    install_context_via_wasmos(engine, linker, component, context)
 }
 
 #[cfg(test)]
@@ -169,7 +182,7 @@ mod tests {
             engine: &wasmtime::Engine,
             linker: &mut Linker<S>,
             component: &Component,
-        ) -> RuntimeResult<()> {
+        ) -> RuntimeResult<InstalledResources> {
             install_all_wasmos_hosts(
                 engine,
                 linker,
@@ -188,7 +201,12 @@ mod tests {
                     Default::default(),
                     Vec::new(),
                 ),
-                CtxHost::new([0u8; 32], Vec::new(), 0, std::collections::BTreeMap::new()),
+                Arc::new(CtxHost::new(
+                    [0u8; 32],
+                    Vec::new(),
+                    0,
+                    std::collections::BTreeMap::new(),
+                )),
             )
         }
         // Nothing to run — the compile-time check is the payload.
