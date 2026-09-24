@@ -245,6 +245,7 @@ mod tests {
             requirements: Vec::new(),
             created_at: 0,
             updated_at: 0,
+            version: 0,
         }
     }
 
