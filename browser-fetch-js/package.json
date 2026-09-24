@@ -1,0 +1,22 @@
+{
+  "name": "@tegmentum/browser-fetch-js",
+  "version": "0.1.0",
+  "description": "Reference JS probe (and future impl) for browser:fetch. Currently ships only the feature-creature capability probe; the full wit-js-bindgen implementer for `browser:fetch` grows here as consumers require it.",
+  "type": "module",
+  "main": "src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": ["src/", "README.md"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tegmentum/browser-fetch-js.git"
+  },
+  "keywords": ["wasm", "wasm-component-model", "fetch", "feature-creature", "tegmentum"],
+  "author": "Tegmentum",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=18"
+  }
+}

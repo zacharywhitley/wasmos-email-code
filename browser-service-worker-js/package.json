@@ -1,0 +1,17 @@
+{
+  "name": "@tegmentum/browser-service-worker-js",
+  "version": "0.1.0",
+  "description": "Reference JS probe (and future impl) for browser:service-worker. Reports which of Background Sync + Periodic Sync + Push the engine actually ships alongside base ServiceWorker.",
+  "type": "module",
+  "main": "src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": ["src/", "README.md"],
+  "author": "Tegmentum",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=18"
+  }
+}

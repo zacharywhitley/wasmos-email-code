@@ -1,0 +1,17 @@
+{
+  "name": "@tegmentum/browser-crypto-js",
+  "version": "0.1.0",
+  "description": "Reference JS probe (and future impl) for browser:crypto. Async-capable probe reports actual SubtleCrypto Ed25519 availability, not just method presence.",
+  "type": "module",
+  "main": "src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": ["src/", "README.md"],
+  "author": "Tegmentum",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=18"
+  }
+}
