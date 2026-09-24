@@ -192,7 +192,12 @@ impl WasmtimeV48Runtime {
             _epoch_ticker: epoch_ticker,
             config_hash,
             consume_fuel: config.consume_fuel,
-            sync_dispatch: config.sync_dispatch,
+            sync_dispatch: {
+                #[allow(deprecated)]
+                {
+                    config.sync_dispatch
+                }
+            },
         })
     }
 
@@ -295,7 +300,12 @@ impl WasmtimeV48Runtime {
             _epoch_ticker: epoch_ticker,
             config_hash,
             consume_fuel: config.consume_fuel,
-            sync_dispatch: config.sync_dispatch,
+            sync_dispatch: {
+                #[allow(deprecated)]
+                {
+                    config.sync_dispatch
+                }
+            },
         })
     }
 
@@ -328,6 +338,7 @@ impl WasmtimeV48Runtime {
 fn build_engine(config: &RuntimeConfig) -> RuntimeResult<wasmtime::Engine> {
     build_engine_with_tuning(config, &WasmtimeV48Tuning::default())
 }
+
 
 /// Adapter-native variant of [`build_engine`] that also applies
 /// wasmtime-specific tuning knobs after every portable knob has been

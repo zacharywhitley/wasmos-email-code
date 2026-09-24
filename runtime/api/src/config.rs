@@ -210,9 +210,24 @@ pub struct RuntimeConfig {
     #[serde(default)]
     pub allow_host_callback_reentry: bool,
 
-    /// Foundational-correctness follow-up (2026-09-22) — opt into
-    /// sync-only host-import wiring so `SyncInstance::call_export_reentrant`
-    /// (wasmtime sync `Func::call`) works on the produced instances.
+    /// **DEPRECATED as of Phase 2 (2026-09-24).** The `sync_dispatch`
+    /// knob names a wasmtime-shaped wire choice
+    /// (`add_to_linker_sync` vs `add_to_linker_async`) that a
+    /// portable wasmos consumer should not need to name at all. It
+    /// is retained during the deprecation window so existing
+    /// consumers keep working, and its retirement is gated on a
+    /// wasmos-owned replacement that expresses the CONSUMER'S
+    /// downstream intent (a plan to call
+    /// `SyncInstance::call_export_reentrant`, say) rather than
+    /// which wasmtime linker helper the adapter should use.
+    ///
+    /// Consumers who set this today should keep setting it; the
+    /// migration path is a follow-up walkthrough item (see
+    /// `docs/design/wasmos-api-redesign/walkthrough-p2-sync-async.md`
+    /// §9.6 for the intent-vs-mechanism split the replacement will
+    /// need to make).
+    ///
+    /// # Semantics (unchanged during the deprecation window)
     ///
     /// When `false` (the default), the wasmtime v48 adapter wires
     /// WASI + registered host imports through wasmtime's `*_async`
@@ -227,26 +242,16 @@ pub struct RuntimeConfig {
     ///
     /// When `true`, the adapter wires everything through wasmtime's
     /// sync APIs (`add_to_linker_sync`, `func_new`) and uses
-    /// `linker.instantiate` (sync) at instantiate time. Async
-    /// `HostCall::call` bodies are polled via a non-tokio executor
-    /// so consumers registering `SyncHostCall` handlers (which are
-    /// wrapped in `SyncHostCallAdapter` — the async body returns
-    /// `Ready` on first poll) see no change; genuinely async host
-    /// handlers that await tokio primitives are NOT supported in
-    /// sync-dispatch mode.
-    ///
-    /// The primary consumer is a caller that already owns a sync
-    /// `wasmtime::Engine` (e.g. built via
-    /// `Config::new()` + `wasm_component_model(true)`, no
-    /// `wasm_component_model_async`) and wraps it through
-    /// [`crate::Runtime::from_engine`]-style adapter constructors,
-    /// then dispatches guest exports from a CoreExecution-callback
-    /// re-entry site that must not `block_on` a nested tokio runtime.
+    /// `linker.instantiate` (sync) at instantiate time.
     ///
     /// This flag is orthogonal to
     /// [`Self::allow_host_callback_reentry`]: the two knobs address
     /// disjoint reentry shapes and can be enabled independently.
     #[serde(default)]
+    #[deprecated(
+        since = "0.4.0",
+        note = "wasmtime-shaped wire choice; replacement pending — see walkthrough-p2-sync-async.md §9.6"
+    )]
     pub sync_dispatch: bool,
 }
 
@@ -279,6 +284,7 @@ impl Default for RuntimeConfig {
             wasm_multi_memory: false,
             compile_cache: None,
             allow_host_callback_reentry: false,
+            #[allow(deprecated)]
             sync_dispatch: false,
         }
     }
@@ -375,16 +381,33 @@ impl RuntimeConfig {
         self
     }
 
-    /// Opt into sync-only host-import wiring. Builder-style; returns
-    /// self. See [`Self::sync_dispatch`] for the trade-offs — sync
+    /// **DEPRECATED as of Phase 2 (2026-09-24).** See
+    /// [`Self::sync_dispatch`] for the migration status — the
+    /// wasmtime-shaped wire choice this exposes is scheduled for
+    /// retirement once a wasmos-owned replacement lands. Existing
+    /// consumers should keep calling this method during the
+    /// deprecation window; the compiler warning is a marker for
+    /// tracking migration surface, not a directive to switch APIs
+    /// today.
+    ///
+    /// # Semantics (unchanged during the deprecation window)
+    ///
+    /// See [`Self::sync_dispatch`] for the trade-offs — sync
     /// mode requires all registered host handlers to be
     /// synchronously invokable (typically via
     /// [`crate::HostImports::register_sync`]), and disables
     /// wasmtime's async component-model paths on the produced
     /// instances so `SyncInstance::call_export_reentrant` (sync
     /// `Func::call`) works.
+    #[deprecated(
+        since = "0.4.0",
+        note = "wasmtime-shaped wire choice; replacement pending — see walkthrough-p2-sync-async.md §9.6"
+    )]
     pub fn with_sync_dispatch(mut self, enable: bool) -> Self {
-        self.sync_dispatch = enable;
+        #[allow(deprecated)]
+        {
+            self.sync_dispatch = enable;
+        }
         self
     }
 }
