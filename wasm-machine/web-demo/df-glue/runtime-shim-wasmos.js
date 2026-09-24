@@ -1583,5 +1583,45 @@ export function registerDfRuntimeShim(driver, opts = {}) {
   if (opts.spillStore) {
     impls['df:runtime/spill-store@0.1.0'] = opts.spillStore
   }
-  return _registerHostProviders(driver, impls)
+
+  // resolveFuncNames — closes the `_positional` mis-alignment loop
+  // documented in _df-runtime-shim.gen.mjs's header. On first
+  // dispatch, the gen'd router calls this to look up the wasm's
+  // ACTUAL import-order for a given interface (from
+  // `driver.introspect(instanceHandle)`'s JSON body). Returns `null`
+  // for interfaces we haven't cached, so the gen falls back to
+  // `_positional` — which is fine when the wit-declared and wasm-
+  // imported orderings happen to agree (they do for df:runtime/shim;
+  // they disagree for df:runtime/spill-store because the wasm's
+  // wit-bindgen dropped `memory-budget` as dead code).
+  //
+  // The caller wires the instance handle after `bootComponentGuest`
+  // resolves via the returned `.setInstanceHandle(h)` method — see
+  // check-call-wasmos.mjs / worker-main-wasmos.mjs.
+  let cachedInstanceHandle = null
+  let cachedIntrospect = null
+  const resolveFuncNames = (iface) => {
+    if (cachedInstanceHandle === null) return null
+    if (cachedIntrospect === null) {
+      try {
+        cachedIntrospect = driver.introspect(cachedInstanceHandle)
+      } catch (_e) {
+        return null
+      }
+    }
+    const importEntry = (cachedIntrospect?.imports || []).find(
+      (e) => e.name === iface,
+    )
+    return (importEntry && importEntry.functions) || null
+  }
+
+  const handles = _registerHostProviders(driver, impls, { resolveFuncNames })
+  Object.defineProperty(handles, 'setInstanceHandle', {
+    value: (h) => {
+      cachedInstanceHandle = h
+      cachedIntrospect = null // force re-lookup on the new handle
+    },
+    enumerable: false,
+  })
+  return handles
 }
