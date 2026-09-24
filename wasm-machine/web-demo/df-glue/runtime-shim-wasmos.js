@@ -45,10 +45,15 @@ import {
   readRuntimeGuestBytes,
 } from '@tegmentum/wasmos-browser'
 
+// `configureHostJs` and `makeHostJsImports` live on the package root,
+// not the `/browser` subpath — the `/browser` entrypoint ships only
+// the continuity-protocol constants + FenceGuard. Importing from `/`
+// works in Node and browser alike since neither symbol touches DOM
+// APIs.
 import {
   configureHostJs,
   makeHostJsImports,
-} from '@tegmentum/wasmos-host-js/browser'
+} from '@tegmentum/wasmos-host-js'
 
 /**
  * Boot the wasmos runtime-guest for df-glue.
