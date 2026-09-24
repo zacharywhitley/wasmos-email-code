@@ -19,7 +19,7 @@ geo = "0.29"
 wkt = "0.13"
 geojson = "0.24"
 # major-4 columnar bridge for hand-written components (colvec <-> row adapter).
-datalink-extcore = { path = "../../../datalink/crates/datalink-extcore" }
+datalink-extcore = { path = "../../../../datalink/crates/datalink-extcore" }
 
 [package.metadata.component]
 package = "duckdb:extension"

@@ -26,9 +26,9 @@ crate-type = ["cdylib"]
 wit-bindgen = "0.41"
 wit-bindgen-rt = "0.41"
 # Shared, DB-agnostic core (declare!-driven surface + config parsing).
-cache-core = { path = "../../../datalink/extensions/cache-core" }
+cache-core = { path = "../../../../datalink/extensions/cache-core" }
 # Neutral value model + shared columnar bridge helpers.
-datalink-extcore = { path = "../../../datalink/crates/datalink-extcore" }
+datalink-extcore = { path = "../../../../datalink/crates/datalink-extcore" }
 # HTTP fetch runs over `wasi:http/outgoing-handler` — the host's
 # wasmtime-wasi-http linker satisfies the transport (TLS included), the
 # same wiring `component:s3-wasm` consumes. No rustls / no CA bundle

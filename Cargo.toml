@@ -201,6 +201,20 @@ exclude = [
     # ~/git/sqlite-wasm/, ~/git/tvm-wasm/,
     # ~/git/compression-multiplexer/ via `../../../../<repo>/…`.
     "sqlink",
+    # Nested workspace — ducklink/ carries the WebAssembly implementation
+    # of the DuckLink DuckDB + extension ecosystem (ducklink-cli,
+    # ducklink-loader, ~220 extension components, handlers/echo-handler).
+    # Consolidated 2026-09-24 via `git filter-repo` on a fresh clone of
+    # tegmentum/ducklink, then `git subtree add --prefix=ducklink` — 313
+    # commits preserved. **Partial extract**, same shape as sqlink/ above:
+    # the native side (ducklink-runtime, ducklink-host,
+    # storage-boundary-test, table-stream-boundary-test, native-extension/,
+    # wit/, bridges/, conformance/, python-sdk, tools/) remains at
+    # ~/git/ducklink/ as a live repo. Cross-boundary path deps: wasmos-side
+    # extension crates reach `~/git/datalink/` via `../../../../datalink/`
+    # (+1 vs. the pre-extract path); ducklink-side crates reach back into
+    # wasmos via `../../wasmos/ducklink/…` for extension embed deps.
+    "ducklink",
     # Isolated workspace root — the wasmos-audit-provider crate is a
     # wasm32-wasip2 cdylib built with `cargo build --target wasm32-wasip2`
     # (not `cargo build --workspace`). Its own [workspace] block plus

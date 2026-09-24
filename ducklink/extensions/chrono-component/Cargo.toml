@@ -19,8 +19,8 @@ wit-bindgen = "0.41"
 wit-bindgen-rt = "0.41"
 # Shared, DB-agnostic logic + capability declaration (datalink pull-up).
 # This shim is GENERATED from the core by datalink-extcore::duckdb_shim!.
-chrono-core = { path = "../../../datalink/extensions/chrono-core" }
-datalink-extcore = { path = "../../../datalink/crates/datalink-extcore" }
+chrono-core = { path = "../../../../datalink/extensions/chrono-core" }
+datalink-extcore = { path = "../../../../datalink/crates/datalink-extcore" }
 
 [package.metadata.component]
 package = "duckdb:extension"

@@ -20,7 +20,7 @@ wit-bindgen-rt = "0.41"
 # (not portable shared logic), so the `declare!` table lives HERE rather
 # than in a datalink core. It still rides the datalink_extcore::duckdb_shim!
 # codegen for the registration/marshalling glue.
-datalink-extcore = { path = "../../../datalink/crates/datalink-extcore" }
+datalink-extcore = { path = "../../../../datalink/crates/datalink-extcore" }
 
 [package.metadata.component]
 package = "duckdb:extension"

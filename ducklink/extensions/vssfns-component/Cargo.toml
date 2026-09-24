@@ -26,8 +26,8 @@ crate-type = ["cdylib"]
 wit-bindgen = "0.41"
 wit-bindgen-rt = "0.41"
 # Shared, DB-agnostic logic + capability declaration (datalink pull-up).
-vssfns-core = { path = "../../../datalink/extensions/vssfns-core" }
-datalink-extcore = { path = "../../../datalink/crates/datalink-extcore" }
+vssfns-core = { path = "../../../../datalink/extensions/vssfns-core" }
+datalink-extcore = { path = "../../../../datalink/crates/datalink-extcore" }
 
 [package.metadata.component]
 package = "duckdb:extension"

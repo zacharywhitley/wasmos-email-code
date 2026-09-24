@@ -31,7 +31,7 @@ wit-bindgen-rt = "0.41"
 parquet = { version = "53", default-features = false, features = ["snap", "flate2"] }
 bytes = "1"
 # major-4 columnar dispatch stubs (table-only component).
-datalink-extcore = { path = "../../../datalink/crates/datalink-extcore" }
+datalink-extcore = { path = "../../../../datalink/crates/datalink-extcore" }
 
 [dev-dependencies]
 # In native tests we WRITE a tiny parquet file in-memory to drive the readers;

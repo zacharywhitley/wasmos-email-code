@@ -15,8 +15,8 @@ crate-type = ["cdylib"]
 wit-bindgen = "0.41"
 wit-bindgen-rt = "0.41"
 # Shared, DB-agnostic logic + capability declaration (datalink pull-up).
-bech32-core = { path = "../../../datalink/extensions/bech32-core" }
-datalink-extcore = { path = "../../../datalink/crates/datalink-extcore" }
+bech32-core = { path = "../../../../datalink/extensions/bech32-core" }
+datalink-extcore = { path = "../../../../datalink/crates/datalink-extcore" }
 bech32 = "*"
 
 [package.metadata.component]

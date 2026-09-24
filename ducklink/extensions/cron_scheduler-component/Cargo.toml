@@ -27,7 +27,7 @@ chrono = { version = "0.4", default-features = false, features = ["alloc"] }
 # (its bootstrap DDL references __cron_jobs by name), so it lives here rather
 # than in a datalink core. Rides the datalink_extcore::duckdb_shim! codegen
 # for the registration/marshalling glue.
-datalink-extcore = { path = "../../../datalink/crates/datalink-extcore" }
+datalink-extcore = { path = "../../../../datalink/crates/datalink-extcore" }
 
 [package.metadata.component]
 package = "duckdb:extension"

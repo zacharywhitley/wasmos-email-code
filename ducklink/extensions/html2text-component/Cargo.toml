@@ -16,7 +16,7 @@ wit-bindgen = "0.41"
 wit-bindgen-rt = "0.41"
 nanohtml2text = "*"
 # major-4 columnar bridge for hand-written components (colvec <-> row adapter).
-datalink-extcore = { path = "../../../datalink/crates/datalink-extcore" }
+datalink-extcore = { path = "../../../../datalink/crates/datalink-extcore" }
 
 [package.metadata.component]
 package = "duckdb:extension"

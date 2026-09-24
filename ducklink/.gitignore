@@ -1,0 +1,12 @@
+# wasmos-nested workspace ignores that supplement wasmos/.gitignore.
+# `**/target/`, `*.wasm`, and `**/src/bindings.rs` are already
+# ignored at the wasmos root.
+
+# Per-crate cargo config generated from the sibling .template files
+# in the native ducklink repo. Path is per-machine.
+.cargo/config.toml
+**/.cargo/config.toml
+
+# Prebuilt-components artifact staging dir (native side owns the
+# real artifacts/ path; this catches any accidental drop-in here).
+/artifacts/

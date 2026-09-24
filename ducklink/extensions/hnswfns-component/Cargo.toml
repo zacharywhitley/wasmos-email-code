@@ -20,7 +20,7 @@ crate-type = ["cdylib"]
 wit-bindgen = "0.41"
 wit-bindgen-rt = "0.41"
 # major-4 columnar bridge stub (table + index component, no hot-path callbacks).
-datalink-extcore = { path = "../../../datalink/crates/datalink-extcore" }
+datalink-extcore = { path = "../../../../datalink/crates/datalink-extcore" }
 instant-distance = "0.6"
 serde_json = "1"
 
