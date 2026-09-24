@@ -1,11 +1,33 @@
 # FortuneCookie `-wasmtime` crates: ADR-0029 audit + migration plan
 
 **Date opened:** 2026-09-23
-**Status:** audit deliverable + multi-session migration plan
+**Status:** **COMPLETE** — all four crates migrated 2026-09-23.
 **Anchors:** ADR-0029 §Phase 6.6 (`#[host_iface]` macro),
 `docs/design/runtime-abstraction/api-surface-discipline.md`,
 `docs/design/runtime-abstraction/phase-6-8-wasm-cm-recon.md`
 (the analogous migration for `wasm-cm/hosts/wasmos-cm`).
+
+## Closing summary
+
+All four FortuneCookie `-wasmtime` crates now conform to ADR-0029.
+`fc-broker-attenuation-host`, `fc-broker-fs-host`, and
+`fc-broker-http-host` landed earlier the same day
+(`05f78e76`/`ffa3300b`/`2186e7cc`+`b00c8027`). The remaining crate,
+`fc-runtime-wasmtime-v48`, closed its arc through six slices:
+grants/registry/signatures/state-cleanup (Slices 1–4), all five guest
+exports on raw `Func::call` (Slice 5, `2068e0c3` + `5faed0ad`), and
+`wasmtime::component::bindgen!` fully retired (Slice 6, `6ceea918`).
+Slice 6 required two additions to `wasmos-runtime-wasmtime-*`
+(`InstalledResources::mint_resource_any` and
+`install_host_call_multi`) mirrored across the v46 sync, v48 sync,
+and v48 async bridges (`4c69b8fe`). Both additions are
+runtime-agnostic and generally useful — see the
+`_(wasmos-api additions Slice 6)_` row below for the justification
+that satisfied the "secure + generally useful, not fc-specific" bar.
+
+The per-crate audit table below is preserved as the historical
+record of what was migrated and how; the "In progress" rows are
+resolved by the "landed" rows above them.
 
 ## Background
 
@@ -34,12 +56,12 @@ symbol occurrences matching
 
 | Crate | src LOC | wasmtime touchpoints | `bindgen!` sites | Depth | External consumers |
 |-------|---------|----------------------|------------------|-------|--------------------|
-| `fc-runtime-wasmtime` → `fc-runtime-wasmtime-v48` | 4875 | 65 | 1 (large surface) | **deep** — full verifier executor + linker install + resource wiring | fc-cli-daemon, fc-admission-component-tests, phase6_exports tests |
+| ~~`fc-runtime-wasmtime`~~ → `fc-runtime-wasmtime-v48` | ~~4875~~ (~2400 post-Slice-6) | ~~65~~ (only wasmtime::Store/Engine/Component/Val remain, at the executor boundary) | **0** | **LANDED 2026-09-23** — `wasmtime::component::bindgen!` fully retired. Every guest-facing interface (grants/registry/signatures/context) installs via the wasmos sync-bridge resource path; every role export (verify/produce/explain/delegate/authorize) invokes via raw `Instance::get_export` + `Func::call`. | fc-cli-daemon, fc-admission-component-tests, phase6_exports tests |
 | _(rename landed 2026-09-23)_ | | | | Renamed to `fc-runtime-wasmtime-v48` to match the `wasmos-runtime-wasmtime-v48` engine-adapter naming pattern. |
 | _(fc-runtime-host slices 1–3 landed 2026-09-23)_ | | | | Runtime-neutral home for the FortuneCookie sibling-package host traits landed as a new crate `fc-runtime-host`. Four interfaces ported via `wasmos_runtime_api::#[host_iface(sync)]`: `fortunecookie:authorization/grants@0.1.0` (grants: 2 methods, commit `5c98903a`), `fortunecookie:broker/registry@0.1.0` (registry: 2 methods, same commit), `fortunecookie:evidence/signatures@0.1.0` (signatures: 9 methods with FC-0006 IANA hash dispatch, commit `db56363d`), `fortunecookie:types/context@0.1.0` (ctx resource: 8 methods + drop, per-ctx side table, commit `30cb1f18`). Integration test proves all four compose cleanly into a `HostImports` (commit `09eb1fea`). |
 | _(Slice 4a–4d landed 2026-09-23)_ | | | | 3 of 4 FortuneCookie sibling-package interfaces now route through `fc-runtime-host` at guest-call time via `sync_bridge::install_stateless_host_call` (registry/signatures/grants). bindgen! world switched to a narrower `verifier-runtime-lite`; the `impl wit_registry::Host` + `impl wit_signatures::Host` + all their bridge helpers deleted; `impl wit_grants::Host` kept as `unreachable!()` stub (authorizer WIT `use grants.{...}` transitively requires the trait; `linker.allow_shadowing(true)` lets wasmos install override at runtime). WasmtimeHost's field list collapsed from 10 to 4 (only what bindgen `HostCtx` still reads). Slice 4d unblocked by proving fc-runtime-host's `Constraint` variant works with single-field-tuple wrappers (`Case((K, V))`) — WitVariant DID support tuple-payload cases all along; the earlier fc-broker-attenuation-host "named-record indirection" workaround was unnecessary and has been retrofitted. |
-| _(Slice 4c blocked)_ | | | | `fortunecookie:types/context@0.1.0` (ctx resource) stays on bindgen. Empirical finding: `install_context_via_wasmos` compiles and is dry-run OK, but the ctx methods DO NOT actually route through the wasmos handler. wasmtime tracks resource-method dispatch by `ResourceType` identity: bindgen registers ctx under `ResourceType::host::<Ctx>()`, wasmos's `sync_bridge_resource` under `ResourceType::host_dynamic(disc)` — different keys, no chain. Retiring the bindgen HostCtx path needs either (A) a `sync_bridge_resource` extension accepting a caller-provided ResourceType, or (B) refactoring guest-export invocation to raw `Instance::get_typed_func` so `Resource<Ctx>` leaves the surface entirely (Slice 5 territory). Both are follow-on arcs. |
-| _(Slice 5)_ | | | | Rewrite the 2221-line `tests.rs` + broker_registry.rs + phase6_exports.rs test suites through the wasmos-runtime-api path so the acceptance targets no longer bake in the bindgen! shape. |
+| _(Slice 4c → Slice 5 → Slice 6 landed 2026-09-23)_ | | | | Slice 4c documented empirically that `install_context_via_wasmos` compiles but ctx methods DO NOT route through the wasmos handler under install-and-shadow — wasmtime tracks resource-method dispatch by `ResourceType` identity, so bindgen's `ResourceType::host::<Ctx>()` and wasmos's `ResourceType::host_dynamic(disc)` were different keys with no chain. Slice 5 (`715756d7`, `2068e0c3`, `5faed0ad`) migrated all five guest exports (verify/produce/explain/delegate/authorize) off bindgen's typed wrappers onto raw `Instance::get_export` + `Func::call`, with a new `crate::values` module (~700 LOC) lifting canonical-ABI `Val` directly into native types. Slice 6 (`6ceea918`) then **retired `wasmtime::component::bindgen!` entirely**: `prepare_pre` now builds an `Arc<CtxHost>`, `register_component` allocates the ctx rep, and the ctx `ResourceAny` is minted through a new `InstalledResources::mint_resource_any` helper on the wasmos sync-bridge. WasmtimeHost pruned to `table` + `wasi_ctx` only. |
+| _(wasmos-api additions Slice 6)_ | | | | Two secure + generally useful additions to `wasmos-runtime-wasmtime-v48::sync_bridge_resource` (mirrored to v46 sync + v48 async in commit `4c69b8fe`): (a) `InstalledResources { mint_resource_any(name, rep, store) }` lets callers construct host-owned `ResourceAny` values whose type identity matches the bridge's registrations — needed by any host that seeds a resource for the guest (executor-owned ctx, per-invocation state handles). (b) `install_host_call_multi(iface_names, handler)` installs one handler across multiple interface aliases with shared resource-type identity — covers WIT shim re-exports and cycle-break shim interfaces. Neither is FortuneCookie-specific. |
 | ~~`fc-broker-http-wasmtime`~~ | ~~2956~~ | ~~24~~ | ~~1~~ | **LANDED 2026-09-23** as `fc-broker-http-host` (narrow FC-0011 facade via wasmos-runtime-api). The wasi:http/types variant (`wasi_http.rs`, 857 LOC) and its sole consumer (a pre-existing broken example, `broker-http-wasi-cookie`) were **removed** rather than migrated — the wasi:http interposition intrinsically requires interoperating with `wasmtime_wasi_http::p2::bindings` resource types, which is out of scope for `#[host_iface]` today. When a use case for a wasi:http-typed broker resurfaces, it will land through a wasi:http-aware extension of `wasmos-runtime-api` (its own arc). Old crate + example removed. | ~~none (only the broken example)~~ |
 | ~~`fc-broker-fs-wasmtime`~~ | ~~2116~~ | ~~2 (src) + tests~~ | ~~1 (small surface)~~ | **LANDED 2026-09-23** as `fc-broker-fs-host` (resource marshaling via `#[derive(HostResourceType)]` + side table); old crate removed | ~~none in-tree~~ |
 | ~~`fc-broker-attenuation-wasmtime`~~ | ~~891~~ | ~~2 (src) + tests~~ | ~~1 (small surface)~~ | ~~**thin bindings**~~ — **PILOT LANDED 2026-09-23** as `fc-broker-attenuation-host`; old crate removed | ~~**none in-tree**~~ |
