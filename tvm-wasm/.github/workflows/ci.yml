@@ -1,0 +1,60 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ !env.ACT }} # act's runner image has no node on PATH; cache is a no-op locally
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: cargo test --workspace
+        run: cargo test --workspace --release
+      - name: build wasm guest examples
+        run: |
+          cd examples/guest-demo && cargo build --release --target wasm32-unknown-unknown
+          cd ../guest-fast-path && cargo build --release --target wasm32-unknown-unknown
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ !env.ACT }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: generate guest wasm
+        # --max-pages-per-pool 256 keeps the per-tab wasm virtual reservation
+        # (pools × max_pages × 64 KiB = 1 GiB) inside Chromium's budget; the
+        # default of 65536 pages/pool would ask V8 for 256 GiB and OOM at
+        # instantiate time in the playwright step.
+        run: cargo run -q -p tvm-guest-mm --bin gen_guest_wasm -- --pools 64 --max-pages-per-pool 256 web/tvm-web/public/tvm-guest.wasm
+      - name: install web deps
+        working-directory: web/tvm-web
+        run: npm ci || npm install
+      - name: typecheck
+        working-directory: web/tvm-web
+        run: npm run typecheck
+      - name: unit + integration tests (vitest)
+        working-directory: web/tvm-web
+        run: npm test
+      - name: install playwright chromium
+        working-directory: web/tvm-web
+        run: npx playwright install --with-deps chromium
+      - name: opfs cold-tier e2e (playwright)
+        working-directory: web/tvm-web
+        run: npm run test:e2e
