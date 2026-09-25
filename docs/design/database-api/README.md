@@ -1,0 +1,43 @@
+# WasmOS Database API — design + phasing
+
+**Status:** Design landed 2026-09-25. Phase 1 (Runtime leakage inventory) in progress.
+
+**Objective:** provide first-class relational/tabular data services to WasmOS components without exposing engine-specific runtime plumbing (Wasmtime `Store` / `Linker` / `ResourceTable` / `AsContextMut` / `WasiView` / etc.).
+
+**Initial engines:** SQLite, DuckDB.
+
+## Files in this directory
+
+- **`design.md`** — the 40-section design spec that scopes the API + the runtime abstractions the database work forces us to introduce. Verbatim from the design hand-off; treat as authoritative reference for scope + invariants + phasing.
+- **`phase-1-inventory.md`** — Phase 1 deliverable: runtime-leakage inventory across the existing SQLite/DuckDB integration surface. Enumerates every Wasmtime-type reference (or the absence thereof) with a classification per the taxonomy in `design.md` §33 Phase 1.
+
+## The nine invariants (from `design.md` §39)
+
+1. WasmOS consumers never depend directly on Wasmtime.
+2. Database services never expose engine runtime types.
+3. `wasmos:data` describes tabular data, not SQL databases.
+4. SQLite and DuckDB retain separate semantic interfaces.
+5. Large result sets require bounded-memory consumption.
+6. Row materialization is convenience, not ABI architecture.
+7. WIT resources determine guest-visible resource lifetime.
+8. Native SQLite/DuckDB embedding WasmOS is downstream of WasmOS, not part of the Wasm-hosted database implementation.
+9. No SQLite- or DuckDB-specific runtime primitive may be added without demonstrating that it represents a general WasmOS concept.
+
+## The six phases (from `design.md` §33)
+
+| Phase | Deliverable | Status |
+|---|---|---|
+| **1** | Runtime leakage inventory across existing SQLite/DuckDB WasmOS surface | **IN PROGRESS** — see `phase-1-inventory.md` |
+| **2** | Runtime substrate: Runtime + Component + Instance + InstanceContext + Service registry + Wasmtime engine adapter | Blocked on Phase 1 finding |
+| **3** | `wasmos:data` package: value + schema + batch + result-set + database-error | Blocked on Phase 2 |
+| **4** | `wasmos:sqlite` package: migrate `wasmos/sqlink/` wasm-hosted SQLite consumers onto the new substrate | Blocked on Phase 3 |
+| **5** | `wasmos:duckdb` package: migrate `wasmos/ducklink/` wasm-hosted DuckDB consumers onto the same substrate. **Falsification step** — if DuckDB requires substantial changes to `wasmos:data`, the abstraction was SQLite-shaped and must be revisited before proceeding | Blocked on Phase 4 |
+| **6** | Advanced tabular integration: `tabular-source`, batch streams, Arrow, DuckDB virtual tables, component-backed table functions, predicate/projection pushdown | Blocked on Phase 5 stability |
+
+## The one anti-pattern to catch during execution
+
+From `design.md`'s final guidance:
+
+> **Do not treat the objective as "make SQLite work through WasmOS." Treat SQLite as a falsifier for the WasmOS runtime abstraction.**
+
+The most important test during implementation: if a difficulty in the SQLite integration is being solved by adding a `sqlite_*` method to the general WasmOS runtime, stop and determine which missing general abstraction SQLite has exposed.
