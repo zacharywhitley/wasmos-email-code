@@ -1,0 +1,16 @@
+[package]
+name = "wasmos-data"
+version = "0.1.0"
+edition = "2021"
+description = "Rust mirror of the `wasmos:data@1.0.0` WIT package — the shared tabular-data foundation the WasmOS database services (wasmos:sqlite, wasmos:duckdb) build on. Design/database-api/design.md §9-17: value / column / schema / column-data / batch / result-set / database-error. Zero wasmtime dep by construction; consumers pick up this one crate to speak WasmOS tabular data without pulling engine specifics."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# Portable value + WitBridge derives + RuntimeError shape. Wasmtime
+# does not appear anywhere in wasmos-runtime-api's public surface
+# (design invariant §2.1); this crate consumes only that portable
+# surface.
+wasmos-runtime-api = { path = "../../runtime/api" }

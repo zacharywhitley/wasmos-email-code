@@ -6891,6 +6891,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-data"
+version = "0.1.0"
+dependencies = [
+ "wasmos-runtime-api",
+]
+
+[[package]]
 name = "wasmos-delivery-boot"
 version = "0.1.0"
 dependencies = [
