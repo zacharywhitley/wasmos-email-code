@@ -51,8 +51,6 @@ use wasmos_runtime_api::{
     host_iface, HostCall, HostCallContext, RuntimeError, RuntimeResult, WitEnum, WitRecord,
     WitVariant,
 };
-use wasmtime::component::{Component, Linker};
-
 use crate::HostState;
 
 // ── Mirror types (WitBridge-derived local siblings of the
@@ -466,33 +464,15 @@ async fn route_via(
 }
 
 // ── Install helper ──────────────────────────────────────────────
-
-/// Install the `girder:actor/host@0.1.0` interface on `linker`
-/// against `component`. All handlers pull `&mut HostState` from
-/// `ctx.consumer_state::<HostState>()`, populated per-call by the
-/// wasmos v48 async bridge (Session 15b).
-///
-/// No-op if the component doesn't import the interface (matches
-/// [`wasmos_runtime_wasmtime_v48::async_bridge::install_stateless_host_call`]
-/// semantics).
-///
-/// Drop-in replacement for `bind::girder::actor::host::add_to_linker::
-/// <_, HasSelf<HostState>>(&mut linker, |s| s)` in
-/// `GirderEngine::linker_opts`.
-pub fn install_actor_host_imports(
-    engine: &wasmtime::Engine,
-    linker: &mut Linker<HostState>,
-    component: &Component,
-) -> RuntimeResult<()> {
-    let host: Arc<dyn HostCall> = Arc::new(ActorHostWasmos::new());
-    wasmos_runtime_wasmtime_v48::async_bridge::install_stateless_host_call(
-        engine,
-        linker,
-        component,
-        "girder:actor/host@0.1.0",
-        host,
-    )
-}
+//
+// Girder migration Stage 7 cleanup (2026-09-24) retired
+// `install_actor_host_imports(engine, linker, component)` — the
+// external-Linker install path had no in-tree or cross-repo caller
+// (every actor flavor migrated to the wasmos-native path via
+// `build_actor_host_imports_composite` below). External consumers
+// who need the raw wasmtime Linker seam can still reach
+// `wasmos_runtime_wasmtime_v48::async_bridge::install_stateless_host_call`
+// directly.
 
 /// ADR-0029 Phase 6.5.e Session D (2026-09-02) — HostImports
 /// composite for the wasmos-native actor instantiation flow.

@@ -49,7 +49,11 @@ anti-goal-adjacent per §2.3.
   taxonomy). Dependency-free; wasm32-portable.
 - **`girder-wasmtime`** — Wasmtime integration: engine config (epochs, pooling,
   shared/multi-mem), component instantiation, actor flavors
-  (turn / loop / SIR / tvm / raw-tvm / imported-tvm / turn-wasi).
+  (turn / loop / SIR / tvm / raw-tvm / imported-tvm / turn-wasi). Component
+  actors + SIR are wasmos-native via `wasmos-runtime-api` (see
+  `docs/design/wasmos-api-redesign/girder-migration-plan.md`); the three
+  tvm-integrated core-module actors remain as documented §23 escape hatches
+  pending tvm-wasm `ExecutionContext`-shaped install helpers.
 - **`girder-runtime`** — scheduler, two-lane mailbox, registry, supervisor,
   capabilities, control-actor driver, distributed router.
 - **`girder-transport`** — leaf crate: loopback, TCP, and QUIC (`--features quic`).

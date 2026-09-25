@@ -2,6 +2,22 @@
 
 Actionable follow-up to `walkthrough-p4-girder-wasmtime.md` §11 ("Attempted migration wedge findings"). The walkthrough documented what's needed; this plan sequences it into PR-shape stages with concrete estimates, dependencies, and rollback paths.
 
+**Status: Stages 0–7 LANDED (2026-09-24).** Stage 5 executed as Path B — RawTvm / SharedRawTvm / ImportedTvm actors stay on raw wasmtime as documented §23 escape hatches, flipping to Path A when tvm-wasm exposes an `ExecutionContext`-shaped install helper. Commit trail:
+
+| Stage | Commit | Landing note |
+|---|---|---|
+| 0 pre-migration triage | — | Path B chosen for TVM |
+| 1 `GirderEngine` wedge | `f71727484` | wasmos runtime alongside girder's tuned engine |
+| 2+3 SharedRegion + SIR | `4e8e44908` | Includes wasmos v48 adapter gap-close: `ModuleStoreState` + `ResourceLimiter` honouring `ExecutionContext::limits.memory_bytes` |
+| 4 Turn / Loop / Control | `6a01fad62` | Verified no-op — actors already on wasmos from earlier sessions (D/E/4) |
+| 5 Path B (TVM §23) | `6a01fad62` | Doc-only — RawTvm / SharedRawTvm / ImportedTvm marked escape hatches |
+| 6 Module cache retire | `6a01fad62` | Dead `components` cache + `load_component` deleted |
+| 7 Cleanup + verify | `6a01fad62` | wasmtime use-lines down to 3, `AsContextMut` audit done |
+
+Verification: girder-runtime 48/48, girder-wasmtime 24/24, wasmos-runtime-wasmtime-v48 164/164 — all green after Stage 7.
+
+---
+
 **Scope:** girder-wasmtime's core-module actor architecture (`SirActorInstance`, `RawTvmActorInstance`, `SharedRawTvmActorInstance`, and any siblings). The component-model path in `actor_host_wasmos.rs` is already wasmos-native; not in scope.
 
 **Prerequisite (already landed):** wasmos-side typed core-module dispatch API — `ModuleInstance::call_typed_function` + `TypedFunctionHandle<Args, Ret>` — at wasmos `ceb69e5a5`. This closes the last named wasmos API gap for girder. Everything downstream is consumer-side migration.

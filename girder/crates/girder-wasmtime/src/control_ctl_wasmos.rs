@@ -46,10 +46,8 @@
 use std::sync::{Arc, Mutex};
 
 use wasmos_runtime_api::{
-    host_iface, HostCallContext, HostImports, RuntimeError, RuntimeResult, SyncHostCall, WitEnum,
-    WitRecord,
+    host_iface, HostCallContext, HostImports, RuntimeError, RuntimeResult, WitEnum, WitRecord,
 };
-use wasmtime::component::{Component, Linker};
 
 use crate::ControlDriver;
 
@@ -139,56 +137,18 @@ impl ControlCtlHost {
     }
 }
 
-/// Install the `girder:host/ctl@0.1.0` interface on `linker`
-/// against `component`, routing every method to `driver` +
-/// updating `timer_slot` on `set-timer`.
-///
-/// No-op if the component doesn't import the interface (matches
-/// [`wasmos_runtime_wasmtime_v48::sync_bridge::install_stateless_host_call`]
-/// semantics).
-///
-/// Drop-in replacement for
-/// `bind_control::girder::host::ctl::add_to_linker::<_,
-/// HasSelf<ControlHostState>>(&mut linker, |s| s)?` in the
-/// original wit-bindgen setup.
-pub fn install_control_ctl_imports<S: Send + 'static>(
-    engine: &wasmtime::Engine,
-    linker: &mut Linker<S>,
-    component: &Component,
-    driver: Arc<dyn ControlDriver>,
-    timer_slot: Arc<Mutex<Option<u32>>>,
-) -> RuntimeResult<()> {
-    // `#[host_iface(sync)]` on `ControlCtlHost` generates
-    // `impl SyncHostCall for ControlCtlHost` — no HostImports
-    // composite needed as an intermediary; hand the handler
-    // straight to the wasmos v48 sync bridge.
-    let host: Arc<dyn SyncHostCall> = Arc::new(ControlCtlHost::new(driver, timer_slot));
-
-    wasmos_runtime_wasmtime_v48::sync_bridge::install_stateless_host_call(
-        engine,
-        linker,
-        component,
-        "girder:host/ctl@0.1.0",
-        host,
-    )
-}
-
-// ── Session 4 (2026-09-02) — wasmos-native HostImports composite
-// for the pure-wasmos actor instantiation path. Used by
-// `ControlActorInstance::spawn` after the guest-side migration
-// off the wit-bindgen `bind_control::Control::instantiate_async`
-// path. `install_control_ctl_imports` above stays around for any
-// caller that still owns a wasmtime `Linker<S>` (none today after
-// Session 4's control-actor migration, but the sync_bridge wire is
-// cheap to keep as an alternate install surface if a future
-// consumer surfaces the need). ───────────────────────────────────
+// Girder migration Stage 7 cleanup (2026-09-24) retired
+// `install_control_ctl_imports(engine, linker, component, driver,
+// timer_slot)` — the external-Linker install path had no in-tree
+// caller. External consumers who need the raw wasmtime Linker seam
+// can still reach
+// `wasmos_runtime_wasmtime_v48::sync_bridge::install_stateless_host_call`
+// directly.
 
 /// Build a wasmos [`HostImports`] composite carrying the
-/// `girder:host/ctl@0.1.0` interface handler + timer slot. Sibling
-/// of [`install_control_ctl_imports`] but produces a
-/// [`HostImports`] instead of wiring into a `wasmtime::Linker`,
-/// making it the right shape for the pure-wasmos actor
-/// instantiation path (Session 4).
+/// `girder:host/ctl@0.1.0` interface handler + timer slot. Consumed
+/// by `ControlActorInstance::spawn` on the wasmos-native
+/// instantiation path.
 pub fn build_control_ctl_host_imports(
     driver: Arc<dyn ControlDriver>,
     timer_slot: Arc<Mutex<Option<u32>>>,
