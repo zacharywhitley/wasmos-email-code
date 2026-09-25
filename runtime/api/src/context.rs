@@ -279,6 +279,35 @@ impl ExecutionContext {
         self
     }
 
+    /// Apply every [`crate::Service`] in `registry` to `self`
+    /// (Phase 2 of the database-API design; see
+    /// `docs/design/database-api/`).
+    ///
+    /// Each service's [`crate::Service::bind`] runs in registration
+    /// order and typically appends handlers to `self.host_imports`
+    /// under the interface names the service claims via
+    /// [`crate::Service::interfaces`]. Consumers can therefore
+    /// declare "give this instance the SQLite service" once at the
+    /// registry, then reuse the same registry across every
+    /// instantiate — the same shape wasmos-crate consumers today
+    /// use for `HostImports` composition, but concentrated behind
+    /// a service abstraction.
+    ///
+    /// Returns `self` on success so calls chain, or the first
+    /// binding error (registry short-circuits: later services
+    /// don't run after a failure). The `Result` shape is why this
+    /// method returns `RuntimeResult<Self>` rather than plain
+    /// `Self` like every other `with_*` — a Service's `bind()`
+    /// may consult external state (open a database, check a
+    /// capability, etc.) that can legitimately fail.
+    pub fn with_services(
+        mut self,
+        registry: &crate::ServiceRegistry,
+    ) -> crate::RuntimeResult<Self> {
+        registry.bind_all(&mut self)?;
+        Ok(self)
+    }
+
     /// Attach consumer-supplied per-instance state, reachable from
     /// host handlers via
     /// [`crate::HostCallContext::consumer_state`]. See the field's

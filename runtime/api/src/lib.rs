@@ -66,6 +66,7 @@ pub mod metadata;
 pub mod preemption;
 pub mod resource;
 pub mod runtime;
+pub mod services;
 pub mod shared_memory;
 pub mod shared_memory_imports;
 pub mod value;
@@ -105,6 +106,7 @@ pub use runtime::{
     MemoryViewImpl, ModuleInstance, ModuleInstanceImpl, Runtime, TableDescriptor,
     TableElementType, TypedExportHandle, TypedFunctionHandle,
 };
+pub use services::{Service, ServiceRegistry};
 pub use shared_memory::{SharedMemory, SharedMemoryDescriptor, SharedMemoryImpl, WASM_PAGE_SIZE};
 pub use shared_memory_imports::SharedMemoryImports;
 pub use value::{CoreValue, Value};

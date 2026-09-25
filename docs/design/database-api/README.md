@@ -27,9 +27,9 @@
 
 | Phase | Deliverable | Status |
 |---|---|---|
-| **1** | Runtime leakage inventory across existing SQLite/DuckDB WasmOS surface | **IN PROGRESS** — see `phase-1-inventory.md` |
-| **2** | Runtime substrate: Runtime + Component + Instance + InstanceContext + Service registry + Wasmtime engine adapter | Blocked on Phase 1 finding |
-| **3** | `wasmos:data` package: value + schema + batch + result-set + database-error | Blocked on Phase 2 |
+| **1** | Runtime leakage inventory across existing SQLite/DuckDB WasmOS surface | **LANDED** 2026-09-25 — see `phase-1-inventory.md` |
+| **2** | Runtime substrate: Runtime + Component + Instance + InstanceContext + Service registry + Wasmtime engine adapter | **LANDED** 2026-09-25 — see `phase-2-status.md`. `Service` trait + `ServiceRegistry` + `ExecutionContext::with_services` in `wasmos-runtime-api`; 5/5 unit tests green; consumer-side `HostImports` composition retired for callers who adopt the new shape |
+| **3** | `wasmos:data` package: value + schema + batch + result-set + database-error | **Unblocked** — ready to start |
 | **4** | `wasmos:sqlite` package: migrate `wasmos/sqlink/` wasm-hosted SQLite consumers onto the new substrate | Blocked on Phase 3 |
 | **5** | `wasmos:duckdb` package: migrate `wasmos/ducklink/` wasm-hosted DuckDB consumers onto the same substrate. **Falsification step** — if DuckDB requires substantial changes to `wasmos:data`, the abstraction was SQLite-shaped and must be revisited before proceeding | Blocked on Phase 4 |
 | **6** | Advanced tabular integration: `tabular-source`, batch streams, Arrow, DuckDB virtual tables, component-backed table functions, predicate/projection pushdown | Blocked on Phase 5 stability |
