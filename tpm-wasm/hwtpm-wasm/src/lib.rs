@@ -7,7 +7,7 @@
 //! hardware itself; this crate only bridges the WIT contract to the device.
 
 wit_bindgen::generate!({
-    path: "tpm-wit/wit",
+    path: "../tpm-wit/wit",
     world: "hardware-tpm",
 });
 

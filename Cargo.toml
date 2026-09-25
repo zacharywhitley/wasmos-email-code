@@ -211,6 +211,41 @@ exclude = [
     #
     # See docs/design/tvm-wasm-consolidation.md.
     "tvm-wasm",
+    # Nested workspace — tpm-wasm/ bundles the TPM 2.0 substrate
+    # under one umbrella: `vtpm-wasm` (host that drives the libtpms
+    # WASM component in-process), `hwtpm-host` (host that
+    # pass-throughs to a physical TPM device), `hwtpm-wasm`
+    # (cdylib wasm guest for the hardware-tpm world; excluded from
+    # the workspace walk — build with cargo component for
+    # wasm32-wasip2), `libtpms-wasm` (pure C + wasi-sdk-32 Makefile
+    # build producing `tpm-ephemeral.component.wasm`; no Cargo.toml,
+    # excluded), and `tpm-wit` (WIT-only package consumed by every
+    # sibling via `../tpm-wit/wit`). Consolidated 2026-09-25 via
+    # five `git subtree add --prefix=tpm-wasm/<name>` invocations
+    # from tegmentum/{tpm-wit,vtpm-wasm,hwtpm-host,hwtpm-wasm,libtpms-wasm}
+    # main. **Departure from precedent:** every prior consolidation
+    # was 1:1 (one source repo → one nested workspace); this one
+    # bundles five source repos under one umbrella because the TPM
+    # host/guest crates share a single WIT package and it collapses
+    # the four otherwise-orphaned `tpm-wit` submodule pointers to a
+    # single in-tree copy. See docs/design/nested-native-vendor-pattern.md
+    # for the vendor storage rules libtpms-wasm follows
+    # (`vendor/libtpms/` submodule, `vendor/openssl/` +
+    # `vendor/wasi-sdk-32/` gitignored + fetched by scripts).
+    #
+    # Outward path-dep retargeting on import: none — every imported
+    # crate is a bare `[package]` with only `wasmtime`/`wit-bindgen`
+    # deps. Inward retargeting: none — the inventory found zero
+    # external consumers of these five repos.
+    #
+    # Follow-on arc: all four Rust crates presently pin
+    # `wasmtime = "46.0.1"` directly. Per project decision, they
+    # will migrate onto `wasmos-runtime-api` per ADR-0029 (mirroring
+    # the fc-*-wasmtime arc). Tracked separately from this
+    # consolidation.
+    #
+    # See docs/design/tpm-wasm-consolidation.md.
+    "tpm-wasm",
     # Nested workspace — feature-creature/ has its own [workspace] block
     # (5 members: detector, detector-component, browser-detector-component,
     # full-detector-component, host-wasmtime). Portable WebAssembly

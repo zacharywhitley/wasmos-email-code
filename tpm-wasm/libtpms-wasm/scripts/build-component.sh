@@ -7,7 +7,7 @@ WASI_SDK="${WASI_SDK_PATH:-${ROOT}/vendor/wasi-sdk-33}"
 DIST="${ROOT}/dist"
 LIB="${ROOT}/build/install/lib"
 INC="${ROOT}/build/install/include"
-WIT="${ROOT}/wit/wit"
+WIT="${ROOT}/../tpm-wit/wit"
 
 [[ -d "${LIB}" ]] || { echo "Libraries not found. Run: make build" >&2; exit 1; }
 command -v wit-bindgen &>/dev/null || { echo "wit-bindgen not found." >&2; exit 1; }

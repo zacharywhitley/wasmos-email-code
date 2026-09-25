@@ -1,0 +1,13 @@
+# Cargo build artifacts across the nested workspace.
+target/
+
+# libtpms-wasm C-build outputs and vendored source trees.
+# See docs/design/nested-native-vendor-pattern.md — vendor/
+# is fetched by libtpms-wasm/scripts/{fetch,setup-wasi-sdk}.sh
+# and never tracked. `vendor/libtpms/` is separately declared as
+# a git submodule in wasmos root `.gitmodules`, which overrides
+# this ignore for that specific path.
+libtpms-wasm/build/
+libtpms-wasm/dist/
+libtpms-wasm/vendor/
+libtpms-wasm/tests/smoke/target/

@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = [
+    "vtpm-wasm",
+    "hwtpm-host",
+]
+exclude = [
+    # cdylib guest component targeting wasm32-wasip2. Build with
+    # `cargo component build --target wasm32-wasip2 -p hwtpm-wasm
+    # --manifest-path hwtpm-wasm/Cargo.toml`. Excluded from the
+    # workspace walk because a host-triple `cargo build --workspace`
+    # would produce a dylib, not the intended component.
+    "hwtpm-wasm",
+    # Pure C + wasi-sdk Makefile build (see nested-native-vendor
+    # pattern doc). No Cargo.toml; produces the
+    # `tpm-ephemeral.component.wasm` component via
+    # `cd libtpms-wasm && make all`.
+    "libtpms-wasm",
+    # WIT package only; consumed by every sibling under this
+    # workspace via `../tpm-wit/wit` (host bindings) or
+    # `${ROOT}/../tpm-wit/wit` (libtpms-wasm build script).
+    "tpm-wit",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/tegmentum/wasmos"
+
+# ADR-0029 note: `vtpm-wasm` and `hwtpm-host` still pin
+# `wasmtime = "46.0.1"` directly. The follow-on migration to
+# `wasmos-runtime-api` (see `docs/design/tpm-wasm-consolidation.md`)
+# will move them onto the runtime abstraction and drop the direct
+# wasmtime dep, at which point a `[patch."https://github.com/tegmentum/wasmos.git"]`
+# block matching tvm-wasm's pattern will appear here.
