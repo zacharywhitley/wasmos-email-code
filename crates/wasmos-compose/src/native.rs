@@ -6837,6 +6837,23 @@ fn try_symmetric_widening(
                     .copied()
                     .unwrap_or(ty)
             }
+            // Slice E stage 3 bugfix (2026-09-25,
+            // [[compose_wasi_io_streams_026_skew]]):
+            // `outer_component_type_index` targets the WRAPPER's
+            // outer type-namespace, NOT the union body's local
+            // type-namespace.  The wasm_encoder default implementation
+            // calls back into `component_type_index` — which for us is
+            // the local-slot remap.  That maps the alias-outer's index
+            // through the local remap and produces an out-of-bounds
+            // wrapper reference (e.g. Slice A repro: `alias outer 1 1`
+            // → `alias outer 1 7` because local slot 1 in the union is
+            // the input-stream export).  Override to identity so the
+            // outer-scope index that RecursiveInliner already resolved
+            // to the correct wrapper resource index passes through
+            // untouched.
+            fn outer_component_type_index(&mut self, _count: u32, ty: u32) -> u32 {
+                ty
+            }
         }
         let mut re2 = RemapReencoder { remap };
         for decl in decls.iter().cloned() {
@@ -9571,9 +9588,23 @@ mod tests {
                         // are disjoint, wrapper's instantiation then reports
                         // the interface as missing.  Same disjoint-methods
                         // root cause, surfaces via a different message.
-                        || msg_lc.contains("missing import named"),
+                        || msg_lc.contains("missing import named")
+                        // Slice E stage 3 landing (2026-09-25):
+                        // the alias-outer remap bookkeeping bug is
+                        // fixed, so `unknown type N` no longer fires.
+                        // The next-layer failure is that the wrapper's
+                        // io/streams import declares its resources as
+                        // fresh `sub resource` instead of aliasing them
+                        // to the wrapper's canonical resources 0-2,
+                        // so wasmparser refuses the instance import
+                        // because filesystem/types's `type (eq X)`
+                        // references to wrapper resources don't unify
+                        // with io/streams's abstract resource
+                        // declarations.  Slice E stage 4 (io/streams
+                        // side rewrite) is the follow-on.
+                        || msg_lc.contains("instance not valid"),
                     "expected a subresource/union/type-mismatch/unknown-type/\
-                     missing-import error, got: {}",
+                     missing-import/instance-not-valid error, got: {}",
                     e.message
                 );
             }
