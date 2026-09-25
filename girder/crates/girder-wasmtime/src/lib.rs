@@ -620,6 +620,24 @@ impl GirderEngine {
         // Session D adds the epoch_tick_period matching girder's
         // §7.4 fairness cadence so TurnActorInstance's
         // TurnFairness callback fires periodically.
+        //
+        // Girder migration Stage 1 (2026-09-24, plan `9f3b8d9a6`):
+        // when `preempt=true`, share girder's tuned wasmtime::Engine
+        // with the wasmos-native Runtime via `from_engine` so a
+        // SharedMemory created through the wasmos runtime composes
+        // with actor instances on the wasmtime side (SIR migration
+        // prerequisite — see walkthrough §11.1). Pass
+        // `.with_consume_fuel(false)` because girder's Config never
+        // sets `consume_fuel(true)` (walkthrough §11.1 Option A);
+        // wasmos then skips the per-instantiate `Store::set_fuel`
+        // sentinel that would otherwise trap on this engine.
+        //
+        // When `preempt=false` (fairness demo counterfactual),
+        // girder's engine also lacks `epoch_interruption(true)`, so
+        // wasmos's `Store::set_epoch_deadline` would trap.
+        // Fall back to the historical `new()` path which builds a
+        // separate wasmos-owned engine — the demo case never
+        // exercises SIR memory sharing across the two engines.
         let wasmos_config = wasmos_runtime_api::RuntimeConfig {
             epoch_tick_period: if preempt {
                 Some(std::time::Duration::from_millis(EPOCH_TICK_MS))
@@ -628,11 +646,23 @@ impl GirderEngine {
             },
             ..Default::default()
         };
-        let wasmos_runtime: Arc<dyn wasmos_runtime_api::Runtime> = Arc::new(
-            wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime::new(wasmos_config).map_err(|e| {
-                wasmtime::Error::msg(format!("WasmtimeV48Runtime construction: {e}"))
-            })?,
-        );
+        let wasmos_runtime: Arc<dyn wasmos_runtime_api::Runtime> = if preempt {
+            Arc::new(
+                wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime::from_engine(
+                    engine.clone(),
+                    wasmos_config.with_consume_fuel(false),
+                )
+                .map_err(|e| {
+                    wasmtime::Error::msg(format!("WasmtimeV48Runtime::from_engine: {e}"))
+                })?,
+            )
+        } else {
+            Arc::new(
+                wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime::new(wasmos_config).map_err(|e| {
+                    wasmtime::Error::msg(format!("WasmtimeV48Runtime construction: {e}"))
+                })?,
+            )
+        };
 
         Ok(Self {
             engine,
