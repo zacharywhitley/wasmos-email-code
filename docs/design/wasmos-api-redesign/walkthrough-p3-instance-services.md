@@ -224,17 +224,31 @@ P1 and P2 both had walkthrough conclusions that failed the code-sketch attempt (
 
 ## 8. What this walkthrough did NOT resolve (Step 8)
 
-Open questions:
+Open questions — each annotated with the outcome from the code-sketch phase (2026-09-24).
 
 1. **`TypedExportHandle` cache invalidation.** Sqlink caches `handle_fn` at instantiate-time and reuses across guest invocations. Does the wasmos `TypedExportHandle` need to guard against instance destruction? What happens if the consumer drops the Instance but retains the handle? Wasmtime's `TypedFunc` is tied to the Store; the wasmos wrapper needs a lifetime story.
 
+   **Resolved (2026-09-24, wasmos `410afad19`):** the wasmos `TypedExportHandle` wraps `ExportHandle` whose runtime contract already enforces the two checks (see `runtime.rs` on `Instance::call_export_handle`): the handle must originate from THIS adapter AND THIS specific Instance. A handle held past its Instance's drop is caught at the next call as `RuntimeError::Internal`, not silent data corruption. No new lifetime story needed — the invariant is inherited from `ExportHandle`.
+
 2. **S3 (component composition) shape.** Parking is honest, but if Phase 5 never lands, sqlink compose_provider's leaks are permanent. Should Priority 3 sketch a *minimal* wasmos-native `Runtime::instantiate_pair(component_a, component_b, wiring)` primitive to test whether the concept works, without committing to a full WIT surface? Or is any partial answer worse than the current escape hatch?
+
+   **Deferred (2026-09-24):** the code sketch confirmed the walkthrough's evidence-blocked verdict. Sqlink compose_provider stays on the raw-Linker escape hatch until Phase 5 (`wasmos:data` / `wasmos:sqlite`) lands or a second consumer forces the primitive. **Do not** attempt a "minimal" wasmos-native composition primitive in isolation — the P1/P2 walkthrough codas showed that speculative single-consumer refinements churn without gain.
 
 3. **I5 (WasiStoreState<C> ergonomics).** The P1 sqlink walkthrough proposed a codegen helper for the 5 identical `struct { wasi, resources, extras }` blocks. Is that ergonomic sugar or a real abstraction? Single-consumer evidence today — defer per §24 unless a second consumer surfaces the same pattern.
 
+   **Deferred (2026-09-24):** no second consumer surfaced during the code-sketch phase. Waiting on evidence per §24.
+
 4. **Whether `Instance::call_export` returning `Vec<Value>` is worth retiring in favour of `call_typed_export` universally.** P1 walkthroughs preserved existing shapes when they worked; call_export is used widely (compose_provider-outside consumers). Adding call_typed_export ALONGSIDE avoids churn. But if the typed variant is strictly better, deprecating the untyped path is worth considering — after seeing whether other consumers adopt typed dispatch or ignore it.
 
+   **Landed as ALONGSIDE (2026-09-24):** `Instance::call_export` remains. The feature-creature smoke test in `d0bc5e930` migrated cleanly (`~15` lines retired) but the untyped path still has legitimate uses — one of them is the fortunecookie `security-model-predicate-wasmos` path (`lib.rs:347`) that hands the raw `Vec<Value>` off to a `marshal::lift_decision` helper that consumers author independently. That helper wants the untyped shape. **Post-adoption re-evaluation** — check how many consumers adopt typed dispatch over the next N months; if 100% adoption emerges, deprecate. Not urgent.
+
 5. **Ledger recount.** The Priority 3 evidence base was substantially inflated by comment-matching in `grep -c`. The ledger should be footnoted with real live-code counts once Phase 2+ work stabilizes. Applies retrospectively to all four priorities.
+
+   **Landed as a ledger coda (2026-09-24, wasmos `46f20ceca`):** `ledger.md` amended with a coda documenting: ResourceTable count overstated ~10×, WASI 57-sites resolved to 8 intent-shapes with 6 already served, and the methodology corollary "verify grep counts are real live code, not comment noise, before designing." Future ledger passes should include a `real_live` grep column.
+
+6. **Vocabulary completeness.** The typed vocabulary now covers scalars (u8/16/32/64, i8/16/32/64, f32/64, char, bool, String), Bytes, Option, unit, tuples 1..=6, and after the follow-up (`d0bc5e930`) — Result<T, E>, Vec<T>. Not yet covered: WIT records (bespoke `#[derive(WitRecord)]` types with sqlink/ducklink-specific field shapes), WIT variants, tuples arity >6.
+
+   **Landed as follow-up (2026-09-24, wasmos `d0bc5e930`):** added Result, Vec, 1-tuple to unblock feature-creature's `(bytes::Bytes,)` return + prep sqlink's `(Result<Bytes, ComposeError>,)` shape. **Record + variant + arity >6** stay on the TODO list; add when a specific consumer needs them (per §24 rule).
 
 ---
 
@@ -242,13 +256,26 @@ Open questions:
 
 **Verdict: proceed to code sketch, with tightly scoped ambition.**
 
-Concrete plan:
+Concrete plan (as originally scoped):
 
 1. **Land S1 (`Instance::call_typed_export` + `TypedExportHandle`) with sqlink's `ResidentProvider.handle_fn` as the smoke test.** ~125 lines wasmos + ~5 sqlink. Days-not-weeks. Falsification test: sqlink compose_provider's hot-path invoke produces byte-identical output on a smoke test; no other consumer changes.
 2. **Preserve the P1 escape hatch, the ducklink extension.rs:6238 pattern, and every existing wasmos Resource / HostResourceType usage.** No churn on already-working code.
 3. **Explicitly park S3 (composition primitive) as Phase 5 territory.** Sqlink compose_provider's 6 raw-Linker sites stay on the escape hatch. Note this in the code-sketch commit message and in a follow-up phase-5 doc if not already present.
 4. **Do NOT retire `Instance::call_export`.** The typed variant is additive.
 5. **Ledger footnote for the ResourceTable recount** — add a note to the ledger's §64 entry (ResourceTable) that the ~93 raw count was comment-inflated; live wasmtime-shape uses are single-digit.
+
+### What actually landed (2026-09-24 execution)
+
+- **API sketch** `410afad19` — `Instance::call_typed_export`, `Instance::get_typed_export`, `TypedExportHandle<Args, Ret>`, `TypedExportArgs`, `TypedExportRet`. 178 lines. Adapter side needed zero changes — dispatch routes through the existing `call_export{,_handle}` + `Value` lift/lower.
+- **Vocabulary expansion** `d0bc5e930` — added `Result<T, E>`, `Vec<T>`, and 1-tuple `(T,)` to the typed host/export vocabulary so the sqlink-shape Ret `(Result<Bytes, Err>,)` is reachable. +150 lines with tests.
+- **Smoke test target swap** `d0bc5e930` — sqlink's `ResidentProvider.handle_fn` was not migrated. It's field-typed on `wasmtime::component::Instance` + `Store<ProviderState>` directly; migrating handle_fn typing off `wasmtime::component::TypedFunc` requires migrating the whole compose-driven instantiate flow, which is exactly §S3 (Phase 5). Feature-creature/host-wasmtime became the honest smoke-test target — its `detect_via_component` retired 15 lines of hand-rolled Value dispatch in favour of `let (bitmap,): (bytes::Bytes,) = instance.call_typed_export("detect-core", ()).await?`. End-to-end verified via `cargo run -p host-wasmtime -- --component` producing the full 19-proposal feature bitmap.
+- **Ledger coda** `46f20ceca` — footnoted the recount + methodology finding.
+
+### What the smoke-test swap tells us
+
+Sqlink's `ResidentProvider` was described in the walkthrough as a `~5-line` migration. The reality is the migration requires migrating the compose-driven instantiate flow first — the walkthrough's own §S3 verdict ("EXITS Priority 3") was correct, and the sqlink smoke test was infeasible as scoped. Feature-creature was a genuine substitute: same abstraction, different consumer, real end-to-end verification.
+
+**Priority 3 delivers, honestly:** a small refinement to `Instance` that lets consumers on the `Runtime::instantiate` + `call_export` path retire hand-rolled `match-on-Value` dispatch. Feature-creature validates the abstraction. Sqlink's adoption is Phase-5-gated.
 
 **What Priority 3 delivers:** a small refinement to `Instance` that lets sqlink retire its `wasmtime::component::TypedFunc` field. Not the sweeping "Instance is the most important missing abstraction" §7 predicted — because most of §7 is already there.
 
