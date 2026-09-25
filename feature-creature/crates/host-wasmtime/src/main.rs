@@ -247,20 +247,13 @@ async fn detect_via_core_module(
     let result_buffer = call_u32(&mut instance, "result_buffer").await?;
     let result_capacity = call_u32(&mut instance, "result_capacity").await?;
 
-    let ret = instance
-        .call_function(
+    let written: i32 = instance
+        .call_typed_function(
             "detect",
-            &[
-                CoreValue::I32(result_buffer as i32),
-                CoreValue::I32(result_capacity as i32),
-            ],
+            (result_buffer as i32, result_capacity as i32),
         )
         .await
         .map_err(|e| anyhow!("call detect: {e}"))?;
-    let written = match ret.first() {
-        Some(CoreValue::I32(v)) => *v,
-        other => return Err(anyhow!("detect returned unexpected shape: {other:?}")),
-    };
     if written < 0 {
         return Err(anyhow!("detect returned {written}"));
     }
@@ -414,13 +407,10 @@ async fn run_self_check(
         eprintln!("self-check: write needle failed: {e}");
         return false;
     }
-    let got = match call_i32(
+    let got = match call_i32_2(
         instance,
         "feature_bit_index",
-        &[
-            CoreValue::I32(result_buffer as i32),
-            CoreValue::I32(needle.len() as i32),
-        ],
+        (result_buffer as i32, needle.len() as i32),
     )
     .await
     {
@@ -444,13 +434,10 @@ async fn run_self_check(
         eprintln!("self-check: write unknown-needle failed: {e}");
         return false;
     }
-    let got = match call_i32(
+    let got = match call_i32_2(
         instance,
         "feature_bit_index",
-        &[
-            CoreValue::I32(result_buffer as i32),
-            CoreValue::I32(unknown.len() as i32),
-        ],
+        (result_buffer as i32, unknown.len() as i32),
     )
     .await
     {
@@ -470,11 +457,11 @@ async fn run_self_check(
         let written = match call_i32(
             instance,
             "feature_name",
-            &[
-                CoreValue::I32(feature.bit as i32),
-                CoreValue::I32(result_buffer as i32),
-                CoreValue::I32(result_capacity as i32),
-            ],
+            (
+                feature.bit as i32,
+                result_buffer as i32,
+                result_capacity as i32,
+            ),
         )
         .await
         {
@@ -515,11 +502,11 @@ async fn run_self_check(
     let got = match call_i32(
         instance,
         "feature_name",
-        &[
-            CoreValue::I32(oor as i32),
-            CoreValue::I32(result_buffer as i32),
-            CoreValue::I32(result_capacity as i32),
-        ],
+        (
+            oor as i32,
+            result_buffer as i32,
+            result_capacity as i32,
+        ),
     )
     .await
     {
@@ -538,11 +525,7 @@ async fn run_self_check(
     let got = match call_i32(
         instance,
         "feature_name",
-        &[
-            CoreValue::I32(expected_simd_bit),
-            CoreValue::I32(result_buffer as i32),
-            CoreValue::I32(0),
-        ],
+        (expected_simd_bit, result_buffer as i32, 0),
     )
     .await
     {
@@ -560,30 +543,42 @@ async fn run_self_check(
     true
 }
 
+// Priority 4 smoke test (2026-09-24): use the wasmos-owned typed
+// core-module dispatch instead of raw `call_function` + match-on-
+// `CoreValue`. The typed variant lifts the guest's `i32` return
+// directly into a Rust `i32`; the u32 case is a cheap cast on top.
 async fn call_u32(instance: &mut wasmos_runtime_api::ModuleInstance, name: &str) -> Result<u32> {
-    let ret = instance
-        .call_function(name, &[])
+    let v: i32 = instance
+        .call_typed_function(name, ())
         .await
         .map_err(|e| anyhow!("call {name}: {e}"))?;
-    match ret.first() {
-        Some(CoreValue::I32(v)) => Ok(*v as u32),
-        other => Err(anyhow!("{name} returned unexpected shape: {other:?}")),
-    }
+    Ok(v as u32)
 }
 
 async fn call_i32(
     instance: &mut wasmos_runtime_api::ModuleInstance,
     name: &str,
-    args: &[CoreValue],
+    args: (i32, i32, i32),
 ) -> Result<i32> {
-    let ret = instance
-        .call_function(name, args)
+    instance
+        .call_typed_function(name, args)
         .await
-        .map_err(|e| anyhow!("call {name}: {e}"))?;
-    match ret.first() {
-        Some(CoreValue::I32(v)) => Ok(*v),
-        other => Err(anyhow!("{name} returned unexpected shape: {other:?}")),
-    }
+        .map_err(|e| anyhow!("call {name}: {e}"))
+}
+
+// Overload sibling for `feature_bit_index(needle_ptr: i32, needle_len: i32) -> i32`
+// (2 args). Typed dispatch requires the exact tuple arity to match
+// the guest's function signature, so a 2-arg helper is a separate
+// entry point.
+async fn call_i32_2(
+    instance: &mut wasmos_runtime_api::ModuleInstance,
+    name: &str,
+    args: (i32, i32),
+) -> Result<i32> {
+    instance
+        .call_typed_function(name, args)
+        .await
+        .map_err(|e| anyhow!("call {name}: {e}"))
 }
 
 struct Args {
