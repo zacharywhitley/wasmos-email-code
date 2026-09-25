@@ -8286,4 +8286,98 @@ mod tests {
             "union merges shared exports and preserves each side's unique ones",
         );
     }
+
+    // ── collect_method_sets_by_source (diagnostic helper) ────────
+
+    fn method_set(items: &[&str]) -> HashSet<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn collect_method_sets_by_source_returns_empty_for_absent_name() {
+        let mut shapes: HashMap<String, HashMap<String, HashSet<String>>> = HashMap::new();
+        shapes.insert(
+            "src-a".into(),
+            [("wasi:io/streams@0.2.12".to_string(), method_set(&["drop"]))]
+                .into_iter()
+                .collect(),
+        );
+        let plan_order = vec!["src-a".to_string()];
+        let out = collect_method_sets_by_source(
+            &shapes,
+            &plan_order,
+            "wasi:cli/stdin@0.2.12",
+        );
+        assert!(out.is_empty(), "absent import name should yield empty vec");
+    }
+
+    #[test]
+    fn collect_method_sets_by_source_preserves_plan_order() {
+        let mut shapes: HashMap<String, HashMap<String, HashSet<String>>> = HashMap::new();
+        for sid in ["src-c", "src-a", "src-b"] {
+            shapes.insert(
+                sid.into(),
+                [(
+                    "wasi:io/streams@0.2.12".to_string(),
+                    method_set(&[&format!("{sid}-method")]),
+                )]
+                .into_iter()
+                .collect(),
+            );
+        }
+        // Plan order is deliberately ≠ HashMap iteration order —
+        // the helper must respect the caller's ordering.
+        let plan_order = vec!["src-a".into(), "src-b".into(), "src-c".into()];
+        let out = collect_method_sets_by_source(
+            &shapes,
+            &plan_order,
+            "wasi:io/streams@0.2.12",
+        );
+        assert_eq!(
+            out.iter().map(|(sid, _)| sid.as_str()).collect::<Vec<_>>(),
+            vec!["src-a", "src-b", "src-c"],
+            "helper must preserve plan_order ordering",
+        );
+    }
+
+    #[test]
+    fn collect_method_sets_by_source_captures_full_per_source_methods() {
+        // Fully-disjoint case (the compose_wasi_io_streams bug's
+        // hardest failure mode).  A declares one set; B declares
+        // a disjoint set.
+        let mut shapes: HashMap<String, HashMap<String, HashSet<String>>> = HashMap::new();
+        shapes.insert(
+            "ort-rt".into(),
+            [(
+                "wasi:io/streams@0.2.12".to_string(),
+                method_set(&["drop", "read", "blocking-read"]),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        shapes.insert(
+            "tokenizer".into(),
+            [(
+                "wasi:io/streams@0.2.12".to_string(),
+                method_set(&["drop", "write", "blocking-write"]),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        let plan_order = vec!["ort-rt".into(), "tokenizer".into()];
+        let out = collect_method_sets_by_source(
+            &shapes,
+            &plan_order,
+            "wasi:io/streams@0.2.12",
+        );
+        assert_eq!(out.len(), 2);
+        let ort = out.iter().find(|(sid, _)| sid == "ort-rt").unwrap();
+        assert!(ort.1.contains("blocking-read"));
+        let tok = out.iter().find(|(sid, _)| sid == "tokenizer").unwrap();
+        assert!(tok.1.contains("blocking-write"));
+        // Confirms the diagnostic captures the disjoint-methods
+        // fingerprint downstream code prints per-source.
+        assert!(!ort.1.is_disjoint(&tok.1), "both declare `drop`");
+        assert!(ort.1.symmetric_difference(&tok.1).count() >= 4);
+    }
 }
