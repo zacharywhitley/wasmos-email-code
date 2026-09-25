@@ -246,6 +246,51 @@ exclude = [
     #
     # See docs/design/tpm-wasm-consolidation.md.
     "tpm-wasm",
+    # Nested workspace — pkcs11-wasm/ bundles the PKCS#11 substrate
+    # under one umbrella: `pkcs11-wit` (WIT-only package with 9
+    # sub-packages: pkcs11-{buffer,constants,core,crypto,object,
+    # registry,session,token,util} + worlds/pkcs11.wit),
+    # `pkcs11-wasm-host` (host-adapter native binary + guest-smoke
+    # cdylib), and six Layer-4 cdylib components:
+    # pkcs11-{bridge,gateway-adapter,store-adapter,webauthn-adapter,
+    # webcrypto-adapter} plus pkcs11-x509. Consolidated 2026-09-25
+    # via eight `git subtree add --prefix=pkcs11-wasm/<name>`
+    # invocations from tegmentum/{pkcs11-wit,pkcs11-wasm-host,
+    # pkcs11-bridge,pkcs11-gateway-adapter,pkcs11-store-adapter,
+    # pkcs11-webauthn-adapter,pkcs11-webcrypto-adapter,pkcs11-x509}
+    # main. Same umbrella-of-many departure from precedent as
+    # tpm-wasm above; the umbrella collapses the pkcs11-wasm-host
+    # `wit` submodule pointer to a sibling reference into
+    # `pkcs11-wit`.
+    #
+    # Outward path-dep retargeting on import: none — every imported
+    # crate is a bare `[package]` (or, for pkcs11-x509, an own
+    # `[workspace]`) with only wit-bindgen / wasmtime / thin native
+    # deps; no cross-repo path deps in either direction. Inward
+    # retargeting: none — the inventory found zero external
+    # consumers of these eight repos.
+    #
+    # The pkcs11-wasm-host `wit` submodule pointer (formerly
+    # tegmentum/pkcs11-wit) is dropped on import; host-adapter and
+    # guest-smoke's `wit-bindgen::generate!` `path: […]` arrays are
+    # rewritten from `"../wit/pkcs11-*"` to `"../../pkcs11-wit/pkcs11-*"`
+    # to reach the sibling in-tree WIT copy. The other six pkcs11
+    # crates each vendor their own `wit/deps/pkcs11-*/` subset per
+    # the prior WIT-dedup boundary decision
+    # (project_wit_dedup_candidates memory) and are left untouched.
+    #
+    # Umbrella pkcs11-wasm/Cargo.toml declares `members = []` with
+    # every sub-project under `exclude`, because each sub-project
+    # has its own build story (nested `[workspace]`, bare `[package]`
+    # targeting wasm32, or no Cargo.toml). Build individual crates
+    # with `cargo <cmd> --manifest-path pkcs11-wasm/<name>/Cargo.toml`.
+    #
+    # Follow-on arc: pkcs11-wasm-host/host-adapter and both harnesses
+    # currently pin `wasmtime = "46.0.1"` directly; migration to
+    # `wasmos-runtime-api` per ADR-0029 tracked separately (task 12).
+    #
+    # See docs/design/pkcs11-wasm-consolidation.md.
+    "pkcs11-wasm",
     # Nested workspace — feature-creature/ has its own [workspace] block
     # (5 members: detector, detector-component, browser-detector-component,
     # full-detector-component, host-wasmtime). Portable WebAssembly

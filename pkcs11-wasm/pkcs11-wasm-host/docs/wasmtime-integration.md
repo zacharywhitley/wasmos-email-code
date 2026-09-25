@@ -37,7 +37,7 @@ mkdir -p pkcs11_host_bundle/{wit,lib}
 cp target/release/libpkcs11_host_adapter.{dylib,so} pkcs11_host_bundle/lib/
 
 # Copy WIT definitions
-cp -r ../wit/* pkcs11_host_bundle/wit/
+cp -r ../../pkcs11-wit/* pkcs11_host_bundle/wit/
 
 # Create host.toml
 cat > pkcs11_host_bundle/host.toml <<EOF

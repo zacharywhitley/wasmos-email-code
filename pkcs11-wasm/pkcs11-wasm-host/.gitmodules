@@ -1,3 +1,0 @@
-[submodule "wit"]
-	path = wit
-	url = git@github.com:tegmentum/pkcs11-wit.git

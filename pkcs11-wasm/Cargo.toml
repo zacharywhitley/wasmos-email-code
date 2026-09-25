@@ -1,0 +1,42 @@
+[workspace]
+resolver = "2"
+# This umbrella has no direct members: every consolidated source repo
+# below carries its own build story (either a nested `[workspace]` of
+# its own, a bare `[package]` targeting wasm32 that a workspace walk
+# shouldn't try to build for the host triple, or no Cargo.toml at
+# all). Each is listed under `exclude` with a one-line note.
+#
+# Build a specific crate with either `cd <path> && cargo <cmd>` or
+# `cargo <cmd> --manifest-path <path>/Cargo.toml`; there is no
+# umbrella-level `cargo build --workspace` here.
+members = []
+exclude = [
+    # Pure WIT package (9 sub-dirs: pkcs11-{buffer,constants,core,
+    # crypto,object,registry,session,token,util} + worlds/pkcs11.wit).
+    # No Cargo.toml. Every sibling below vendors a subset of these
+    # WIT deps under its own `wit/deps/pkcs11-*` layout.
+    "pkcs11-wit",
+    # Two sub-projects with independent build stories:
+    #   host-adapter/ — native binary (`wasmtime 46.0.1` + libloading)
+    #   guest-smoke/  — cdylib wasm guest
+    # No root Cargo.toml. Each has its own bare [package].
+    "pkcs11-wasm-host",
+    # cdylib wasm guest components (wit-bindgen 0.44). Build with
+    # `cargo component build --target wasm32-wasip2 --manifest-path
+    # <crate>/Cargo.toml` — a host-triple workspace walk would
+    # produce a dylib, not the intended component.
+    "pkcs11-bridge",
+    "pkcs11-gateway-adapter",
+    "pkcs11-store-adapter",
+    "pkcs11-webauthn-adapter",
+    "pkcs11-webcrypto-adapter",
+    # `pkcs11-bridge/harness/` and `pkcs11-gateway-adapter/harness/`
+    # each carry their own [workspace] block (native wasmtime
+    # harnesses that drive their cdylib sibling end-to-end). Covered
+    # by the excludes above since they live inside excluded prefixes.
+    #
+    # Own [workspace] with x509-path member (pure-Rust portable core)
+    # and x509-path-component (cdylib wasm) excluded within it. Runs
+    # its own workspace walk when built from inside.
+    "pkcs11-x509",
+]
