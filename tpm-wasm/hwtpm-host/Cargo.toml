@@ -1,0 +1,10 @@
+[package]
+name = "hwtpm-host"
+version = "0.1.0"
+edition = "2021"
+description = "In-process host for the tegmentum:tpm/hardware-tpm WASM component; passes TPM commands to a physical TPM via a pluggable device handler (Linux /dev/tpmrm0 by default)"
+license = "Apache-2.0"
+
+[dependencies]
+wasmtime = "46.0.1"
+wasmtime-wasi = "46.0.1"
