@@ -309,6 +309,38 @@ impl SyncInstance {
         }
     }
 
+    /// Priority 3 follow-up (2026-09-24) — typed variant of
+    /// [`Self::call_export`]. Sync mirror of
+    /// [`wasmos_runtime_api::Instance::call_typed_export`]. Args
+    /// lower via the wasmos typed vocabulary + Ret lifts from the
+    /// returned `Vec<Value>`. Same `sync_dispatch` gating and
+    /// `now_or_never` vs `block_on` shape as `call_export`.
+    ///
+    /// Retires the pattern where consumers manually construct
+    /// `&[Value::S32(x), Value::S32(y), ...]` args + match on
+    /// `Vec<Value>` returns.
+    ///
+    /// Consumer migration example:
+    ///
+    /// ```rust,ignore
+    /// // Before:
+    /// match sync_inst.call_export("add", &[Value::S32(5), Value::S32(7)])? {
+    ///     ref v => match v.as_slice() { [Value::S32(n)] => *n, _ => return Err(...) },
+    /// }
+    ///
+    /// // After:
+    /// let (n,): (i32,) = sync_inst.call_typed_export("add", (5i32, 7i32))?;
+    /// ```
+    pub fn call_typed_export<Args, Ret>(&mut self, name: &str, args: Args) -> RuntimeResult<Ret>
+    where
+        Args: wasmos_runtime_api::TypedExportArgs,
+        Ret: wasmos_runtime_api::TypedExportRet,
+    {
+        let vals = <Args as wasmos_runtime_api::TypedHostRet>::to_values(args);
+        let out = self.call_export(name, &vals)?;
+        <Ret as wasmos_runtime_api::TypedHostArgs>::from_values(out)
+    }
+
     /// Sync mirror of [`Instance::call_wasi_command`]. Convenience
     /// for wasi:cli/run components. See [`Self::call_export`] for
     /// the sync_dispatch rationale.
@@ -439,6 +471,34 @@ impl SyncInstance {
             name,
         )?;
         crate::instance::invoke_func_sync(func, wt.store.as_context_mut(), args)
+    }
+
+    /// Priority 3 follow-up (2026-09-24) — typed variant of
+    /// [`Self::call_export_reentrant`]. Consumer supplies typed Args
+    /// lowering to `Vec<Value>` via the wasmos typed vocabulary,
+    /// receives typed Ret lifted from the returned `Vec<Value>`.
+    /// Same reentry-shape as `call_export_reentrant` (uses the
+    /// sync `WasmtimeInstance` bypass rather than the async
+    /// InstancePre stack); retires the `Vec<Value>` boilerplate at
+    /// consumer sites.
+    ///
+    /// Primary consumer: ducklink's 15+ per-extension callback
+    /// dispatch sites (`sync_inst.call_export_reentrant("iface#method",
+    /// &args)`), where the args and returns follow known WIT
+    /// interface shapes and were being hand-marshalled through
+    /// `Vec<Value>`.
+    pub fn call_typed_export_reentrant<Args, Ret>(
+        &mut self,
+        name: &str,
+        args: Args,
+    ) -> wasmos_runtime_api::RuntimeResult<Ret>
+    where
+        Args: wasmos_runtime_api::TypedExportArgs,
+        Ret: wasmos_runtime_api::TypedExportRet,
+    {
+        let vals = <Args as wasmos_runtime_api::TypedHostRet>::to_values(args);
+        let out = self.call_export_reentrant(name, &vals)?;
+        <Ret as wasmos_runtime_api::TypedHostArgs>::from_values(out)
     }
 
     /// Drop a guest resource identified by its wasmos-native
