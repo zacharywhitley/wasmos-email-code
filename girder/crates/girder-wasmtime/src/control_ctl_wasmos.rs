@@ -46,8 +46,7 @@
 use std::sync::{Arc, Mutex};
 
 use wasmos_runtime_api::{
-    host_iface, HostCallContext, HostImports, RuntimeError, RuntimeResult, SyncHostCall,
-    WitEnum, WitRecord,
+    host_iface, HostCallContext, HostImports, RuntimeError, RuntimeResult, WitEnum, WitRecord,
 };
 
 use crate::ControlDriver;
@@ -229,7 +228,7 @@ pub struct ChildExit {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
-    use wasmos_runtime_api::{Bytes, HostCallCtxImpl, Value};
+    use wasmos_runtime_api::{Bytes, HostCallCtxImpl, SyncHostCall, Value};
 
     /// Recording driver — captures each method's arguments so a
     /// test can assert the handler routed correctly.

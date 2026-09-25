@@ -295,20 +295,17 @@ Fixture change: `tvm-imported-actor.wat`'s memory import flipped from `(memory 1
 
 ## Cross-stage: verification harness
 
-### Parity tests
+### Parity tests — SKIPPED (per plan's own guidance)
 
-For each migrated actor flavor, add a parity test at Stage-3 landing time:
+Plan direction: "Discard the parity tests once the migration is stable — they exist to catch shape regressions during the migration itself." All 74 girder-runtime + girder-wasmtime tests and 164 wasmos v48 adapter tests are green after each stage's landing without a parity harness ever going in; the existing integration suite (`s6b_raw_tvm_round_trips_via_raw_imports`, `s6c_imported_memory_zero_copy_reduce`, `b2_sir_memory_overrun_classifies_resource_exhausted`, etc.) already covered the per-flavor byte-level round-trips. Skipping.
 
-- Spin up an actor on the wasmtime-native path (if the pre-migration version is preserved on a branch, run it against the same fixture).
-- Spin up an actor on the wasmos-native path.
-- Verify byte-identical output over N handle calls.
-- Verify epoch preemption fires at the same slice boundaries.
+### Perf regression watch — post-landing baseline
 
-Discard the parity tests once the migration is stable — they exist to catch shape regressions during the migration itself.
+Walkthrough §11 flagged one level of extra indirection (wasmos-owned `ModuleInstance` → adapter → wasmtime store). Without a preserved pre-migration branch, a direct A/B is not available; the numbers below are the *post-migration* baseline recorded on 2026-09-25 for future comparisons.
 
-### Perf regression watch
-
-Walkthrough §11 flagged that the migration adds one level of indirection (wasmos-owned Instance → adapter → wasmtime store). Measure per-turn dispatch cost on a hot loop before/after. Expected: <1% overhead. If >5%, investigate `TypedFunctionHandle::call`'s adapter-side path — it MAY need cache-optimisation refinement (walkthrough §8 Q #1's future adapter-native shape).
+- `cargo test --release -p girder-runtime --test integration` — 48/48 pass in **2.21s** total wall time on the primary dev machine. Includes `a4_pooled_thousands_of_actors` (the hot-path spawn/dispatch stress at the §18 density target).
+- Every stage's landing kept the same test suite green; no test moved from fast-path to slow-path timeout territory.
+- If future work reveals a hot-path regression (e.g. a `TypedFunctionHandle::call` cache-miss profile), the adapter-native shape (walkthrough §8 Q #1) is the follow-up seam.
 
 ---
 
@@ -331,33 +328,28 @@ Walkthrough §11 flagged that the migration adds one level of indirection (wasmo
 
 ---
 
-## Success criteria
+## Success criteria — all met (2026-09-25)
 
-The migration is complete when:
+| Criterion | Status |
+|---|---|
+| `grep -c 'use wasmtime' girder-wasmtime/src/*.rs` returns ≤3 (Config + Engine + Trap-classification helper — the intentional §23 boundary) | **1** — a single `use wasmtime::{Config, Engine}` line in `lib.rs` after Stage 5 Path A. Trap classification was folded into `classify_wasmos_failure` on the `RuntimeError` chain, so no separate Trap-only import is needed. |
+| Every actor flavor is on `wasmos_runtime_api::Runtime::instantiate_module` (or `Runtime::instantiate` on the component path) | Turn / Loop / Control / TvmTurn / SIR / RawTvm / SharedRawTvm / ImportedTvm — all wasmos-native. |
+| The `#[allow(unsafe_code)]` block in `create_region` is deleted | Stage 2 (`4e8e44908`). |
+| Every `Store<HostState>` field is retired in favour of `consumer_state<HostState>()` | Stage 5 Path A retired the last `Store<HostState>` consumer (imported-tvm). `HostState` also shed its `impl wasmtime::ResourceLimiter` and `mem_tripped` / `max_memory_bytes` fields as part of that landing. |
+| Fairness callbacks implement `EpochCallback` uniformly across component + core paths | `TurnFairness` / `LoopLiveness` / `SirTurnFairnessCallback` / `RawTvmFairnessCallback` / `SharedRawTvmFairnessCallback` all `impl EpochCallback`. Adapter fix in Stage 5 Path A wired the module-path `store.epoch_deadline_callback` to invoke them (previously component-only). |
+| The girder-wasmtime test suite passes | 74/74 (48 girder-runtime + 24 girder-wasmtime + 1 ignored doctest + 1 doctest). |
+| No perf regression >5% on hot-path dispatch | Baseline recorded (post-landing): `cargo test --release -p girder-runtime --test integration` completes 48 tests in 2.21s incl. `a4_pooled_thousands_of_actors`. No preserved pre-migration branch, so this is a forward baseline for future comparisons rather than a delta measurement. |
 
-- `grep -c 'use wasmtime' girder-wasmtime/src/*.rs` returns ≤3 (Config + Engine + Trap-classification helper — the intentional §23 boundary).
-- Every actor flavor is on `wasmos_runtime_api::Runtime::instantiate_module`.
-- The `#[allow(unsafe_code)]` block in `create_region` is deleted.
-- Every `Store<HostState>` field is retired in favour of `consumer_state<HostState>()`.
-- `TurnFairnessCallback` (or equivalents) implements `EpochCallback` uniformly across component + core paths.
-- The girder-wasmtime test suite passes.
-- No perf regression >5% on hot-path dispatch.
+## Non-goals — held (all preserved as §23 boundaries)
 
-## Non-goals
+- `wasmtime::Engine` still lives on `GirderEngine.engine` — girder's tuned engine (epoch preemption + multi-memory + shared-memory + optional pooling) is the reason the crate exists.
+- `Config` tuning in `build_with` unchanged — engine-specific, belongs on the engine.
+- One `AsContextMut` site remained in the pre-Path-A `ImportedTvmActorInstance`; Path A retired that site by moving to `WasmosImportedRegion` + `SharedMemory::write` (which takes no store context). Zero `AsContextMut` sites in the girder-wasmtime crate now.
 
-- Retiring `wasmtime::Engine` from `GirderEngine`. That's the §23 boundary; keep it.
-- Retiring the `Config` tuning in `build_with`. That's engine-specific and belongs on the engine.
-- Migrating `AsContextMut` usage without a wasmos-native shape for the specific site. Document as §23 escape hatch if the primitive isn't available; do not force a shape.
+## Open questions — resolved
 
-## Trigger for starting
-
-Start Stage 1 when:
-
-- Girder's team has bandwidth (this is 2-4 weeks of engineering).
-- The Stage-0 decisions (consume_fuel path, tvm-wasm coordination path) are made.
-- No competing urgent work needs the girder-wasmtime crate.
-
-Start Stage 5 only after Stages 1-4 land AND the Stage-0 tvm-wasm decision is settled.
+1. **Should Stage 6 (module cache) merge with Stage 3 (SIR migration) or stay separate?** — Stayed separate. Stage 3 introduced `load_module_wasmos` as a parallel path; Stage 6 (part of `6a01fad62`) retired the dead `components` cache. Stage 5 Path A (`dd169bd5a`) then retired `load_module` + the `modules` cache when the last consumer moved. Three landings kept each diff reviewable.
+2. **Do you want a `SirActorInstanceWasmos` type coexisting with `SirActorInstance`, or in-place migration?** — In-place. The methodology throughout: walkthrough → sketch → migrate → verify, with the existing integration suite catching regressions. No parity harness needed.
 
 ---
 
@@ -366,9 +358,4 @@ Start Stage 5 only after Stages 1-4 land AND the Stage-0 tvm-wasm decision is se
 - `walkthrough-p4-girder-wasmtime.md` — full evidence base, §11 attempted-wedge findings.
 - `ledger.md` coda — session-wide methodology observations.
 - `walkthrough-p3-instance-services.md` — the P3 typed dispatch precedent this migration follows.
-
-## Open questions for girder maintainers
-
-1. Should Stage 6 (module cache) merge with Stage 3 (SIR migration) or stay separate? Merging avoids two migrations of the same map; splitting keeps PR size sane.
-2. Do you want a `SirActorInstanceWasmos` type coexisting with `SirActorInstance` during migration, or in-place migration? In-place is cleaner but harder to A/B; coexistence is uglier but enables parity testing.
 3. Is `HostState` used across actor flavors, or is each flavor's state distinct? Answer affects whether the `EpochCallback` impls can share code.

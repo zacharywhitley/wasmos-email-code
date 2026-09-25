@@ -414,18 +414,14 @@ pub struct GirderEngine {
     preempt: bool,
     /// Kept solely so the epoch thread is stopped + joined on last-clone drop.
     _ticker: Option<Arc<Ticker>>,
-    /// ADR-0029 Phase 6.5.e Session 4 (2026-09-02) — wasmos-native
-    /// Runtime for actor flavors migrated off wit-bindgen instance
-    /// dispatch. Currently only ControlActorInstance uses this;
-    /// Sessions 5-7 migrate the other actor types and the wasmtime
-    /// `engine` field above eventually retires. Uses a separate
-    /// `WasmtimeV48Runtime` (its own wasmtime::Engine under the
-    /// hood) — wasmos's Runtime abstraction owns its engine and
-    /// can't share girder's tuned one. That's fine for the control-
-    /// actor (cold-path trusted policy, no need for epoch preemption
-    /// or the perf tunings) and each subsequent migrated actor
-    /// gets an interim two-engine window until the whole set is
-    /// on wasmos.
+    /// The wasmos-native runtime every actor flavor now goes through
+    /// (Turn / Loop / Control / TvmTurn / SIR / RawTvm / SharedRawTvm /
+    /// ImportedTvm — all on `Runtime::instantiate` or `instantiate_module`).
+    /// Constructed via `WasmtimeV48Runtime::from_engine(engine.clone(),
+    /// …)` at girder migration Stage 1 (`f71727484`), so it shares
+    /// girder's tuned `wasmtime::Engine` above rather than owning a
+    /// separate one — instances produced through the wasmos runtime
+    /// compose with `SharedMemory` handles created through it.
     wasmos_runtime: Arc<dyn wasmos_runtime_api::Runtime>,
     /// Compile-once cache for wasmos components — populated by
     /// [`GirderEngine::load_component_wasmos`], consumed by every
@@ -1133,10 +1129,7 @@ pub trait ControlDriver: Send + Sync {
 /// (`girder:host/ctl`), routed to the runtime via the [`ControlDriver`]. See
 /// docs/S12-control-plane-as-wasm-actor.md.
 ///
-/// # Phase 6.5.e Session 4 (2026-09-02) — GUEST-side wasmos migration
-///
-/// Both the HOST-side (Session 1) and GUEST-side dispatch now run
-/// entirely through wasmos primitives. Fields:
+/// # Wasmos-native (fields)
 ///
 /// - `instance` — the wasmos [`Instance`](wasmos_runtime_api::Instance)
 ///   produced by `runtime.instantiate(compiled, ExecutionContext {
@@ -1144,23 +1137,15 @@ pub trait ControlDriver: Send + Sync {
 ///   ..default })`. Owns the underlying wasmtime store internally.
 /// - `on_child_exit_handle` + `tick_handle` — export handles cached
 ///   at spawn time so per-call dispatch skips the export lookup.
-/// - `timer_slot` — same Arc<Mutex<Option<u32>>> shared with the
+/// - `timer_slot` — same `Arc<Mutex<Option<u32>>>` shared with the
 ///   `girder:host/ctl` handler and read back via
 ///   [`Self::requested_timer`].
 ///
-/// The wit-bindgen `bind_control::Control::instantiate_async` +
-/// `call_init` / `call_on_child_exit` / `call_tick` chain is
-/// entirely retired; the `pub mod bind_control` block was deleted
-/// with this session.
-///
-/// # Two-engine window
-///
-/// The GirderEngine currently holds both a tuned `wasmtime::Engine`
-/// (used by turn/loop/tvm actor flavors) and a wasmos-native
-/// `WasmtimeV48Runtime` (used by this ControlActorInstance).
-/// Components loaded by both paths compile twice (once per engine).
-/// Sessions 5-7 migrate the other actor flavors to wasmos, at which
-/// point the wasmtime engine field on GirderEngine retires.
+/// Girder migration Stage 1 unified the two engines: `GirderEngine`
+/// holds one tuned `wasmtime::Engine` shared with the wasmos runtime
+/// through `WasmtimeV48Runtime::from_engine`, so a component loaded
+/// here compiles once and its instances compose with every other
+/// wasmos-produced primitive (SharedMemory handles etc.).
 pub struct ControlActorInstance {
     instance: wasmos_runtime_api::Instance,
     on_child_exit_handle: wasmos_runtime_api::ExportHandle,
