@@ -783,6 +783,36 @@ pub trait TypedCoreRet: Send + 'static {
     fn to_core_values(self) -> Vec<CoreValue>;
 }
 
+/// Priority 4 (2026-09-24) — marker for a Rust type a consumer
+/// passes as typed args to a core-Wasm function via
+/// [`crate::ModuleInstance::call_typed_function`] or
+/// [`crate::TypedFunctionHandle::call`]. Semantic direction is the
+/// mirror of [`TypedCoreRet`]: on the core-import HANDLER side,
+/// `TypedCoreRet::to_core_values` lowers a handler's RETURN. On the
+/// guest-function CALL side, the same `to_core_values` lowers the
+/// consumer's ARGS. Blanket impl'd so any type in the
+/// `TypedCoreRet` vocabulary (scalars, tuples up to arity 6, `()`)
+/// is a valid Args shape at zero migration cost.
+///
+/// Sibling of [`crate::TypedExportArgs`] for the component-model
+/// path — same shape trick, different Value type (CoreValue vs
+/// Value).
+pub trait TypedFunctionArgs: TypedCoreRet {}
+impl<T: TypedCoreRet> TypedFunctionArgs for T {}
+
+/// Priority 4 (2026-09-24) — marker for a Rust type a consumer
+/// receives as the typed return from a core-Wasm function via
+/// [`crate::ModuleInstance::call_typed_function`] or
+/// [`crate::TypedFunctionHandle::call`]. Semantic direction is the
+/// mirror of [`TypedCoreArgs`]: on the core-import HANDLER side,
+/// `TypedCoreArgs::from_core_values` lifts arriving args. On the
+/// guest-function CALL side, the same `from_core_values` lifts the
+/// guest's returned Ret.
+///
+/// Sibling of [`crate::TypedExportRet`] for the core-module path.
+pub trait TypedFunctionRet: TypedCoreArgs {}
+impl<T: TypedCoreArgs> TypedFunctionRet for T {}
+
 // ── Scalar impls (i32, i64, f32, f64) ──
 
 macro_rules! typed_scalar_impl {
@@ -916,5 +946,59 @@ impl std::fmt::Debug for TypedCoreImport {
         f.debug_struct("TypedCoreImport")
             .field("handler_type", &(*self.handler).type_id())
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Priority 4 (2026-09-24) — TypedFunctionArgs / TypedFunctionRet
+    // are blanket-impl'd over the existing TypedCoreRet / TypedCoreArgs
+    // vocabulary. Compile-only tests verify the marker traits resolve
+    // at every scalar + tuple + unit shape girder-wasmtime's core
+    // dispatch surfaces.
+
+    #[test]
+    fn typed_function_args_ret_reach_core_scalar_leaves() {
+        fn args<T: TypedFunctionArgs>() {}
+        fn ret<T: TypedFunctionRet>() {}
+        args::<()>();
+        args::<i32>();
+        args::<i64>();
+        args::<f32>();
+        args::<f64>();
+        args::<(i32, i64)>();
+        args::<(i32, i32, i32, i32)>();
+        ret::<()>();
+        ret::<i32>();
+        ret::<i64>();
+        ret::<f32>();
+        ret::<f64>();
+        ret::<(i32, i64)>();
+    }
+
+    #[test]
+    fn typed_function_args_round_trip_i32_pair() {
+        // Priority 4 sketch consumer shape — girder's
+        // Turn actor calls `handle(msg_ptr: i32, msg_len: i32) -> ()`.
+        let args: (i32, i32) = (100, 42);
+        let vals =
+            <(i32, i32) as TypedCoreRet>::to_core_values(args);
+        assert_eq!(vals.len(), 2);
+        let round: (i32, i32) =
+            <(i32, i32) as TypedCoreArgs>::from_core_values(vals).unwrap();
+        assert_eq!(round, args);
+    }
+
+    #[test]
+    fn typed_function_ret_round_trip_single_i64() {
+        // Girder's Loop actor returns `next-turn() -> i64` (epoch).
+        let ret_val: i64 = 12345678;
+        let vals = <i64 as TypedCoreRet>::to_core_values(ret_val);
+        assert_eq!(vals.len(), 1);
+        let round: i64 =
+            <i64 as TypedCoreArgs>::from_core_values(vals).unwrap();
+        assert_eq!(round, ret_val);
     }
 }

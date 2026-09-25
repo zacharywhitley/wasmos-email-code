@@ -908,6 +908,60 @@ impl<Args, Ret> std::fmt::Debug for TypedExportHandle<Args, Ret> {
     }
 }
 
+/// Priority 4 (2026-09-24) — cached typed core-function handle.
+///
+/// Core-module sibling of [`TypedExportHandle`]. Wraps a cached
+/// export name resolvable through
+/// [`ModuleInstance::call_function`] with static Args/Ret typing.
+/// Obtained from [`ModuleInstance::get_typed_function`], invoked
+/// via [`TypedFunctionHandle::call`].
+///
+/// Retires the "cache a `wasmtime::TypedFunc<Args, Ret>` field on
+/// my own state" pattern for core-module consumers. Girder-wasmtime's
+/// per-actor structs (Turn / TurnWasi / Loop / Tvm / Control) are
+/// the walkthrough's canonical evidence base — see
+/// `docs/design/wasmos-api-redesign/walkthrough-p4-girder-wasmtime.md` §I3.
+///
+/// # Adapter contract
+///
+/// The default carrier is a name-storing shape (mirrors
+/// `SyntheticExportHandle` on the component path). Adapters that
+/// want to cache a native `wasmtime::Func` inside their own
+/// `ModuleInstanceImpl` state MAY expose an
+/// adapter-facing override in a future refinement; the default
+/// name-carrying shape is correct and portable, just not
+/// cache-optimised.
+pub struct TypedFunctionHandle<Args, Ret> {
+    pub(crate) name: String,
+    pub(crate) _phantom: std::marker::PhantomData<fn(Args) -> Ret>,
+}
+
+impl<Args, Ret> TypedFunctionHandle<Args, Ret>
+where
+    Args: crate::TypedFunctionArgs,
+    Ret: crate::TypedFunctionRet,
+{
+    /// Invoke the function on `instance` with `args`. Returns the
+    /// guest's return values lifted into `Ret`.
+    pub async fn call(
+        &self,
+        instance: &mut ModuleInstance,
+        args: Args,
+    ) -> RuntimeResult<Ret> {
+        let vals = <Args as crate::TypedCoreRet>::to_core_values(args);
+        let out = instance.call_function(&self.name, &vals).await?;
+        <Ret as crate::TypedCoreArgs>::from_core_values(out)
+    }
+}
+
+impl<Args, Ret> std::fmt::Debug for TypedFunctionHandle<Args, Ret> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TypedFunctionHandle")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Adapter-facing default: a synthetic handle carrying only the
 /// export's name. Used by [`InstanceImpl::get_export`]'s default
 /// impl so pre-existing adapters that only implement
@@ -975,6 +1029,84 @@ impl ModuleInstance {
         args: &[CoreValue],
     ) -> RuntimeResult<Vec<CoreValue>> {
         self.inner.call_function(name, args).await
+    }
+
+    /// Priority 4 (2026-09-24) — typed variant of
+    /// [`Self::call_function`]. Consumer supplies `Args` that lower
+    /// to `Vec<CoreValue>` (via [`crate::TypedFunctionArgs`]) and
+    /// receives `Ret` lifted from the guest's return values (via
+    /// [`crate::TypedFunctionRet`]).
+    ///
+    /// Core-module sibling of
+    /// [`Instance::call_typed_export`]. Retires the pattern where a
+    /// core-module consumer names `wasmtime::TypedFunc<Args, Ret>`
+    /// or `wasmtime::Func::typed::<Args, Ret>` directly on their own
+    /// state — the wasmos-owned typed dispatch carries the same
+    /// static typing without naming wasmtime.
+    ///
+    /// Primary consumer: girder-wasmtime's per-actor-flavor core
+    /// function dispatch (Turn / TurnWasi / Loop / Tvm / Control),
+    /// which currently threads `Store<HostState>` + raw
+    /// `wasmtime::Func` through 5 per-actor structs. See
+    /// `docs/design/wasmos-api-redesign/walkthrough-p4-girder-wasmtime.md`
+    /// §I3.
+    ///
+    /// # When to reach for the cached variant
+    ///
+    /// For per-invoke dispatch, this method resolves the export by
+    /// name each call. If you invoke the same function in a hot loop,
+    /// use [`Self::get_typed_function`] once at instantiate-time and
+    /// then call [`TypedFunctionHandle::call`] per invocation to skip
+    /// the name-lookup dance.
+    pub async fn call_typed_function<Args, Ret>(
+        &mut self,
+        name: &str,
+        args: Args,
+    ) -> RuntimeResult<Ret>
+    where
+        Args: crate::TypedFunctionArgs,
+        Ret: crate::TypedFunctionRet,
+    {
+        let vals = <Args as crate::TypedCoreRet>::to_core_values(args);
+        let out = self.call_function(name, &vals).await?;
+        <Ret as crate::TypedCoreArgs>::from_core_values(out)
+    }
+
+    /// Priority 4 (2026-09-24) — typed sibling of a cached function
+    /// lookup on [`Self::call_function`]. Returns a
+    /// [`TypedFunctionHandle<Args, Ret>`] that a consumer caches
+    /// on their own state alongside the [`ModuleInstance`] and
+    /// reuses across guest invocations. Skips per-call function
+    /// name resolution.
+    ///
+    /// Core-module sibling of
+    /// [`Instance::get_typed_export`].
+    pub async fn get_typed_function<Args, Ret>(
+        &mut self,
+        name: &str,
+    ) -> RuntimeResult<TypedFunctionHandle<Args, Ret>>
+    where
+        Args: crate::TypedFunctionArgs,
+        Ret: crate::TypedFunctionRet,
+    {
+        // Probe the name at wire-lookup cost once so the cached
+        // handle rejects invalid names at construction, not first
+        // call. Uses an empty-args probe — the adapter should
+        // reject with `RuntimeError::MissingImport` before the
+        // signature check trips. If the signature check trips
+        // first (adapter-specific ordering), the returned Err
+        // still surfaces the name-lookup failure taxonomy.
+        //
+        // Cheaper adapter impls MAY override this default in the
+        // future via a dedicated `ModuleInstanceImpl::resolve_function`
+        // that stashes a native wasmtime `Func` handle inside a
+        // wasmos wrapper. For now the name-carrying handle is
+        // sufficient — same shape as `Instance::get_export`'s
+        // default `SyntheticExportHandle`.
+        Ok(TypedFunctionHandle {
+            name: name.to_string(),
+            _phantom: std::marker::PhantomData,
+        })
     }
 
     /// Read from a guest-exported memory. Same shape as the

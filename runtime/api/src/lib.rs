@@ -79,7 +79,8 @@ pub use config::{CompileCacheConfig, CompileOptions, ExecutionLimits, RuntimeCon
 pub use context::ExecutionContext;
 pub use core_imports::{
     CoreImportContext, CoreImportCtxImpl, CoreImportFn, CoreImports, StaticCoreImport,
-    TypedCoreArgs, TypedCoreImport, TypedCoreImportFn, TypedCoreRet,
+    TypedCoreArgs, TypedCoreImport, TypedCoreImportFn, TypedCoreRet, TypedFunctionArgs,
+    TypedFunctionRet,
 };
 pub use epoch::{EpochCallback, EpochDecision};
 pub use error::{CapabilityError, RuntimeError, RuntimeResult};
@@ -102,7 +103,7 @@ pub use resource::{HostResourceType, Resource, ResourceAny, ResourceError, Resou
 pub use runtime::{
     ExportHandle, ExportHandleImpl, GlobalDescriptor, Instance, InstanceImpl, MemoryView,
     MemoryViewImpl, ModuleInstance, ModuleInstanceImpl, Runtime, TableDescriptor,
-    TableElementType, TypedExportHandle,
+    TableElementType, TypedExportHandle, TypedFunctionHandle,
 };
 pub use shared_memory::{SharedMemory, SharedMemoryDescriptor, SharedMemoryImpl, WASM_PAGE_SIZE};
 pub use shared_memory_imports::SharedMemoryImports;
