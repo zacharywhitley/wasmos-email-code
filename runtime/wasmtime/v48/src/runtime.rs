@@ -1388,9 +1388,11 @@ impl Runtime for WasmtimeV48Runtime {
     ) -> RuntimeResult<wasmos_runtime_api::ModuleInstance> {
         // Phase 6.5 + 6.5.a — core-module direct-call primitive with
         // host import wiring. Instantiation uses a fresh
-        // wasmtime::Store<()> (no host state); the linker installs
-        // any callbacks the caller registered on
-        // `context.core_imports` via
+        // `wasmtime::Store<ModuleStoreState>` — the state carrier
+        // holds the `ResourceLimiter` that honours
+        // `ExecutionContext::limits.memory_bytes` (Girder Stage 2+3,
+        // 2026-09-24). The linker installs any callbacks the caller
+        // registered on `context.core_imports` via
         // `linker.func_new_async(module, name, FuncType, closure)`.
         //
         // ExecutionContext.wasi is IGNORED for core modules —
@@ -1405,7 +1407,15 @@ impl Runtime for WasmtimeV48Runtime {
                 )
             })?;
 
-        let mut store = wasmtime::Store::new(&self.engine, ());
+        let store_state =
+            crate::instance::ModuleStoreState::new(context.limits.memory_bytes);
+        let mut store = wasmtime::Store::new(&self.engine, store_state);
+        // Wire the ResourceLimiter — wasmtime consults it before
+        // every `memory.grow`; a `desired > memory_bytes` grow
+        // gets vetoed and the flag on `ModuleStoreState` is set
+        // (girder classifies this trap as `ResourceExhausted`,
+        // §8.4 / B2).
+        store.limiter(|s| s as &mut dyn wasmtime::ResourceLimiter);
         // The engine has epoch_interruption(true); a store's default
         // deadline is 0, so any code that checks the epoch trips
         // immediately. u64::MAX/2 avoids arithmetic overflow in the
@@ -1426,7 +1436,8 @@ impl Runtime for WasmtimeV48Runtime {
                 .map_err(|e| internal(e, Some("set_fuel(module-instance)")))?;
         }
 
-        let mut linker = wasmtime::Linker::<()>::new(&self.engine);
+        let mut linker =
+            wasmtime::Linker::<crate::instance::ModuleStoreState>::new(&self.engine);
 
         // Phase 6.5.a — install every registered core import as a
         // func_new_async on the linker. We walk the caller's
@@ -1463,7 +1474,7 @@ impl Runtime for WasmtimeV48Runtime {
                         // reach into guest-exported memory. Caller is
                         // moved into the async block so its lifetime
                         // covers the .await.
-                        move |mut caller: wasmtime::Caller<'_, ()>,
+                        move |mut caller: wasmtime::Caller<'_, crate::instance::ModuleStoreState>,
                               wt_args: &[wasmtime::Val],
                               wt_results: &mut [wasmtime::Val]| {
                             let handler = std::sync::Arc::clone(&handler);
@@ -1533,7 +1544,7 @@ impl Runtime for WasmtimeV48Runtime {
                         mod_name,
                         fn_name,
                         ft.clone(),
-                        move |mut caller: wasmtime::Caller<'_, ()>,
+                        move |mut caller: wasmtime::Caller<'_, crate::instance::ModuleStoreState>,
                               wt_args: &[wasmtime::Val],
                               wt_results: &mut [wasmtime::Val]| {
                             let static_import = static_import.clone();
@@ -1602,7 +1613,7 @@ impl Runtime for WasmtimeV48Runtime {
                         mod_name,
                         fn_name,
                         ft.clone(),
-                        move |mut caller: wasmtime::Caller<'_, ()>,
+                        move |mut caller: wasmtime::Caller<'_, crate::instance::ModuleStoreState>,
                               wt_args: &[wasmtime::Val],
                               wt_results: &mut [wasmtime::Val]|
                               -> Result<(), wasmtime::Error> {

@@ -1188,6 +1188,21 @@ impl ModuleInstance {
         self.inner.consumer_state_mut()
     }
 
+    /// Girder migration Stage 3 (2026-09-24) — core-module sibling of
+    /// [`Instance::memory_limit_tripped`]. Has this instance's memory-growth
+    /// ever been vetoed by the ResourceLimiter enforcing
+    /// [`crate::ExecutionLimits::memory_bytes`]?
+    ///
+    /// Read after a `call_function{,_typed}` returns Err to
+    /// distinguish memory-exhaustion from a generic guest trap
+    /// without walking the wasm backtrace. See
+    /// [`ModuleInstanceImpl::memory_limit_tripped`] for the adapter
+    /// contract; default impl returns `false` for adapters that don't
+    /// implement per-instance memory limiting.
+    pub fn memory_limit_tripped(&self) -> bool {
+        self.inner.memory_limit_tripped()
+    }
+
     /// Call an exported function via a guest-exported function-
     /// table slot, in a `call_indirect`-shaped pattern. Consumer-
     /// side analogue to the wasm `call_indirect` opcode.
@@ -1305,6 +1320,18 @@ pub trait ModuleInstanceImpl: Send + 'static {
         &mut self,
     ) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
         None
+    }
+
+    /// Girder migration Stage 3 (2026-09-24) — core-module sibling of
+    /// [`InstanceImpl::memory_limit_tripped`]. Returns whether the per-
+    /// instance memory-growth cap ([`crate::ExecutionLimits::memory_bytes`])
+    /// has been hit during any call so far on this instance.
+    ///
+    /// Default returns `false` for adapters that don't implement per-
+    /// instance memory limiting on core-modules. Wasmtime v48+ overrides
+    /// this to read the store-side `mem_tripped` flag.
+    fn memory_limit_tripped(&self) -> bool {
+        false
     }
 
     /// Call a guest-exported function-table slot with the given

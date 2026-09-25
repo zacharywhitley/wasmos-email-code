@@ -998,7 +998,9 @@ impl Runtime {
         region: SharedRegionId,
         budgets: girder_core::Budgets,
     ) -> wasmtime::Result<ActorRef> {
-        let module = self.engine.load_module(wat_path)?;
+        // Stage 3 migration (2026-09-24): SIR consumes a wasmos-native
+        // CompiledModule now (compiled through the shared engine).
+        let module = self.engine.load_module_wasmos(wat_path)?;
         let region = self
             .regions
             .lock()

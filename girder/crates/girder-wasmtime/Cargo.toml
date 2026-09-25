@@ -46,3 +46,17 @@ wasmos-runtime-wasmtime-v48 = { path = "../../../runtime/wasmtime/v48" }
 # async_trait` in scope. Same version pin sqlink-host uses for
 # the same reason (sqlink `wasmos_imports.rs`).
 async-trait = "0.1"
+
+# Girder migration Stage 2 (2026-09-24): bridge async wasmos APIs
+# (Runtime::create_shared_memory) to girder's sync create_region
+# entry point via futures::executor::block_on. The wasmos adapter's
+# body is sync-internal (see runtime.rs:1356) — block_on completes
+# on first poll, no reactor needed.
+futures = { version = "0.3", default-features = false, features = ["executor"] }
+
+# Girder migration Stage 3 (2026-09-24): load_module_wasmos reads
+# .wat files itself (transcodes to .wasm via wat crate) rather
+# than routing through wasmtime::Module::from_file. `wat` is the
+# same crate wasmtime uses internally for its `.wat` support.
+wat = "1"
+bytes = "1"

@@ -17,11 +17,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
-use wasmtime::Module;
+// Stage 3 migration (2026-09-24): SIR actor now consumes a
+// wasmos-native CompiledModule (was wasmtime::Module).
+use wasmos_runtime_api::CompiledModule;
 
 async fn run_sir_incarnation(
     engine: &GirderEngine,
-    module: &Module,
+    module: &CompiledModule,
     region: &SharedRegion,
     name: &ActorName,
     incarnation: IncarnationId,
@@ -86,7 +88,7 @@ async fn run_sir_incarnation(
 #[allow(clippy::too_many_arguments)]
 pub async fn supervise_sir(
     engine: GirderEngine,
-    module: Module,
+    module: CompiledModule,
     region: SharedRegion,
     name: ActorName,
     budgets: Budgets,

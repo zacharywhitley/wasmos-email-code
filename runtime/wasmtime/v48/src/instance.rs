@@ -992,17 +992,76 @@ pub(crate) fn invoke_func_sync(
     Ok(out)
 }
 
+/// Store-data type for the core-module direct-call path. Carries
+/// the memory budget from `ExecutionContext::limits.memory_bytes`
+/// so wasmtime's `ResourceLimiter` can veto a `memory.grow` that
+/// would exceed it, and records that a veto happened so
+/// [`ModuleInstanceImpl::memory_limit_tripped`] can distinguish a
+/// resource-exhaustion trap from an ordinary trap (girder §8.4).
+///
+/// Previously `()` — the ResourceLimiter has no place to live on a
+/// unit store. Girder Stage 2+3 (2026-09-24) needs this so a SIR
+/// actor's private-memory grow past its `Budgets::max_linear_memory_bytes`
+/// classifies as `ResourceExhausted` instead of a plain `Trap`.
+pub(crate) struct ModuleStoreState {
+    /// Upper bound on total linear-memory bytes (across all memories
+    /// in the instance). `None` = unbounded (`ResourceLimiter` allows
+    /// any grow). Mirrors [`AdapterHostState::memory_bytes`].
+    pub(crate) memory_bytes: Option<u64>,
+    /// Set to `true` when [`Self::memory_growing`] denies a grow
+    /// against `memory_bytes`. Consumers read it after a call that
+    /// returned an error to route the error into the right failure
+    /// class (girder classifies this as `ResourceExhausted`).
+    pub(crate) memory_limit_tripped: bool,
+}
+
+impl ModuleStoreState {
+    pub(crate) fn new(memory_bytes: Option<u64>) -> Self {
+        Self {
+            memory_bytes,
+            memory_limit_tripped: false,
+        }
+    }
+}
+
+impl wasmtime::ResourceLimiter for ModuleStoreState {
+    fn memory_growing(
+        &mut self,
+        _current: usize,
+        desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        match self.memory_bytes {
+            Some(cap) if desired as u64 > cap => {
+                self.memory_limit_tripped = true;
+                Ok(false)
+            }
+            _ => Ok(true),
+        }
+    }
+
+    fn table_growing(
+        &mut self,
+        _current: usize,
+        _desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        Ok(true)
+    }
+}
+
 /// Phase 6.5 — core-module direct-call instance. Analogous to the
 /// component `WasmtimeInstance` above but for the core-Wasm path;
 /// no AdapterHostState, no ResourceTable, no WASI. Store data is
-/// `()` — the first slice supports import-free modules only.
+/// [`ModuleStoreState`] — small carrier for the ResourceLimiter
+/// that honours `ExecutionContext::limits.memory_bytes`.
 ///
 /// Consumer entry via [`wasmos_runtime_api::Runtime::instantiate_module`]
 /// → returns [`wasmos_runtime_api::ModuleInstance`] wrapping this
 /// type behind the opaque handle.
 pub(crate) struct WasmtimeModuleInstance {
     pub(crate) name: String,
-    pub(crate) store: Store<()>,
+    pub(crate) store: Store<ModuleStoreState>,
     pub(crate) instance: wasmtime::Instance,
     /// Phase 6.14 — consumer-state carrier for core-module
     /// instances. Populated from `ExecutionContext::consumer_state`
@@ -1017,6 +1076,14 @@ pub(crate) struct WasmtimeModuleInstance {
 impl ModuleInstanceImpl for WasmtimeModuleInstance {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    /// True when this instance's store-attached ResourceLimiter
+    /// vetoed a `memory.grow` against `ExecutionContext::limits.
+    /// memory_bytes`. Mirrors [`WasmtimeInstance::memory_limit_tripped`]
+    /// on the component path.
+    fn memory_limit_tripped(&self) -> bool {
+        self.store.data().memory_limit_tripped
     }
 
     async fn call_function(
@@ -1237,7 +1304,7 @@ fn default_val_for(vt: wasmtime::ValType) -> wasmtime::Val {
 /// that created the view.
 struct WasmtimeMemoryView<'a> {
     memory: wasmtime::Memory,
-    store: &'a mut Store<()>,
+    store: &'a mut Store<ModuleStoreState>,
 }
 
 impl<'a> MemoryViewImpl for WasmtimeMemoryView<'a> {

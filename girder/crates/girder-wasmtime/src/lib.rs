@@ -16,7 +16,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use wasmtime::component::Component;
 use wasmtime::{Config, Engine, Store};
-use wasmtime::{Module, SharedMemory};
+use wasmtime::Module;
+// wasmtime::SharedMemory retired 2026-09-24 (Stage 2 migration):
+// SharedRegion.mem is now wasmos_runtime_api::SharedMemory.
 
 // Phase 6.5.e Session F (2026-09-02): all four wit-bindgen
 // blocks (`bind` / `bind_loop` / `bind_tvm` / `bind_control`)
@@ -1751,23 +1753,68 @@ impl GirderEngine {
         Ok(m)
     }
 
+    /// Girder migration Stage 3 (2026-09-24, plan `9f3b8d9a6`) — wasmos-native
+    /// module cache. Sibling to [`Self::load_module`] returning a
+    /// [`wasmos_runtime_api::CompiledModule`] that `SirActorInstance::spawn`
+    /// consumes through `Runtime::instantiate_module`. Reads the .wasm/.wat
+    /// file itself (no filesystem detour through wasmtime::Module::from_file).
+    ///
+    /// Kept as a parallel path to `load_module` until Stages 4+ migrate the
+    /// other actor flavors (RawTvm, SharedRawTvm, ImportedRegion). At that
+    /// point `load_module` retires and this becomes the single path.
+    pub fn load_module_wasmos(
+        &self,
+        path: &str,
+    ) -> wasmtime::Result<wasmos_runtime_api::CompiledModule> {
+        // wasmos runtime shares the tuned engine (Stage 1), so a
+        // compiled module composes with instances produced through
+        // the same runtime.
+        let bytes = std::fs::read(path)
+            .map_err(|e| wasmtime::Error::msg(format!("read {path}: {e}")))?;
+        // wat feature: transparently transcode .wat → .wasm.
+        let wasm_bytes: bytes::Bytes = if path.ends_with(".wat") {
+            wat::parse_bytes(&bytes)
+                .map_err(|e| wasmtime::Error::msg(format!("wat parse {path}: {e}")))?
+                .into_owned()
+                .into()
+        } else {
+            bytes.into()
+        };
+        let source = wasmos_runtime_api::ComponentSource::Bytes {
+            bytes: wasm_bytes,
+            name: Some(path.to_string()),
+        };
+        futures::executor::block_on(
+            self.wasmos_runtime
+                .compile_module(source, wasmos_runtime_api::CompileOptions::default()),
+        )
+        .map_err(|e| wasmtime::Error::msg(format!("compile_module {path}: {e}")))
+    }
+
     /// Create a Shared Immutable Region (§13.3 lifecycle: allocate → fill →
     /// seal). The dataset is copied **once**, host-side, before any consumer
     /// instance exists; thereafter SIR actors read it in place (zero per-actor
     /// copy). `SharedMemory` is internally Arc-backed — clones share the bytes.
+    ///
+    /// Girder migration Stage 2 (2026-09-24, plan `9f3b8d9a6`): allocates
+    /// via `wasmos_runtime_api::Runtime::create_shared_memory` and fills via
+    /// `SharedMemory::write` — retires the `#[allow(unsafe_code)]` block that
+    /// used to do a raw-pointer `copy_nonoverlapping`. The wasmos runtime
+    /// shares girder's tuned engine (Stage 1), so the resulting SharedMemory
+    /// composes with SIR actor instances produced through the same runtime.
     pub fn create_region(&self, data: &[u8]) -> wasmtime::Result<SharedRegion> {
-        const PAGE: usize = 64 * 1024;
-        let pages = data.len().div_ceil(PAGE).max(1) as u32;
-        let ty = wasmtime::MemoryType::shared(pages, 65536);
-        let mem = SharedMemory::new(&self.engine, ty)?;
-        // SAFETY: single host-side producer; no consumer instance exists yet,
-        // so there is no concurrent access during the fill. This is the only
-        // unsafe in the crate and is confined to the seal step (§13.3).
-        #[allow(unsafe_code)]
-        unsafe {
-            let dst = mem.data().as_ptr() as *mut u8;
-            std::ptr::copy_nonoverlapping(data.as_ptr(), dst, data.len());
-        }
+        let pages = data.len().div_ceil(WASM_PAGE_SIZE).max(1) as u32;
+        let descriptor = wasmos_runtime_api::SharedMemoryDescriptor::new(pages, pages);
+        // wasmos `Runtime::create_shared_memory` is `async` by trait
+        // uniformity but the v48 adapter's body is synchronous
+        // internally (`wasmtime::SharedMemory::new` + wrap). `block_on`
+        // completes on first poll; no tokio runtime needed.
+        let mem = futures::executor::block_on(
+            self.wasmos_runtime.create_shared_memory(descriptor),
+        )
+        .map_err(|e| wasmtime::Error::msg(format!("create_shared_memory: {e}")))?;
+        mem.write(0, data)
+            .map_err(|e| wasmtime::Error::msg(format!("shared_memory write: {e}")))?;
         Ok(SharedRegion {
             mem,
             len: data.len(),
@@ -1775,15 +1822,29 @@ impl GirderEngine {
     }
 }
 
+const WASM_PAGE_SIZE: usize = 64 * 1024;
+
 /// A sealed, host-owned shared **immutable** region (§13.3). Cloning shares
 /// the same bytes (Arc-backed). Immutability is a trust-boundary convention —
 /// the engine cannot mark linear memory read-only (§13.3 limitation 1) — but a
 /// rogue write is *confined*: Wasm memory isolation keeps it within this
 /// region; it can never reach host memory or another actor's private memory.
-#[derive(Clone)]
+///
+/// Stage 2 migration: `mem` is now `wasmos_runtime_api::SharedMemory` (was
+/// `wasmtime::SharedMemory`). The Arc-backed sharing semantic is preserved
+/// via `SharedMemory::clone_handle` — the manual `Clone` impl below.
 pub struct SharedRegion {
-    mem: SharedMemory,
+    mem: wasmos_runtime_api::SharedMemory,
     len: usize,
+}
+
+impl Clone for SharedRegion {
+    fn clone(&self) -> Self {
+        Self {
+            mem: self.mem.clone_handle(),
+            len: self.len,
+        }
+    }
 }
 
 impl SharedRegion {
@@ -1795,72 +1856,127 @@ impl SharedRegion {
     }
 }
 
-/// One core-module SIR actor bound to its own `Store`, importing the shared
-/// region as its only linear memory (S1 ABI: `handle(i64,i64)->i64`).
+/// Girder migration Stage 3 (2026-09-24) — `EpochCallback` impl mirroring the
+/// per-turn fairness closure that used to live inline in `SirActorInstance::spawn`.
+/// Consumer-state slot is `HostState`; the callback reads `routing.cancel` for
+/// forceful kill (Runtime::kill_actor) and `turn_slices` / `max_turn_slices`
+/// for the §7.4 fairness cadence.
+struct SirTurnFairnessCallback;
+
+impl wasmos_runtime_api::EpochCallback for SirTurnFairnessCallback {
+    fn on_tick(
+        &self,
+        state: Option<&mut (dyn std::any::Any + Send)>,
+    ) -> wasmos_runtime_api::RuntimeResult<wasmos_runtime_api::EpochDecision> {
+        let hs = state
+            .and_then(|s| s.downcast_mut::<HostState>())
+            .ok_or_else(|| {
+                wasmos_runtime_api::RuntimeError::msg(
+                    "SirTurnFairnessCallback: no HostState in consumer_state",
+                )
+            })?;
+        // Forceful kill (Runtime::kill_actor): trap the in-flight turn.
+        if hs
+            .routing
+            .cancel
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::SeqCst))
+        {
+            return Ok(wasmos_runtime_api::EpochDecision::Trap(
+                "girder: actor killed".to_string(),
+            ));
+        }
+        hs.turn_slices += 1;
+        if hs.turn_slices <= hs.max_turn_slices {
+            Ok(wasmos_runtime_api::EpochDecision::YieldAndUpdate(EPOCH_SLICE))
+        } else {
+            Ok(wasmos_runtime_api::EpochDecision::Trap(
+                "per-turn deadline exceeded".to_string(),
+            ))
+        }
+    }
+}
+
+/// One core-module SIR actor bound to a wasmos-native `ModuleInstance`,
+/// importing the shared region as its only linear memory (S1 ABI:
+/// `handle(i64,i64)->i64`).
+///
+/// Stage 3 migration: `store: Store<HostState>` retired for
+/// `wasmos_runtime_api::ModuleInstance` + `consumer_state<HostState>()`;
+/// `wasmtime::TypedFunc` retired for `wasmos_runtime_api::TypedFunctionHandle`.
 pub struct SirActorInstance {
-    store: Store<HostState>,
-    handle: wasmtime::TypedFunc<(i64, i64), i64>,
+    instance: wasmos_runtime_api::ModuleInstance,
+    handle: wasmos_runtime_api::TypedFunctionHandle<(i64, i64), i64>,
 }
 
 impl SirActorInstance {
     pub async fn spawn(
         engine: &GirderEngine,
-        module: &Module,
+        module: &wasmos_runtime_api::CompiledModule,
         region: &SharedRegion,
         name: &ActorName,
         incarnation: IncarnationId,
         limits: ActorLimits,
     ) -> wasmtime::Result<Self> {
-        let mut store = Store::new(&engine.engine, HostState::new(name, incarnation, limits));
-        store.limiter(|s| s as &mut dyn wasmtime::ResourceLimiter);
+        let host_state = HostState::new(name, incarnation, limits);
+        let mut ctx = wasmos_runtime_api::ExecutionContext::new()
+            .with_consumer_state(host_state)
+            .with_shared_memory_import("girder:sir", "region", region.mem.clone_handle());
         if engine.preempt {
-            store.set_epoch_deadline(EPOCH_SLICE);
-            store.epoch_deadline_callback(|mut ctx| {
-                let hs = ctx.data_mut();
-                // Forceful kill (Runtime::kill_actor): trap the in-flight turn.
-                if hs
-                    .routing
-                    .cancel
-                    .as_ref()
-                    .is_some_and(|c| c.load(Ordering::SeqCst))
-                {
-                    return Err(wasmtime::Error::msg("girder: actor killed"));
-                }
-                hs.turn_slices += 1;
-                if hs.turn_slices <= hs.max_turn_slices {
-                    Ok(wasmtime::UpdateDeadline::Yield(EPOCH_SLICE))
-                } else {
-                    Err(wasmtime::Error::new(DeadlineExceededError("per-turn")))
-                }
-            });
+            ctx = ctx.with_epoch_callback(Arc::new(SirTurnFairnessCallback));
         }
-        let mut linker = wasmtime::Linker::new(&engine.engine);
-        linker.define(&store, "girder:sir", "region", region.mem.clone())?;
-        let instance = linker.instantiate_async(&mut store, module).await?;
-        let handle = instance.get_typed_func::<(i64, i64), i64>(&mut store, "handle")?;
-        Ok(Self { store, handle })
+        // Per-actor memory cap: girder's ActorLimits.max_memory_bytes
+        // used to be enforced by an inline wasmtime::ResourceLimiter on
+        // the per-actor Store. Under wasmos, ExecutionLimits.memory_bytes
+        // performs the same enforcement.
+        if limits.max_memory_bytes > 0 {
+            ctx.limits.memory_bytes = Some(limits.max_memory_bytes as u64);
+        }
+
+        let mut instance = engine
+            .wasmos_runtime
+            .instantiate_module(module, ctx)
+            .await
+            .map_err(|e| wasmtime::Error::msg(format!("SirActor instantiate_module: {e}")))?;
+        let handle = instance
+            .get_typed_function::<(i64, i64), i64>("handle")
+            .await
+            .map_err(|e| wasmtime::Error::msg(format!("SirActor get_typed_function: {e}")))?;
+        Ok(Self { instance, handle })
     }
 
     /// One turn (S1 ABI): reduce `count` u64s at byte `offset` of the shared
     /// region, in place — no per-actor copy of the dataset.
     pub async fn handle(&mut self, offset: u64, count: u64) -> wasmtime::Result<u64> {
-        self.store.data_mut().turn_slices = 0;
-        let r = self
+        if let Some(any) = self.instance.consumer_state_mut() {
+            if let Some(hs) = any.downcast_mut::<HostState>() {
+                hs.turn_slices = 0;
+            }
+        }
+        let r: i64 = self
             .handle
-            .call_async(&mut self.store, (offset as i64, count as i64))
-            .await?;
+            .call(&mut self.instance, (offset as i64, count as i64))
+            .await
+            .map_err(|e| wasmtime::Error::msg(format!("SirActor handle: {e}")))?;
         Ok(r as u64)
     }
 
-    /// Whether the per-store `ResourceLimiter` denied a memory growth this
-    /// turn (§13.2). The SIR ABI's *primary* memory is the host-provided,
-    /// fixed-size shared region — it cannot grow — but a SIR module may also
-    /// declare a *private* growable memory (multi-memory is enabled) and any
-    /// growth past `Budgets::max_linear_memory_bytes` trips this flag. The
-    /// supervisor uses it to classify the subsequent trap as
-    /// `ResourceExhausted` rather than a plain `Trap` (§8.4 / B2 refinement).
+    /// Whether a memory growth was denied this turn (§13.2). Reads
+    /// Set to `true` when the wasmos v48 adapter's ResourceLimiter
+    /// vetoed a `memory.grow` against
+    /// `ExecutionContext::limits.memory_bytes`. The SIR ABI's
+    /// *primary* memory is the host-provided, fixed-size shared
+    /// region — it cannot grow — but a SIR module may also declare
+    /// a *private* growable memory (multi-memory is enabled).
+    /// Girder classifies a trap with this flag set as
+    /// `ResourceExhausted` instead of a plain `Trap` (§8.4 / B2).
+    ///
+    /// Stage 2+3 (2026-09-24) added
+    /// `ModuleInstance::memory_limit_tripped` to the wasmos API +
+    /// implemented it in the wasmtime v48 adapter — routes through
+    /// there now.
     pub fn mem_tripped(&self) -> bool {
-        self.store.data().mem_tripped
+        self.instance.memory_limit_tripped()
     }
 }
 

@@ -2492,6 +2492,8 @@ name = "girder-wasmtime"
 version = "0.5.0"
 dependencies = [
  "async-trait",
+ "bytes",
+ "futures",
  "girder-core",
  "tokio",
  "tracing",
@@ -2500,6 +2502,7 @@ dependencies = [
  "wasmos-runtime-wasmtime-v48",
  "wasmtime 48.0.1",
  "wasmtime-wasi 48.0.1",
+ "wat 1.258.0",
 ]
 
 [[package]]
