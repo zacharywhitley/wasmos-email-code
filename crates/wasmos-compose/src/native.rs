@@ -2337,68 +2337,17 @@ fn emit_outer_import_wrapper_component(
     // filter drops each source's own re-declaration of the same
     // name via first-emit-wins in `outer_import_by_name`.
     //
-    // When synthesis returns Unhandled / SignatureConflict /
-    // UnresolvableEquivalence for ANY name, fall back to the
-    // pre-existing actionable diagnostic — the operator sees which
-    // name blocked synthesis and why. This lets partial synthesis
-    // still surface a good error rather than emit an invalid wrapper.
-    let (synthesized_unions, soft_refused_union_names): (
-        HashMap<String, wasm_encoder::InstanceType>,
-        Vec<String>,
-    ) = match try_synthesize_all_shared_unions(&source_shapes, &plan_order, blob_bytes) {
-            Ok(pair) => pair,
-            Err(unsynthesizable) => {
-                // Fall back to the pre-existing diagnostic — it
-                // enumerates per-source missing exports the operator
-                // can act on.
-                if let Some(gaps) =
-                    detect_shape_divergence_gaps(&source_shapes, &plan_order)
-                {
-                    return Err(Error::new(
-                        ErrorCode::EmitCompositionFailed,
-                        format!(
-                            "native_v2 pass-4 wrapper (slice 2b): union-synthesis \
-                             refused for {} — {gaps}",
-                            unsynthesizable,
-                        ),
-                    ));
-                }
-                // No divergence but synthesis still refused — should
-                // not happen in practice; surface the error verbatim.
-                return Err(Error::new(
-                    ErrorCode::EmitCompositionFailed,
-                    format!(
-                        "native_v2 pass-4 wrapper (slice 2b): union-synthesis \
-                         refused for {} but no shape divergence detected",
-                        unsynthesizable,
-                    ),
-                ));
-            }
-        };
-
-    // Reencode order: topological order over PRECISE canonical
-    // dependencies.  Source S depends on source T iff S has a
-    // canonical import X whose type body directly references an
-    // alias-produced type from some import Y of S where T is
-    // canonical for Y.  Cross-source refs like this are the ONLY
-    // reason strict order matters — non-canonical imports get
-    // dedup'd via `outer_import_by_name` first-wins, cascade-dropped
-    // by the type-ref-safety check on failed rescues, and refilled
-    // by later sources.
-    //
-    // If the precise graph still cycles (rare — would require two
-    // sources' canonicals to cross-reference each other's canonicals,
-    // which contradicts strictness), fall back to plan.components
-    // order and rely on the safety check for graceful degradation.
-    let precise_deps =
-        compute_canonical_dep_graph(&plan_order, &blob_bytes, &canonical_source_of)?;
-    let reencode_order: Vec<String> =
-        toposort_by_precise_deps(&plan_order, &precise_deps)
-            .unwrap_or_else(|| plan_order.clone());
-
     // Slice-10 running state — accumulated across sources so later
     // reencodes can dedup their alias-produced types to canonical
     // wrapper indices established by earlier reencodes.
+    //
+    // Slice E stage 2 (2026-09-25): this block MOVED here from
+    // its historical position after the union-synth call so the
+    // Slice E stage 1 pre-population can run BEFORE synth, and
+    // the resulting `wrapper_resource_registry` can be passed to
+    // `try_synthesize_all_shared_unions` for the read-side
+    // SubResource-outer-alias rewrite.  Nothing between here and
+    // the historical position depends on synthesized-unions state.
     let zero = KindCounters {
         module: 0,
         func: 0,
@@ -2462,6 +2411,70 @@ fn emit_outer_import_wrapper_component(
             wrapper_resource_registry.register_or_reuse(&iface, &res, || assigned_idx);
         }
     }
+
+    // When synthesis returns Unhandled / SignatureConflict /
+    // UnresolvableEquivalence for ANY name, fall back to the
+    // pre-existing actionable diagnostic — the operator sees which
+    // name blocked synthesis and why. This lets partial synthesis
+    // still surface a good error rather than emit an invalid wrapper.
+    let (synthesized_unions, soft_refused_union_names): (
+        HashMap<String, wasm_encoder::InstanceType>,
+        Vec<String>,
+    ) = match try_synthesize_all_shared_unions(
+        &source_shapes,
+        &plan_order,
+        blob_bytes,
+        Some(&wrapper_resource_registry),
+    ) {
+            Ok(pair) => pair,
+            Err(unsynthesizable) => {
+                // Fall back to the pre-existing diagnostic — it
+                // enumerates per-source missing exports the operator
+                // can act on.
+                if let Some(gaps) =
+                    detect_shape_divergence_gaps(&source_shapes, &plan_order)
+                {
+                    return Err(Error::new(
+                        ErrorCode::EmitCompositionFailed,
+                        format!(
+                            "native_v2 pass-4 wrapper (slice 2b): union-synthesis \
+                             refused for {} — {gaps}",
+                            unsynthesizable,
+                        ),
+                    ));
+                }
+                // No divergence but synthesis still refused — should
+                // not happen in practice; surface the error verbatim.
+                return Err(Error::new(
+                    ErrorCode::EmitCompositionFailed,
+                    format!(
+                        "native_v2 pass-4 wrapper (slice 2b): union-synthesis \
+                         refused for {} but no shape divergence detected",
+                        unsynthesizable,
+                    ),
+                ));
+            }
+        };
+
+    // Reencode order: topological order over PRECISE canonical
+    // dependencies.  Source S depends on source T iff S has a
+    // canonical import X whose type body directly references an
+    // alias-produced type from some import Y of S where T is
+    // canonical for Y.  Cross-source refs like this are the ONLY
+    // reason strict order matters — non-canonical imports get
+    // dedup'd via `outer_import_by_name` first-wins, cascade-dropped
+    // by the type-ref-safety check on failed rescues, and refilled
+    // by later sources.
+    //
+    // If the precise graph still cycles (rare — would require two
+    // sources' canonicals to cross-reference each other's canonicals,
+    // which contradicts strictness), fall back to plan.components
+    // order and rely on the safety check for graceful degradation.
+    let precise_deps =
+        compute_canonical_dep_graph(&plan_order, &blob_bytes, &canonical_source_of)?;
+    let reencode_order: Vec<String> =
+        toposort_by_precise_deps(&plan_order, &precise_deps)
+            .unwrap_or_else(|| plan_order.clone());
 
     // Slice-2b Blocker 3 (partial wiring): pre-emit synthesized union
     // types + their imports as the wrapper's FIRST type/import
@@ -4432,10 +4445,11 @@ impl std::fmt::Display for SynthesisError {
 /// (SubResource-unbridgeable) so downstream first-emit-wins can take
 /// over; the compose emitter records these for the wasmparser
 /// diagnostic augmentation path (see `augment_pass4_error`).
-fn try_synthesize_all_shared_unions(
+fn try_synthesize_all_shared_unions<'a>(
     source_shapes: &HashMap<String, HashMap<String, HashSet<String>>>,
     plan_order: &[String],
-    blob_bytes: &HashMap<String, Vec<u8>>,
+    blob_bytes: &'a HashMap<String, Vec<u8>>,
+    wrapper_resource_registry: Option<&'a WrapperResourceRegistry>,
 ) -> Result<(HashMap<String, wasm_encoder::InstanceType>, Vec<String>), String> {
     // Enumerate names that are shared across ≥2 sources AND have no
     // strict-superset canonical (the "mixed-shape" case from
@@ -4497,7 +4511,23 @@ fn try_synthesize_all_shared_unions(
             candidate_decls.iter().map(|b| b.as_ref()).collect();
         let candidate_outer_refs: Vec<&[Option<ResolvedOuterType<'_>>]> =
             candidate_outer_types.iter().map(|v| v.as_slice()).collect();
-        match try_synthesize_union_instance_type_with_outer(&candidate_refs, &candidate_outer_refs) {
+        // Slice E stage 2: assemble the (source_bytes, registry)
+        // ctx per-candidate.  When `wrapper_resource_registry` is
+        // present, each candidate's SubResource-outer-alias chain
+        // may be resolved through the pre-populated wrapper indices
+        // instead of hitting the SubResourceUnbridgeable soft-refuse
+        // path.
+        let candidate_sources: Vec<&[u8]> = source_owned
+            .iter()
+            .map(|(_sid, bytes)| bytes.as_slice())
+            .collect();
+        let ctx = wrapper_resource_registry
+            .map(|reg| (candidate_sources.as_slice(), reg));
+        match try_synthesize_union_instance_type_with_outer_ctx(
+            &candidate_refs,
+            &candidate_outer_refs,
+            ctx,
+        ) {
             Ok(inst) => {
                 out.insert(name.clone(), inst);
             }
@@ -4967,6 +4997,25 @@ fn try_synthesize_union_instance_type_with_outer(
     candidates: &[&[wasmparser::InstanceTypeDeclaration<'_>]],
     outer: &[&[Option<ResolvedOuterType<'_>>]],
 ) -> Result<wasm_encoder::InstanceType, SynthesisError> {
+    try_synthesize_union_instance_type_with_outer_ctx(candidates, outer, None)
+}
+
+/// Slice E stage 2 variant — same shape as
+/// `try_synthesize_union_instance_type_with_outer` but plumbs an
+/// optional per-candidate `(source_bytes, wrapper_registry)`
+/// through to the inliner.  When present, each candidate's
+/// SubResource-outer-alias chain gets rewritten to target the
+/// wrapper-scope resource declarations emitted in
+/// `emit_outer_import_wrapper_component`'s stage-1 pre-population
+/// pass, preserving cross-candidate resource identity.
+///
+/// `candidate_sources[i]` must correspond to `candidates[i]`.
+/// Length mismatch is a caller bug; falls back to no-ctx.
+fn try_synthesize_union_instance_type_with_outer_ctx<'a>(
+    candidates: &[&[wasmparser::InstanceTypeDeclaration<'a>]],
+    outer: &[&'a [Option<ResolvedOuterType<'a>>]],
+    ctx: Option<(&[&'a [u8]], &'a WrapperResourceRegistry)>,
+) -> Result<wasm_encoder::InstanceType, SynthesisError> {
     use wasmparser::InstanceTypeDeclaration as ITD;
     // Quick check: any aliases anywhere?
     let any_aliases = candidates
@@ -5005,8 +5054,26 @@ fn try_synthesize_union_instance_type_with_outer(
     // synthesizer. Symmetric widening then handles the export union
     // over the (now alias-free) candidates without a special path.
     let mut all_bytes: Vec<Vec<u8>> = Vec::with_capacity(candidates.len());
-    for (decls, outer_types) in candidates.iter().zip(outer.iter()) {
-        let inst = translate_instance_body_with_alias_inlining(decls, outer_types)?;
+    for (i, (decls, outer_types)) in candidates.iter().zip(outer.iter()).enumerate() {
+        // Slice E stage 2: attach the SubResource resolution ctx
+        // per-candidate when both the caller supplied it AND the
+        // ctx lists cover this candidate index.  Any misalignment
+        // (length mismatch, missing sources) degrades gracefully
+        // to the historical no-ctx path.
+        let sub_resource_ctx = match ctx {
+            Some((sources, registry)) if sources.len() == candidates.len() => {
+                Some(SubResourceCtx {
+                    source_bytes: sources[i],
+                    wrapper_registry: registry,
+                })
+            }
+            _ => None,
+        };
+        let inst = translate_instance_body_with_alias_inlining_ctx(
+            decls,
+            outer_types,
+            sub_resource_ctx,
+        )?;
         let mut cs = wasm_encoder::ComponentTypeSection::new();
         cs.instance(&inst);
         let mut c = wasm_encoder::Component::new();
@@ -5053,7 +5120,23 @@ fn try_synthesize_union_instance_type_with_outer(
     // now a superset (they might be by name — alias-inlining doesn't
     // change export names).
     if let Some(w) = widest_idx {
-        return translate_instance_body_with_alias_inlining(candidates[w], outer[w]);
+        // Slice E stage 2: thread ctx to the widest-candidate path
+        // too — same graceful degradation on missing/mis-sized
+        // sources.
+        let sub_resource_ctx = match ctx {
+            Some((sources, registry)) if sources.len() == candidates.len() => {
+                Some(SubResourceCtx {
+                    source_bytes: sources[w],
+                    wrapper_registry: registry,
+                })
+            }
+            _ => None,
+        };
+        return translate_instance_body_with_alias_inlining_ctx(
+            candidates[w],
+            outer[w],
+            sub_resource_ctx,
+        );
     }
     // No strict-superset: delegate to base synthesizer, which will
     // route through symmetric widening on the alias-free decls.
@@ -5091,6 +5174,33 @@ struct RecursiveInliner<'a> {
     /// `push_depth`, dropped on `pop_depth` — nested scopes never
     /// leak indices across.
     scope_stack: Vec<InstanceScope>,
+    /// Slice E stage 2 context — optional so downstream call sites
+    /// that don't want the SubResource-outer-alias rewriting stay
+    /// on the pre-existing error path.
+    ///
+    /// When `Some(ctx)` and an outer-alias `outer_types[N]` lookup
+    /// fails, the inliner attempts to resolve `N` in the source's
+    /// top-level type space to a `(interface_name, resource_name)`
+    /// pair via `resolve_top_level_subresource_alias`, and if the
+    /// caller's `WrapperResourceRegistry` has the pair registered,
+    /// emits `alias outer count=1 index=<wrapper_type_idx>` — the
+    /// wrapper-scope resource emitted in stage 1's pre-population
+    /// pass.  Preserves resource identity across candidates by
+    /// coordinating the materialization
+    /// ([[compose_wasi_io_streams_026_skew]] design fix).
+    sub_resource_ctx: Option<SubResourceCtx<'a>>,
+}
+
+/// Context threaded to `RecursiveInliner` for SubResource-outer-
+/// alias rewriting (Slice E stage 2).
+struct SubResourceCtx<'a> {
+    /// Raw source bytes so
+    /// `resolve_top_level_subresource_alias` can walk the source's
+    /// top-level type namespace.
+    source_bytes: &'a [u8],
+    /// Registry populated in the wrapper's stage-1 emit pass.
+    /// Slice E stage 2's read side reads this map.
+    wrapper_registry: &'a WrapperResourceRegistry,
 }
 
 /// Per-depth translation state for [`RecursiveInliner`]. Tracks the
@@ -5385,6 +5495,153 @@ pub(crate) struct SubResourceExport {
 /// `translate_instance_body_with_alias_inlining`'s SubResource
 /// path to look up the qualified `(import_name, resource_name)`
 /// for [`WrapperResourceRegistry::register_or_reuse`].
+/// Resolve a source's TOP-LEVEL type-namespace index to the
+/// `(instance_import_name, exported_resource_name)` qualified
+/// pair when the slot is a type-kind alias projecting a
+/// SubResource export from an instance import.
+///
+/// The failing shape [[compose_wasi_io_streams_026_skew]]
+/// targets: source has `(alias export $s "input-stream" (type
+/// $is-outer))` at some top-level type slot, then a downstream
+/// instance body references it via `alias outer 1 <slot>`.
+/// `RecursiveInliner`'s SubResource-error path uses this
+/// resolver to pull `(iface_name, resource_name)` for a
+/// `WrapperResourceRegistry` lookup.
+///
+/// Returns `None` when the slot isn't a type-kind
+/// instance-export alias, when the aliased instance-import is
+/// missing (structurally invalid source), or when the projected
+/// export isn't SubResource-typed.  Empty vec on malformed
+/// bytes — same silent-drop discipline as
+/// `extract_subresource_exports`.
+///
+/// Slice E stage 2 of the design fix.
+pub(crate) fn resolve_top_level_subresource_alias<'a>(
+    bytes: &'a [u8],
+    top_level_type_idx: u32,
+) -> Option<(String, String)> {
+    use wasmparser::{
+        ComponentAlias, ComponentExternalKind, ComponentOuterAliasKind, ComponentType,
+        ComponentTypeRef, InstanceTypeDeclaration, Parser, Payload, TypeBounds,
+    };
+    // Two-pass walk (single wasmparser traversal).  Pass 1
+    // collects the source's top-level type-namespace slots
+    // (concrete types AND type-kind aliases) in order.
+    // Pass 2 identifies the caller's target slot: for a type-
+    // kind alias that projects an export from an instance
+    // import, we chase the import binding + verify the export
+    // is SubResource.
+    //
+    // Uses the SAME slot-count discipline as
+    // `extract_subresource_exports` — ComponentTypeSection and
+    // ComponentAliasSection both advance the top-level type
+    // slot counter.  Every other section type is passthrough.
+    //
+    // Data captured:
+    //   * `top_type_slots[i]` — the type-space i-th slot's origin.
+    //   * `instance_import_names[k]` — nth instance-import's name.
+    //
+    // Both indexed by their own local counters.
+    #[derive(Debug)]
+    enum TopSlotOrigin<'a> {
+        Concrete(ComponentType<'a>),
+        /// Type-kind alias projecting an export from an
+        /// instantiated instance.  `instance_local_idx` is the
+        /// index in the source's instance namespace; `name` is
+        /// the exported item's identifier.
+        InstanceExport {
+            instance_local_idx: u32,
+            name: String,
+        },
+        /// Alias-outer (count/index) or any other alias variant
+        /// we don't try to resolve here.
+        Other,
+    }
+    let mut top_type_slots: Vec<TopSlotOrigin<'_>> = Vec::new();
+    let mut instance_import_names: Vec<String> = Vec::new();
+    let mut depth: i32 = 0;
+
+    for payload in Parser::new(0).parse_all(bytes) {
+        let Ok(payload) = payload else { return None };
+        match payload {
+            Payload::ComponentSection { .. } | Payload::ModuleSection { .. } => depth += 1,
+            Payload::End(_) if depth > 0 => depth -= 1,
+            Payload::ComponentTypeSection(reader) if depth == 0 => {
+                for ty in reader {
+                    let Ok(ty) = ty else { return None };
+                    top_type_slots.push(TopSlotOrigin::Concrete(ty));
+                }
+            }
+            Payload::ComponentAliasSection(reader) if depth == 0 => {
+                for alias in reader {
+                    let Ok(alias) = alias else { return None };
+                    match alias {
+                        ComponentAlias::InstanceExport {
+                            kind: ComponentExternalKind::Type,
+                            instance_index,
+                            name,
+                        } => {
+                            top_type_slots.push(TopSlotOrigin::InstanceExport {
+                                instance_local_idx: instance_index,
+                                name: name.to_string(),
+                            });
+                        }
+                        ComponentAlias::Outer {
+                            kind: ComponentOuterAliasKind::Type,
+                            ..
+                        } => {
+                            top_type_slots.push(TopSlotOrigin::Other);
+                        }
+                        _ => {
+                            // Non-type-kind aliases don't
+                            // advance the type-namespace slot
+                            // counter.  Skip.
+                        }
+                    }
+                }
+            }
+            Payload::ComponentImportSection(reader) if depth == 0 => {
+                for import in reader {
+                    let Ok(import) = import else { return None };
+                    if matches!(import.ty, ComponentTypeRef::Instance(_)) {
+                        instance_import_names.push(import.name.name.to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Look up the target slot.
+    let slot = top_type_slots.get(top_level_type_idx as usize)?;
+    let (instance_local_idx, resource_export_name) = match slot {
+        TopSlotOrigin::InstanceExport {
+            instance_local_idx,
+            name,
+        } => (*instance_local_idx, name.clone()),
+        _ => return None,
+    };
+
+    // Find the instance-import name for the alias's target
+    // instance.
+    let instance_import_name = instance_import_names
+        .get(instance_local_idx as usize)?
+        .clone();
+
+    // Verify the export IS SubResource-typed by walking the
+    // instance's declared type body.  Prevents false positives
+    // where an alias projects an `Eq`-bound or Func export.
+    let exports = extract_subresource_exports(bytes, &instance_import_name);
+    if !exports
+        .iter()
+        .any(|e| e.resource_name == resource_export_name)
+    {
+        return None;
+    }
+
+    Some((instance_import_name, resource_export_name))
+}
+
 pub(crate) fn extract_subresource_exports<'a>(
     bytes: &'a [u8],
     import_name: &str,
@@ -5647,13 +5904,58 @@ impl<'a> wasm_encoder::reencode::ReencodeComponent for RecursiveInliner<'a> {
                 // a concrete top-level type — typically because the
                 // slot chain terminates at a `SubResource` export in
                 // an imported instance body (WIT `use resource` shape).
-                // Emitting the alias verbatim would leave a raw
-                // source-side index in the union body that no wrapper
-                // scope can satisfy → wasmparser trips "unknown type
-                // N: type index out of bounds" downstream. Refuse the
-                // synthesis so the caller falls back to a strategy
-                // that doesn't need to bridge cross-source resource
-                // identity ([[compose_wasi_io_streams_026_skew]]).
+                //
+                // Slice E stage 2 rewrite path: if a
+                // `SubResourceCtx` is attached, try to resolve the
+                // source slot to a `(interface, resource)` pair and
+                // look it up in the pre-populated
+                // `WrapperResourceRegistry`.  On a hit, emit an
+                // `alias outer count=1 index=<wrapper_idx>` targeting
+                // the wrapper-scope resource declared in stage 1 —
+                // preserving cross-candidate resource identity.  On
+                // a miss (or no ctx), fall through to the historical
+                // error path so the caller's soft-refuse still fires
+                // and downstream diagnostics stay actionable.
+                if let Some(ctx) = self.sub_resource_ctx.as_ref() {
+                    if let Some((iface, res)) =
+                        resolve_top_level_subresource_alias(ctx.source_bytes, *index)
+                    {
+                        if let Some(wrapper_idx) = ctx.wrapper_registry.get(&iface, &res) {
+                            // Emit alias-outer targeting the
+                            // wrapper-scope Resource declaration.
+                            // count=1 reaches out of the current
+                            // instance body to the wrapper's
+                            // top-level type namespace — same shape
+                            // the source's own outer-alias used at
+                            // this point.
+                            instance.alias(wasm_encoder::Alias::Outer {
+                                count: 1,
+                                kind: wasm_encoder::ComponentOuterAliasKind::Type,
+                                index: wrapper_idx,
+                            });
+                            if adds_type_slot {
+                                let post = instance.type_count();
+                                if let Some(frame) = self.scope_stack.last_mut() {
+                                    frame.remap.insert(
+                                        source_slot_before,
+                                        post.saturating_sub(1),
+                                    );
+                                    frame.source_slot += 1;
+                                }
+                            }
+                            return Ok(());
+                        }
+                    }
+                }
+                // Historical error path — Slice E stage 2 didn't
+                // resolve.  Emitting the alias verbatim would leave
+                // a raw source-side index in the union body that no
+                // wrapper scope can satisfy → wasmparser trips
+                // "unknown type N: type index out of bounds"
+                // downstream. Refuse the synthesis so the caller
+                // falls back to a strategy that doesn't need to
+                // bridge cross-source resource identity
+                // ([[compose_wasi_io_streams_026_skew]]).
                 return Err(wasm_encoder::reencode::Error::UserError(
                     Box::new(SubResourceOuterAlias { source_index: *index }),
                 ));
@@ -5866,6 +6168,19 @@ fn translate_instance_body_with_alias_inlining(
     decls: &[wasmparser::InstanceTypeDeclaration<'_>],
     outer_types: &[Option<ResolvedOuterType<'_>>],
 ) -> Result<wasm_encoder::InstanceType, SynthesisError> {
+    translate_instance_body_with_alias_inlining_ctx(decls, outer_types, None)
+}
+
+/// Slice E stage 2 entry point — same shape as
+/// `translate_instance_body_with_alias_inlining` but accepts an
+/// optional `SubResourceCtx` for the resource-materialization
+/// rewrite path.  The pre-existing entry point delegates here with
+/// `None` so downstream callers keep their historical semantics.
+fn translate_instance_body_with_alias_inlining_ctx<'a>(
+    decls: &[wasmparser::InstanceTypeDeclaration<'a>],
+    outer_types: &'a [Option<ResolvedOuterType<'a>>],
+    sub_resource_ctx: Option<SubResourceCtx<'a>>,
+) -> Result<wasm_encoder::InstanceType, SynthesisError> {
     use wasm_encoder::reencode::ReencodeComponent;
 
     let boxed: Box<[wasmparser::InstanceTypeDeclaration<'_>]> = decls
@@ -5877,6 +6192,7 @@ fn translate_instance_body_with_alias_inlining(
         outer_types,
         depth: 0,
         scope_stack: Vec::new(),
+        sub_resource_ctx,
     };
     inliner.component_instance_type(boxed).map_err(|e| {
         // Peek at the wasm_encoder error's inner `UserError` payload.
@@ -8785,6 +9101,93 @@ mod tests {
             reg.get("wasi:io/streams@0.2.6", "input-stream"),
             None,
             "version mismatch on the interface half of the key must MISS"
+        );
+    }
+
+    // ── resolve_top_level_subresource_alias (Slice E stage 2) ────
+
+    #[test]
+    fn resolve_top_level_subresource_alias_none_on_empty_component() {
+        let bytes = wat::parse_str("(component)").unwrap();
+        assert_eq!(resolve_top_level_subresource_alias(&bytes, 0), None);
+    }
+
+    #[test]
+    fn resolve_top_level_subresource_alias_finds_the_qualified_name() {
+        // Same shape the Slice A repro uses: streams import
+        // declares input-stream + read; a top-level type-kind
+        // alias exports input-stream into the outer scope.
+        let src = r#"
+(component
+  (type $s-type (instance
+    (export "input-stream" (type $is (sub resource)))
+  ))
+  (import "wasi:io/streams@0.2.12" (instance $s (type $s-type)))
+  (alias export $s "input-stream" (type $is-outer))
+)"#;
+        let bytes = wat::parse_str(src).unwrap();
+        // The alias lands at top-level type slot 1 (0 is the
+        // streams instance-type declaration).
+        let out = resolve_top_level_subresource_alias(&bytes, 1);
+        assert_eq!(
+            out,
+            Some((
+                "wasi:io/streams@0.2.12".to_string(),
+                "input-stream".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn resolve_top_level_subresource_alias_none_when_target_is_not_subresource() {
+        // Alias projects a Func-typed export (a method) — not a
+        // SubResource.  Resolver must refuse (returns None) so
+        // the caller's `WrapperResourceRegistry` lookup doesn't
+        // false-positive.
+        let src = r#"
+(component
+  (type $s-type (instance
+    (export "input-stream" (type $is (sub resource)))
+    (export "[method]input-stream.read" (func
+      (param "self" (borrow $is))
+      (result u32)
+    ))
+  ))
+  (import "wasi:io/streams@0.2.12" (instance $s (type $s-type)))
+  (alias export $s "[method]input-stream.read" (func $read-outer))
+)"#;
+        let bytes = wat::parse_str(src).unwrap();
+        // Alias is a Func-kind, not Type-kind — it doesn't land
+        // in the type namespace at all.  Slot 1 is unused;
+        // resolver returns None.
+        assert_eq!(resolve_top_level_subresource_alias(&bytes, 1), None);
+    }
+
+    #[test]
+    fn resolve_top_level_subresource_alias_handles_multiple_imports() {
+        // Two instance imports; alias targets the second one.
+        // Confirms the instance-namespace index tracks
+        // correctly across multiple imports.
+        let src = r#"
+(component
+  (type $s-type (instance
+    (export "input-stream" (type $is (sub resource)))
+  ))
+  (import "wasi:io/streams@0.2.12" (instance $s (type $s-type)))
+  (type $fs-type (instance
+    (export "descriptor" (type $desc (sub resource)))
+  ))
+  (import "wasi:filesystem/types@0.2.12" (instance $f (type $fs-type)))
+  (alias export $f "descriptor" (type $desc-outer))
+)"#;
+        let bytes = wat::parse_str(src).unwrap();
+        let out = resolve_top_level_subresource_alias(&bytes, 2);
+        assert_eq!(
+            out,
+            Some((
+                "wasi:filesystem/types@0.2.12".to_string(),
+                "descriptor".to_string()
+            ))
         );
     }
 
