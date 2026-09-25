@@ -1,0 +1,91 @@
+package tegmentum:webauthn-bridge@0.1.0;
+
+/// Narrow host interface the browser polyfill implements to bridge
+/// PKCS#11 sign / find / register calls to `navigator.credentials.*`.
+///
+/// One adapter instance corresponds to one "relying party" (RP) — the
+/// rp-id is fixed at compose time via the adapter's config. The
+/// polyfill plugin sources rp-id from `window.location.hostname` by
+/// default; production deployments override via a polyfill option.
+///
+/// Threat model: the WebAuthn UI prompt IS the user verification.
+/// The adapter never sees user PINs or biometric data. Registration
+/// is opt-in via `generate-key-pair` — see pkcs11-webauthn-adapter
+/// README for the UX trade-off.
+interface bridge {
+    /// COSE algorithm identifiers we care about. WebAuthn authenticators
+    /// commonly support ES256 (most common), RS256, EdDSA. Others can
+    /// be exposed by extending this enum.
+    enum cose-alg {
+        es256,    // -7  : ECDSA with SHA-256 on P-256
+        rs256,    // -257: RSASSA-PKCS1-v1_5 with SHA-256
+        eddsa,    // -8  : Ed25519
+        ps256,    // -37 : RSASSA-PSS with SHA-256
+    }
+
+    /// Metadata about one already-registered credential. Returned by
+    /// `list-credentials` and `register`. The public key is pre-
+    /// extracted by the polyfill (parsed out of the attestation object
+    /// at register time) so the adapter doesn't need a COSE parser.
+    record credential-info {
+        /// The opaque WebAuthn credential id, as raw bytes.
+        credential-id:   list<u8>,
+        /// Relying-party id (typically a hostname).
+        rp-id:           string,
+        /// Algorithm the authenticator uses for this credential.
+        algorithm:       cose-alg,
+        /// SPKI-encoded public key. Adapter surfaces this via
+        /// pkcs11:host get-attributes(CKA_VALUE).
+        public-key-spki: list<u8>,
+        /// User-visible label set at registration. Used as CKA_LABEL.
+        label:           string,
+    }
+
+    /// Bridge-side errors. Distinct from PKCS#11 CKRs which the
+    /// adapter synthesises after a successful bridge call.
+    variant bridge-error {
+        /// `navigator.credentials.*` rejected (user cancelled, no
+        /// authenticator, rp-id mismatch, etc).
+        webauthn-rejected(string),
+        /// IndexedDB / localStorage error reading the credential
+        /// roster (the polyfill caches credential metadata locally
+        /// so list-credentials doesn't always need network).
+        storage-error(string),
+        /// Algorithm not implementable on this platform.
+        unsupported-algorithm,
+        /// Anything else — short diagnostic.
+        internal(string),
+    }
+
+    /// Enumerate credentials previously registered for `rp-id`. Backed
+    /// by the polyfill's local credential roster (IndexedDB); the
+    /// browser doesn't expose a generic "list my credentials" API, so
+    /// the polyfill remembers what register() returned.
+    list-credentials: func(rp-id: string)
+        -> result<list<credential-info>, bridge-error>;
+
+    /// Trigger a WebAuthn assertion. The polyfill calls
+    /// `navigator.credentials.get({publicKey:{challenge, allowCredentials:[{id:credential-id}], userVerification:"required"}})`,
+    /// extracts the raw signature from the authenticator response
+    /// (DER-unwrapping for ECDSA), and returns it.
+    ///
+    /// Returns the raw signature only — the caller (pkcs11-webauthn-
+    /// adapter session.sign) wraps it back into whatever PKCS#11
+    /// mechanism shape the consumer expects.
+    sign: func(credential-id: list<u8>, challenge: list<u8>)
+        -> result<list<u8>, bridge-error>;
+
+    /// Trigger a WebAuthn registration. Opt-in path for callers that
+    /// want the PKCS#11-natural flow of "generate key pair through
+    /// session.generate-key-pair". The polyfill calls
+    /// `navigator.credentials.create({publicKey:{rp:{id:rp-id,name:rp-id}, user:{...}, pubKeyCredParams:[{alg, type:"public-key"}], challenge, authenticatorSelection:{userVerification:"required"}}})`,
+    /// parses the attestation object, persists the credential id +
+    /// public key SPKI in IndexedDB, returns the resulting credential-info.
+    register: func(rp-id: string, user-name: string, label: string,
+                   algorithm: cose-alg, challenge: list<u8>)
+        -> result<credential-info, bridge-error>;
+}
+
+world webauthn-bridge {
+    export bridge;
+}
