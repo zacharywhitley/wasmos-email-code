@@ -2415,6 +2415,54 @@ fn emit_outer_import_wrapper_component(
         (ComponentExportKind, u32),
     > = HashMap::new();
 
+    // Slice E stage 1 (design fix for
+    // [[compose_wasi_io_streams_026_skew]]): before the
+    // synthesized-unions loop, materialize wrapper-scope resource
+    // type declarations for every SubResource-typed export in the
+    // divergent-import instance bodies.  Slice E stage 2 wires
+    // `RecursiveInliner` to reference these wrapper indices from
+    // each candidate's alias-outer chains — that's the read-side
+    // integration, deferred until this emit-side machinery is
+    // proven stable.
+    //
+    // Emit + register in a single deterministic pass so allocation
+    // order matches emission order.  Sorted `(interface_name,
+    // resource_name)` iteration keeps the wrapper bytes byte-
+    // identical across compose runs.
+    let mut wrapper_resource_registry = WrapperResourceRegistry::new();
+    {
+        let e_mixed_names = compute_mixed_shape_names(&source_shapes, &plan_order);
+        // Collect unique (interface, resource) pairs first, sorted,
+        // so both allocation and emission are deterministic and
+        // aligned.
+        let mut pending: std::collections::BTreeSet<(String, String)> =
+            std::collections::BTreeSet::new();
+        for import_name in &e_mixed_names {
+            for sid in &plan_order {
+                let Some(bytes) = blob_bytes.get(sid) else {
+                    continue;
+                };
+                for export in extract_subresource_exports(bytes, import_name) {
+                    pending.insert((import_name.clone(), export.resource_name));
+                }
+            }
+        }
+        for (iface, res) in pending {
+            // Emit a fresh Resource type declaration at wrapper scope.
+            //
+            // wasm_encoder's ComponentTypeSection exposes
+            // `.resource(rep, dtor)` for resource-type
+            // declarations.  Rep is a value-type; wit-bindgen-
+            // emitted resources use i32 as the canonical rep.
+            let mut ty_section = ComponentTypeSection::new();
+            ty_section.resource(wasm_encoder::ValType::I32, None);
+            out.section(&ty_section);
+            let assigned_idx = kind_counters.type_;
+            kind_counters.type_ = kind_counters.type_.saturating_add(1);
+            wrapper_resource_registry.register_or_reuse(&iface, &res, || assigned_idx);
+        }
+    }
+
     // Slice-2b Blocker 3 (partial wiring): pre-emit synthesized union
     // types + their imports as the wrapper's FIRST type/import
     // sections. Each entry populates `outer_import_by_name` so that
@@ -4392,33 +4440,7 @@ fn try_synthesize_all_shared_unions(
     // Enumerate names that are shared across ≥2 sources AND have no
     // strict-superset canonical (the "mixed-shape" case from
     // select_canonical_sources' doc).
-    let mut all_names: HashSet<String> = HashSet::new();
-    for shape in source_shapes.values() {
-        for name in shape.keys() {
-            all_names.insert(name.clone());
-        }
-    }
-    let mut mixed_shape_names: Vec<String> = Vec::new();
-    for name in &all_names {
-        let candidates: Vec<&HashSet<String>> = plan_order
-            .iter()
-            .filter_map(|sid| source_shapes.get(sid).and_then(|s| s.get(name)))
-            .collect();
-        if candidates.len() < 2 {
-            continue;
-        }
-        let has_superset = candidates.iter().any(|a| {
-            candidates.iter().all(|b| a.is_superset(b))
-        });
-        if has_superset {
-            continue;
-        }
-        if candidates.windows(2).all(|w| w[0] == w[1]) {
-            continue;
-        }
-        mixed_shape_names.push(name.clone());
-    }
-    mixed_shape_names.sort();
+    let mixed_shape_names = compute_mixed_shape_names(source_shapes, plan_order);
 
     let mut out: HashMap<String, wasm_encoder::InstanceType> = HashMap::new();
     let mut soft_refused: Vec<String> = Vec::new();
@@ -5223,6 +5245,55 @@ impl WrapperResourceRegistry {
     ) -> impl Iterator<Item = (&(String, String), u32)> {
         self.by_qualified_name.iter().map(|(k, v)| (k, *v))
     }
+}
+
+/// Compute the set of import names for which two or more sources
+/// diverge in exported method-set with neither a strict-superset
+/// candidate nor exact equality — the "mixed shape" set that
+/// union synthesis targets.  Slice E-refactor: previously inlined
+/// at the top of `try_synthesize_all_shared_unions`; extracted so
+/// the emit-time pre-population (Slice E Stage 1) can compute the
+/// same set without re-implementing the invariant.
+pub(crate) fn compute_mixed_shape_names(
+    source_shapes: &std::collections::HashMap<
+        String,
+        std::collections::HashMap<String, std::collections::HashSet<String>>,
+    >,
+    plan_order: &[String],
+) -> Vec<String> {
+    use std::collections::HashSet;
+    let mut all_names: HashSet<String> = HashSet::new();
+    for shape in source_shapes.values() {
+        for name in shape.keys() {
+            all_names.insert(name.clone());
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    for name in &all_names {
+        let candidates: Vec<&HashSet<String>> = plan_order
+            .iter()
+            .filter_map(|sid| source_shapes.get(sid).and_then(|s| s.get(name)))
+            .collect();
+        if candidates.len() < 2 {
+            continue;
+        }
+        // Any strict-superset candidate → synth already succeeds
+        // via widest-candidate path.
+        let has_superset = candidates
+            .iter()
+            .any(|a| candidates.iter().all(|b| a.is_superset(b)));
+        if has_superset {
+            continue;
+        }
+        // Every candidate identical → synth's equal-shape fallback
+        // handles it.
+        if candidates.windows(2).all(|w| w[0] == w[1]) {
+            continue;
+        }
+        out.push(name.clone());
+    }
+    out.sort();
+    out
 }
 
 /// Populate a [`WrapperResourceRegistry`] with every
