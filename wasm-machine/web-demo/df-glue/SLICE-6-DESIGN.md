@@ -79,9 +79,25 @@ the actual implementation session doesn't have to re-derive it.
   `registerDfRuntimeShim(...)` instead of importing the jco output.
 - Delete the four legacy files: `runtime-shim.js`,
   `postgis-plugin.js`, `route-plugin.js`, `kmeans-direct-plugin.js`.
+  **REVISED 2026-09-24**: legacy JS files stay indefinitely.
+  `datafission/tools/browser-host/*.mjs` carries ~18 benchmark /
+  verify / plugin-dispatch scripts (`plugin-smoke.mjs`,
+  `bench-lever-a.mjs`, `check-spill.mjs`, TPC-DS scorecards, q-
+  isolate perf harness) that legitimately exercise the jco path —
+  they import `buildGuestEnvImports`, `registerPlugin`,
+  `setSpillStoreBackend` directly from `runtime-shim.js` and use
+  the jco-transpiled `./transpiled/datafission_browser_host.js`.
+  Migrating them to the wasmos path defeats their purpose (they
+  exist to test the jco substrate). The Slice 6/7 goal was the
+  DEMO PATH cutover, which is done — the legacy files remain as
+  the jco benchmark substrate.
 
-Slice 7 (`npm rm @tegmentum/wasi-polyfill`) is a clean follow-up
-because no consumer imports the dep once Slice 6 lands.
+Slice 7 (`npm rm @tegmentum/wasi-polyfill`) landed independently
+of the file deletions — the polyfill is only reachable through
+jco's transpiled shim, which the benchmarks ship with themselves
+(`@bytecodealliance/preview2-shim`). Removing the file: dep from
+`datafission/tools/browser-host/package.json` didn't break the
+benchmarks.
 
 ## Prerequisites
 

@@ -2362,6 +2362,7 @@ fn emit_provider_block(
     // between `registerHostProviders` and the first host callback,
     // which is exactly the window the introspect result lands in.
     writeln!(out, "        let _funcNames = null;")?;
+    writeln!(out, "        let _positionalWarned = false;")?;
     writeln!(
         out,
         "        driver.registerRouter(_providerHandle, (funcIdx, argsFrame) => {{"
@@ -2370,8 +2371,28 @@ fn emit_provider_block(
     writeln!(out, "            if (_funcNames === null) {{")?;
     writeln!(
         out,
-        "                _funcNames = (_resolveFuncNames && _resolveFuncNames(_iface)) || _positional;"
+        "                const _resolved = _resolveFuncNames ? _resolveFuncNames(_iface) : null;"
     )?;
+    writeln!(out, "                if (_resolved) {{")?;
+    writeln!(out, "                    _funcNames = _resolved;")?;
+    writeln!(out, "                }} else {{")?;
+    writeln!(out, "                    _funcNames = _positional;")?;
+    // Post-Slice-6c warning (bytecodealliance/wasm-tools#2618). The
+    // positional order this emitter walks is wit-parser's IndexMap
+    // iteration order, which does NOT necessarily match the wasm
+    // binary's actual import-walk order — wit-bindgen may drop dead-
+    // code imports or reorder them, so a subset-importing target
+    // silently mis-dispatches. Callers should thread
+    // `opts.resolveFuncNames` from `driver.introspect(instanceHandle)`;
+    // this warning fires on first dispatch when they haven't.
+    writeln!(out, "                    if (!_positionalWarned && typeof console !== \"undefined\" && console.warn) {{")?;
+    writeln!(out, "                        _positionalWarned = true;")?;
+    writeln!(
+        out,
+        "                        console.warn(\"[wit-js-bindgen] \" + _iface + \": falling back to WIT-declaration-order positional dispatch — pass opts.resolveFuncNames (driver.introspect-backed) for wasm-import-order authoritative dispatch. See bytecodealliance/wasm-tools#2618.\");"
+    )?;
+    writeln!(out, "                    }}")?;
+    writeln!(out, "                }}")?;
     writeln!(out, "            }}")?;
     writeln!(out, "            const _name = _funcNames[funcIdx];")?;
     writeln!(
