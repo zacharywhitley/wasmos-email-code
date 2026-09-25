@@ -14,7 +14,7 @@ wasmos-data = { path = "../wasmos-data" }
 # Service trait.
 wasmos-runtime-api = { path = "../../runtime/api" }
 # Native DuckDB driver, bundled build.
-duckdb = { version = "1.10", features = ["bundled"] }
+duckdb = { version = "1.10", features = ["bundled", "vtab"] }
 # async_trait: the wasmos-runtime-api HostCall trait uses
 # `#[async_trait]`. Slice B's DuckdbHost impl needs the sibling
 # attribute.

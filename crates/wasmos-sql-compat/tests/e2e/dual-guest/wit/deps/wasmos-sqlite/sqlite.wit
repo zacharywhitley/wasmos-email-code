@@ -1,0 +1,160 @@
+// wasmos:sqlite — SQLite semantics on the wasmos-native data
+// substrate. Design/database-api/design.md §18-22.
+//
+// Guest contract for components that want to speak SQLite. Uses
+// wasmos:data for all row / schema / error transport, so the same
+// batch pipeline serves SQLite and DuckDB (design §4:
+// "SQLite and DuckDB retain separate semantic interfaces" —
+// **semantic**, not transport-level).
+//
+// This package deliberately excludes SQLite-specific extensions
+// (PRAGMA, WAL checkpointing, backup, serialize/deserialize, update
+// hooks, authorizer, extension APIs — design §23). Those land under
+// SQLite-specific sub-interfaces only when a real consumer needs
+// them.
+//
+// Streaming is fundamental (design invariant §5): query results
+// return `result-set` from wasmos:data — not a materialised
+// `list<row>`.
+
+package wasmos:sqlite@1.0.0;
+
+interface session {
+    use wasmos:data/types@1.0.0.{database-error, schema, value};
+    use wasmos:data/result-set@1.0.0.{result-set};
+
+    /// Open a handle to the host service's default database. The
+    /// host constructs the underlying database above this interface
+    /// (design §19: from config or capability); this free function
+    /// is the entry point the guest calls to obtain the `database`
+    /// resource. Later phases may add capability-driven variants
+    /// (e.g. `sqlite.open(storage-capability)`) as peers.
+    open: func() -> result<database, database-error>;
+
+    /// SQLite's three transaction isolation modes.
+    /// `deferred` is SQLite's default (BEGIN DEFERRED); `immediate`
+    /// acquires the RESERVED lock at BEGIN; `exclusive` acquires
+    /// the EXCLUSIVE lock at BEGIN.
+    enum transaction-mode {
+        deferred,
+        immediate,
+        exclusive,
+    }
+
+    /// Result of a non-query statement (INSERT / UPDATE / DELETE /
+    /// CREATE / DROP / ...). `last-insert-id` is populated when the
+    /// statement inserted a row into a table with a rowid column;
+    /// `none` otherwise.
+    record execution-result {
+        /// Rows affected by the statement (SQLite's changes()).
+        rows-affected: u64,
+        /// SQLite rowid of the last inserted row, or none.
+        last-insert-id: option<s64>,
+    }
+
+    /// A live SQLite database. Design §19: the database is
+    /// constructed above this interface (from a config or a
+    /// capability); this WIT surface just serves connections.
+    ///
+    /// Multiple `connect()` calls MAY return distinct connections
+    /// (SQLite supports multiple connections to one database);
+    /// dropping the database resource releases every connection.
+    resource database {
+        /// Open a new connection to this database.
+        connect: func() -> result<connection, database-error>;
+    }
+
+    /// One live SQLite connection.
+    ///
+    /// Dropping this resource closes the connection and finalises
+    /// every statement / transaction created through it. Consumers
+    /// that need explicit lifecycle drop before the resource
+    /// naturally falls out of scope.
+    resource connection {
+        /// Compile + execute a non-query statement in one call.
+        /// Parameters bind positionally in `?N` order.
+        execute: func(
+            sql: string,
+            parameters: list<value>
+        ) -> result<execution-result, database-error>;
+
+        /// Compile + execute a query in one call; results stream
+        /// back through a wasmos:data result-set. Parameters bind
+        /// positionally.
+        query: func(
+            sql: string,
+            parameters: list<value>
+        ) -> result<result-set, database-error>;
+
+        /// Compile once, reuse. See `statement` below.
+        prepare: func(sql: string) -> result<statement, database-error>;
+
+        /// Begin a transaction on this connection. Returns a
+        /// `transaction` resource; commit / rollback are called
+        /// on it. Dropping the transaction without committing
+        /// rolls back (design §22 invariant).
+        begin: func(mode: transaction-mode) -> result<transaction, database-error>;
+    }
+
+    /// A compiled SQL statement bound to its connection.
+    ///
+    /// Same lifetime as its owning connection — dropping the
+    /// connection finalises every outstanding statement.
+    resource statement {
+        /// Number of `?` placeholders in the compiled SQL.
+        parameter-count: func() -> u32;
+
+        /// Schema of the rows this statement will produce, or
+        /// `none` for non-query statements. Note: SQLite doesn't
+        /// always know the schema before execute (a bare SELECT
+        /// against a temp view, for example), so this may return
+        /// `none` even for a query statement.
+        %schema: func() -> option<schema>;
+
+        /// Execute the statement as a non-query. Parameter list
+        /// length must equal `parameter-count()`.
+        execute: func(parameters: list<value>) -> result<execution-result, database-error>;
+
+        /// Execute the statement as a query, streaming results
+        /// through a wasmos:data result-set.
+        query: func(parameters: list<value>) -> result<result-set, database-error>;
+    }
+
+    /// A live transaction on a connection. Design §22: dropping
+    /// this resource without committing rolls back — hosts MUST
+    /// implement the drop-rollback invariant.
+    resource transaction {
+        /// Execute a statement inside this transaction.
+        execute: func(
+            sql: string,
+            parameters: list<value>
+        ) -> result<execution-result, database-error>;
+
+        /// Query inside this transaction.
+        query: func(
+            sql: string,
+            parameters: list<value>
+        ) -> result<result-set, database-error>;
+
+        /// Prepare a statement inside this transaction. The
+        /// resulting `statement` is scoped to the transaction —
+        /// once the transaction commits or rolls back, the
+        /// statement finalises.
+        prepare: func(sql: string) -> result<statement, database-error>;
+
+        /// Commit the transaction. Consumes the resource on
+        /// success — `commit()` on a rolled-back transaction is
+        /// an `invalid-state` error.
+        commit: func() -> result<_, database-error>;
+
+        /// Roll back the transaction. Consumes the resource.
+        rollback: func() -> result<_, database-error>;
+    }
+}
+
+/// World a guest component targets to speak SQLite. The host
+/// supplies a `database` resource via whatever service-registration
+/// path the runtime uses (design §7 + Phase 2's `Service` trait).
+world sqlite {
+    import session;
+}

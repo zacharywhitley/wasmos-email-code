@@ -1,0 +1,18 @@
+/// Category-2 follow-on for the deferred-items pass — dual-engine
+/// wasm guest that imports BOTH sqlite and duckdb session
+/// interfaces + the shared wasmos:data/result-set. The parent
+/// crate's test-side harness wires both engine services with a
+/// shared SharedResultSetRouter (deferred-plan Item 1) and calls
+/// `run` end-to-end.
+package wasmos:sql-compat-dual-guest@0.1.0;
+
+world dual {
+    import wasmos:sqlite/session@1.0.0;
+    import wasmos:duckdb/session@1.0.0;
+    import wasmos:data/result-set@1.0.0;
+
+    /// Runs a smoke workload against both engines. Returns a
+    /// (sqlite-row-count, duckdb-row-count) tuple; err arm carries
+    /// the first failure message.
+    export run: func() -> result<tuple<u64, u64>, string>;
+}

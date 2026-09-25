@@ -7790,6 +7790,7 @@ dependencies = [
  "wasmos-data",
  "wasmos-duckdb",
  "wasmos-runtime-api",
+ "wasmos-runtime-wasmtime-v48",
  "wasmos-sqlite",
 ]
 

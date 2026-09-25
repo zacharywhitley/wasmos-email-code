@@ -49,6 +49,10 @@ mod dylink_pair;
 mod error;
 mod host_imports;
 mod host_state;
+// Category-2 follow-on signpost for the Item 4 (WASI 0.3
+// stream<batch>) v48-adapter production wiring. Zero-code today;
+// the module docs give the next author a concrete starting point.
+mod host_stream;
 mod http_hooks;
 mod instance;
 mod preemption;

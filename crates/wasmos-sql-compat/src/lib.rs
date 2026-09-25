@@ -257,6 +257,19 @@ impl Router {
         &self.schema_router
     }
 
+    /// Direct handle to the sqlite backend, if attached. Used by
+    /// the compat host's statement.execute to dispatch by the
+    /// statement's bound engine (Category-2 follow-on #5).
+    pub fn sqlite_backend(&self) -> Option<&Arc<wasmos_sqlite::SqliteBackend>> {
+        self.sqlite.as_ref()
+    }
+
+    /// Direct handle to the duckdb backend, if attached. Peer of
+    /// [`Self::sqlite_backend`].
+    pub fn duckdb_backend(&self) -> Option<&Arc<wasmos_duckdb::DuckdbBackend>> {
+        self.duckdb.as_ref()
+    }
+
     /// Resolve `schema_or_table` to an engine + backend.
     pub fn backend_for(&self, schema_or_table: &str) -> Result<ResolvedBackend, RouteError> {
         let engine = self.schema_router.route(schema_or_table);

@@ -23,3 +23,8 @@ async-trait = "0.1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros", "rt-multi-thread"] }
+# Category-2 follow-on — the e2e_dual_wasm test instantiates a real
+# wasm guest via the v48 adapter. Dev-dep only (design §35 keeps
+# the shipped-library dep tree wasmtime-free).
+wasmos-runtime-wasmtime-v48 = { path = "../../runtime/wasmtime/v48" }
+bytes = "1"

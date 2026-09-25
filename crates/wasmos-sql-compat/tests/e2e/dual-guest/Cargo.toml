@@ -1,0 +1,20 @@
+[package]
+name = "wasmos-sql-compat-dual-guest"
+version = "0.1.0"
+edition = "2021"
+description = "Category-2 follow-on evidence — a wasm-component guest that imports BOTH wasmos:sqlite/session@1.0.0 AND wasmos:duckdb/session@1.0.0 in one instance. Exports run: func() -> result<tuple<u64, u64>, string> that opens each engine, inserts a small dataset, queries it back, and returns (sqlite-rows, duckdb-rows). The parent crate's tests/e2e_dual_wasm.rs registers SqliteService + DuckdbService sharing one SharedResultSetRouter and asserts both counts. This is the real proof that the cross-backend router (deferred-plan Item 1) works end-to-end with a wasm guest, not just direct HostCall dispatch."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.44", features = ["macros"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[profile.release]
+opt-level = "s"
+strip = true
+
+[workspace]

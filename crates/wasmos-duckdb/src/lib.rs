@@ -84,6 +84,7 @@
 #![warn(rust_2018_idioms)]
 
 pub mod host;
+pub mod tabular_source;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};

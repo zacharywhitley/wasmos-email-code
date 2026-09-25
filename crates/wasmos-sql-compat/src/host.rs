@@ -75,6 +75,14 @@ struct CompatConnection {
     bound_engine: Mutex<Option<Engine>>,
 }
 
+/// A prepared statement bound to one engine at prepare time.
+/// Category-2 follow-on #5 — completes Item 3's prepare surface.
+struct CompatStatement {
+    conn_rep: u32,
+    engine: Engine,
+    sql: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Engine {
     Sqlite,
@@ -85,6 +93,7 @@ enum Engine {
 pub struct WasmosSqlCompatHost {
     router: Arc<Router>,
     connections: Mutex<HashMap<u32, Arc<CompatConnection>>>,
+    statements: Mutex<HashMap<u32, Arc<CompatStatement>>>,
     next_rep: AtomicU32,
 }
 
@@ -95,6 +104,7 @@ impl WasmosSqlCompatHost {
         Self {
             router,
             connections: Mutex::new(HashMap::new()),
+            statements: Mutex::new(HashMap::new()),
             next_rep: AtomicU32::new(1),
         }
     }
@@ -217,15 +227,200 @@ impl WasmosSqlCompatHost {
 
     fn dispatch_prepare(
         &self,
-        _ctx: &mut HostCallContext<'_>,
-        _args: Vec<Value>,
+        ctx: &mut HostCallContext<'_>,
+        args: Vec<Value>,
     ) -> RuntimeResult<Vec<Value>> {
-        Ok(vec![sql_err(&DatabaseError::new(
-            ErrorCategory::Unsupported,
-            "wasmos-sql-compat: connection.prepare is not implemented in v0 — \
-             use wasmos:sqlite/session or wasmos:duckdb/session directly for prepared statements",
-        ))])
+        // args: [connection, sql]
+        let conn_arg = args
+            .first()
+            .ok_or_else(|| RuntimeError::msg("connection.prepare: missing conn arg"))?;
+        let conn_rep = ctx.resource_rep(conn_arg)?;
+        let sql = match args.get(1) {
+            Some(Value::String(s)) => s.clone(),
+            other => {
+                return Err(RuntimeError::msg(format!(
+                    "connection.prepare: expected sql: string, got {other:?}"
+                )));
+            }
+        };
+        let conn = match self
+            .connections
+            .lock()
+            .map_err(|_| poisoned("connections"))?
+            .get(&conn_rep)
+            .cloned()
+        {
+            Some(c) => c,
+            None => {
+                return Ok(vec![sql_err(&DatabaseError::new(
+                    ErrorCategory::InvalidState,
+                    format!("wasmos-sql-compat: unknown connection rep {conn_rep}"),
+                ))]);
+            }
+        };
+        // Bind the connection to an engine now if it isn't already
+        // — the prepared statement's engine is fixed at prepare
+        // time and can't be re-routed later (a statement compiled
+        // against SQLite can't run against DuckDB).
+        let resolved = match resolve_and_bind(&conn, &self.router, &sql, None) {
+            Ok(r) => r,
+            Err(e) => return Ok(vec![sql_err(&e)]),
+        };
+        let engine = match &resolved {
+            ResolvedBackend::Sqlite(_) => Engine::Sqlite,
+            ResolvedBackend::Duckdb(_) => Engine::Duckdb,
+        };
+        // Slight caveat vs. wasmos:sqlite/session's own prepare:
+        // this compat prepare doesn't compile the SQL upfront —
+        // it only stashes the text + bound engine. Syntax errors
+        // surface at first statement.execute rather than at
+        // prepare. Adding a cheap probe would require duckdb/sqlite
+        // parameter-count introspection which the backends don't
+        // currently expose through their public API.
+        let rep = self.alloc_rep();
+        self.statements
+            .lock()
+            .map_err(|_| poisoned("statements"))?
+            .insert(
+                rep,
+                Arc::new(CompatStatement {
+                    conn_rep,
+                    engine,
+                    sql,
+                }),
+            );
+        let handle = ctx.new_host_resource(INTERFACE_NAME, RESOURCE_STATEMENT, rep)?;
+        Ok(vec![Value::Result(Ok(Some(Box::new(handle))))])
     }
+
+    fn dispatch_statement_execute(
+        &self,
+        ctx: &mut HostCallContext<'_>,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        let stmt_arg = args
+            .first()
+            .ok_or_else(|| RuntimeError::msg("statement.execute: missing stmt arg"))?;
+        let stmt_rep = ctx.resource_rep(stmt_arg)?;
+        let params_wire = args.get(1).cloned().unwrap_or(Value::List(Vec::new()));
+        let sql_params = match params_wire {
+            Value::List(items) => items
+                .iter()
+                .map(sql_value_from_wire)
+                .collect::<RuntimeResult<Vec<_>>>()?,
+            other => {
+                return Err(RuntimeError::msg(format!(
+                    "statement.execute: expected parameters: list<value>, got {other:?}"
+                )));
+            }
+        };
+        let stmt = match self
+            .statements
+            .lock()
+            .map_err(|_| poisoned("statements"))?
+            .get(&stmt_rep)
+            .cloned()
+        {
+            Some(s) => s,
+            None => {
+                return Ok(vec![sql_err(&DatabaseError::new(
+                    ErrorCategory::NotFound,
+                    format!("wasmos-sql-compat: unknown statement rep {stmt_rep}"),
+                ))]);
+            }
+        };
+        // Resolve backend by the statement's bound engine — do NOT
+        // re-route by SQL text (SQL is fixed at prepare time).
+        let resolved = match resolve_by_engine(&self.router, stmt.engine) {
+            Ok(r) => r,
+            Err(e) => return Ok(vec![sql_err(&e)]),
+        };
+        let data_params: Vec<DataValue> = sql_params
+            .iter()
+            .map(crate::conversion::sql_value_to_data_value)
+            .collect();
+        let result = match resolved {
+            ResolvedBackend::Sqlite(backend) => run_sqlite(backend, &stmt.sql, &data_params),
+            ResolvedBackend::Duckdb(backend) => run_duckdb(backend, &stmt.sql, &data_params),
+        };
+        match result {
+            Ok((schema, rows, rows_affected)) => {
+                let column_names: Vec<String> =
+                    schema.columns.iter().map(|c| c.name.clone()).collect();
+                Ok(vec![Value::Result(Ok(Some(Box::new(query_result_to_wire(
+                    &column_names,
+                    &rows,
+                    rows_affected,
+                )))))])
+            }
+            Err(e) => Ok(vec![sql_err(&e)]),
+        }
+    }
+
+    fn dispatch_statement_close(
+        &self,
+        ctx: &mut HostCallContext<'_>,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        let stmt_arg = args
+            .first()
+            .ok_or_else(|| RuntimeError::msg("statement.close: missing stmt arg"))?;
+        let stmt_rep = ctx.resource_rep(stmt_arg)?;
+        self.statements
+            .lock()
+            .map_err(|_| poisoned("statements"))?
+            .remove(&stmt_rep);
+        Ok(vec![Value::Unit])
+    }
+}
+
+fn resolve_by_engine(
+    router: &Router,
+    engine: Engine,
+) -> Result<ResolvedBackend, DatabaseError> {
+    // Route by explicit engine — bypassing the SQL-parse path we
+    // use in resolve_and_bind. Statements know their engine at
+    // prepare time.
+    let key = match engine {
+        Engine::Sqlite => "",
+        Engine::Duckdb => "",
+    };
+    // The Router's backend_for signature returns whichever engine
+    // its schema-router picks. To coerce to a specific engine,
+    // synthesize a dummy schema that the router's rules map to
+    // the desired engine — but this is fragile.
+    //
+    // Cleaner: expose direct backend accessors on Router. Adding
+    // them here.
+    match engine {
+        Engine::Sqlite => router
+            .sqlite_backend()
+            .cloned()
+            .map(ResolvedBackend::Sqlite)
+            .ok_or_else(|| {
+                DatabaseError::new(
+                    ErrorCategory::Unsupported,
+                    "wasmos-sql-compat: statement bound to SQLite but router has \
+                     no sqlite backend attached",
+                )
+            }),
+        Engine::Duckdb => router
+            .duckdb_backend()
+            .cloned()
+            .map(ResolvedBackend::Duckdb)
+            .ok_or_else(|| {
+                DatabaseError::new(
+                    ErrorCategory::Unsupported,
+                    "wasmos-sql-compat: statement bound to DuckDB but router has \
+                     no duckdb backend attached",
+                )
+            }),
+    }
+    // Silence unused-variable warning on `key`.
+    .map(|b| {
+        let _ = key;
+        b
+    })
 }
 
 #[async_trait]
@@ -242,11 +437,8 @@ impl HostCall for WasmosSqlCompatHost {
             "[method]connection.close" => self.dispatch_close(ctx, args),
             "[method]connection.cancel" => self.dispatch_cancel(ctx, args),
             "[method]connection.prepare" => self.dispatch_prepare(ctx, args),
-            "[method]statement.execute" => Ok(vec![sql_err(&DatabaseError::new(
-                ErrorCategory::Unsupported,
-                "wasmos-sql-compat: statement.execute is not implemented in v0",
-            ))]),
-            "[method]statement.close" => Ok(vec![Value::Unit]),
+            "[method]statement.execute" => self.dispatch_statement_execute(ctx, args),
+            "[method]statement.close" => self.dispatch_statement_close(ctx, args),
             other => Err(RuntimeError::msg(format!(
                 "wasmos-sql-compat: unknown method {other:?}"
             ))),
@@ -259,10 +451,23 @@ impl HostCall for WasmosSqlCompatHost {
         resource_name: &str,
         rep: u32,
     ) -> RuntimeResult<()> {
-        if resource_name == RESOURCE_CONNECTION {
-            if let Ok(mut m) = self.connections.lock() {
-                m.remove(&rep);
+        match resource_name {
+            RESOURCE_CONNECTION => {
+                if let Ok(mut m) = self.connections.lock() {
+                    m.remove(&rep);
+                }
+                // Cascade — drop every statement bound to this
+                // connection.
+                if let Ok(mut s) = self.statements.lock() {
+                    s.retain(|_, stmt| stmt.conn_rep != rep);
+                }
             }
+            RESOURCE_STATEMENT => {
+                if let Ok(mut m) = self.statements.lock() {
+                    m.remove(&rep);
+                }
+            }
+            _ => {}
         }
         Ok(())
     }

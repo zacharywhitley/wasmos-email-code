@@ -39,6 +39,11 @@ exclude = [
     # the parent crate's `tests/e2e_wasm.rs` skips cleanly if the
     # produced .wasm is absent.
     "crates/wasmos-sqlite/tests/e2e/guest",
+    # Category-2 follow-on — dual-engine wasm guest that imports
+    # both wasmos:sqlite/session AND wasmos:duckdb/session in one
+    # instance. Same isolation-and-skip-if-missing shape as the
+    # sqlite single-engine e2e guest above.
+    "crates/wasmos-sql-compat/tests/e2e/dual-guest",
     # Nested workspace — wasm-cm/ has its own [workspace] block
     # defining ~30 members (crates/wasmcm-*, adapters/*, hosts/*,
     # tests/differential). Excluded from wasmos's top-level walk so
