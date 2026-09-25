@@ -8645,6 +8645,166 @@ mod tests {
         );
     }
 
+    // ── Slice A repro: disjoint-methods with cross-instance aliases
+
+    /// Repro for [[compose_wasi_io_streams_026_skew]] — the
+    /// wit-bindgen-DCE-style shape where two candidates each
+    /// carry a SubResource-carrying instance import + a
+    /// SECOND instance import whose body alias-outers back
+    /// into the first.  This is the shape RecursiveInliner's
+    /// SubResource-outer-alias path trips on.
+    ///
+    /// The test asserts the CURRENT behavior (soft-refuse for
+    /// the wasi:filesystem/types union → downstream compose
+    /// either errors or emits an invalid wrapper).  It's the
+    /// regression gate for Slice E: when the coordinated
+    /// materialization lands, compose succeeds AND the
+    /// wrapper validates.  Invert the assertion at that point.
+    ///
+    /// Uses hand-crafted wat that produces the exact wit-
+    /// bindgen output shape (verified via `wasm-tools
+    /// component wit`).  No cargo-component build required.
+    #[test]
+    fn slice_a_disjoint_methods_with_cross_instance_aliases() {
+        // Component A: streams declares input-stream + read;
+        // filesystem declares descriptor + read-via-stream.
+        let src_a = r#"
+(component
+  (type $s-type (instance
+    (export "input-stream" (type $is (sub resource)))
+    (export "[method]input-stream.read" (func
+      (param "self" (borrow $is))
+      (result (list u8))
+    ))
+  ))
+  (import "wasi:io/streams@0.2.12" (instance $s (type $s-type)))
+  (alias export $s "input-stream" (type $is-outer))
+  (type $fs-type (instance
+    (alias outer 1 $is-outer (type $is-inner))
+    (export "input-stream" (type (eq $is-inner)))
+    (export "descriptor" (type $desc (sub resource)))
+    (export "[method]descriptor.read-via-stream" (func
+      (param "self" (borrow $desc))
+      (result (own $is-inner))
+    ))
+  ))
+  (import "wasi:filesystem/types@0.2.12" (instance (type $fs-type)))
+)"#;
+        let bytes_a = wat::parse_str(src_a).expect("valid component A wat");
+
+        // Component B: streams declares output-stream + write;
+        // filesystem declares descriptor + write-via-stream.
+        // DISJOINT with A on both interfaces' method subsets.
+        let src_b = r#"
+(component
+  (type $s-type (instance
+    (export "output-stream" (type $os (sub resource)))
+    (export "[method]output-stream.write" (func
+      (param "self" (borrow $os))
+      (param "bytes" (list u8))
+    ))
+  ))
+  (import "wasi:io/streams@0.2.12" (instance $s (type $s-type)))
+  (alias export $s "output-stream" (type $os-outer))
+  (type $fs-type (instance
+    (alias outer 1 $os-outer (type $os-inner))
+    (export "output-stream" (type (eq $os-inner)))
+    (export "descriptor" (type $desc (sub resource)))
+    (export "[method]descriptor.write-via-stream" (func
+      (param "self" (borrow $desc))
+      (result (own $os-inner))
+    ))
+  ))
+  (import "wasi:filesystem/types@0.2.12" (instance (type $fs-type)))
+)"#;
+        let bytes_b = wat::parse_str(src_b).expect("valid component B wat");
+
+        let digest_a = sha256(&bytes_a);
+        let digest_b = sha256(&bytes_b);
+
+        let plan = crate::plan::PlanV1 {
+            version: "1".into(),
+            root: "a".into(),
+            components: vec![
+                ComponentSpec {
+                    id: "a".into(),
+                    digest: digest_a.clone(),
+                    source: None,
+                },
+                ComponentSpec {
+                    id: "b".into(),
+                    digest: digest_b.clone(),
+                    source: None,
+                },
+            ],
+            bindings: vec![],
+            secrets: vec![],
+            policy: Policy {
+                determinism: DeterminismMode::Audit,
+                capabilities: vec![],
+                tenant: None,
+                limits: ResourceLimits::default(),
+            },
+            linkage: LinkageMode::Static,
+            explicit_exports: vec![],
+        };
+        let mut blobs = HashMap::<Vec<u8>, Vec<u8>>::new();
+        blobs.insert(digest_a, bytes_a);
+        blobs.insert(digest_b, bytes_b);
+
+        // Today: EITHER compose errors OR emits a wrapper that
+        // fails wasmparser validation.  Both are legal "current
+        // failure" modes for the disjoint case.
+        //
+        // When Slice E (coordinated materialization) lands:
+        // compose succeeds AND wrapper validates.  Invert the
+        // assertion at that point — passing this test today is
+        // the regression signal that the fix has landed.
+        match crate::compose(&plan, &blobs) {
+            Ok(result) => {
+                let validated = wasmparser::Validator::new_with_features(
+                    wasmparser::WasmFeatures::default(),
+                )
+                .validate_all(&result.bytes);
+                assert!(
+                    validated.is_err(),
+                    "SLICE A REPRO PASSING (wrapper validates) — Slice E \
+                     coordinated-materialization design fix has landed.  \
+                     Invert this assertion so future regressions are \
+                     caught.  See [[compose_wasi_io_streams_026_skew]]."
+                );
+            }
+            Err(e) => {
+                assert!(
+                    !e.message.is_empty(),
+                    "compose error should carry a message"
+                );
+                // Also check the soft-refuse OR pass-4 error
+                // shape — future regressions might change the
+                // error class but shouldn't SILENCE it.
+                let msg_lc = e.message.to_ascii_lowercase();
+                assert!(
+                    msg_lc.contains("subresource")
+                        || msg_lc.contains("union-synthesis")
+                        || msg_lc.contains("type mismatch")
+                        || msg_lc.contains("unknown type")
+                        || msg_lc.contains("missing expected export")
+                        // Empirically observed on 2026-09-25: soft-refuse
+                        // fires for wasi:filesystem/types, first-emit-wins
+                        // drops both sources' declarations because their
+                        // methods (read-via-stream vs write-via-stream)
+                        // are disjoint, wrapper's instantiation then reports
+                        // the interface as missing.  Same disjoint-methods
+                        // root cause, surfaces via a different message.
+                        || msg_lc.contains("missing import named"),
+                    "expected a subresource/union/type-mismatch/unknown-type/\
+                     missing-import error, got: {}",
+                    e.message
+                );
+            }
+        }
+    }
+
     // ── extract_subresource_exports (Slice C of the design fix) ──
 
     #[test]
