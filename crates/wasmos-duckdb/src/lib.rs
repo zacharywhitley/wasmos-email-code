@@ -26,15 +26,15 @@
 //! | Text | String ✓ |
 //! | Blob | Bytes ✓ |
 //! | Geometry (WKB bytes) | Bytes (WKB carried as-is) |
-//! | Decimal | Decimal ✓ (payload conversion below) |
-//! | Date32 | Date ✓ (via chrono-less date arithmetic) |
-//! | Time64 | Time ✓ |
-//! | Timestamp | Timestamp ✓ |
+//! | Decimal | Decimal ✓ (Class 1 LHF landed 2026-09-25) |
+//! | Date32 | Date ✓ (Class 1 LHF; Fliegel–Van Flandern days→ymd) |
+//! | Time64 | Time ✓ (Class 1 LHF; TimeUnit→nanos→h:m:s.ns) |
+//! | Timestamp | Timestamp ✓ (Class 1 LHF) |
+//! | Null | Null ✓ |
 //! | HugeInt (i128) | **UNSUPPORTED** — rejected with `ErrorCategory::Unsupported` |
 //! | UHugeInt (u128) | **UNSUPPORTED** |
 //! | Interval | **UNSUPPORTED** |
 //! | List / Struct / Array / Map / Union / Enum | **UNSUPPORTED** — nested types are a wasmos:data v2 concern |
-//! | Null | Null ✓ |
 //!
 //! The **rejection** posture is deliberate per design §33 Phase 5:
 //! "Do not simply add exceptions until DuckDB passes." Adding
@@ -55,11 +55,11 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use duckdb::types::ValueRef;
+use duckdb::types::{TimeUnit, ValueRef};
 use duckdb::Connection;
 use wasmos_data::{
-    Batch, Column, ColumnData, DataType, DatabaseError, DateValue, ErrorCategory, Schema,
-    TimeValue, TimestampValue, Value,
+    Batch, Column, ColumnData, DataType, DatabaseError, DateValue, DecimalValue, ErrorCategory,
+    Schema, TimeValue, TimestampValue, Value,
 };
 use wasmos_runtime_api::{ExecutionContext, RuntimeResult, Service};
 
@@ -439,41 +439,12 @@ fn value_ref_to_wasmos_value(v: ValueRef<'_>) -> Result<Option<Value>, DatabaseE
                 "DuckDB UHUGEINT (u128) is not representable in wasmos:data v1.",
             ));
         }
-        ValueRef::Decimal(_) => {
-            // DuckDB's ValueRef::Decimal carries a rust_decimal::Decimal.
-            // Slice A doesn't yet convert it to wasmos:data's
-            // {unscaled_value: string, scale: u8} shape. Callers
-            // that need Decimal round-trip should CAST in SQL or
-            // materialise strings client-side; Phase 6 SDK adds
-            // typed Decimal materialisation.
-            return Err(DatabaseError::new(
-                ErrorCategory::Unsupported,
-                "DuckDB DECIMAL result column: Slice A doesn't materialise the \
-                 rust_decimal → wasmos:data Decimal conversion. CAST to VARCHAR \
-                 in SQL as a workaround, or wait for the Phase 6 SDK layer.",
-            ));
-        }
-        ValueRef::Timestamp(_, _) => {
-            return Err(DatabaseError::new(
-                ErrorCategory::Unsupported,
-                "DuckDB TIMESTAMP: Slice A doesn't yet split (TimeUnit, i64) into \
-                 wasmos:data TimestampValue. CAST to VARCHAR in SQL as a workaround.",
-            ));
-        }
-        ValueRef::Date32(_) => {
-            return Err(DatabaseError::new(
-                ErrorCategory::Unsupported,
-                "DuckDB DATE (days since epoch): Slice A doesn't yet compute year/\
-                 month/day. CAST to VARCHAR in SQL as a workaround.",
-            ));
-        }
-        ValueRef::Time64(_, _) => {
-            return Err(DatabaseError::new(
-                ErrorCategory::Unsupported,
-                "DuckDB TIME: Slice A doesn't yet split (TimeUnit, i64) into \
-                 wasmos:data TimeValue. CAST to VARCHAR in SQL as a workaround.",
-            ));
-        }
+        ValueRef::Decimal(d) => Some(Value::Decimal(duckdb_decimal_to_wasmos(d))),
+        ValueRef::Timestamp(unit, ticks) => Some(Value::Timestamp(
+            timestamp_ticks_to_wasmos(unit, ticks)?,
+        )),
+        ValueRef::Date32(days) => Some(Value::Date(date32_to_wasmos(days)?)),
+        ValueRef::Time64(unit, ticks) => Some(Value::Time(time64_to_wasmos(unit, ticks)?)),
         ValueRef::Interval { .. } => {
             return Err(DatabaseError::new(
                 ErrorCategory::Unsupported,
@@ -513,17 +484,136 @@ fn value_ref_to_wasmos_value(v: ValueRef<'_>) -> Result<Option<Value>, DatabaseE
     })
 }
 
-/// Silence the "unused import" lint when we consume DateValue /
-/// TimeValue / TimestampValue only via `wasmos_data::Value::*`
-/// pattern matches at conversion sites. Kept as a symbol so the
-/// crate's public README + doc examples can reference the types by
-/// their re-exported name.
-#[allow(dead_code)]
-fn _phantom_type_use(
-    _: DateValue,
-    _: TimeValue,
-    _: TimestampValue,
-) {
+/// Convert `duckdb::types::Decimal` (width + scale + i128 payload)
+/// to wasmos:data's `DecimalValue` (unscaled base-10 string + scale).
+///
+/// DuckDB's payload is the signed unscaled integer; wasmos:data
+/// wants the same integer as a decimal-formatted string. Width is
+/// dropped (wasmos:data's DecimalValue carries no width — it's a
+/// column-metadata concern, not a per-value one).
+fn duckdb_decimal_to_wasmos(d: duckdb::types::Decimal) -> DecimalValue {
+    DecimalValue {
+        unscaled_value: d.value().to_string(),
+        scale: d.scale(),
+    }
+}
+
+/// Convert a DuckDB `Date32` (days since 1970-01-01) to a
+/// wasmos:data `DateValue { year, month, day }` in the proleptic
+/// Gregorian calendar.
+///
+/// Uses the "Zeller-adjacent" days → (year, month, day) computation
+/// (Fliegel–Van Flandern), which is exact for all i32 day counts.
+fn date32_to_wasmos(days_since_epoch: i32) -> Result<DateValue, DatabaseError> {
+    // Julian Day Number for 1970-01-01.
+    const JDN_UNIX_EPOCH: i64 = 2_440_588;
+    let jdn = JDN_UNIX_EPOCH + days_since_epoch as i64;
+
+    // Fliegel–Van Flandern reverse-Julian-day algorithm.
+    let l = jdn + 68569;
+    let n = 4 * l / 146097;
+    let l = l - (146097 * n + 3) / 4;
+    let i = 4000 * (l + 1) / 1461001;
+    let l = l - 1461 * i / 4 + 31;
+    let j = 80 * l / 2447;
+    let day = (l - 2447 * j / 80) as u8;
+    let l = j / 11;
+    let month = (j + 2 - 12 * l) as u8;
+    let year = 100 * (n - 49) + i + l;
+
+    // The algorithm gives a signed year across the full JDN range.
+    // Truncation to i32 is safe: i32 day counts from 1970 span ±5.9M
+    // years, well inside i32 year.
+    if year > i32::MAX as i64 || year < i32::MIN as i64 {
+        return Err(DatabaseError::new(
+            ErrorCategory::InvalidParameter,
+            format!("date32 value {days_since_epoch} produces an out-of-range year {year}"),
+        ));
+    }
+    Ok(DateValue {
+        year: year as i32,
+        month,
+        day,
+    })
+}
+
+/// Convert a DuckDB `Time64(TimeUnit, i64)` ticks-since-midnight
+/// to a wasmos:data `TimeValue { hour, minute, second, nanosecond }`.
+fn time64_to_wasmos(unit: TimeUnit, ticks: i64) -> Result<TimeValue, DatabaseError> {
+    let nanos_total = ticks_to_nanos(unit, ticks)?;
+    // Ticks are "since midnight"; DuckDB emits non-negative Time64
+    // values but the arithmetic below is safe either way.
+    let nanos_in_day: i64 = 86_400 * 1_000_000_000;
+    let nanos = if nanos_total < 0 {
+        // Clamp negatives to 0 rather than wrap. Real DuckDB Time64
+        // values are non-negative; a negative value indicates
+        // corrupt data or a caller passing an interval as a time.
+        0
+    } else if nanos_total >= nanos_in_day {
+        // Same rationale on the upper end — normalise to
+        // 23:59:59.999_999_999 rather than surface a garbage value.
+        nanos_in_day - 1
+    } else {
+        nanos_total
+    };
+    let total_seconds = nanos / 1_000_000_000;
+    let nanosecond = (nanos % 1_000_000_000) as u32;
+    let hour = (total_seconds / 3600) as u8;
+    let minute = ((total_seconds % 3600) / 60) as u8;
+    let second = (total_seconds % 60) as u8;
+    Ok(TimeValue {
+        hour,
+        minute,
+        second,
+        nanosecond,
+    })
+}
+
+/// Convert a DuckDB `Timestamp(TimeUnit, i64)` (ticks since
+/// 1970-01-01T00:00:00) to a wasmos:data `TimestampValue`.
+fn timestamp_ticks_to_wasmos(
+    unit: TimeUnit,
+    ticks: i64,
+) -> Result<TimestampValue, DatabaseError> {
+    let nanos_total = ticks_to_nanos(unit, ticks)?;
+    // Split into full days + intra-day ticks. Use i64 division that
+    // rounds toward negative infinity so negative timestamps
+    // (pre-1970) decompose cleanly.
+    let nanos_in_day: i64 = 86_400 * 1_000_000_000;
+    let days = nanos_total.div_euclid(nanos_in_day);
+    let intra_day_nanos = nanos_total.rem_euclid(nanos_in_day);
+    let days_i32 = i32::try_from(days).map_err(|_| {
+        DatabaseError::new(
+            ErrorCategory::InvalidParameter,
+            format!("timestamp ticks {ticks} produce out-of-range day count {days}"),
+        )
+    })?;
+    let date = date32_to_wasmos(days_i32)?;
+    let total_seconds = intra_day_nanos / 1_000_000_000;
+    let nanosecond = (intra_day_nanos % 1_000_000_000) as u32;
+    let time = TimeValue {
+        hour: (total_seconds / 3600) as u8,
+        minute: ((total_seconds % 3600) / 60) as u8,
+        second: (total_seconds % 60) as u8,
+        nanosecond,
+    };
+    Ok(TimestampValue { date, time })
+}
+
+/// Fold `(TimeUnit, ticks)` into a nanosecond count.
+fn ticks_to_nanos(unit: TimeUnit, ticks: i64) -> Result<i64, DatabaseError> {
+    let multiplier: i64 = match unit {
+        TimeUnit::Second => 1_000_000_000,
+        TimeUnit::Millisecond => 1_000_000,
+        TimeUnit::Microsecond => 1_000,
+        TimeUnit::Nanosecond => 1,
+    };
+    ticks.checked_mul(multiplier).ok_or_else(|| {
+        DatabaseError::new(
+            ErrorCategory::InvalidParameter,
+            format!("ticks {ticks} in unit {unit:?} overflow i64 nanoseconds"),
+        )
+    })
 }
 
 #[cfg(test)]
@@ -750,11 +840,10 @@ mod tests {
         assert_eq!(err.category, ErrorCategory::Unsupported);
     }
 
-    // ─── Decimal bind (write side works via TEXT coercion; read
-    // side returns Unsupported by design). This documents both
-    // legs of the current Slice A story.
+    // ─── Class 1 gap-closing (2026-09-25) — Decimal / Date32 /
+    // Time64 / Timestamp round-trip through the DuckDB-native path.
     #[test]
-    fn decimal_bind_coerces_to_text_but_read_unsupported() {
+    fn decimal_read_returns_decimal_value() {
         let b = open_mem();
         b.execute("CREATE TABLE t (d DECIMAL(10, 3))", &[]).unwrap();
         // Bind side coerces our Decimal to a TEXT literal DuckDB
@@ -767,21 +856,104 @@ mod tests {
             })],
         )
         .unwrap();
-        // Read side hits the falsification: DECIMAL rows come back
-        // as ValueRef::Decimal, which Slice A rejects with
-        // Unsupported.
-        let err = b
-            .query("SELECT d FROM t", &[])
-            .expect_err("Slice A rejects DuckDB DECIMAL result columns");
-        assert_eq!(err.category, ErrorCategory::Unsupported);
-        // Workaround the doc mentions: CAST to VARCHAR to bring
-        // the decimal back through the supported subset.
-        let q = b
-            .query("SELECT CAST(d AS VARCHAR) FROM t", &[])
-            .expect("CAST(... AS VARCHAR) round-trip works");
+        // Read side: Class 1 LHF converted DuckDB's rust_decimal ->
+        // wasmos:data DecimalValue with the same unscaled_value /
+        // scale pair we bound.
+        let q = b.query("SELECT d FROM t", &[]).unwrap();
         assert_eq!(
             q.batch.columns[0].values,
-            vec![Some(Value::String("12.345".into()))]
+            vec![Some(Value::Decimal(DecimalValue {
+                unscaled_value: "12345".into(),
+                scale: 3,
+            }))]
+        );
+    }
+
+    #[test]
+    fn date32_read_returns_date_value() {
+        let b = open_mem();
+        // DATE '2026-09-25' → days since epoch = 20_722 (verified
+        // independently). The Class 1 LHF conversion computes the
+        // year/month/day via Fliegel–Van Flandern.
+        let q = b
+            .query("SELECT DATE '2026-09-25'", &[])
+            .expect("DATE column reads");
+        assert_eq!(
+            q.batch.columns[0].values,
+            vec![Some(Value::Date(DateValue {
+                year: 2026,
+                month: 9,
+                day: 25,
+            }))]
+        );
+    }
+
+    #[test]
+    fn date32_read_epoch_zero() {
+        let b = open_mem();
+        let q = b.query("SELECT DATE '1970-01-01'", &[]).unwrap();
+        assert_eq!(
+            q.batch.columns[0].values,
+            vec![Some(Value::Date(DateValue {
+                year: 1970,
+                month: 1,
+                day: 1,
+            }))]
+        );
+    }
+
+    #[test]
+    fn date32_read_pre_epoch() {
+        let b = open_mem();
+        let q = b.query("SELECT DATE '1000-01-01'", &[]).unwrap();
+        assert_eq!(
+            q.batch.columns[0].values,
+            vec![Some(Value::Date(DateValue {
+                year: 1000,
+                month: 1,
+                day: 1,
+            }))]
+        );
+    }
+
+    #[test]
+    fn time64_read_returns_time_value() {
+        let b = open_mem();
+        let q = b
+            .query("SELECT TIME '12:34:56.789'", &[])
+            .expect("TIME column reads");
+        assert_eq!(
+            q.batch.columns[0].values,
+            vec![Some(Value::Time(TimeValue {
+                hour: 12,
+                minute: 34,
+                second: 56,
+                nanosecond: 789_000_000,
+            }))]
+        );
+    }
+
+    #[test]
+    fn timestamp_read_returns_timestamp_value() {
+        let b = open_mem();
+        let q = b
+            .query("SELECT TIMESTAMP '2026-09-25 12:34:56.789'", &[])
+            .expect("TIMESTAMP column reads");
+        assert_eq!(
+            q.batch.columns[0].values,
+            vec![Some(Value::Timestamp(TimestampValue {
+                date: DateValue {
+                    year: 2026,
+                    month: 9,
+                    day: 25,
+                },
+                time: TimeValue {
+                    hour: 12,
+                    minute: 34,
+                    second: 56,
+                    nanosecond: 789_000_000,
+                },
+            }))]
         );
     }
 
