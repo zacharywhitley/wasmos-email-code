@@ -4,10 +4,13 @@
 name    = "pkcs11-bridge-harness"
 version = "0.1.0"
 edition = "2021"
-description = "Native wasmtime harness: drives tegmentum:key-backend through pkcs11-bridge + softhsm-wasm and verifies the signature with openssl-rs"
+description = "Native harness that drives tegmentum:key-backend through pkcs11-bridge + pkcs11-provider + softhsm2.component (a composed wasm component). Verifies the returned signature against the returned SPKI using openssl-rs. ADR-0029 migrated: no direct wasmtime dep; runtime injection via wasmos-runtime-wasmtime-v48 (sync-facade)."
 
 [dependencies]
-anyhow      = "1"
-wasmtime    = { version = "46.0.1", features = ["component-model"] }
-wasmtime-wasi = "46.0.1"
-openssl     = "0.10"
+anyhow  = "1"
+openssl = "0.10"
+# ADR-0029 Slice 2b — wasmos-native runtime contract. The
+# adapter-selection (v48-sync) is a bin-level concern; the library
+# side pkcs11-bridge cdylib never touches wasmtime.
+wasmos-runtime-api          = { path = "../../../runtime/api" }
+wasmos-runtime-wasmtime-v48 = { path = "../../../runtime/wasmtime/v48", features = ["sync-facade"] }

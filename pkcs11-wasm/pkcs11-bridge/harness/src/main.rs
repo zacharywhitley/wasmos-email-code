@@ -17,66 +17,186 @@
 //! Expects SoftHSM has been initialized via
 //! `~/git/softhsm-wasm/scripts/softhsm-setup.sh` (which creates the
 //! token directory + writes the demo key).
+//!
+//! ADR-0029 Slice 2b migrated: no direct wasmtime dep. Runtime
+//! injection via `wasmos_runtime_wasmtime_v48::SyncRuntime` (sync-facade
+//! feature); guest calls via `SyncInstance::call_export` returning
+//! `Vec<Value>` that this harness lifts manually.
 
 use anyhow::{anyhow, bail, Context, Result};
 use std::path::PathBuf;
-use wasmtime::component::{Component, Linker, ResourceAny};
-use wasmtime::{Config, Engine, Store};
-use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
-use wasmtime_wasi::{
-    DirPerms, FilePerms, ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView,
+use std::sync::Arc;
+
+use wasmos_runtime_api::{
+    host_iface, ComponentSource, ExecutionContext, HostCallContext, HostImports, HostResourceType,
+    Preopen, Resource, RuntimeConfig, RuntimeResult, Value, WasiEnvironment,
 };
+use wasmos_runtime_wasmtime_v48::SyncRuntime;
 
-wasmtime::component::bindgen!({
-    path: "wit",
-    world: "harness",
-    with: {
-        "pkcs11:util/util.pin-provider": HostPin,
-    },
-});
+// ─── HostPin stub (satisfies `pkcs11:util/util` import) ──────────
+//
+// The composed pkcs11-bridge component imports `pkcs11:util/util`
+// because the underlying pkcs11-wit types reference `pin-provider`.
+// The harness always uses inline PINs from the URI, so
+// `request-secret` / `clear` / `[drop]` are never actually invoked
+// at runtime — but the interface MUST be registered or instantiate
+// fails.
 
-use exports::tegmentum::key_backend::key_backend as kb;
+/// Resource marker for `pkcs11:util/util.pin-provider`. Never
+/// constructed at runtime — the WIT has no constructor — but the
+/// type has to exist so the `Resource<HostPinResource>` argument
+/// on the trait methods below has a concrete parameter.
+#[derive(Debug, HostResourceType)]
+#[wit_resource(interface = "pkcs11:util/util", name = "pin-provider")]
+pub struct HostPinResource;
 
-struct State {
-    table: ResourceTable,
-    ctx: WasiCtx,
-}
-impl WasiView for State {
-    fn ctx(&mut self) -> WasiCtxView<'_> {
-        WasiCtxView { ctx: &mut self.ctx, table: &mut self.table }
+/// Host-side implementation. Unit struct because no state is kept.
+pub struct HostPinHost;
+
+impl HostPinHost {
+    pub fn install_on(self, imports: HostImports) -> HostImports {
+        imports.register_sync("pkcs11:util/util", self)
     }
 }
 
-/// Inline PINs only -- the host pin-provider is never constructed.
-pub struct HostPin;
-impl pkcs11::util::util::Host for State {}
-impl pkcs11::util::util::HostPinProvider for State {
+#[host_iface(sync)]
+impl HostPinHost {
+    #[method("[method]pin-provider.request-secret")]
     fn request_secret(
-        &mut self,
-        _self_: wasmtime::component::Resource<HostPin>,
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        _this: Resource<HostPinResource>,
         _label: Option<String>,
         _attempts_remaining: Option<u8>,
-    ) -> Vec<u8> { Vec::new() }
-    fn clear(&mut self, _: wasmtime::component::Resource<HostPin>) {}
-    fn drop(&mut self, _: wasmtime::component::Resource<HostPin>) -> wasmtime::Result<()> {
+    ) -> RuntimeResult<Vec<u8>> {
+        Ok(Vec::new())
+    }
+
+    #[method("[method]pin-provider.clear")]
+    fn clear(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        _this: Resource<HostPinResource>,
+    ) -> RuntimeResult<()> {
+        Ok(())
+    }
+
+    #[method("[drop]pin-provider")]
+    fn drop_(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        _this: Resource<HostPinResource>,
+    ) -> RuntimeResult<()> {
         Ok(())
     }
 }
 
+// ─── Guest-export interface identity ─────────────────────────────
+
+const KEY_BACKEND_IFACE: &str = "tegmentum:key-backend/key-backend@0.1.0";
+
+// ─── Value tree helpers ──────────────────────────────────────────
+
+/// Lift `list<u8>` returned from the guest, whether the adapter
+/// canonicalised it to `Value::Bytes` or handed back the underlying
+/// `Value::List(Vec<Value::U8>)` shape.
+fn lift_bytes(v: &Value) -> Result<Vec<u8>> {
+    match v {
+        Value::Bytes(b) => Ok(b.to_vec()),
+        Value::List(xs) => xs
+            .iter()
+            .map(|x| match x {
+                Value::U8(b) => Ok(*b),
+                other => Err(anyhow!("expected u8 in list, got {}", other.kind())),
+            })
+            .collect(),
+        other => Err(anyhow!("expected list<u8>, got {}", other.kind())),
+    }
+}
+
+/// Lift `result<list<u8>, backend-error>` — the shape returned by
+/// `key.public-key-info` and `key.sign`.
+fn lift_result_bytes_or_backend_error(v: &Value, ctx: &str) -> Result<Vec<u8>> {
+    let Value::Result(r) = v else {
+        bail!("{ctx}: expected result, got {}", v.kind());
+    };
+    match r {
+        Ok(Some(inner)) => lift_bytes(inner).with_context(|| format!("{ctx}: lift Ok payload")),
+        Ok(None) => bail!("{ctx}: expected Ok(list<u8>), got Ok(_)"),
+        Err(Some(inner)) => {
+            let Value::Variant {
+                discriminant,
+                payload,
+            } = inner.as_ref()
+            else {
+                bail!("{ctx}: expected variant in Err, got {}", inner.kind());
+            };
+            let msg = match payload.as_deref() {
+                Some(Value::String(s)) => s.clone(),
+                Some(other) => format!("<non-string payload: {}>", other.kind()),
+                None => "<no payload>".to_string(),
+            };
+            bail!("{ctx}: backend-error::{discriminant}({msg})");
+        }
+        Err(None) => bail!("{ctx}: expected Err(backend-error), got Err(_)"),
+    }
+}
+
+/// Lift the `key-algorithm` variant to a short label the harness
+/// uses to decide which signature mechanism to try.
+fn lift_key_algorithm(v: &Value) -> Result<KeyAlgorithm> {
+    let Value::Variant { discriminant, .. } = v else {
+        bail!("expected variant for key-algorithm, got {}", v.kind());
+    };
+    match discriminant.as_str() {
+        "rsa" => Ok(KeyAlgorithm::Rsa),
+        "ec" => Ok(KeyAlgorithm::Ec),
+        "ed25519" | "ed448" | "x25519" | "x448" => {
+            bail!("unsupported algorithm for this harness: {discriminant}")
+        }
+        other => bail!("unknown key-algorithm case: {other}"),
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum KeyAlgorithm {
+    Rsa,
+    Ec,
+}
+
+/// Build the `signature-mechanism` variant for a given base algorithm
+/// with SHA-256.
+fn build_mech_sha256(algo: KeyAlgorithm) -> Value {
+    let discriminant = match algo {
+        KeyAlgorithm::Rsa => "rsa-pkcs1",
+        KeyAlgorithm::Ec => "ecdsa",
+    };
+    Value::Variant {
+        discriminant: discriminant.to_string(),
+        payload: Some(Box::new(Value::Enum("sha256".to_string()))),
+    }
+}
+
+// ─── main ────────────────────────────────────────────────────────
+
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let component_path = args.next().map(PathBuf::from)
+    let component_path = args
+        .next()
+        .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp/full-pkcs11-stack.wasm"));
-    let conf_path = args.next().map(PathBuf::from)
+    let conf_path = args
+        .next()
+        .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("harness/softhsm2-wasi.conf"));
-    let uri = args.next().unwrap_or_else(||
-        "pkcs11:slot-id=0;object=demo-rsa;pin-value=1234".to_string());
+    let uri = args
+        .next()
+        .unwrap_or_else(|| "pkcs11:slot-id=0;object=demo-rsa;pin-value=1234".to_string());
 
     // Set up the WASI directory layout softhsm2 expects: /config/
     // (read-only conf) and /data/tokens/ (read-write token storage).
-    let run = std::env::temp_dir()
-        .join(format!("pkcs11-bridge-harness-{}", std::process::id()));
-    let cfg_dir  = run.join("config");
+    let run = std::env::temp_dir().join(format!("pkcs11-bridge-harness-{}", std::process::id()));
+    let cfg_dir = run.join("config");
     let data_dir = run.join("data");
     std::fs::create_dir_all(&cfg_dir)?;
     std::fs::create_dir_all(data_dir.join("tokens"))?;
@@ -84,82 +204,123 @@ fn main() -> Result<()> {
         .with_context(|| format!("reading softhsm conf at {}", conf_path.display()))?;
     std::fs::write(cfg_dir.join("softhsm2-wasi.conf"), conf)?;
 
-    let mut engine_cfg = Config::new();
-    engine_cfg.wasm_component_model(true);
-    let engine = Engine::new(&engine_cfg)?;
-    let component = Component::from_file(&engine, &component_path)
-        .map_err(|e| anyhow!("loading composed component {}: {e}", component_path.display()))?;
+    let component_bytes = std::fs::read(&component_path)
+        .with_context(|| format!("reading component at {}", component_path.display()))?;
 
-    let guest_stderr = MemoryOutputPipe::new(4 << 20);
-    let mut wasi = WasiCtxBuilder::new();
-    wasi.inherit_stdin()
-        .inherit_stdout()
-        .stderr(guest_stderr.clone())
-        .env("SOFTHSM2_CONF", "/config/softhsm2-wasi.conf")
-        .preopened_dir(&cfg_dir,  "/config", DirPerms::READ, FilePerms::READ)?
-        .preopened_dir(&data_dir, "/data",   DirPerms::all(), FilePerms::all())?;
-    let state = State {
-        table: ResourceTable::new(),
-        ctx: wasi.build(),
-    };
+    let runtime = SyncRuntime::new(RuntimeConfig::default())
+        .map_err(|e| anyhow!("initialising wasmos-runtime-wasmtime-v48: {e}"))?;
+    let component = runtime
+        .compile_component(
+            ComponentSource::Bytes {
+                bytes: component_bytes.into(),
+                name: Some("pkcs11-bridge-harness".into()),
+            },
+            Default::default(),
+        )
+        .map_err(|e| anyhow!("compile: {e}"))?;
 
-    let mut linker = Linker::new(&engine);
-    wasmtime_wasi::p2::add_to_linker_sync(&mut linker)?;
-    pkcs11::util::util::add_to_linker::<State, wasmtime::component::HasSelf<State>>(
-        &mut linker, |s| s,
-    )?;
-    let mut store = Store::new(&engine, state);
-    let bindings = Harness::instantiate(&mut store, &component, &linker)?;
-    let backend = bindings.tegmentum_key_backend_key_backend();
+    // WASI env with preopens matching the original harness.
+    let (env, stderr_buf) = WasiEnvironment::sandboxed()
+        .with_env("SOFTHSM2_CONF", "/config/softhsm2-wasi.conf")
+        .with_preopen(Preopen::read_only(&cfg_dir, "/config"))
+        .with_preopen(Preopen::read_write(&data_dir, "/data"))
+        .with_stderr_capture();
 
-    let result = (|| -> Result<()> {
+    let imports = HostPinHost.install_on(HostImports::new());
+
+    let mut instance = runtime
+        .instantiate(
+            &component,
+            ExecutionContext::new()
+                .with_wasi(env)
+                .with_host_imports(imports),
+        )
+        .map_err(|e| anyhow!("instantiate: {e}"))?;
+
+    let mut run_smoke = || -> Result<()> {
         println!("[1] key.new({uri:?})");
-        let key: ResourceAny = backend.key().call_constructor(&mut store, &uri)
-            .map_err(|t| anyhow!("trap during key.new: {t}"))?;
+        let mut results = instance
+            .call_export(
+                &format!("{KEY_BACKEND_IFACE}#[constructor]key"),
+                &[Value::String(uri.clone())],
+            )
+            .map_err(|e| anyhow!("key.new: {e}"))?;
+        let key_handle = results
+            .pop()
+            .ok_or_else(|| anyhow!("key.new: expected 1 return, got 0"))?;
+        if !matches!(key_handle, Value::Resource { .. }) {
+            bail!("key.new: expected resource, got {}", key_handle.kind());
+        }
 
         println!("[2] key.algorithm()");
-        let algo = backend.key().call_algorithm(&mut store, key)?;
+        let results = instance
+            .call_export(
+                &format!("{KEY_BACKEND_IFACE}#[method]key.algorithm"),
+                &[key_handle.clone()],
+            )
+            .map_err(|e| anyhow!("key.algorithm: {e}"))?;
+        let algo_value = results
+            .first()
+            .ok_or_else(|| anyhow!("key.algorithm: expected 1 return, got 0"))?;
+        let algo = lift_key_algorithm(algo_value)?;
         println!("    algorithm = {algo:?}");
 
         println!("[3] key.public-key-info()");
-        let spki = backend.key().call_public_key_info(&mut store, key)
-            .map_err(|t| anyhow!("trap: {t}"))?
-            .map_err(|e: kb::BackendError| anyhow!("public_key_info: {e:?}"))?;
+        let results = instance
+            .call_export(
+                &format!("{KEY_BACKEND_IFACE}#[method]key.public-key-info"),
+                &[key_handle.clone()],
+            )
+            .map_err(|e| anyhow!("key.public-key-info: {e}"))?;
+        let spki = lift_result_bytes_or_backend_error(&results[0], "key.public-key-info")?;
         println!("    SPKI = {} bytes", spki.len());
 
         println!("[4] key.sign(message, ECDSA-SHA256 or RSA-PKCS1-SHA256)");
         let message = b"phase-4 pkcs11-bridge end-to-end smoke".to_vec();
-        let mech = match &algo {
-            kb::KeyAlgorithm::Ec(_)  => kb::SignatureMechanism::Ecdsa(kb::DigestAlgorithm::Sha256),
-            kb::KeyAlgorithm::Rsa(_) => kb::SignatureMechanism::RsaPkcs1(kb::DigestAlgorithm::Sha256),
-            other => bail!("unexpected algorithm: {other:?}"),
-        };
-        let signature = backend.key().call_sign(&mut store, key, &message, mech)
-            .map_err(|t| anyhow!("trap: {t}"))?
-            .map_err(|e: kb::BackendError| anyhow!("sign: {e:?}"))?;
+        let mech = build_mech_sha256(algo);
+        let results = instance
+            .call_export(
+                &format!("{KEY_BACKEND_IFACE}#[method]key.sign"),
+                &[
+                    key_handle.clone(),
+                    Value::Bytes(message.clone().into()),
+                    mech,
+                ],
+            )
+            .map_err(|e| anyhow!("key.sign: {e}"))?;
+        let signature = lift_result_bytes_or_backend_error(&results[0], "key.sign")?;
         println!("    signature = {} bytes", signature.len());
 
         println!("[5] verify with openssl-rs against the returned SPKI");
-        let pubkey = openssl::pkey::PKey::public_key_from_der(&spki)
-            .context("SPKI parse")?;
-        let mut verifier = openssl::sign::Verifier::new(
-            openssl::hash::MessageDigest::sha256(), &pubkey)
-            .context("verifier")?;
+        let pubkey =
+            openssl::pkey::PKey::public_key_from_der(&spki).context("SPKI parse")?;
+        let mut verifier =
+            openssl::sign::Verifier::new(openssl::hash::MessageDigest::sha256(), &pubkey)
+                .context("verifier")?;
         verifier.update(&message)?;
         let ok = verifier.verify(&signature).context("verify")?;
         if !ok {
-            bail!("signature did NOT verify under the returned SPKI -- \
-                   pkcs11-bridge mech mapping or SPKI assembly is wrong");
+            bail!(
+                "signature did NOT verify under the returned SPKI -- \
+                 pkcs11-bridge mech mapping or SPKI assembly is wrong"
+            );
         }
         println!("\nOK -- pkcs11-bridge signed via SoftHSM in-sandbox; signature verifies natively.");
         Ok(())
-    })();
+    };
 
-    let logs = guest_stderr.contents();
+    let result = run_smoke();
+
+    let logs = drain_stderr(&stderr_buf);
     if !logs.is_empty() {
         eprintln!("\n--- guest stderr ---");
         eprint!("{}", String::from_utf8_lossy(&logs));
         eprintln!("--- end guest stderr ---");
     }
     result
+}
+
+fn drain_stderr(buf: &Arc<std::sync::Mutex<Vec<u8>>>) -> Vec<u8> {
+    let mut g = buf.lock().expect("stderr capture mutex poisoned");
+    std::mem::take(&mut *g)
 }
