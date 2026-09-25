@@ -1,0 +1,17 @@
+[package]
+name = "wasmos-data-wasmtime"
+version = "0.1.0"
+edition = "2021"
+description = "Tier-1 bridge crate for the database-API deferred plan — wasmtime `ComponentType` / `Lift` / `Lower` derives for the wasmos:data WIT record shapes. Enables the v48 adapter's `HostCallCtxImpl::new_host_stream` override to construct `wasmtime::component::StreamAny` values carrying `wasmos:data.batch` payloads. Kept in a dedicated crate so `wasmos-data` (design invariant §2.1 — wasmtime-free) does not gain a wasmtime dep."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# The abstract data types this bridge mirrors on the wasmtime side.
+wasmos-data = { path = "../wasmos-data" }
+# wasmtime — required for ComponentType / Lift / Lower derives.
+# Pinned to the same major used by the v48 adapter so the
+# derived types share a single wasmtime ABI.
+wasmtime = { workspace = true, features = ["component-model", "runtime"] }

@@ -92,6 +92,57 @@ pub fn install(conn: &Connection, registry: &TabularSourceRegistry) -> Result<()
         })
 }
 
+/// Tier-2 landing — create a DuckDB view that transparently
+/// resolves `SELECT * FROM <name>` to the table function
+/// `wasmos_source('<name>')`. Enables the design §16 use case
+/// (`SELECT p.npi, t.description FROM npi.providers p JOIN
+/// terminology.nucc t ON …`) without needing a native replacement-
+/// scan API — DuckDB's own view rewrite path serves as the
+/// transparent-substitution mechanism.
+///
+/// Call AFTER [`install`] and after the source is registered in
+/// the registry (the view references the vtab + name; either can
+/// come first, but the vtab must be installed on the connection
+/// before the view is queried).
+///
+/// The `qualified_name` must be a valid DuckDB table identifier —
+/// `providers` or `analytics.events`. Names containing quotes /
+/// backslashes reject at DuckDB's own catalog layer.
+pub fn create_view_alias(
+    conn: &Connection,
+    qualified_name: &str,
+) -> Result<(), DatabaseError> {
+    // Escape single quotes in the arg — duckdb-rs's execute doesn't
+    // parameterise CREATE VIEW body strings.
+    let escaped = qualified_name.replace('\'', "''");
+    let sql = format!(
+        "CREATE OR REPLACE VIEW {qualified_name} AS \
+         SELECT * FROM {VTAB_NAME}('{escaped}')"
+    );
+    conn.execute_batch(&sql).map_err(|e| {
+        DatabaseError::new(
+            ErrorCategory::Engine,
+            format!(
+                "wasmos-duckdb tabular-source view create for {qualified_name:?}: {e}"
+            ),
+        )
+    })
+}
+
+/// Register + install the source AND create the view alias in one
+/// call. Convenience for the common "make this source appear as a
+/// regular table" flow.
+pub fn register_with_view(
+    conn: &Connection,
+    registry: &TabularSourceRegistry,
+    qualified_name: impl Into<String>,
+    source: Arc<dyn TabularSource>,
+) -> Result<(), DatabaseError> {
+    let name = qualified_name.into();
+    registry.register(name.clone(), source);
+    create_view_alias(conn, &name)
+}
+
 /// Per-scan bind data — the resolved source + its schema.
 pub struct WasmosSourceBindData {
     schema: Schema,
@@ -105,6 +156,12 @@ pub struct WasmosSourceInitData {
     /// without needing `&mut Self` (duckdb-rs's VTab callbacks take
     /// `&Self`).
     remaining: Mutex<BatchCursor>,
+    /// Tier-2 landing — projection pushdown. Column indices in the
+    /// source schema that DuckDB actually wants. When
+    /// `supports_pushdown = true`, DuckDB tells us the caller's
+    /// SELECT-list here so we materialise only those columns.
+    /// `None` if pushdown wasn't triggered (empty ids from duckdb).
+    projected_columns: Vec<usize>,
 }
 
 struct BatchCursor {
@@ -156,12 +213,38 @@ impl VTab for WasmosSourceVTab {
             return Err("wasmos_source: bind data missing at init".into());
         }
         let bind_data = unsafe { &*bind_ptr };
-        let batches = bind_data
-            .source
-            .scan(&ScanRequest::default())
-            .map_err(|e| e.to_string())?;
+
+        // Tier-2 landing — projection pushdown. Ask DuckDB which
+        // columns of the source schema it actually needs; pass
+        // them as ScanRequest.projection so the source can skip
+        // materialising unwanted columns.
+        let raw_ids = init.get_column_indices();
+        let projected_columns: Vec<usize> =
+            raw_ids.iter().map(|&i| i as usize).collect();
+        let projection_names: Option<Vec<String>> = if projected_columns.is_empty() {
+            None
+        } else {
+            Some(
+                projected_columns
+                    .iter()
+                    .filter_map(|&ix| {
+                        bind_data
+                            .schema
+                            .columns
+                            .get(ix)
+                            .map(|c| c.name.clone())
+                    })
+                    .collect(),
+            )
+        };
+        let scan_request = ScanRequest {
+            projection: projection_names,
+            ..ScanRequest::default()
+        };
+        let batches = bind_data.source.scan(&scan_request).map_err(|e| e.to_string())?;
         Ok(WasmosSourceInitData {
             remaining: Mutex::new(BatchCursor::new(batches)),
+            projected_columns,
         })
     }
 
@@ -172,11 +255,24 @@ impl VTab for WasmosSourceVTab {
         let bind_data: &WasmosSourceBindData = func.get_bind_data();
         let init_data: &WasmosSourceInitData = func.get_init_data();
 
-        let column_count = bind_data.schema.columns.len();
-        // DuckDB's flat vectors report a common capacity (typically
-        // 2048, `duckdb_vector_size`); use one column's capacity as
-        // the write budget for the chunk.
-        let capacity = if column_count == 0 {
+        // Tier-2 pushdown: when init_data.projected_columns is
+        // populated, DuckDB's output chunk has one column per
+        // projected id (in that order). The source's `scan()` was
+        // asked to project too, so its batches carry the same
+        // column count in the same order — we can index into them
+        // linearly.
+        let (proj_indices, output_column_count) = if init_data.projected_columns.is_empty() {
+            (
+                (0..bind_data.schema.columns.len()).collect::<Vec<_>>(),
+                bind_data.schema.columns.len(),
+            )
+        } else {
+            (
+                init_data.projected_columns.clone(),
+                init_data.projected_columns.len(),
+            )
+        };
+        let capacity = if output_column_count == 0 {
             0
         } else {
             output.flat_vector(0).capacity()
@@ -189,7 +285,6 @@ impl VTab for WasmosSourceVTab {
             .map_err(|_| "wasmos_source: cursor mutex poisoned")?;
 
         while rows_written < capacity {
-            // Advance past empty batches.
             while let Some(batch) = cursor.batches.front() {
                 if cursor.row_offset < batch.row_count as usize {
                     break;
@@ -206,10 +301,17 @@ impl VTab for WasmosSourceVTab {
             if take == 0 {
                 break;
             }
-            for col_ix in 0..column_count {
-                let col = &batch.columns[col_ix];
-                let col_meta = &bind_data.schema.columns[col_ix];
-                let mut vec = output.flat_vector(col_ix);
+            for out_col_ix in 0..output_column_count {
+                // batch.columns is already in the projected order
+                // (the source respected our ScanRequest.projection),
+                // so out_col_ix indexes it directly. proj_indices
+                // maps back to the SOURCE schema position for
+                // column-type resolution.
+                let batch_col_ix = out_col_ix;
+                let src_col_ix = proj_indices[out_col_ix];
+                let col = &batch.columns[batch_col_ix];
+                let col_meta = &bind_data.schema.columns[src_col_ix];
+                let mut vec = output.flat_vector(out_col_ix);
                 for row_ix in 0..take {
                     let src_ix = cursor.row_offset + row_ix;
                     let out_ix = rows_written + row_ix;
@@ -223,6 +325,12 @@ impl VTab for WasmosSourceVTab {
         }
         output.set_len(rows_written);
         Ok(())
+    }
+
+    fn supports_pushdown() -> bool {
+        // Tier-2 landing — projection pushdown wired through
+        // ScanRequest.projection.
+        true
     }
 
     fn parameters() -> Option<Vec<LogicalTypeHandle>> {
@@ -456,6 +564,154 @@ mod tests {
             msg.contains("does-not-exist"),
             "unexpected error message: {msg}"
         );
+    }
+
+    #[test]
+    fn projection_pushdown_reaches_source() {
+        // Tier-2 projection pushdown — DuckDB tells us via
+        // InitInfo::get_column_indices which columns the caller's
+        // SELECT actually wants; that maps into
+        // ScanRequest.projection and reaches the source.
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct ProjectionObservingSource {
+            schema: Schema,
+            batches: Vec<Batch>,
+            projection_observations: Arc<Mutex<Vec<Option<Vec<String>>>>>,
+            scan_count: Arc<AtomicUsize>,
+        }
+        impl TabularSource for ProjectionObservingSource {
+            fn schema(&self) -> Schema {
+                self.schema.clone()
+            }
+            fn scan(&self, req: &ScanRequest) -> Result<Vec<Batch>, DatabaseError> {
+                self.scan_count.fetch_add(1, Ordering::SeqCst);
+                self.projection_observations
+                    .lock()
+                    .unwrap()
+                    .push(req.projection.clone());
+                // Materialise only the projected columns from
+                // self.batches, if projection is set.
+                match &req.projection {
+                    None => Ok(self.batches.clone()),
+                    Some(names) => {
+                        let indices: Vec<usize> = names
+                            .iter()
+                            .map(|n| {
+                                self.schema
+                                    .columns
+                                    .iter()
+                                    .position(|c| &c.name == n)
+                                    .expect("projection name must exist")
+                            })
+                            .collect();
+                        let mut projected: Vec<Batch> = Vec::new();
+                        for b in &self.batches {
+                            projected.push(Batch {
+                                row_count: b.row_count,
+                                columns: indices
+                                    .iter()
+                                    .map(|&i| b.columns[i].clone())
+                                    .collect(),
+                            });
+                        }
+                        Ok(projected)
+                    }
+                }
+            }
+        }
+
+        let obs = Arc::new(Mutex::new(Vec::new()));
+        let count = Arc::new(AtomicUsize::new(0));
+        let src = Arc::new(ProjectionObservingSource {
+            schema: Schema {
+                columns: vec![
+                    Column {
+                        name: "id".into(),
+                        data_type: DataType::S64,
+                        nullable: false,
+                    },
+                    Column {
+                        name: "name".into(),
+                        data_type: DataType::String,
+                        nullable: true,
+                    },
+                    Column {
+                        name: "score".into(),
+                        data_type: DataType::F64,
+                        nullable: true,
+                    },
+                ],
+            },
+            batches: vec![Batch {
+                row_count: 2,
+                columns: vec![
+                    ColumnData {
+                        values: vec![Some(DataValue::S64(1)), Some(DataValue::S64(2))],
+                    },
+                    ColumnData {
+                        values: vec![
+                            Some(DataValue::String("a".into())),
+                            Some(DataValue::String("b".into())),
+                        ],
+                    },
+                    ColumnData {
+                        values: vec![Some(DataValue::F64(1.5)), Some(DataValue::F64(2.5))],
+                    },
+                ],
+            }],
+            projection_observations: Arc::clone(&obs),
+            scan_count: Arc::clone(&count),
+        });
+        let backend = DuckdbBackend::open(&DuckdbConfig::in_memory()).unwrap();
+        let registry = TabularSourceRegistry::new();
+        registry.register("wide", src);
+        let conn = backend.open_fresh_connection().unwrap();
+        install(&conn, &registry).unwrap();
+
+        // Query only two of the three columns — DuckDB should
+        // push the projection down to our source.
+        let mut stmt = conn
+            .prepare("SELECT id, score FROM wasmos_source('wide') ORDER BY id")
+            .unwrap();
+        let mut rows = stmt.query([]).unwrap();
+        let mut collected: Vec<(i64, f64)> = Vec::new();
+        while let Some(row) = rows.next().unwrap() {
+            collected.push((row.get(0).unwrap(), row.get(1).unwrap()));
+        }
+        assert_eq!(collected, vec![(1, 1.5), (2, 2.5)]);
+
+        // Verify the source received a projection request naming
+        // exactly the columns DuckDB asked for.
+        let observations = obs.lock().unwrap();
+        assert_eq!(observations.len(), 1);
+        let projection = observations[0]
+            .as_ref()
+            .expect("expected DuckDB to push down a projection");
+        assert_eq!(*projection, vec!["id".to_string(), "score".to_string()]);
+    }
+
+    #[test]
+    fn view_alias_supports_transparent_select() {
+        // Tier-2 landing — CREATE VIEW substitutes for a real
+        // replacement-scan surface, delivering the "SELECT * FROM
+        // foo" transparent shape design §16 called for.
+        let backend = DuckdbBackend::open(&DuckdbConfig::in_memory()).unwrap();
+        let registry = TabularSourceRegistry::new();
+        let conn = backend.open_fresh_connection().unwrap();
+        install(&conn, &registry).unwrap();
+        register_with_view(&conn, &registry, "providers", make_source()).unwrap();
+        // NOTE the query names the view directly — no
+        // `wasmos_source(...)` in the SQL.
+        let mut stmt = conn
+            .prepare("SELECT id FROM providers ORDER BY id")
+            .unwrap();
+        let mut rows = stmt.query([]).unwrap();
+        let mut collected: Vec<i64> = Vec::new();
+        while let Some(row) = rows.next().unwrap() {
+            collected.push(row.get(0).unwrap());
+        }
+        assert_eq!(collected, vec![1, 2, 3]);
     }
 
     #[test]

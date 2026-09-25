@@ -12,6 +12,9 @@ crate-type = ["rlib"]
 # Rust mirror of wasmos:data — the source-side types we convert
 # to/from Arrow.
 wasmos-data = { path = "../wasmos-data" }
+# For the `stream_arrow_batches` helper (Tier-2.4) which produces
+# a `new_host_stream` producer from an ArrowBatch iterator.
+wasmos-runtime-api = { path = "../../runtime/api" }
 # Arrow-rs — the columnar library. Pinned to a version compatible
 # with duckdb-rs 1.10505's arrow dep to avoid dep-graph split when
 # both crates end up in the same workspace. Feature-gated: the

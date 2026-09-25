@@ -363,6 +363,92 @@ async fn compat_host_prepare_and_statement_execute_flow() {
 }
 
 #[tokio::test]
+async fn compat_host_statement_fails_over_when_bound_engine_detached() {
+    // Tier-2 landing — engine failover. Prepare a statement while
+    // both engines are attached; detach the bound engine; execute
+    // and observe the statement re-bind to the surviving engine.
+    use std::sync::Arc;
+    use wasmos_duckdb::{DuckdbBackend, DuckdbConfig};
+    use wasmos_sql_compat::Router;
+
+    let sqlite = Arc::new(SqliteBackend::open(&SqliteConfig::in_memory()).unwrap());
+    let duckdb = Arc::new(DuckdbBackend::open(&DuckdbConfig::in_memory()).unwrap());
+    // Router defaults to Sqlite; add both backends so both prepare
+    // + failover paths succeed.
+    let router = Arc::new(
+        Router::new(SchemaRouter::new(Engine::Sqlite))
+            .with_sqlite(Arc::clone(&sqlite))
+            .with_duckdb(Arc::clone(&duckdb)),
+    );
+    let host = WasmosSqlCompatHost::new(Arc::clone(&router));
+    let state = Arc::new(Mutex::new(StubCtxState::default()));
+
+    let conn = ok_resource(call(&host, &state, "open", vec![]).await);
+    // Create the same table on BOTH engines so the failover query
+    // returns identical results.
+    sqlite
+        .execute("CREATE TABLE t (n INTEGER)", &[])
+        .unwrap();
+    sqlite
+        .execute(
+            "INSERT INTO t VALUES (?1)",
+            &[wasmos_data::Value::S64(11)],
+        )
+        .unwrap();
+    duckdb
+        .execute("CREATE TABLE t (n INTEGER)", &[])
+        .unwrap();
+    duckdb
+        .execute(
+            "INSERT INTO t VALUES (?)",
+            &[wasmos_data::Value::S32(11)],
+        )
+        .unwrap();
+
+    // Prepare — routes to Sqlite (SchemaRouter's default).
+    let stmt = ok_resource(
+        call(
+            &host,
+            &state,
+            "[method]connection.prepare",
+            vec![conn.clone(), Value::String("SELECT n FROM t".into())],
+        )
+        .await,
+    );
+
+    // Sanity — first execute runs against Sqlite successfully.
+    let out1 = call(
+        &host,
+        &state,
+        "[method]statement.execute",
+        vec![stmt.clone(), Value::List(vec![])],
+    )
+    .await;
+    assert!(matches!(out1, Value::Result(Ok(Some(_)))));
+
+    // Take Sqlite offline — statement is now bound to an
+    // unavailable engine.
+    router.detach_engine(Engine::Sqlite);
+
+    // Execute again — the compat host should observe the missing
+    // Sqlite backend, fail over to DuckDB, and return results.
+    let out2 = call(
+        &host,
+        &state,
+        "[method]statement.execute",
+        vec![stmt, Value::List(vec![])],
+    )
+    .await;
+    match out2 {
+        Value::Result(Ok(Some(inner))) => match *inner {
+            Value::Record(_) => {} // query-result — good
+            other => panic!("expected record, got {other:?}"),
+        },
+        other => panic!("expected ok, got {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn compat_host_prepare_defers_syntax_errors_to_execute() {
     // The compat prepare stashes SQL text + bound engine without
     // an upfront parse (see the note in dispatch_prepare). Syntax

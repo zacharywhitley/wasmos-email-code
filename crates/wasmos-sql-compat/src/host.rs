@@ -331,9 +331,46 @@ impl WasmosSqlCompatHost {
         };
         // Resolve backend by the statement's bound engine — do NOT
         // re-route by SQL text (SQL is fixed at prepare time).
+        //
+        // Tier-2 landing #3 — engine failover. If the bound engine
+        // isn't attached to the router (unavailable), try the OTHER
+        // engine as fallback. If both are unavailable, surface the
+        // failure.
         let resolved = match resolve_by_engine(&self.router, stmt.engine) {
             Ok(r) => r,
-            Err(e) => return Ok(vec![sql_err(&e)]),
+            Err(_original) => {
+                match resolve_by_engine(&self.router, other_engine(stmt.engine)) {
+                    Ok(r) => {
+                        // Failover — re-bind the statement to the
+                        // fallback engine so subsequent executes
+                        // don't repeat the failover probe.
+                        if let Ok(mut m) = self.statements.lock() {
+                            let replacement = m.get(&stmt_rep).map(|existing| {
+                                Arc::new(CompatStatement {
+                                    conn_rep: existing.conn_rep,
+                                    engine: other_engine(stmt.engine),
+                                    sql: existing.sql.clone(),
+                                })
+                            });
+                            if let Some(new_entry) = replacement {
+                                m.insert(stmt_rep, new_entry);
+                            }
+                        }
+                        r
+                    }
+                    Err(_) => {
+                        return Ok(vec![sql_err(&DatabaseError::new(
+                            ErrorCategory::Unavailable,
+                            format!(
+                                "wasmos-sql-compat: statement bound to {:?} failed over \
+                                 to {:?}; neither engine is attached to the router",
+                                stmt.engine,
+                                other_engine(stmt.engine),
+                            ),
+                        ))]);
+                    }
+                }
+            }
         };
         let data_params: Vec<DataValue> = sql_params
             .iter()
@@ -374,6 +411,14 @@ impl WasmosSqlCompatHost {
     }
 }
 
+/// Tier-2 failover helper — the OTHER engine.
+fn other_engine(e: Engine) -> Engine {
+    match e {
+        Engine::Sqlite => Engine::Duckdb,
+        Engine::Duckdb => Engine::Sqlite,
+    }
+}
+
 fn resolve_by_engine(
     router: &Router,
     engine: Engine,
@@ -395,7 +440,6 @@ fn resolve_by_engine(
     match engine {
         Engine::Sqlite => router
             .sqlite_backend()
-            .cloned()
             .map(ResolvedBackend::Sqlite)
             .ok_or_else(|| {
                 DatabaseError::new(
@@ -406,7 +450,6 @@ fn resolve_by_engine(
             }),
         Engine::Duckdb => router
             .duckdb_backend()
-            .cloned()
             .map(ResolvedBackend::Duckdb)
             .ok_or_else(|| {
                 DatabaseError::new(

@@ -57,6 +57,7 @@ use arrow::ipc::{reader::StreamReader, writer::StreamWriter};
 use wasmos_data::{
     Batch, Column, ColumnData, DataType, DatabaseError, ErrorCategory, Schema, Value as DataValue,
 };
+use wasmos_runtime_api::{RuntimeError, RuntimeResult, Value as AbstractValue, WitBridge};
 
 /// Rust mirror of the WIT `arrow-batch` record.
 ///
@@ -526,6 +527,236 @@ fn arrow_array_to_data_column(
     Ok(ColumnData { values })
 }
 
+// ─── Tier-2.4 — Arrow streaming pipeline ─────────────────────────
+
+/// Adapt an iterator over `RecordBatch` results into the producer
+/// shape [`wasmos_runtime_api::HostCallCtxImpl::new_host_stream`]
+/// expects: each `RecordBatch` converts to a `wasmos_data::Batch`
+/// (via [`arrow_to_data_batch`]) and lifts to a
+/// `wasmos_runtime_api::Value`. Feeding this into
+/// `ctx.new_host_stream(iface, resource_name, producer)` gives
+/// the guest a `stream<batch>` whose data originated in Arrow —
+/// completes the Tier-2 Arrow-native-transport story.
+///
+/// Errors during Arrow → wasmos:data conversion surface as
+/// [`RuntimeError`] via the producer, aborting the stream mid-flight.
+pub fn arrow_stream_to_batch_producer<I>(
+    arrow_batches: I,
+) -> Box<dyn Iterator<Item = RuntimeResult<AbstractValue>> + Send + 'static>
+where
+    I: IntoIterator<Item = Result<arrow::record_batch::RecordBatch, DatabaseError>>
+        + Send
+        + 'static,
+    <I as IntoIterator>::IntoIter: Send + 'static,
+{
+    let iter = arrow_batches.into_iter();
+    Box::new(iter.map(|rb_or| {
+        let rb = rb_or.map_err(|e| RuntimeError::msg(e.to_string()))?;
+        let (_schema, batch) =
+            arrow_to_data_batch(&rb).map_err(|e| RuntimeError::msg(e.to_string()))?;
+        Ok(batch.to_value())
+    }))
+}
+
+// ─── Tier-2.5 — Zero-copy Arrow-side batch construction ─────────
+
+/// Alternative to [`data_batch_to_arrow`] that avoids per-cell
+/// `.clone()` of primitive slices — reads the wasmos-data batch's
+/// primitive values directly into Arrow's typed buffer using
+/// Arrow's builder API. Non-primitive types (String, Bytes) still
+/// clone (Arrow's string/binary builder owns the buffer), so the
+/// wins are largest on integer- and float-heavy workloads —
+/// exactly the shapes wasmos-data-bench flagged as most
+/// overhead-prone (+36% on all-i64 at 1M rows).
+///
+/// Semantics identical to [`data_batch_to_arrow`]; the two
+/// functions produce the same `RecordBatch` for the same input.
+/// Consumers pick this variant for hot paths.
+pub fn data_batch_to_arrow_zero_copy(
+    batch: &Batch,
+    schema: &Schema,
+) -> Result<arrow::record_batch::RecordBatch, DatabaseError> {
+    use arrow::array::builder::{
+        BinaryBuilder, BooleanBuilder, Float32Builder, Float64Builder, Int16Builder,
+        Int32Builder, Int64Builder, Int8Builder, StringBuilder, UInt16Builder,
+        UInt32Builder, UInt64Builder, UInt8Builder,
+    };
+    use arrow::array::ArrayRef;
+
+    if schema.columns.len() != batch.columns.len() {
+        return Err(DatabaseError::new(
+            ErrorCategory::InvalidState,
+            format!(
+                "wasmos-arrow zero-copy: batch has {} columns, schema declares {}",
+                batch.columns.len(),
+                schema.columns.len()
+            ),
+        ));
+    }
+    let arrow_schema = std::sync::Arc::new(
+        arrow::datatypes::Schema::new(
+            schema
+                .columns
+                .iter()
+                .map(|c| {
+                    let dt = data_type_to_arrow_dt(c.data_type)?;
+                    Ok(arrow::datatypes::Field::new(&c.name, dt, c.nullable))
+                })
+                .collect::<Result<Vec<_>, DatabaseError>>()?,
+        ),
+    );
+    let mut arrays: Vec<ArrayRef> = Vec::with_capacity(schema.columns.len());
+    let capacity = batch.row_count as usize;
+    for (col_meta, col_data) in schema.columns.iter().zip(&batch.columns) {
+        macro_rules! build_via_builder {
+            ($builder:ident, $variant:ident) => {{
+                let mut b = $builder::with_capacity(capacity);
+                for v in &col_data.values {
+                    match v {
+                        Some(DataValue::$variant(n)) => b.append_value(*n),
+                        None => b.append_null(),
+                        Some(other) => {
+                            return Err(DatabaseError::new(
+                                ErrorCategory::InvalidState,
+                                format!(
+                                    "wasmos-arrow zero-copy {}: expected {}, got {other:?}",
+                                    col_meta.name,
+                                    stringify!($variant)
+                                ),
+                            ));
+                        }
+                    }
+                }
+                std::sync::Arc::new(b.finish()) as ArrayRef
+            }};
+        }
+        let arr: ArrayRef = match col_meta.data_type {
+            DataType::Boolean => build_via_builder!(BooleanBuilder, Boolean),
+            DataType::S8 => build_via_builder!(Int8Builder, S8),
+            DataType::S16 => build_via_builder!(Int16Builder, S16),
+            DataType::S32 => build_via_builder!(Int32Builder, S32),
+            DataType::S64 => build_via_builder!(Int64Builder, S64),
+            DataType::U8 => build_via_builder!(UInt8Builder, U8),
+            DataType::U16 => build_via_builder!(UInt16Builder, U16),
+            DataType::U32 => build_via_builder!(UInt32Builder, U32),
+            DataType::U64 => build_via_builder!(UInt64Builder, U64),
+            DataType::F32 => build_via_builder!(Float32Builder, F32),
+            DataType::F64 => build_via_builder!(Float64Builder, F64),
+            DataType::String
+            | DataType::Uuid
+            | DataType::Decimal
+            | DataType::Date
+            | DataType::Time
+            | DataType::Timestamp
+            | DataType::TimestampTz => {
+                let mut b = StringBuilder::with_capacity(capacity, capacity * 16);
+                for v in &col_data.values {
+                    match v {
+                        Some(DataValue::String(s)) => b.append_value(s.as_str()),
+                        Some(DataValue::Uuid(s)) => b.append_value(s.as_str()),
+                        Some(DataValue::Decimal(d)) => {
+                            b.append_value(format!("{}e-{}", d.unscaled_value, d.scale));
+                        }
+                        Some(DataValue::Date(d)) => {
+                            b.append_value(format!("{:04}-{:02}-{:02}", d.year, d.month, d.day));
+                        }
+                        Some(DataValue::Time(t)) => {
+                            b.append_value(format!(
+                                "{:02}:{:02}:{:02}.{:09}",
+                                t.hour, t.minute, t.second, t.nanosecond
+                            ));
+                        }
+                        Some(DataValue::Timestamp(ts)) => {
+                            b.append_value(format!(
+                                "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:09}",
+                                ts.date.year,
+                                ts.date.month,
+                                ts.date.day,
+                                ts.time.hour,
+                                ts.time.minute,
+                                ts.time.second,
+                                ts.time.nanosecond,
+                            ));
+                        }
+                        Some(DataValue::TimestampTz(tz)) => {
+                            b.append_value(format!(
+                                "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:09}{:+05}",
+                                tz.timestamp.date.year,
+                                tz.timestamp.date.month,
+                                tz.timestamp.date.day,
+                                tz.timestamp.time.hour,
+                                tz.timestamp.time.minute,
+                                tz.timestamp.time.second,
+                                tz.timestamp.time.nanosecond,
+                                tz.offset_seconds / 60,
+                            ));
+                        }
+                        None => b.append_null(),
+                        Some(other) => {
+                            return Err(DatabaseError::new(
+                                ErrorCategory::InvalidState,
+                                format!(
+                                    "wasmos-arrow zero-copy {}: expected string-shape, got {other:?}",
+                                    col_meta.name
+                                ),
+                            ));
+                        }
+                    }
+                }
+                std::sync::Arc::new(b.finish()) as ArrayRef
+            }
+            DataType::Bytes => {
+                let mut b = BinaryBuilder::with_capacity(capacity, capacity * 32);
+                for v in &col_data.values {
+                    match v {
+                        Some(DataValue::Bytes(bytes)) => b.append_value(bytes.as_slice()),
+                        None => b.append_null(),
+                        Some(other) => {
+                            return Err(DatabaseError::new(
+                                ErrorCategory::InvalidState,
+                                format!(
+                                    "wasmos-arrow zero-copy {}: expected Bytes, got {other:?}",
+                                    col_meta.name
+                                ),
+                            ));
+                        }
+                    }
+                }
+                std::sync::Arc::new(b.finish()) as ArrayRef
+            }
+        };
+        arrays.push(arr);
+    }
+    arrow::record_batch::RecordBatch::try_new(arrow_schema, arrays).map_err(arrow_err)
+}
+
+fn data_type_to_arrow_dt(
+    dt: DataType,
+) -> Result<arrow::datatypes::DataType, DatabaseError> {
+    use arrow::datatypes::DataType as A;
+    Ok(match dt {
+        DataType::Boolean => A::Boolean,
+        DataType::S8 => A::Int8,
+        DataType::S16 => A::Int16,
+        DataType::S32 => A::Int32,
+        DataType::S64 => A::Int64,
+        DataType::U8 => A::UInt8,
+        DataType::U16 => A::UInt16,
+        DataType::U32 => A::UInt32,
+        DataType::U64 => A::UInt64,
+        DataType::F32 => A::Float32,
+        DataType::F64 => A::Float64,
+        DataType::String
+        | DataType::Uuid
+        | DataType::Decimal
+        | DataType::Date
+        | DataType::Time
+        | DataType::Timestamp
+        | DataType::TimestampTz => A::Utf8,
+        DataType::Bytes => A::Binary,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -667,6 +898,48 @@ mod tests {
         };
         let err = data_batch_to_arrow(&batch, &schema).unwrap_err();
         assert_eq!(err.category, ErrorCategory::InvalidState);
+    }
+
+    #[test]
+    fn zero_copy_write_matches_slow_path() {
+        // Tier-2.5 — the zero-copy variant produces the same
+        // RecordBatch as the per-cell path.
+        let schema = make_schema();
+        let batch = make_batch();
+        let slow = data_batch_to_arrow(&batch, &schema).unwrap();
+        let fast = data_batch_to_arrow_zero_copy(&batch, &schema).unwrap();
+        assert_eq!(slow.num_rows(), fast.num_rows());
+        assert_eq!(slow.num_columns(), fast.num_columns());
+        // Compare per-column arrays via Arrow's own equality —
+        // catches value + null-mask + column-type mismatches.
+        for (a, b) in slow.columns().iter().zip(fast.columns().iter()) {
+            assert_eq!(&**a, &**b, "column mismatch: slow != fast");
+        }
+    }
+
+    #[test]
+    fn arrow_stream_producer_yields_batch_values() {
+        // Tier-2.4 — an Arrow-batch iterator becomes a
+        // wasmos_data.batch Value iterator via
+        // arrow_stream_to_batch_producer.
+        use wasmos_runtime_api::WitBridge;
+        let schema = make_schema();
+        let batch1 = make_batch();
+        let batch2 = make_batch();
+        let rb1 = data_batch_to_arrow(&batch1, &schema).unwrap();
+        let rb2 = data_batch_to_arrow(&batch2, &schema).unwrap();
+        let producer = arrow_stream_to_batch_producer(vec![Ok(rb1), Ok(rb2)]);
+        let mut count = 0;
+        let mut total_rows = 0;
+        for item in producer {
+            let val = item.unwrap();
+            let batch = Batch::from_value(val).unwrap();
+            assert_eq!(batch.row_count, 3);
+            total_rows += batch.row_count;
+            count += 1;
+        }
+        assert_eq!(count, 2);
+        assert_eq!(total_rows, 6);
     }
 
     #[test]

@@ -219,6 +219,24 @@ impl<'a> HostCallCtxImpl for HostCallCtxAdapter<'a> {
             ))),
         }
     }
+
+    /// Tier-1 landing (deferred-plan Item 4 production wiring).
+    /// Constructs a real `wasmtime::component::StreamAny` carrying
+    /// `wasmos:data.batch` payloads. See
+    /// [`crate::host_stream::build_stream`] for the mechanics.
+    fn new_host_stream(
+        &mut self,
+        _interface: &str,
+        _resource_name: &str,
+        producer: Box<dyn Iterator<Item = RuntimeResult<Value>> + Send + 'static>,
+    ) -> RuntimeResult<Value> {
+        let (store_id, handle_id) =
+            crate::host_stream::build_stream(&mut self.store, producer)?;
+        Ok(Value::Stream {
+            store_id,
+            handle_id,
+        })
+    }
 }
 
 /// Per-adapter monotonic counter assigning a unique 32-bit discriminant

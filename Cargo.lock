@@ -6846,6 +6846,7 @@ version = "0.1.0"
 dependencies = [
  "arrow 56.2.1",
  "wasmos-data",
+ "wasmos-runtime-api",
 ]
 
 [[package]]
@@ -7188,6 +7189,14 @@ dependencies = [
  "rusqlite",
  "wasmos-data",
  "wasmos-sqlite",
+]
+
+[[package]]
+name = "wasmos-data-wasmtime"
+version = "0.1.0"
+dependencies = [
+ "wasmos-data",
+ "wasmtime 48.0.1",
 ]
 
 [[package]]
@@ -7692,6 +7701,8 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "wasmos-data",
+ "wasmos-data-wasmtime",
  "wasmos-runtime-api",
  "wasmos-runtime-conformance",
  "wasmparser 0.253.0",

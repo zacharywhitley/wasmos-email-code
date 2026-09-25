@@ -188,11 +188,21 @@ impl SchemaRouter {
 /// to hold onto (and reach for) both engine services. When only
 /// one engine is registered, the other side is `None` — routing to
 /// the absent engine surfaces as [`RouteError::EngineUnavailable`].
+///
+/// The backend slots are held behind `Mutex<Option<...>>` so
+/// operators can detach an engine at runtime — powers the Tier-2
+/// prepared-statement failover in `wasmos-sql-compat`'s compat
+/// host (a statement bound to a now-detached engine falls over to
+/// the other engine on next execute).
 #[derive(Clone)]
 pub struct Router {
     schema_router: SchemaRouter,
-    sqlite: Option<Arc<wasmos_sqlite::SqliteBackend>>,
-    duckdb: Option<Arc<wasmos_duckdb::DuckdbBackend>>,
+    inner: Arc<RouterInner>,
+}
+
+struct RouterInner {
+    sqlite: std::sync::Mutex<Option<Arc<wasmos_sqlite::SqliteBackend>>>,
+    duckdb: std::sync::Mutex<Option<Arc<wasmos_duckdb::DuckdbBackend>>>,
 }
 
 /// Reasons a route lookup can fail.
@@ -235,21 +245,34 @@ impl Router {
     pub fn new(schema_router: SchemaRouter) -> Self {
         Self {
             schema_router,
-            sqlite: None,
-            duckdb: None,
+            inner: Arc::new(RouterInner {
+                sqlite: std::sync::Mutex::new(None),
+                duckdb: std::sync::Mutex::new(None),
+            }),
         }
     }
 
     /// Attach a SQLite backend.
-    pub fn with_sqlite(mut self, backend: Arc<wasmos_sqlite::SqliteBackend>) -> Self {
-        self.sqlite = Some(backend);
+    pub fn with_sqlite(self, backend: Arc<wasmos_sqlite::SqliteBackend>) -> Self {
+        *self.inner.sqlite.lock().unwrap() = Some(backend);
         self
     }
 
     /// Attach a DuckDB backend.
-    pub fn with_duckdb(mut self, backend: Arc<wasmos_duckdb::DuckdbBackend>) -> Self {
-        self.duckdb = Some(backend);
+    pub fn with_duckdb(self, backend: Arc<wasmos_duckdb::DuckdbBackend>) -> Self {
+        *self.inner.duckdb.lock().unwrap() = Some(backend);
         self
+    }
+
+    /// Detach an engine at runtime. Powers the Tier-2 prepared-
+    /// statement failover: an operator taking one engine offline
+    /// causes statements bound to it to fail over to the other
+    /// engine on next execute.
+    pub fn detach_engine(&self, engine: Engine) {
+        match engine {
+            Engine::Sqlite => *self.inner.sqlite.lock().unwrap() = None,
+            Engine::Duckdb => *self.inner.duckdb.lock().unwrap() = None,
+        }
     }
 
     /// The routing rule set.
@@ -260,14 +283,14 @@ impl Router {
     /// Direct handle to the sqlite backend, if attached. Used by
     /// the compat host's statement.execute to dispatch by the
     /// statement's bound engine (Category-2 follow-on #5).
-    pub fn sqlite_backend(&self) -> Option<&Arc<wasmos_sqlite::SqliteBackend>> {
-        self.sqlite.as_ref()
+    pub fn sqlite_backend(&self) -> Option<Arc<wasmos_sqlite::SqliteBackend>> {
+        self.inner.sqlite.lock().ok().and_then(|g| g.clone())
     }
 
     /// Direct handle to the duckdb backend, if attached. Peer of
     /// [`Self::sqlite_backend`].
-    pub fn duckdb_backend(&self) -> Option<&Arc<wasmos_duckdb::DuckdbBackend>> {
-        self.duckdb.as_ref()
+    pub fn duckdb_backend(&self) -> Option<Arc<wasmos_duckdb::DuckdbBackend>> {
+        self.inner.duckdb.lock().ok().and_then(|g| g.clone())
     }
 
     /// Resolve `schema_or_table` to an engine + backend.
@@ -275,13 +298,11 @@ impl Router {
         let engine = self.schema_router.route(schema_or_table);
         match engine {
             Engine::Sqlite => self
-                .sqlite
-                .clone()
+                .sqlite_backend()
                 .map(ResolvedBackend::Sqlite)
                 .ok_or(RouteError::EngineUnavailable { engine }),
             Engine::Duckdb => self
-                .duckdb
-                .clone()
+                .duckdb_backend()
                 .map(ResolvedBackend::Duckdb)
                 .ok_or(RouteError::EngineUnavailable { engine }),
         }

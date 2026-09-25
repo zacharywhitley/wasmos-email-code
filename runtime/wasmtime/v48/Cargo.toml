@@ -26,6 +26,14 @@ crate-type = ["rlib"]
 # translate wasmos-runtime-api operations into wasmtime operations.
 wasmos-runtime-api = { workspace = true }
 
+# Tier-1 bridge — wasmtime `ComponentType` / `Lift` / `Lower`
+# derives for the wasmos:data record shapes, so this adapter's
+# `HostCallCtxImpl::new_host_stream` override can construct a
+# real `wasmtime::component::StreamAny<WireBatch>`. Own crate
+# so `wasmos-data` stays wasmtime-free per §2.1.
+wasmos-data = { path = "../../../crates/wasmos-data" }
+wasmos-data-wasmtime = { path = "../../../crates/wasmos-data-wasmtime" }
+
 # The one crate in the workspace (alongside the future
 # wasmos-runtime-wasmtime-edge + wasmos-runtime-wasmtime-native) that
 # is authorised to depend on wasmtime directly. The CI dependency-
