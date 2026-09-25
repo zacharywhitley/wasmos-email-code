@@ -2378,83 +2378,168 @@ fn emit_outer_import_wrapper_component(
     // order matches emission order.  Sorted `(interface_name,
     // resource_name)` iteration keeps the wrapper bytes byte-
     // identical across compose runs.
-    let mut wrapper_resource_registry = WrapperResourceRegistry::new();
-    {
-        let e_mixed_names = compute_mixed_shape_names(&source_shapes, &plan_order);
-        // Collect unique (interface, resource) pairs first, sorted,
-        // so both allocation and emission are deterministic and
-        // aligned.
-        let mut pending: std::collections::BTreeSet<(String, String)> =
-            std::collections::BTreeSet::new();
-        for import_name in &e_mixed_names {
-            for sid in &plan_order {
-                let Some(bytes) = blob_bytes.get(sid) else {
-                    continue;
-                };
-                for export in extract_subresource_exports(bytes, import_name) {
-                    pending.insert((import_name.clone(), export.resource_name));
+    // Slice E stage 6 (2026-09-25): anchor-first pre-planning.
+    //
+    // Slice E stage 5 originally emitted `wasmos-canonical-*`
+    // abstract sub-resource IMPORTS at wrapper top-level, giving
+    // canonical resources both names and the abstract bound
+    // wasmparser requires — but at the cost of adding new imports
+    // the outer caller has to satisfy.  Stage 6 removes that
+    // burden: it emits divergent imports in TOPOLOGICAL ORDER
+    // (anchors first, dependents after), and after each anchor's
+    // real import, emits `alias export $instance "resource"` to
+    // project the anchor's SubResource declarations into named
+    // wrapper-scope type slots.  Dependent imports' bodies
+    // alias-outer to those named slots.  No new synthetic imports;
+    // no external satisfier needed.
+    //
+    // This block PRE-PLANS the emit layout without emitting
+    // anything.  Slot assignments are pre-computed so the
+    // `wrapper_resource_registry` can be populated BEFORE
+    // `try_synthesize_all_shared_unions` runs — Slice E stage 2's
+    // alias-outer rewrite reads the registry when it processes
+    // dependent-interface bodies.
+    let e_mixed_names = compute_mixed_shape_names(&source_shapes, &plan_order);
+    // Collect anchor pairs `(interface_name, resource_name)` for
+    // each divergent import.  An anchor is where the SubResource
+    // is DECLARED — i.e. an interface `iface` whose body has an
+    // `Export { ty: Type(SubResource) }` decl for `res` in some
+    // candidate.  This is the same set stage 5 collected.
+    let mut anchor_resources_by_iface: std::collections::BTreeMap<
+        String,
+        std::collections::BTreeSet<String>,
+    > = std::collections::BTreeMap::new();
+    for import_name in &e_mixed_names {
+        for sid in &plan_order {
+            let Some(bytes) = blob_bytes.get(sid) else {
+                continue;
+            };
+            for export in extract_subresource_exports(bytes, import_name) {
+                anchor_resources_by_iface
+                    .entry(import_name.clone())
+                    .or_default()
+                    .insert(export.resource_name);
+            }
+        }
+    }
+    // Compute inter-interface dependencies: for each divergent
+    // import `X`, the set of OTHER divergent imports whose
+    // SubResources X's body references via alias-outer.  Detect
+    // by walking each candidate's `X` import body and, for every
+    // `Alias(Outer{count:1, kind:Type, index:N})`, resolving `N`
+    // to a `(iface, res)` pair via
+    // `resolve_top_level_subresource_alias`.  When `iface != X`,
+    // X depends on iface.
+    let mut deps_by_iface: std::collections::BTreeMap<
+        String,
+        std::collections::BTreeSet<String>,
+    > = std::collections::BTreeMap::new();
+    for iface in anchor_resources_by_iface.keys() {
+        let entry = deps_by_iface.entry(iface.clone()).or_default();
+        for sid in &plan_order {
+            let Some(bytes) = blob_bytes.get(sid) else {
+                continue;
+            };
+            let Some((decls, _outer)) = extract_named_import_instance_body(bytes, iface)
+                .ok()
+                .flatten()
+            else {
+                continue;
+            };
+            for decl in decls.iter() {
+                if let wasmparser::InstanceTypeDeclaration::Alias(
+                    wasmparser::ComponentAlias::Outer {
+                        kind: wasmparser::ComponentOuterAliasKind::Type,
+                        count: 1,
+                        index,
+                    },
+                ) = decl
+                {
+                    if let Some((dep_iface, _)) =
+                        resolve_top_level_subresource_alias(bytes, *index)
+                    {
+                        if dep_iface != *iface
+                            && anchor_resources_by_iface.contains_key(&dep_iface)
+                        {
+                            entry.insert(dep_iface);
+                        }
+                    }
                 }
             }
         }
-        for (iface, res) in pending {
-            // Slice E stage 5 (2026-09-25): emit an abstract
-            // sub-resource IMPORT rather than a fresh LOCAL
-            // resource type.  wasmparser rejects "local resource
-            // type found in imports" when a wrapper-scope
-            // `(type (resource (rep i32)))` is targeted by an
-            // instance-import body's alias-outer chain — imports
-            // may only reference NAMED abstract resource types.
-            // An `(import "N" (type (sub resource)))` gives the
-            // canonical resource both a name AND the abstract
-            // sub-resource bound wasmparser demands.
-            //
-            // Name shape: a kebab-case-safe join of iface and
-            // resource that satisfies the component-model extern-
-            // name grammar (letters, digits, `-`, single `_` for
-            // segment separation).  The `wasmos-canonical-` prefix
-            // uniquely marks these as wasmos-compose-synthesized
-            // so downstream tooling can distinguish them from
-            // user-facing imports.  Colons/slashes/at-signs in the
-            // interface name and hashes in the resource name are
-            // all replaced with `_` — the encoding is total (every
-            // valid interface+resource pair produces a valid
-            // extern name) and reversible enough for diagnostics.
-            //
-            // Consequence: the wrapper's outer compose now needs
-            // a satisfier for each canonical.  The intended
-            // satisfaction path is a "canonical-resource-plug"
-            // helper the outer compose emits — it aliases the
-            // canonicals to the appropriate real
-            // `wasi:io/streams#input-stream` etc. resources
-            // provided by the real satisfier components.  Not
-            // wired yet; this landing is the wrapper-side shape
-            // change (unblocks wasmparser validation), the plug
-            // is Slice E stage 6.
-            let sanitize = |s: &str| {
-                s.chars()
-                    .map(|c| match c {
-                        '/' | ':' | '@' | '.' | '#' => '-',
-                        c if c.is_ascii_alphanumeric() || c == '-' => c,
-                        _ => '-',
-                    })
-                    .collect::<String>()
+    }
+    // Topological sort: anchors before dependents.  Kahn's
+    // algorithm, tie-break alphabetically for determinism.
+    let mut topo_order: Vec<String> = Vec::new();
+    {
+        let mut remaining: std::collections::BTreeMap<
+            String,
+            std::collections::BTreeSet<String>,
+        > = deps_by_iface.clone();
+        while !remaining.is_empty() {
+            // Find any interface with no remaining deps.  Sorted
+            // by name for deterministic output.
+            let ready: Option<String> = remaining
+                .iter()
+                .find(|(_, deps)| deps.is_empty())
+                .map(|(k, _)| k.clone());
+            let Some(next) = ready else {
+                // Cycle detected — degrade gracefully to
+                // alphabetical (stage 5 behavior) so the caller
+                // still gets a wrapper, even if resource identity
+                // isn't preserved across the cycle.
+                let mut leftover: Vec<String> = remaining.keys().cloned().collect();
+                leftover.sort();
+                topo_order.extend(leftover);
+                break;
             };
-            let import_name = format!(
-                "wasmos-canonical-{}-{}",
-                sanitize(&iface),
-                sanitize(&res)
-            );
-            let mut imp_section = wasm_encoder::ComponentImportSection::new();
-            imp_section.import(
-                &import_name,
-                wasm_encoder::ComponentTypeRef::Type(
-                    wasm_encoder::TypeBounds::SubResource,
-                ),
-            );
-            out.section(&imp_section);
-            let assigned_idx = kind_counters.type_;
-            kind_counters.type_ = kind_counters.type_.saturating_add(1);
-            wrapper_resource_registry.register_or_reuse(&iface, &res, || assigned_idx);
+            topo_order.push(next.clone());
+            remaining.remove(&next);
+            for deps in remaining.values_mut() {
+                deps.remove(&next);
+            }
+        }
+    }
+    // Plan the wrapper slot layout for the topological emit
+    // sequence.  For each interface in order:
+    //   * synth_type_slot  — the ComponentType section slot the
+    //                        synthesized instance-type takes.
+    //   * import_inst_slot — the instance index the import gets.
+    //   * alias_export_slots[res] — the wrapper type slot each
+    //                               anchored resource's
+    //                               `alias export` occupies.
+    // Populate `wrapper_resource_registry` with the alias-export
+    // slots so downstream synth's Slice E stage 2 rewrite targets
+    // them.
+    let mut wrapper_resource_registry = WrapperResourceRegistry::new();
+    let mut planned_import_inst_slot: std::collections::BTreeMap<String, u32> =
+        std::collections::BTreeMap::new();
+    let mut planned_synth_type_slot: std::collections::BTreeMap<String, u32> =
+        std::collections::BTreeMap::new();
+    let mut planned_alias_type_slots: std::collections::BTreeMap<
+        (String, String),
+        u32,
+    > = std::collections::BTreeMap::new();
+    {
+        let mut next_type = kind_counters.type_;
+        let mut next_inst = kind_counters.instance;
+        for iface in &topo_order {
+            let synth_slot = next_type;
+            next_type = next_type.saturating_add(1);
+            planned_synth_type_slot.insert(iface.clone(), synth_slot);
+            let inst_slot = next_inst;
+            next_inst = next_inst.saturating_add(1);
+            planned_import_inst_slot.insert(iface.clone(), inst_slot);
+            if let Some(resources) = anchor_resources_by_iface.get(iface) {
+                for res in resources {
+                    let alias_slot = next_type;
+                    next_type = next_type.saturating_add(1);
+                    planned_alias_type_slots
+                        .insert((iface.clone(), res.clone()), alias_slot);
+                    wrapper_resource_registry
+                        .register_or_reuse(iface, res, || alias_slot);
+                }
+            }
         }
     }
 
@@ -2532,10 +2617,35 @@ fn emit_outer_import_wrapper_component(
     // Sorted iteration keeps the emit-key deterministic — the same
     // plan produces the same wrapper bytes.
     if !synthesized_unions.is_empty() {
-        let mut sorted_names: Vec<&String> = synthesized_unions.keys().collect();
-        sorted_names.sort();
-        for name in sorted_names {
-            let inst = synthesized_unions.get(name).expect("key iterated above");
+        // Slice E stage 6 (2026-09-25): emit divergent imports in
+        // TOPOLOGICAL order (anchors before dependents), and
+        // after each anchor, emit `alias export` decls to project
+        // its SubResource declarations into named wrapper-scope
+        // type slots.  Dependent bodies' alias-outers target
+        // those slots (populated in `wrapper_resource_registry`
+        // during the pre-planning block above).
+        //
+        // The topological order was pre-computed in `topo_order`;
+        // any interface in `synthesized_unions` not in `topo_order`
+        // (shouldn't happen — same source, but be robust) trails
+        // in alphabetical order.
+        let mut names_in_topo: Vec<String> = topo_order
+            .iter()
+            .filter(|n| synthesized_unions.contains_key(*n))
+            .cloned()
+            .collect();
+        let mut extras: Vec<String> = synthesized_unions
+            .keys()
+            .filter(|n| !topo_order.contains(*n))
+            .cloned()
+            .collect();
+        extras.sort();
+        names_in_topo.extend(extras);
+
+        for name in &names_in_topo {
+            let inst = synthesized_unions
+                .get(name)
+                .expect("key iterated above");
             // Emit a ComponentType section declaring the union
             // instance type. Its index in the wrapper's type space
             // becomes `kind_counters.type_`.
@@ -2557,6 +2667,33 @@ fn emit_outer_import_wrapper_component(
                 name.clone(),
                 (ComponentExportKind::Instance, imported_instance_idx),
             );
+            // Slice E stage 6: emit `alias export $instance "resource"`
+            // for each anchored resource — populates the wrapper's
+            // top-level named-type namespace with the anchor
+            // interface's SubResource declarations, ready for
+            // dependent interfaces to alias-outer into.  Slots
+            // planned in `planned_alias_type_slots`.
+            if let Some(resources) = anchor_resources_by_iface.get(name) {
+                // Deterministic order (BTreeSet iterates sorted).
+                for res in resources {
+                    let mut alias_section = wasm_encoder::ComponentAliasSection::new();
+                    alias_section.alias(wasm_encoder::Alias::InstanceExport {
+                        instance: imported_instance_idx,
+                        kind: wasm_encoder::ComponentExportKind::Type,
+                        name: res,
+                    });
+                    out.section(&alias_section);
+                    let expected_slot = planned_alias_type_slots
+                        .get(&(name.clone(), res.clone()))
+                        .copied()
+                        .unwrap_or(kind_counters.type_);
+                    debug_assert_eq!(
+                        kind_counters.type_, expected_slot,
+                        "Slice E stage 6 slot planning mismatch for ({name}, {res})",
+                    );
+                    kind_counters.type_ = kind_counters.type_.saturating_add(1);
+                }
+            }
             // Remove any canonical-source assignment for this name
             // so downstream reencodes ALL drop their own declaration
             // (first-emit-wins via outer_import_by_name). Without
@@ -5948,57 +6085,23 @@ impl<'a> wasm_encoder::reencode::ReencodeComponent for RecursiveInliner<'a> {
         // through to the default emit path (preserves the
         // fresh-SubResource shape, which is correct when no
         // wrapper-scope canonical exists).
-        if let ITD::Export {
-            name,
-            ty: CTR::Type(wasmparser::TypeBounds::SubResource),
-        } = &decl
-        {
-            if let Some(ctx) = self.sub_resource_ctx.as_ref() {
-                if let Some(wrapper_idx) = ctx
-                    .wrapper_registry
-                    .get(ctx.interface_name, name.name)
-                {
-                    // `count` is the number of enclosing scopes to
-                    // reach the wrapper.  RecursiveInliner tracks
-                    // depth: at depth D inside the outermost
-                    // instance body, count=D reaches the wrapper's
-                    // outer scope.  For a top-level instance body
-                    // (the common case), depth==1 and count=1.
-                    let count = self.depth as u32;
-                    instance.alias(wasm_encoder::Alias::Outer {
-                        count,
-                        kind: wasm_encoder::ComponentOuterAliasKind::Type,
-                        index: wrapper_idx,
-                    });
-                    let alias_slot = instance.type_count().saturating_sub(1);
-                    instance.export(
-                        name.name,
-                        wasm_encoder::ComponentTypeRef::Type(
-                            wasm_encoder::TypeBounds::Eq(alias_slot),
-                        ),
-                    );
-                    // We consumed ONE source slot (the SubResource
-                    // export) but emitted TWO union slots (alias +
-                    // Type-Eq export).  The remap must point the
-                    // source slot at the FINAL union slot (the
-                    // Type-Eq export) so downstream `Type Borrow(X)`
-                    // / `Type Own(X)` / `Type Func` params
-                    // referencing that source slot resolve through
-                    // `component_type_index` to the alias-eq target.
-                    if adds_type_slot {
-                        let post = instance.type_count();
-                        if let Some(frame) = self.scope_stack.last_mut() {
-                            frame.remap.insert(
-                                source_slot_before,
-                                post.saturating_sub(1),
-                            );
-                            frame.source_slot += 1;
-                        }
-                    }
-                    return Ok(());
-                }
-            }
-        }
+        // Slice E stage 4's SubResource-export rewrite is retired
+        // under stage 6 (2026-09-25).  Reasoning: the wrapper's
+        // canonical resources are now surfaced by `alias export
+        // $anchor_instance "res"` decls emitted AFTER each anchor's
+        // real import.  An interface's own body synth (where the
+        // SubResource is declared) IS the anchor for that resource,
+        // and its SubResource declaration must stay FRESH so the
+        // subsequent alias-export can project it into the
+        // wrapper's named type space.  In the source layouts
+        // wasmos-compose sees in the wild, every `Export
+        // { ty: Type(SubResource) }` is an anchor decl — dependent
+        // interfaces reference shared resources via alias-outer
+        // chains (Slice E stage 2's rewrite path), not via
+        // SubResource declarations.  So the whole rewrite is now
+        // effectively dead code; leaving the check as an anchor-
+        // detection guard would fire the rewrite in cases that
+        // don't exist, so retire it entirely.
 
         // Diagnostic: `WASMOS_COMPOSE_TRACE_UNIONS=1` traces every
         // Alias(Outer{Type,count,index}) the RecursiveInliner sees,
@@ -9728,32 +9831,25 @@ mod tests {
                      coordinated-materialization broken.  See \
                      [[compose_wasi_io_streams_026_skew]].",
                 );
-                // Additional shape check: wrapper carries the
-                // Slice E stage 5 canonical-resource imports
-                // exactly once per (interface, resource) pair
-                // (3 pairs: descriptor, input-stream,
-                // output-stream — all through
-                // `wasmos-canonical-` extern-name convention).
-                let canonical_count = std::str::from_utf8(&result.bytes)
-                    .ok()
-                    .map(|_| 0usize)
-                    .unwrap_or_else(|| {
-                        // Count `wasmos-canonical-` needles in the
-                        // raw bytes.  Byte-level scan avoids parsing
-                        // overhead — this is a sanity check, not
-                        // structural analysis.
-                        let needle = b"wasmos-canonical-";
-                        result
-                            .bytes
-                            .windows(needle.len())
-                            .filter(|w| *w == needle)
-                            .count()
-                    });
-                assert!(
-                    canonical_count >= 3,
-                    "Slice A repro: wrapper should carry ≥3 \
-                     `wasmos-canonical-*` imports (one per shared \
-                     resource); found {canonical_count}"
+                // Slice E stage 6 additional shape check: the
+                // wrapper should NOT carry any `wasmos-canonical-*`
+                // top-level imports (stage 5's shape, retired in
+                // stage 6).  Under anchor-first ordering, canonical
+                // resources are internally projected via
+                // `alias export $anchor "resource"` — no new
+                // external imports the outer caller has to
+                // satisfy.
+                let needle = b"wasmos-canonical-";
+                let canonical_count = result
+                    .bytes
+                    .windows(needle.len())
+                    .filter(|w| *w == needle)
+                    .count();
+                assert_eq!(
+                    canonical_count, 0,
+                    "Slice A repro after stage 6: wrapper must \
+                     carry ZERO `wasmos-canonical-*` imports \
+                     (stage 5's shape retired); found {canonical_count}"
                 );
             }
             Err(e) => {
