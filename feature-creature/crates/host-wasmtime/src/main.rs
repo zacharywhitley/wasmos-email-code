@@ -319,26 +319,18 @@ async fn detect_via_component(
         .await
         .map_err(|e| anyhow!("instantiate detector component: {e}"))?;
 
-    let ret = instance
-        .call_export("detect-core", &[])
+    // Priority 3 smoke test (2026-09-24): use the wasmos-owned typed
+    // export dispatch instead of the raw call_export + match-on-Value
+    // pattern. `detect-core` returns `list<u8>` which lifts to
+    // `Value::Bytes` per the wasmos value-marshal convention; the
+    // typed vocabulary maps that to `bytes::Bytes` in a 1-tuple return
+    // (matching wasmtime's TypedFunc<(), (Vec<u8>,)> shape).
+    let (bitmap,): (bytes::Bytes,) = instance
+        .call_typed_export("detect-core", ())
         .await
         .map_err(|e| anyhow!("call detect-core: {e}"))?;
-    let bitmap = match ret.into_iter().next() {
-        Some(Value::Bytes(b)) => b.to_vec(),
-        Some(Value::List(items)) => items
-            .into_iter()
-            .map(|v| match v {
-                Value::U8(b) => Ok(b),
-                other => Err(anyhow!(
-                    "detect-core returned non-u8 list element: {}",
-                    other.kind()
-                )),
-            })
-            .collect::<Result<Vec<u8>>>()?,
-        other => return Err(anyhow!("detect-core returned unexpected shape: {other:?}")),
-    };
 
-    Ok(bitmap)
+    Ok(bitmap.to_vec())
 }
 
 /// Return `bytes` unchanged if it's already a component-model binary,

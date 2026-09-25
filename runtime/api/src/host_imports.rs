@@ -1671,6 +1671,121 @@ where
     }
 }
 
+// Result<T, E>: single-slot arg. Mirrors the Option<T> shape —
+// recursion through T::to_values / from_values on a 1-element
+// Vec<Value>. Ok/Err carry T or E respectively; unit-side (Result<(),
+// E> or Result<T, ()>) uses Value::Option(None) as the empty slot,
+// matching how Value::Result stores each side.
+//
+// Priority 3 (2026-09-24): unblocks sqlink's ResidentProvider.handle_fn
+// migration whose TypedFunc return shape is (Result<Bytes, Err>,).
+impl<T, E> TypedHostArgs for Result<T, E>
+where
+    T: TypedHostArgs,
+    E: TypedHostArgs,
+{
+    fn from_values(mut vals: Vec<Value>) -> RuntimeResult<Self> {
+        if vals.len() != 1 {
+            return Err(crate::RuntimeError::msg(format!(
+                "expected 1 value for Result<T, E>, got {}",
+                vals.len()
+            )));
+        }
+        match vals.pop().unwrap() {
+            Value::Result(Ok(inner)) => match inner {
+                None => Ok(Ok(T::from_values(Vec::new())?)),
+                Some(boxed) => Ok(Ok(T::from_values(vec![*boxed])?)),
+            },
+            Value::Result(Err(inner)) => match inner {
+                None => Ok(Err(E::from_values(Vec::new())?)),
+                Some(boxed) => Ok(Err(E::from_values(vec![*boxed])?)),
+            },
+            other => Err(crate::RuntimeError::msg(format!(
+                "expected [Value::Result], got {other:?}"
+            ))),
+        }
+    }
+}
+impl<T, E> TypedHostRet for Result<T, E>
+where
+    T: TypedHostRet,
+    E: TypedHostRet,
+{
+    fn to_values(self) -> Vec<Value> {
+        match self {
+            Ok(v) => {
+                let mut inner = v.to_values();
+                let slot = match inner.len() {
+                    0 => None,
+                    1 => Some(Box::new(inner.pop().unwrap())),
+                    n => panic!("Result<T, E> requires T::to_values to produce 0 or 1 Value, got {n}"),
+                };
+                vec![Value::Result(Ok(slot))]
+            }
+            Err(e) => {
+                let mut inner = e.to_values();
+                let slot = match inner.len() {
+                    0 => None,
+                    1 => Some(Box::new(inner.pop().unwrap())),
+                    n => panic!("Result<T, E> requires E::to_values to produce 0 or 1 Value, got {n}"),
+                };
+                vec![Value::Result(Err(slot))]
+            }
+        }
+    }
+}
+
+// Vec<T>: single-slot arg carrying Value::List. T's per-element
+// mapping goes through T::to_values / from_values on a 1-element
+// Vec<Value> — same recursion pattern as Option / Result.
+//
+// Consumers hitting Vec<u8> should prefer the `Bytes` impl above —
+// it stores as `Value::Bytes(Bytes)` and skips the per-element
+// Vec<Value::U8> allocation.
+impl<T> TypedHostArgs for Vec<T>
+where
+    T: TypedHostArgs,
+{
+    fn from_values(mut vals: Vec<Value>) -> RuntimeResult<Self> {
+        if vals.len() != 1 {
+            return Err(crate::RuntimeError::msg(format!(
+                "expected 1 value for Vec<T>, got {}",
+                vals.len()
+            )));
+        }
+        match vals.pop().unwrap() {
+            Value::List(elems) => {
+                let mut out = Vec::with_capacity(elems.len());
+                for e in elems {
+                    out.push(T::from_values(vec![e])?);
+                }
+                Ok(out)
+            }
+            other => Err(crate::RuntimeError::msg(format!(
+                "expected [Value::List], got {other:?}"
+            ))),
+        }
+    }
+}
+impl<T> TypedHostRet for Vec<T>
+where
+    T: TypedHostRet,
+{
+    fn to_values(self) -> Vec<Value> {
+        let mut elems = Vec::with_capacity(self.len());
+        for item in self {
+            let mut inner = item.to_values();
+            debug_assert_eq!(
+                inner.len(),
+                1,
+                "Vec<T> requires T::to_values to produce exactly 1 Value per element"
+            );
+            elems.push(inner.pop().unwrap());
+        }
+        vec![Value::List(elems)]
+    }
+}
+
 // ── Tuple impls (arity 2..=6) ────────────────────────────────────
 
 macro_rules! typed_host_tuple_impl {
@@ -1708,6 +1823,28 @@ macro_rules! typed_host_tuple_impl {
             }
         }
     };
+}
+// 1-tuple (T,) — handled separately from the macro because the
+// arity-1 shape is what wasmtime's TypedFunc convention uses for
+// component function returns (a `-> T` component export produces a
+// wasmtime `TypedFunc<Args, (T,)>`). Priority 3's sqlink migration
+// smoke test needs `(Result<Bytes, ComposeError>,)` to reach
+// `TypedHostArgs` / `TypedHostRet` via this 1-tuple.
+impl<A> TypedHostArgs for (A,)
+where
+    A: TypedHostArgs,
+{
+    fn from_values(vals: Vec<Value>) -> RuntimeResult<Self> {
+        Ok((A::from_values(vals)?,))
+    }
+}
+impl<A> TypedHostRet for (A,)
+where
+    A: TypedHostRet,
+{
+    fn to_values(self) -> Vec<Value> {
+        self.0.to_values()
+    }
 }
 typed_host_tuple_impl!(A 0, B 1);
 typed_host_tuple_impl!(A 0, B 1, C 2);
@@ -2497,36 +2634,80 @@ mod is_sync_tests {
 
     // Priority 3 (2026-09-24) — typed export marker traits blanket
     // over the host-import typed vocabulary (scalars + tuples up
-    // to arity 6 + unit). Compile-only checks verify the blankets
-    // resolve at the vocabulary the walkthrough named. Extending
-    // the vocabulary to Result<T, E> / Option<T> / List<T> for
-    // WitBridge T is a follow-on: the sqlink `ResidentProvider.handle_fn`
-    // smoke test names `(Result<Vec<u8>, ComposeError>,)` which
-    // requires that expansion.
+    // to arity 6 + unit + Bytes + Option + Result + Vec). Compile-
+    // only checks verify the vocabulary reaches every shape the
+    // sqlink migration target names.
 
     #[test]
     fn typed_export_args_covers_sqlink_handle_fn_args_shape() {
         // sqlink's ResidentProvider.handle_fn takes (String, list<u8>).
         // In the typed vocabulary, list<u8> materialises as
-        // `bytes::Bytes` (see `TypedHostArgs for Bytes` above) — the
-        // Vec<u8>-to-Bytes conversion at the migration boundary is a
-        // ~1-line consumer change.
+        // `bytes::Bytes` — the Vec<u8>-to-Bytes conversion at the
+        // migration boundary is a ~1-line consumer change.
         fn assert_args<T: TypedExportArgs>() {}
         assert_args::<(String, crate::Bytes)>();
     }
 
     #[test]
+    fn typed_export_ret_covers_sqlink_handle_fn_ret_shape() {
+        // sqlink's ResidentProvider.handle_fn returns
+        // `(Result<Bytes, SomeError>,)` — the trailing tuple wraps
+        // matches wasmtime's TypedFunc convention. Using u32 as the
+        // error stand-in (any TypedHostArgs type works); sqlink's
+        // real ComposeError impls WitBridge and drops in identically.
+        fn assert_ret<T: TypedExportRet>() {}
+        assert_ret::<(Result<crate::Bytes, u32>,)>();
+    }
+
+    #[test]
     fn typed_export_args_ret_reach_primitive_leaves() {
-        // Cheap coverage: primitive scalars + tuples + unit + Bytes.
+        // Cheap coverage: primitive scalars + tuples + unit + Bytes
+        // + Option + Result + Vec, at every combination the
+        // walkthrough named.
         fn args<T: TypedExportArgs>() {}
         fn ret<T: TypedExportRet>() {}
         args::<()>();
         args::<u32>();
         args::<(u32, u64)>();
         args::<crate::Bytes>();
+        args::<Option<u32>>();
+        args::<Result<u32, u64>>();
+        args::<Vec<u32>>();
         ret::<()>();
         ret::<u32>();
         ret::<(u32, u64)>();
         ret::<crate::Bytes>();
+        ret::<Option<u32>>();
+        ret::<Result<u32, u64>>();
+        ret::<Vec<u32>>();
+    }
+
+    #[test]
+    fn result_lift_lower_round_trips_ok_and_err_shapes() {
+        // Ok side with primitive T.
+        let ok: Result<u32, String> = Ok(42);
+        let vals = <Result<u32, String> as TypedHostRet>::to_values(ok);
+        assert_eq!(vals.len(), 1);
+        let round: Result<u32, String> =
+            <Result<u32, String> as TypedHostArgs>::from_values(vals).unwrap();
+        assert_eq!(round, Ok(42));
+
+        // Err side with String E.
+        let err: Result<u32, String> = Err("boom".to_string());
+        let vals = <Result<u32, String> as TypedHostRet>::to_values(err);
+        assert_eq!(vals.len(), 1);
+        let round: Result<u32, String> =
+            <Result<u32, String> as TypedHostArgs>::from_values(vals).unwrap();
+        assert_eq!(round, Err("boom".to_string()));
+    }
+
+    #[test]
+    fn vec_lift_lower_round_trips_nested_typed() {
+        let v: Vec<u32> = vec![1, 2, 3, 4];
+        let vals = <Vec<u32> as TypedHostRet>::to_values(v.clone());
+        assert_eq!(vals.len(), 1);
+        let round: Vec<u32> =
+            <Vec<u32> as TypedHostArgs>::from_values(vals).unwrap();
+        assert_eq!(round, v);
     }
 }
