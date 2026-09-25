@@ -3109,6 +3109,14 @@ fn emit_outer_import_wrapper_component(
         // hint the wasmparser message "missing expected export
         // [method]X" reads as a mysterious internal invariant
         // violation.
+        //
+        // For each soft-refused name we also emit the concrete
+        // per-source method-set diff — the operator's first
+        // question is always "which methods disagreed", and pulling
+        // that from `source_shapes` at augmentation time answers it
+        // without a follow-up debug run.  Common shape when
+        // wasi:io/streams disjoints is `A={drop,read}, B=A ∪
+        // {blocking-read}` — the augmented message names both sides.
         if !soft_refused_union_names.is_empty()
             && msg.contains("type mismatch for import")
         {
@@ -3129,6 +3137,74 @@ fn emit_outer_import_wrapper_component(
                     .collect::<Vec<_>>()
                     .join(", ")
             );
+            for name in &soft_refused_union_names {
+                let per_source = collect_method_sets_by_source(
+                    &source_shapes,
+                    &plan_order,
+                    name,
+                );
+                if per_source.is_empty() {
+                    continue;
+                }
+                let _ = write!(msg, "\n\n  {name:?} per-source method sets:");
+                for (sid, methods) in &per_source {
+                    let mut sorted: Vec<&String> = methods.iter().collect();
+                    sorted.sort();
+                    let _ = write!(
+                        msg,
+                        "\n    {sid}: [{}]",
+                        sorted
+                            .iter()
+                            .map(|s| s.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                }
+                // Emit pairwise diffs so the operator sees the
+                // asymmetry directly rather than eyeballing sets.
+                if per_source.len() >= 2 {
+                    for i in 0..per_source.len() {
+                        for j in (i + 1)..per_source.len() {
+                            let (sa, ma) = &per_source[i];
+                            let (sb, mb) = &per_source[j];
+                            let only_a: Vec<&String> =
+                                ma.difference(mb).collect();
+                            let only_b: Vec<&String> =
+                                mb.difference(ma).collect();
+                            if only_a.is_empty() && only_b.is_empty() {
+                                continue;
+                            }
+                            let _ = write!(msg, "\n    diff {sa} vs {sb}:");
+                            if !only_a.is_empty() {
+                                let mut a_sorted: Vec<&String> = only_a;
+                                a_sorted.sort();
+                                let _ = write!(
+                                    msg,
+                                    " only in {sa}=[{}]",
+                                    a_sorted
+                                        .iter()
+                                        .map(|s| s.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                );
+                            }
+                            if !only_b.is_empty() {
+                                let mut b_sorted: Vec<&String> = only_b;
+                                b_sorted.sort();
+                                let _ = write!(
+                                    msg,
+                                    " only in {sb}=[{}]",
+                                    b_sorted
+                                        .iter()
+                                        .map(|s| s.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
         return Err(Error::new(ErrorCode::EmitCompositionFailed, msg));
     }
@@ -3711,6 +3787,31 @@ fn detect_shape_divergence_gaps(
     } else {
         Some(gap_lines.join(" | "))
     }
+}
+
+/// Collect `(source_id, method_set)` pairs for a given import name,
+/// in plan order.  Used by the pass-4 augmented diagnostic to name
+/// the concrete per-source method-set diff when union synthesis
+/// soft-refused an import.
+///
+/// Returns an empty vec when the import is not present in any
+/// source (defensive; the diagnostic caller only invokes for a
+/// name that WAS soft-refused, which implies at least one
+/// candidate).
+fn collect_method_sets_by_source(
+    source_shapes: &HashMap<String, HashMap<String, HashSet<String>>>,
+    plan_order: &[String],
+    import_name: &str,
+) -> Vec<(String, HashSet<String>)> {
+    plan_order
+        .iter()
+        .filter_map(|sid| {
+            source_shapes
+                .get(sid)
+                .and_then(|shape| shape.get(import_name))
+                .map(|methods| (sid.clone(), methods.clone()))
+        })
+        .collect()
 }
 
 fn select_canonical_sources(
