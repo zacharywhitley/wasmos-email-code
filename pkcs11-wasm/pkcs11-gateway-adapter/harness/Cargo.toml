@@ -1,0 +1,12 @@
+[workspace]
+
+[package]
+name    = "pkcs11-gateway-adapter-harness"
+version = "0.1.0"
+edition = "2021"
+description = "Native wasmtime harness: satisfies the tegmentum:pkcs11-tunnel import with a stub host impl, drives the adapter's run-smoke export, and verifies the round-trip works end-to-end. Mirror of the polyfill's tunnel implementation so the Rust adapter wasm can be tested without the JS bundle."
+
+[dependencies]
+anyhow      = "1"
+wasmtime    = { version = "46.0.1", features = ["component-model"] }
+wasmtime-wasi = "46.0.1"

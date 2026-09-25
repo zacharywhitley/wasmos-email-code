@@ -1,0 +1,54 @@
+package tegmentum:pkcs11-tunnel@0.1.0;
+
+/// pkcs11-tunnel — narrow host interface the browser polyfill
+/// implements to carry PKCS#11 RPCs to a ws-gateway server.
+///
+/// Wire format and per-method codec live in
+/// wasi-polyfill/src/wasip2/plugins/ws-gateway/pkcs11-codec.ts; this
+/// WIT only carries opaque request/response bytes plus a fn-id, so
+/// extending the RPC surface doesn't require changing this contract.
+///
+/// One adapter instance corresponds to one open WebSocket gateway
+/// connection on the polyfill side. The polyfill negotiates
+/// Features.Pkcs11 in its HelloAck; the adapter assumes Pkcs11 is
+/// available and lets `send-request` fail naturally if not.
+interface tunnel {
+    /// Outcome of a single PKCS#11 RPC. `status` is a `Pkcs11Status`
+    /// value (0 = ok, !=0 = error -- see pkcs11-codec.ts). On error
+    /// the body usually carries a UTF-8 diagnostic string (encoded
+    /// per Pkcs11Writer.str: u32 LE length + bytes). On success the
+    /// body carries the per-method return payload, decoded by the
+    /// adapter using the shared codec.
+    record response {
+        status: u8,
+        body:   list<u8>,
+    }
+
+    /// Polyfill-side errors -- transport / negotiation / timeout.
+    /// Distinct from a Pkcs11Status error which is returned in
+    /// `response` (the call reached the gateway and a backend
+    /// rejected it). Maps to Rust `Result<response, tunnel-error>`.
+    variant tunnel-error {
+        /// WebSocket / gateway connection down or never opened.
+        not-connected,
+        /// Gateway didn't negotiate Features.Pkcs11 in HelloAck.
+        feature-unavailable,
+        /// Wait for response exceeded the configured timeout.
+        timed-out,
+        /// Anything else; carries a short diagnostic.
+        internal(string),
+    }
+
+    /// Send a single PKCS#11 RPC and await the response. `fn-id` is
+    /// from the Pkcs11Fn enum (see pkcs11-codec.ts). `args` is the
+    /// method-specific encoded argument blob.
+    ///
+    /// Resolves on response arrival regardless of status code --
+    /// the adapter inspects `status` to distinguish CK_OK from a
+    /// backend-rejected call. Rejects on transport/timeout only.
+    send-request: func(fn-id: u16, args: list<u8>) -> result<response, tunnel-error>;
+}
+
+world pkcs11-tunnel {
+    export tunnel;
+}

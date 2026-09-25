@@ -1,0 +1,57 @@
+package tegmentum:pkcs11-gateway-adapter@0.1.0;
+
+use pkcs11:session/session;
+use pkcs11:token/slot-manager;
+use pkcs11:object/object;
+use tegmentum:pkcs11-tunnel/tunnel@0.1.0;
+
+// Browser-side Layer-4 backend for the openssl-provider-wit stack.
+// The final shape is the `adapter` world below (exports the
+// slot-manager / session / object surface that pkcs11-bridge
+// imports, satisfies each method by serialising args per
+// pkcs11-codec.ts, calling `tunnel.send-request`, and decoding the
+// response).
+//
+//   simple-provider-adapter
+//     ↓ tegmentum:key-backend
+//   pkcs11-bridge
+//     ↓ pkcs11:host (slot-manager + session + object)
+//   pkcs11-gateway-adapter             ← THIS COMPONENT
+//     ↓ tegmentum:pkcs11-tunnel (one method: send-request)
+//   wasi-polyfill ws-gateway plugin    (JS, browser)
+//     ↓ KSW1 Pkcs11Request frame
+//   ws-gateway-server.mjs              (Node, gateway machine)
+//     ↓ pkcs11js / pkcs11-wasm-host
+//   libpkcs11.so                       (SoftHSM, Yubikey, ...)
+//
+// Default world for now: `adapter-smoke` exports a single function
+// that fires a Pkcs11Request through the tunnel and returns the
+// stub-backend's error string. Proves the tunnel WIT + polyfill
+// host impl + ws-gateway dispatch work end-to-end before we layer
+// the ~14-method codec on top.
+//
+// Switch to the `adapter` world once those methods are implemented.
+
+world adapter-smoke {
+  import tunnel;
+
+  /// Send a Pkcs11Request with the given fn-id + args. Returns the
+  /// response body as bytes (caller can decode per pkcs11-codec).
+  /// Returns an error string on transport failure.
+  export run-smoke: func(fn-id: u16, args: list<u8>) -> result<list<u8>, string>;
+}
+
+world adapter {
+  export slot-manager;
+  export session;
+  export object;
+  // Session.{encrypt,decrypt,sign,verify,digest}-init return resources
+  // defined in pkcs11:crypto/crypto. The adapter implements them as
+  // {session-handle, op-tag} wrappers; concurrent ops on the same
+  // session are forbidden by PKCS#11 itself (CKR_OPERATION_ACTIVE),
+  // so the resource carries no row-id and the gateway is stateless
+  // beyond the existing session/object tables.
+  export pkcs11:crypto/crypto;
+
+  import tunnel;
+}
