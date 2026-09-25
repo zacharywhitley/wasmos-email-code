@@ -1,3 +1,6 @@
 [submodule "wasm-machine/vendor/v86"]
 	path = wasm-machine/vendor/v86
 	url = https://github.com/tegmentum/v86.git
+[submodule "tvm-wasm/vendor/tvm-wasm"]
+	path = tvm-wasm/vendor/tvm-wasm
+	url = https://github.com/tegmentum/tvm-wasm.git

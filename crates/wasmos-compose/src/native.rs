@@ -5118,6 +5118,113 @@ impl std::fmt::Display for SubResourceOuterAlias {
 
 impl std::error::Error for SubResourceOuterAlias {}
 
+/// Registry for wrapper-scope resource types materialized during
+/// union synthesis.  Slice B of the design fix for
+/// [[compose_wasi_io_streams_026_skew]].
+///
+/// The fully-disjoint-methods case (two candidates each importing
+/// `wasi:io/streams@0.2.12` with an `input-stream` resource + a
+/// distinct method subset) trips
+/// [`SubResourceOuterAlias`] inside
+/// `translate_instance_body_with_alias_inlining` because each
+/// candidate's SubResource-terminating outer-alias references a
+/// source-local type-index that has no wrapper-scope equivalent.
+///
+/// The design fix is to materialize ONE wrapper-scope resource
+/// type per fully-qualified `(interface_name, resource_name)` and
+/// remap every candidate's alias to it.  Identity is preserved
+/// because both candidates' `wasi:io/streams.input-stream` refer
+/// to the same underlying resource by WIT semantics — the earlier
+/// memory session's concern about identity-breaking was scoped to
+/// UNCOORDINATED materialization; a single wrapper-level
+/// declaration keeps identity intact.
+///
+/// This registry is the contract slice-D + slice-E will
+/// integrate against.  Kept as a small self-contained type with
+/// unit-test coverage so downstream integration slices land
+/// against a proven contract, not a co-evolving abstraction.
+///
+/// **Contract**:
+/// * Keys are `(interface_name, resource_name)` strings.
+/// * `register_or_reuse(iface, res, || fresh_idx)` returns the
+///   existing wrapper index if the key is known; otherwise it
+///   calls the caller-supplied lazy allocator, records the
+///   returned index under the key, and returns it.  Idempotent
+///   across repeat calls with the same key + same allocator
+///   behavior.
+/// * Distinct keys ALWAYS get distinct indices (assuming the
+///   caller's allocator produces distinct fresh indices).  The
+///   registry itself doesn't allocate — the caller owns
+///   wrapper-type-index bookkeeping (typically `kind_counters
+///   .type_.saturating_add(1)`).
+/// * `get(iface, res)` returns the recorded index or `None`.
+/// * `qualified_names()` iterates over all recorded keys in
+///   insertion order (BTreeMap keeps this deterministic across
+///   compose runs).
+///
+/// Not yet integrated into the emit path — slice D wires it into
+/// `RecursiveInliner` + the synthesized_unions emit block.  This
+/// slice lands the contract shape + tests only.
+#[derive(Debug, Default)]
+pub(crate) struct WrapperResourceRegistry {
+    by_qualified_name: std::collections::BTreeMap<(String, String), u32>,
+}
+
+impl WrapperResourceRegistry {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Look up the wrapper-scope type index recorded for
+    /// `(interface_name, resource_name)` — `None` when the key
+    /// has never been registered.
+    pub(crate) fn get(&self, interface_name: &str, resource_name: &str) -> Option<u32> {
+        self.by_qualified_name
+            .get(&(interface_name.to_string(), resource_name.to_string()))
+            .copied()
+    }
+
+    /// Return the existing wrapper index for the key, or invoke
+    /// `alloc` to produce a fresh one, record it, and return it.
+    /// The lazy shape means the caller doesn't burn a type-index
+    /// slot for a key that was already registered.
+    pub(crate) fn register_or_reuse(
+        &mut self,
+        interface_name: &str,
+        resource_name: &str,
+        alloc: impl FnOnce() -> u32,
+    ) -> u32 {
+        let key = (interface_name.to_string(), resource_name.to_string());
+        if let Some(idx) = self.by_qualified_name.get(&key) {
+            return *idx;
+        }
+        let fresh = alloc();
+        self.by_qualified_name.insert(key, fresh);
+        fresh
+    }
+
+    /// Number of distinct qualified names recorded.
+    pub(crate) fn len(&self) -> usize {
+        self.by_qualified_name.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.by_qualified_name.is_empty()
+    }
+
+    /// Iterate over all recorded `((interface, resource), idx)`
+    /// entries in interface-then-resource key order — used by
+    /// slice D's wrapper-scope resource emission to declare
+    /// materialized resources BEFORE the union types that
+    /// reference them.
+    pub(crate) fn qualified_names(
+        &self,
+    ) -> impl Iterator<Item = (&(String, String), u32)> {
+        self.by_qualified_name.iter().map(|(k, v)| (k, *v))
+    }
+}
+
 /// Widen an `Error<Infallible>` (the default reencoder / helpers
 /// return this) into `Error<Box<dyn Error + Send + Sync>>` — the
 /// error type `RecursiveInliner` uses so it can bail out via
@@ -8284,6 +8391,127 @@ mod tests {
                 "shared-two"
             ],
             "union merges shared exports and preserves each side's unique ones",
+        );
+    }
+
+    // ── WrapperResourceRegistry (Slice B of the design fix) ─────
+
+    #[test]
+    fn wrapper_resource_registry_is_empty_by_default() {
+        let reg = WrapperResourceRegistry::new();
+        assert!(reg.is_empty());
+        assert_eq!(reg.len(), 0);
+        assert_eq!(reg.get("wasi:io/streams@0.2.12", "input-stream"), None);
+    }
+
+    #[test]
+    fn wrapper_resource_registry_registers_and_reuses() {
+        let mut reg = WrapperResourceRegistry::new();
+        // Fresh key — allocator invoked.
+        let called_a = std::cell::Cell::new(0usize);
+        let idx1 = reg.register_or_reuse(
+            "wasi:io/streams@0.2.12",
+            "input-stream",
+            || {
+                called_a.set(called_a.get() + 1);
+                42
+            },
+        );
+        assert_eq!(idx1, 42);
+        assert_eq!(called_a.get(), 1);
+        assert_eq!(reg.len(), 1);
+        // Same key — allocator NOT invoked; returns existing.
+        let called_b = std::cell::Cell::new(0usize);
+        let idx2 = reg.register_or_reuse(
+            "wasi:io/streams@0.2.12",
+            "input-stream",
+            || {
+                called_b.set(called_b.get() + 1);
+                99 // Would be wrong; must not be reached.
+            },
+        );
+        assert_eq!(idx2, 42, "second call must reuse the recorded index");
+        assert_eq!(
+            called_b.get(),
+            0,
+            "allocator must NOT be invoked when the key is already registered"
+        );
+        assert_eq!(reg.len(), 1, "no new entry for a repeat key");
+    }
+
+    #[test]
+    fn wrapper_resource_registry_distinct_keys_get_distinct_indices() {
+        let mut reg = WrapperResourceRegistry::new();
+        let mut next = 10u32;
+        let mut alloc = |name: &str| {
+            let idx = next;
+            next += 1;
+            let out = reg.register_or_reuse("wasi:io/streams@0.2.12", name, || idx);
+            out
+        };
+        let a = alloc("input-stream");
+        let b = alloc("output-stream");
+        let c = alloc("error");
+        assert_ne!(a, b);
+        assert_ne!(b, c);
+        assert_ne!(a, c);
+        assert_eq!(reg.len(), 3);
+        // Cross-interface distinct keys.
+        let x = reg.register_or_reuse(
+            "wasi:filesystem/types@0.2.12",
+            "input-stream",
+            || 99,
+        );
+        assert_ne!(
+            x, a,
+            "same resource name in a DIFFERENT interface must get a fresh index"
+        );
+        assert_eq!(reg.len(), 4);
+    }
+
+    #[test]
+    fn wrapper_resource_registry_qualified_names_iter_is_deterministic() {
+        // Insert keys in a scrambled order; the BTreeMap-backed
+        // iterator must yield them in key order for stable
+        // compose output.
+        let mut reg = WrapperResourceRegistry::new();
+        // Scrambled insertion: b/a, then a/b, then a/a, then b/b.
+        reg.register_or_reuse("iface-b", "res-a", || 1);
+        reg.register_or_reuse("iface-a", "res-b", || 2);
+        reg.register_or_reuse("iface-a", "res-a", || 3);
+        reg.register_or_reuse("iface-b", "res-b", || 4);
+        let names: Vec<(String, String)> = reg
+            .qualified_names()
+            .map(|(k, _)| (k.0.clone(), k.1.clone()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                ("iface-a".to_string(), "res-a".to_string()),
+                ("iface-a".to_string(), "res-b".to_string()),
+                ("iface-b".to_string(), "res-a".to_string()),
+                ("iface-b".to_string(), "res-b".to_string()),
+            ],
+            "qualified_names() must yield keys in BTreeMap sort order — \
+             slice D's emit pass depends on stable iteration for byte-\
+             identical compose output across runs",
+        );
+    }
+
+    #[test]
+    fn wrapper_resource_registry_get_returns_recorded_index() {
+        let mut reg = WrapperResourceRegistry::new();
+        let idx = reg.register_or_reuse("wasi:io/streams@0.2.12", "input-stream", || 7);
+        assert_eq!(idx, 7);
+        assert_eq!(
+            reg.get("wasi:io/streams@0.2.12", "input-stream"),
+            Some(7)
+        );
+        assert_eq!(reg.get("wasi:io/streams@0.2.12", "output-stream"), None);
+        assert_eq!(
+            reg.get("wasi:io/streams@0.2.6", "input-stream"),
+            None,
+            "version mismatch on the interface half of the key must MISS"
         );
     }
 
