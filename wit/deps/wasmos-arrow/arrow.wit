@@ -1,0 +1,58 @@
+// wasmos:arrow — Arrow-compatible peer package to wasmos:data.
+// Deferred-plan Item 5 — gated in 2026-09-25 after the
+// wasmos-data-bench profiling harness reported +24% overhead on
+// the materialised-batch path (>= design §36's 5% threshold).
+//
+// Design §26 discipline: Arrow is NOT the mandatory wasmos:data
+// representation. Consumers convert via EXPLICIT
+// `Batch ↔ ArrowBatch` functions; the two shapes coexist and
+// consumers pick per workload. Zero-copy where feasible; per-value
+// conversion where the wasmos:data shape doesn't fit Arrow's rich
+// type system.
+
+package wasmos:arrow@1.0.0;
+
+interface types {
+    /// One column's Arrow-compatible schema descriptor.
+    record arrow-field {
+        name: string,
+        /// The Arrow logical type as a canonical string
+        /// (`int8`, `int32`, `utf8`, `binary`, `timestamp[ns]`,
+        /// `decimal128[10,2]`, ...). Full parser lives on the
+        /// consumer side; the ABI just carries the text form.
+        /// Documented mapping in `wasmos-arrow::conversion`.
+        data-type: string,
+        nullable: bool,
+    }
+
+    /// An ordered list of `arrow-field`s.
+    record arrow-schema {
+        fields: list<arrow-field>,
+    }
+
+    /// The Arrow IPC-encoded columnar payload for a batch. The
+    /// serialisation format is the Arrow IPC "stream" format —
+    /// self-describing (schema + record-batch messages). The
+    /// consumer decodes with `arrow-rs`'s `StreamReader` (or an
+    /// equivalent) to recover the columnar buffers.
+    ///
+    /// v1 shape is bytes-carried; a future revision may add a
+    /// zero-copy shared-memory variant when a real consumer needs
+    /// it.
+    record arrow-batch {
+        %schema: arrow-schema,
+        /// Row count in this batch. The IPC-encoded payload also
+        /// carries this — the record surfaces it for consumers
+        /// that want it without decoding.
+        row-count: u64,
+        /// Arrow IPC stream bytes.
+        payload: list<u8>,
+    }
+}
+
+/// World a WasmOS component targets when it wants Arrow-native
+/// transport. Deliberately narrow — the interface just carries
+/// the record types; conversion happens on the Rust side.
+world arrow {
+    import types;
+}

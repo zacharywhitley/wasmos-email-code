@@ -1,0 +1,24 @@
+/// Slice B.7 wasm-component guest — the definition-of-done evidence
+/// for Phase 5 Slice B per plan.md.
+///
+/// The guest imports `wasmos:sqlite/session` (the host wires it
+/// through `SqliteService::bind`) and `wasmos:data/result-set`
+/// (`use`-imported by the sqlite package, cross-registered on the
+/// same service). It exports a single free function `run` that:
+///
+///   1. Opens a database.
+///   2. Opens a connection.
+///   3. Creates a small table + inserts three rows.
+///   4. Queries them back.
+///   5. Returns the row count from the first batch (should be 3).
+///
+/// Any host-side failure surfaces as the `err` arm of the `run`
+/// return with the DatabaseError.message forwarded.
+package wasmos:sqlite-e2e-guest@0.1.0;
+
+world smoke {
+    import wasmos:sqlite/session@1.0.0;
+    import wasmos:data/result-set@1.0.0;
+
+    export run: func() -> result<u64, string>;
+}

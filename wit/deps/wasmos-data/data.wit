@@ -102,16 +102,16 @@ interface types {
     /// without inspecting individual values.
     enum data-type {
         boolean,
-        s8,
-        s16,
-        s32,
-        s64,
-        u8,
-        u16,
-        u32,
-        u64,
-        f32,
-        f64,
+        %s8,
+        %s16,
+        %s32,
+        %s64,
+        %u8,
+        %u16,
+        %u32,
+        %u64,
+        %f32,
+        %f64,
         decimal,
         %string,
         bytes,
@@ -251,5 +251,72 @@ interface result-set {
         /// Batch size is engine-chosen; callers should not assume a
         /// particular row count per batch.
         next-batch: func() -> result<option<batch>, database-error>;
+
+        /// WASI 0.3 streaming shape (deferred-plan Item 4). Emits
+        /// every remaining batch through a host-produced stream.
+        /// Consumers on WASI 0.3 use `stream`; consumers on
+        /// WASI 0.2 stick with `next-batch`. Calling `stream` once
+        /// consumes the underlying cursor — subsequent `next-batch`
+        /// calls on the same result-set surface an error.
+        ///
+        /// Adapters without the `wasmos:host-stream` capability
+        /// surface a host-side `capability-unavailable` when this
+        /// method is dispatched.
+        %stream: func() -> result<stream<batch>, database-error>;
+    }
+}
+
+/// Phase 6.b — a component-exported table.
+///
+/// Any WasmOS component MAY export a `tabular-source` to expose
+/// itself as a table. Any WasmOS DuckDB service MAY import
+/// registered `tabular-source` instances and expose them via
+/// DuckDB replacement scans, enabling cross-service SQL JOINs:
+///
+/// ```sql
+/// SELECT p.npi, p.name, t.description
+/// FROM npi.providers p JOIN terminology.nucc t
+/// ON p.taxonomy = t.code;
+/// ```
+///
+/// Design §15-16. The `scan-request` carries projection, limit,
+/// and offset today; `predicate` is reserved (Phase 6.d — the WIT
+/// expression language). `order-by` is intentionally omitted —
+/// consumers wanting ordered output add an ORDER BY to their
+/// SQL layer above this interface.
+interface tabular-source {
+    use types.{database-error, schema};
+    use result-set.{result-set};
+
+    /// A projection + slicing directive over a tabular-source's
+    /// rows. Every field is optional; a `scan-request` with all
+    /// fields `none` means "give me every row and every column".
+    record scan-request {
+        /// Column-name subset to project. `none` means "all
+        /// columns in schema order"; `some([])` means "no
+        /// columns" (rare but valid — count-only queries).
+        projection: option<list<string>>,
+        /// Reserved for Phase 6.d — carries the WIT expression
+        /// language predicate. Sources that don't implement
+        /// pushdown observe `some(_)` as an unsupported request
+        /// and MAY return `unsupported` error, or ignore the
+        /// filter and let the caller filter server-side.
+        %predicate: option<string>,
+        /// Maximum rows to return across all batches. `none`
+        /// means unlimited.
+        limit: option<u64>,
+        /// Rows to skip before the first returned row. `none`
+        /// means zero.
+        offset: option<u64>,
+    }
+
+    resource tabular-source {
+        /// The table's schema — stable across scans.
+        %schema: func() -> schema;
+
+        /// Run a scan against this source. Returns a
+        /// `result-set` streaming the projected + sliced rows.
+        scan: func(request: scan-request)
+            -> result<result-set, database-error>;
     }
 }

@@ -40,6 +40,10 @@
 #![warn(missing_docs)]
 #![warn(rust_2018_idioms)]
 
+pub mod predicate;
+pub mod result_set_router;
+pub mod tabular_source;
+
 use wasmos_runtime_api::{WitEnum, WitRecord, WitVariant};
 
 /// A calendar date in the proleptic Gregorian calendar.

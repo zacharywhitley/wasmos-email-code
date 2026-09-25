@@ -1,0 +1,25 @@
+[package]
+name = "wasmos-sql-compat"
+version = "0.1.0"
+edition = "2021"
+description = "Slice C.2.a compat layer — routes wasmos:sql/session@1.0.0 to wasmos:sqlite/session or wasmos:duckdb/session per the schema-routing rule (design/database-api/design.md §4). Speculative infrastructure per Slice C.1's inventory: no wasm-side consumers of wasmos:sql/session exist today, so this crate lands the ROUTING primitive + service seam without wiring the full HostCall dispatch. Reopen the crate when a real cross-engine SQL-client consumer surfaces."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# Both engine services are peers of this compat crate; the router
+# hands one or the other per schema.
+wasmos-sqlite = { path = "../wasmos-sqlite" }
+wasmos-duckdb = { path = "../wasmos-duckdb" }
+wasmos-data = { path = "../wasmos-data" }
+wasmos-runtime-api = { path = "../../runtime/api" }
+# Needed by wasmos_runtime_api::Value::Bytes(...) construction.
+bytes = "1"
+# async_trait — the HostCall trait uses #[async_trait]; the
+# WasmosSqlCompatHost impl needs the sibling attribute.
+async-trait = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros", "rt-multi-thread"] }

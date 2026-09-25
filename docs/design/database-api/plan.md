@@ -1,6 +1,6 @@
 # WasmOS database API — plan for Slice B, Slice C, and Phase 6
 
-**Status:** 2026-09-25 — Slices A landed for both engines; Class 1 LHF closed for DuckDB. This plan sequences the remaining work.
+**Status:** 2026-09-25 — Slices A + B + C, Phase 6.b, and all six deferred items (see [deferred-items-plan.md](deferred-items-plan.md)) landed. Item 4 (WASI 0.3 `stream<batch>`) landed at the abstraction seam — production streaming waits on a v48 adapter override, an ADR-0029 concern.
 
 This is the entry-point plan. Detailed per-phase notes live in `phase-5-slice-b-plan.md`, `phase-5-slice-c-plan.md`, and `phase-6-gate.md`; read them for line-by-line breakdowns. This document sequences the three, names dependencies + gating conditions, and gives concrete size estimates so a follow-on session (or a fork) can pick up execution without re-deriving scope.
 
@@ -15,10 +15,23 @@ This is the entry-point plan. Detailed per-phase notes live in `phase-5-slice-b-
 | Phase 5 Slice A | `2db759c8a` | `wasmos:duckdb@1.0.0` + falsification report (17/17) |
 | LHF | `a3cbeb95b` | DuckDB Decimal + Date32 + Time64 + Timestamp reads (22/22) |
 | Plans | `bcc539560` | Slice B / C / Phase 6 plan docs |
+| Slice B (this arc) | (uncommitted at time of writing) | `SqliteHost` + `DuckdbHost` dispatch, resource lifecycle, buffered result-set (B.3.a), `bind()` installs handlers, DuckDB appender (per-row fallback), + WIT `open` free function, + end-to-end wasm-component fixture (B.7). +13 sqlite host tests, +7 duckdb host tests, +1 wasm-fixture e2e. |
+| Slice B follow-ons | (uncommitted) | (1) Streaming sqlite result-set B.3.b — worker-thread + mpsc, 1024-row batches, drop-releases-lock. (2) Streaming duckdb result-set — same shape. (3) `SharedResultSetRouter` primitive in `wasmos-data::result_set_router` — rep-origin dispatch across backends. +6 tests. |
+| Slice C | (uncommitted) | (1) [C.1 inventory](phase-5-slice-c-inventory.md) — zero real wasm-side consumers of `wasmos:sql/session` OR `wasmos:sqlite/session` in the tree today; the 462 sqlink/ducklink extensions target their own callback APIs, not SQL-client sessions. (2) [`wasmos-sql-compat`](../../../crates/wasmos-sql-compat/) crate landed with `SchemaRouter` + `Router` primitives + `default_registry()` helper. Full HostCall dispatch for `wasmos:sql/session@1.0.0` deferred until a real consumer surfaces. +8 tests. |
+| Phase 6.b | (uncommitted) | `wasmos:data/tabular-source@1.0.0` WIT + Rust mirror (`TabularSource` trait, `ScanRequest`, `apply_scan_request` evaluator) — projection + offset + limit fully supported; predicate deferred to Phase 6.d (WIT expression language design call). +9 tests. |
 
-**Test aggregate today:** runtime-api (369) + wasmos-data (19) + wasmos-sqlite (15) + wasmos-duckdb (22) = **425/425 green.**
+**Test aggregate today (this arc):** runtime-api (369) + wasmos-data (32) + wasmos-sqlite (30 + 1 e2e) + wasmos-duckdb (29) + wasmos-sql-compat (8) = **469/469 green.**
 
 **wasmos:data v1 unchanged since Phase 3.** No engine required schema edits — the falsification held.
+The WIT files got a syntactic escape pass (`s8` → `%s8` etc. inside `variant value` + `enum data-type`) in the guest's vendored copy for wit-bindgen 0.44 compatibility; the ABI shape is identical, and the change is confined to `crates/wasmos-sqlite/tests/e2e/guest/wit/deps/wasmos-data/data.wit` — the shared `wit/deps/wasmos-data/data.wit` stays unchanged.
+
+**Slice B invariant check:**
+
+- §2.1 — `cargo tree -p wasmos-sqlite --edges normal` / `-p wasmos-duckdb` shows zero `wasmtime*` deps (adapter is a dev-dep only, for the e2e harness).
+- §7 — `[drop]connection` cascades to child statements / transactions / result-sets; test `drop_connection_cascades_to_children` exercises it.
+- §22 — active-transaction drop rolls back; test `transaction_drop_rolls_back_active_txn` exercises it.
+- §33 Phase 2 — B.7 e2e test proves a component can be instantiated with the `SqliteService` without the harness touching wasmtime `Store` / `Linker`.
+- §35 — no `wasmos-runtime-wasmtime-v48` in `[dependencies]`; still true.
 
 ## What ships next, in order
 

@@ -14,3 +14,10 @@ crate-type = ["rlib"]
 # (design invariant §2.1); this crate consumes only that portable
 # surface.
 wasmos-runtime-api = { path = "../../runtime/api" }
+# async_trait needed by the HostCall impl on the result_set_router.
+# The wasmos-runtime-api HostCall trait uses #[async_trait]; the
+# router's blanket impl needs the sibling attribute.
+async-trait = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros", "rt-multi-thread"] }

@@ -23,6 +23,14 @@ interface session {
     use wasmos:data/types@1.0.0.{database-error, schema, value};
     use wasmos:data/result-set@1.0.0.{result-set};
 
+    /// Open a handle to the host service's default database. The
+    /// host constructs the underlying database above this interface
+    /// (design §19: from config or capability); this free function
+    /// is the entry point the guest calls to obtain the `database`
+    /// resource. Later phases may add capability-driven variants
+    /// (e.g. `sqlite.open(storage-capability)`) as peers.
+    open: func() -> result<database, database-error>;
+
     /// SQLite's three transaction isolation modes.
     /// `deferred` is SQLite's default (BEGIN DEFERRED); `immediate`
     /// acquires the RESERVED lock at BEGIN; `exclusive` acquires

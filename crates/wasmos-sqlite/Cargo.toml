@@ -21,6 +21,19 @@ wasmos-runtime-api = { path = "../../runtime/api" }
 # system libsqlite3 present at link time; matches how existing
 # in-tree SQLite consumers (wasmos-runtime's sqlite path) build.
 rusqlite = { version = "0.40", features = ["bundled"] }
+# async_trait: the wasmos-runtime-api HostCall trait uses
+# `#[async_trait]`. Slice B's SqliteHost impl needs the sibling
+# attribute; matches `wasmos-compose-dynlink`'s dep line.
+async-trait = "0.1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }
+# The wasmtime v48 adapter — dev-dep only. Design §35 forbids
+# `wasmos-sqlite`'s library from depending on the adapter; the
+# invariant is about the shipped-library dep tree. Slice B.7's
+# end-to-end fixture exercises `WasmtimeV48Runtime::instantiate`
+# through the adapter for the design's §33 Phase 2 success
+# criterion (see tests/e2e_wasm.rs).
+wasmos-runtime-wasmtime-v48 = { path = "../../runtime/wasmtime/v48" }
+# bytes for `ComponentSource::Bytes` payload.
+bytes = "1"

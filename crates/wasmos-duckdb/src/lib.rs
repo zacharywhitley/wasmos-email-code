@@ -2,16 +2,47 @@
 //! (the falsification step). See
 //! `docs/design/database-api/phase-5-status.md`.
 //!
-//! # Slice A (this crate, 2026-09-25)
+//! # Slice B (2026-09-25)
 //!
 //! Peer of `wasmos-sqlite`. Same shape:
 //!
 //! - [`DuckdbConfig`] — in-memory or file.
 //! - [`DuckdbBackend`] — real `duckdb::Connection` behind a Mutex.
-//!   `open` / `execute` / `query`.
-//! - [`DuckdbService`] — implements [`wasmos_runtime_api::Service`];
-//!   `bind` is a documented no-op pending Slice B's WIT resource
-//!   dispatch wire.
+//!   `open` / `execute` / `query`; Slice B adds
+//!   [`DuckdbBackend::open_fresh_connection`] for the WIT host.
+//! - [`host::DuckdbHost`] — the [`wasmos_runtime_api::HostCall`]
+//!   handler that wires the `wasmos:duckdb/session@1.0.0` WIT
+//!   resource surface (including the DuckDB-specific `appender`
+//!   resource + `create-appender` method, design §25).
+//! - [`DuckdbService`] — installs the host under both
+//!   `wasmos:duckdb/session@1.0.0` and the shared
+//!   `wasmos:data/result-set@1.0.0`; same cross-backend routing
+//!   caveat as `wasmos-sqlite` when both backends are present.
+//!
+//! # Appender path (deferred-plan Item 2)
+//!
+//! DuckDB's native `Appender<'conn>` is wired via a worker-thread
+//! + mpsc-channel pattern (peer of Slice B.3.b's streaming
+//! result-set). The worker owns the connection guard +
+//! `duckdb::Appender<'conn>` for the resource's lifetime; the
+//! guest's `append-row` / `flush` / `close` calls send
+//! `AppenderCommand`s and receive replies over per-command sync
+//! channels. This restores the design §25 bulk-load perf advantage
+//! — DuckDB's internal batching runs on the raw columnar path
+//! instead of per-row `INSERT`.
+//!
+//! Concurrency: same "consume-before-interleave" constraint as
+//! Slice B.3.b — the worker holds the connection Mutex while the
+//! appender is open. Guests interleaving connection ops call
+//! `close` first.
+//!
+//! Note: earlier deferred-plan analysis claimed
+//! `duckdb-rs 1.10`'s `AppenderParams` trait couldn't accept a
+//! `&[&dyn ToSql]` slice for dynamic-arity rows. That was wrong —
+//! `appender_params.rs:72` in duckdb-rs 1.10505 provides
+//! `impl AppenderParams for &[&dyn ToSql]` directly. No per-arity
+//! macro dispatch needed.
+//!
 //!
 //! # The falsification finding
 //!
@@ -52,6 +83,8 @@
 #![warn(missing_docs)]
 #![warn(rust_2018_idioms)]
 
+pub mod host;
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -61,7 +94,7 @@ use wasmos_data::{
     Batch, Column, ColumnData, DataType, DatabaseError, DateValue, DecimalValue, ErrorCategory,
     Schema, TimeValue, TimestampValue, Value,
 };
-use wasmos_runtime_api::{ExecutionContext, RuntimeResult, Service};
+use wasmos_runtime_api::{ExecutionContext, HostCall, RuntimeResult, Service};
 
 /// WIT interface name this service registers under.
 pub const INTERFACE_NAME: &str = "wasmos:duckdb/session@1.0.0";
@@ -139,20 +172,31 @@ impl QueryResult {
 
 /// The Rust-facing DuckDB backend.
 pub struct DuckdbBackend {
+    config: DuckdbConfig,
     inner: Arc<Mutex<Connection>>,
 }
 
 impl DuckdbBackend {
     /// Open a backend against the given config.
     pub fn open(config: &DuckdbConfig) -> Result<Self, DatabaseError> {
-        let conn = match &config.source {
-            DuckdbSource::InMemory => Connection::open_in_memory(),
-            DuckdbSource::File(path) => Connection::open(path),
-        }
-        .map_err(duckdb_to_database_error)?;
+        let conn = open_connection_for(config)?;
         Ok(Self {
+            config: config.clone(),
             inner: Arc::new(Mutex::new(conn)),
         })
+    }
+
+    /// The config this backend was opened against.
+    pub fn config(&self) -> &DuckdbConfig {
+        &self.config
+    }
+
+    /// Open a fresh DuckDB connection against this backend's config.
+    /// Used by the Slice B [`host::DuckdbHost`] handler for each
+    /// guest `database.connect` call — unrelated to
+    /// [`Self::inner`].
+    pub fn open_fresh_connection(&self) -> Result<Connection, DatabaseError> {
+        open_connection_for(&self.config)
     }
 
     /// Execute a non-query statement.
@@ -256,12 +300,31 @@ impl DuckdbBackend {
 pub struct DuckdbService {
     #[allow(dead_code)]
     backend: Arc<DuckdbBackend>,
+    /// Optional shared result-set router — see
+    /// [`wasmos_sqlite::SqliteService::with_router`] for the rationale.
+    router: Option<Arc<wasmos_data::result_set_router::SharedResultSetRouter>>,
 }
 
 impl DuckdbService {
-    /// Wrap `backend` as a service.
+    /// Wrap `backend` as a service with a private result-set router.
     pub fn new(backend: Arc<DuckdbBackend>) -> Self {
-        Self { backend }
+        Self {
+            backend,
+            router: None,
+        }
+    }
+
+    /// Wrap `backend` as a service that shares `router` with other
+    /// engine services (deferred-plan Item 1). See
+    /// `wasmos_sqlite::SqliteService::with_router` for the pattern.
+    pub fn with_router(
+        backend: Arc<DuckdbBackend>,
+        router: Arc<wasmos_data::result_set_router::SharedResultSetRouter>,
+    ) -> Self {
+        Self {
+            backend,
+            router: Some(router),
+        }
     }
 
     /// Convenience: open a fresh backend from `config` and wrap it
@@ -276,19 +339,46 @@ impl DuckdbService {
     }
 }
 
+/// The shared streaming-result interface `wasmos:duckdb/session`
+/// `use`-imports from `wasmos:data`.
+const RESULT_SET_INTERFACE_NAME: &str = "wasmos:data/result-set@1.0.0";
+
 impl Service for DuckdbService {
     fn interfaces(&self) -> Vec<String> {
-        vec![INTERFACE_NAME.to_string()]
+        vec![
+            INTERFACE_NAME.to_string(),
+            RESULT_SET_INTERFACE_NAME.to_string(),
+        ]
     }
 
-    fn bind(&self, _ctx: &mut ExecutionContext) -> RuntimeResult<()> {
-        // Slice A no-op — see wasmos-sqlite / phase-4-status.md
-        // for the rationale.
+    fn bind(&self, ctx: &mut ExecutionContext) -> RuntimeResult<()> {
+        // Deferred-plan Item 1 — mirror of SqliteService::bind. The
+        // shared router (or a fresh private one) handles
+        // wasmos:data/result-set dispatch across backends.
+        let router = self.router.clone().unwrap_or_else(|| {
+            Arc::new(wasmos_data::result_set_router::SharedResultSetRouter::new())
+        });
+        let duckdb_host =
+            host::DuckdbHost::new_with_router(Arc::clone(&self.backend), router.clone());
+        let host_arc: Arc<dyn HostCall> = Arc::new(duckdb_host);
+        let router_handler: Arc<dyn HostCall> = router;
+        let existing = std::mem::take(&mut ctx.host_imports);
+        ctx.host_imports = existing
+            .register(INTERFACE_NAME, host_arc)
+            .register(RESULT_SET_INTERFACE_NAME, router_handler);
         Ok(())
     }
 }
 
 // ─── conversions ───────────────────────────────────────────────
+
+fn open_connection_for(config: &DuckdbConfig) -> Result<Connection, DatabaseError> {
+    match &config.source {
+        DuckdbSource::InMemory => Connection::open_in_memory(),
+        DuckdbSource::File(path) => Connection::open(path),
+    }
+    .map_err(duckdb_to_database_error)
+}
 
 fn duckdb_to_database_error(err: duckdb::Error) -> DatabaseError {
     use duckdb::Error as DE;
@@ -979,9 +1069,12 @@ mod tests {
     // ─── Service + registry ─────────────────────────────────
 
     #[test]
-    fn service_registers_under_expected_interface() {
+    fn service_registers_under_expected_interfaces() {
+        // Slice B: register under duckdb session + shared result-set.
         let svc = DuckdbService::open(&DuckdbConfig::in_memory()).unwrap();
-        assert_eq!(svc.interfaces(), vec![INTERFACE_NAME.to_string()]);
+        let interfaces = svc.interfaces();
+        assert!(interfaces.contains(&INTERFACE_NAME.to_string()));
+        assert!(interfaces.contains(&"wasmos:data/result-set@1.0.0".to_string()));
     }
 
     #[test]
@@ -992,7 +1085,11 @@ mod tests {
         let ctx = ExecutionContext::new()
             .with_services(&registry)
             .expect("with_services");
-        // Slice A no-op bind.
-        assert!(ctx.host_imports.is_empty());
+        assert!(ctx.host_imports.get(INTERFACE_NAME).is_some());
+        assert!(
+            ctx.host_imports
+                .get("wasmos:data/result-set@1.0.0")
+                .is_some()
+        );
     }
 }

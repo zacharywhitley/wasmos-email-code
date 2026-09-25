@@ -15,20 +15,37 @@
 //!   [`wasmos_runtime_api::ServiceRegistry`] rather than composing
 //!   [`wasmos_runtime_api::HostImports`] by hand.
 //!
-//! # What Slice A doesn't yet do
+//! # Slice B (2026-09-25)
 //!
-//! - **Route the WIT resource model.** The
-//!   `wasmos:sqlite/session.{database,connection,statement,transaction}`
-//!   resources exist in the WIT contract but aren't yet mounted
-//!   through the async_bridge. Slice B wires that end-to-end and
-//!   proves it against a guest component fixture.
+//! Adds the [`host::SqliteHost`] handler that dispatches every
+//! `wasmos:sqlite/session@1.0.0` WIT method (and the `use`-imported
+//! `wasmos:data/result-set@1.0.0` methods) into per-instance
+//! rusqlite state. [`SqliteService::bind`] now installs it via
+//! [`wasmos_runtime_api::HostImports::register`]. Design §22's
+//! drop-rollback invariant, the resource cascade on `[drop]connection`,
+//! and the buffered result-set (B.3.a — bounded-memory tradeoff)
+//! all land here.
+//!
+//! # What Slice B still doesn't do
+//!
 //! - **Migrate existing consumers.** Consumers currently import
 //!   `sqlink:wasm/high-level` or `wasmos:sql/session`; they stay
 //!   put until Slice C.
-//! - **Prepared statements / transactions.** [`SqliteBackend`]
-//!   exposes `execute` + `query` for Slice A. Prepare + transaction
-//!   land alongside the WIT resource routing in Slice B; the WIT
-//!   contract reserves the surface.
+//! - **Streaming result-set (B.3.b).** [`host::SqliteHost`] materialises
+//!   every query into a buffered `Vec<Batch>` and `next-batch()`
+//!   pops one at a time. The self-referential `rusqlite::Rows`
+//!   iterator lands with B.3.b if profiling supports it.
+//! - **Cross-backend result-set routing.** Wired end-to-end via the
+//!   [`wasmos_data::result_set_router::SharedResultSetRouter`]. A
+//!   caller wiring both `wasmos:sqlite` and `wasmos:duckdb` on the
+//!   same instance constructs one router and passes it to both
+//!   services via [`SqliteService::with_router`] /
+//!   [`crate::host::SqliteHost::new_with_router`] (mirror on the
+//!   DuckDB side). Result-set reps live in a single namespace; the
+//!   router dispatches `[method]result-set.*` to the backend that
+//!   minted each rep. Single-backend guests are unaffected — the
+//!   default `SqliteService::new` path constructs a private router
+//!   internally.
 //!
 //! # Design invariants held (Slice A verification)
 //!
@@ -48,6 +65,8 @@
 #![warn(missing_docs)]
 #![warn(rust_2018_idioms)]
 
+pub mod host;
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -56,7 +75,7 @@ use rusqlite::Connection;
 use wasmos_data::{
     Batch, Column, ColumnData, DataType, DatabaseError, ErrorCategory, Schema, Value,
 };
-use wasmos_runtime_api::{ExecutionContext, RuntimeError, RuntimeResult, Service};
+use wasmos_runtime_api::{ExecutionContext, HostCall, RuntimeError, RuntimeResult, Service};
 
 /// WIT interface name this service registers under.
 pub const INTERFACE_NAME: &str = "wasmos:sqlite/session@1.0.0";
@@ -139,25 +158,39 @@ impl QueryResult {
 
 /// The Rust-facing SQLite backend.
 ///
-/// Owns one `rusqlite::Connection` behind a `Mutex` for
-/// interior-mutability + `Send` composability. Consumers reach it
-/// via [`Self::open`] + [`Self::execute`] / [`Self::query`] today;
-/// the eventual WIT-driven access lands in Slice B.
+/// Owns the config so [`Self::open_fresh_connection`] can hand
+/// out independent rusqlite connections (used by the Slice B
+/// [`host::SqliteHost`] handler for each guest `database.connect`
+/// call), plus a shared initial connection Slice A's Rust-facing
+/// [`Self::execute`] / [`Self::query`] operate on.
 pub struct SqliteBackend {
+    config: SqliteConfig,
     inner: Arc<Mutex<Connection>>,
 }
 
 impl SqliteBackend {
     /// Open a backend against the given config.
     pub fn open(config: &SqliteConfig) -> Result<Self, DatabaseError> {
-        let conn = match &config.source {
-            SqliteSource::InMemory => Connection::open_in_memory(),
-            SqliteSource::File(path) => Connection::open(path),
-        }
-        .map_err(rusqlite_to_database_error)?;
+        let conn = open_connection_for(config)?;
         Ok(Self {
+            config: config.clone(),
             inner: Arc::new(Mutex::new(conn)),
         })
+    }
+
+    /// The config the backend was opened against. Slice B's host
+    /// handler reads this to open fresh independent connections for
+    /// each guest `database.connect` call — each is unrelated to
+    /// this backend's own `inner` connection.
+    pub fn config(&self) -> &SqliteConfig {
+        &self.config
+    }
+
+    /// Open a fresh rusqlite connection against this backend's
+    /// config. Used by the WIT host handler; unrelated to
+    /// [`Self::inner`].
+    pub fn open_fresh_connection(&self) -> Result<Connection, DatabaseError> {
+        open_connection_for(&self.config)
     }
 
     /// Execute a non-query statement.
@@ -274,12 +307,40 @@ impl SqliteBackend {
 pub struct SqliteService {
     #[allow(dead_code)]
     backend: Arc<SqliteBackend>,
+    /// Optional shared `wasmos:data/result-set` router. When set,
+    /// this service's [`host::SqliteHost`] allocates result-set reps
+    /// through the shared router and `bind()` registers the router
+    /// (not the host) under `wasmos:data/result-set@1.0.0` — so a
+    /// caller wiring both SQLite and DuckDB on one instance sees
+    /// cross-backend result-set dispatch route correctly. Absent
+    /// (default), the host owns its own private router.
+    router: Option<Arc<wasmos_data::result_set_router::SharedResultSetRouter>>,
 }
 
 impl SqliteService {
-    /// Wrap `backend` as a service.
+    /// Wrap `backend` as a service with a private result-set router.
     pub fn new(backend: Arc<SqliteBackend>) -> Self {
-        Self { backend }
+        Self {
+            backend,
+            router: None,
+        }
+    }
+
+    /// Wrap `backend` as a service that shares `router` with other
+    /// engine services (deferred-plan Item 1). Callers wiring
+    /// `wasmos-sqlite` AND `wasmos-duckdb` in one instance construct
+    /// a single [`wasmos_data::result_set_router::SharedResultSetRouter`]
+    /// and pass its clone to both services via
+    /// `SqliteService::with_router` /
+    /// `DuckdbService::with_router`.
+    pub fn with_router(
+        backend: Arc<SqliteBackend>,
+        router: Arc<wasmos_data::result_set_router::SharedResultSetRouter>,
+    ) -> Self {
+        Self {
+            backend,
+            router: Some(router),
+        }
     }
 
     /// Convenience: open a fresh backend from `config` and wrap it
@@ -289,31 +350,67 @@ impl SqliteService {
     }
 
     /// Access the underlying backend for tests + Rust callers.
-    /// Slice B's WIT dispatch will route through this same handle.
+    /// Slice B's WIT dispatch routes through this same handle.
     pub fn backend(&self) -> Arc<SqliteBackend> {
         Arc::clone(&self.backend)
     }
 }
 
+/// The WIT interface names this service registers under.
+///
+/// - `wasmos:sqlite/session@1.0.0` — the SQLite-specific
+///   database/connection/statement/transaction methods.
+/// - `wasmos:data/result-set@1.0.0` — the shared streaming
+///   result-set resource `use`-imported from wasmos:data.
+///
+/// The same [`host::SqliteHost`] instance handles both — method-name
+/// dispatch alone disambiguates. See the crate-level Slice B note
+/// about cross-backend routing for the multi-backend caveat.
+const RESULT_SET_INTERFACE_NAME: &str = "wasmos:data/result-set@1.0.0";
+
 impl Service for SqliteService {
     fn interfaces(&self) -> Vec<String> {
-        vec![INTERFACE_NAME.to_string()]
+        vec![
+            INTERFACE_NAME.to_string(),
+            RESULT_SET_INTERFACE_NAME.to_string(),
+        ]
     }
 
-    fn bind(&self, _ctx: &mut ExecutionContext) -> RuntimeResult<()> {
-        // Slice A: no-op. The service registers under its
-        // interface name informationally; Slice B installs the
-        // actual host handler that routes into `self.backend`.
-        //
-        // A no-op bind is safe on the runtime side: the underlying
-        // async/sync bridges already no-op when a component
-        // doesn't import a registered interface, so nothing
-        // downstream cares that the handler isn't wired yet.
+    fn bind(&self, ctx: &mut ExecutionContext) -> RuntimeResult<()> {
+        // Slice B / deferred-plan Item 1: install the SqliteHost
+        // handler under the session interface, and register the
+        // result-set router (shared or private) under the
+        // wasmos:data/result-set interface. Private router: default
+        // path, single-backend usage. Shared router: constructed
+        // via `SqliteService::with_router` and reused across
+        // multiple engine services on the same instance so
+        // cross-backend dispatch works.
+        let router = self.router.clone().unwrap_or_else(|| {
+            Arc::new(wasmos_data::result_set_router::SharedResultSetRouter::new())
+        });
+        let sqlite_host = host::SqliteHost::new_with_router(
+            Arc::clone(&self.backend),
+            router.clone(),
+        );
+        let host_arc: Arc<dyn HostCall> = Arc::new(sqlite_host);
+        let router_handler: Arc<dyn HostCall> = router;
+        let existing = std::mem::take(&mut ctx.host_imports);
+        ctx.host_imports = existing
+            .register(INTERFACE_NAME, host_arc)
+            .register(RESULT_SET_INTERFACE_NAME, router_handler);
         Ok(())
     }
 }
 
 // ─── conversions ───────────────────────────────────────────────
+
+fn open_connection_for(config: &SqliteConfig) -> Result<Connection, DatabaseError> {
+    match &config.source {
+        SqliteSource::InMemory => Connection::open_in_memory(),
+        SqliteSource::File(path) => Connection::open(path),
+    }
+    .map_err(rusqlite_to_database_error)
+}
 
 fn rusqlite_to_database_error(err: rusqlite::Error) -> DatabaseError {
     use rusqlite::Error as RE;
@@ -712,9 +809,14 @@ mod tests {
     // ─── Service + registry integration ────────────────────
 
     #[test]
-    fn service_registers_under_expected_interface() {
+    fn service_registers_under_expected_interfaces() {
+        // Slice B: SqliteService registers under BOTH the SQLite
+        // session interface and the shared wasmos:data/result-set
+        // interface (see host.rs's cross-interface dispatch note).
         let svc = SqliteService::open(&SqliteConfig::in_memory()).unwrap();
-        assert_eq!(svc.interfaces(), vec![INTERFACE_NAME.to_string()]);
+        let interfaces = svc.interfaces();
+        assert!(interfaces.contains(&INTERFACE_NAME.to_string()));
+        assert!(interfaces.contains(&"wasmos:data/result-set@1.0.0".to_string()));
     }
 
     #[test]
@@ -725,9 +827,14 @@ mod tests {
         let ctx = ExecutionContext::new()
             .with_services(&registry)
             .expect("with_services");
-        // Slice A's bind is a no-op — the ctx is unchanged.
-        // Slice B verifies host_imports gets a handler.
-        assert!(ctx.host_imports.is_empty());
+        // Slice B: bind installs the SqliteHost handler under both
+        // the sqlite session and the shared result-set iface.
+        assert!(ctx.host_imports.get(INTERFACE_NAME).is_some());
+        assert!(
+            ctx.host_imports
+                .get("wasmos:data/result-set@1.0.0")
+                .is_some()
+        );
     }
 
     // ─── Data-type inference from result columns ────────────

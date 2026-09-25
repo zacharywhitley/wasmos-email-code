@@ -15,3 +15,10 @@ wasmos-data = { path = "../wasmos-data" }
 wasmos-runtime-api = { path = "../../runtime/api" }
 # Native DuckDB driver, bundled build.
 duckdb = { version = "1.10", features = ["bundled"] }
+# async_trait: the wasmos-runtime-api HostCall trait uses
+# `#[async_trait]`. Slice B's DuckdbHost impl needs the sibling
+# attribute.
+async-trait = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }

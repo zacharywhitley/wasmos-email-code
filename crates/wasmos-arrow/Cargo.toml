@@ -1,0 +1,20 @@
+[package]
+name = "wasmos-arrow"
+version = "0.1.0"
+edition = "2021"
+description = "Deferred-plan Item 5 — Arrow-compatible peer to wasmos:data. Provides explicit Batch ↔ arrow::RecordBatch conversion for perf-critical consumers who need zero-copy columnar transport. Gated in 2026-09-25 after wasmos-data-bench reported +24% overhead on the materialised-batch path (>= design §36 5% threshold). NOT the default wasmos:data representation — design §26 mandates coexistence."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# Rust mirror of wasmos:data — the source-side types we convert
+# to/from Arrow.
+wasmos-data = { path = "../wasmos-data" }
+# Arrow-rs — the columnar library. Pinned to a version compatible
+# with duckdb-rs 1.10505's arrow dep to avoid dep-graph split when
+# both crates end up in the same workspace. Feature-gated: the
+# `ipc` feature enables StreamReader / StreamWriter for the
+# `arrow-batch.payload` bytes shape.
+arrow = { version = "56", features = ["ipc"] }

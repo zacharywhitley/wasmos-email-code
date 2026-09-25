@@ -22,6 +22,11 @@ interface session {
     use wasmos:data/types@1.0.0.{database-error, schema, value};
     use wasmos:data/result-set@1.0.0.{result-set};
 
+    /// Open a handle to the host service's default database.
+    /// Peer of `wasmos:sqlite/session.open`; see the corresponding
+    /// comment there.
+    open: func() -> result<database, database-error>;
+
     /// DuckDB's transaction modes. DuckDB does not distinguish
     /// deferred / immediate / exclusive the way SQLite does; the
     /// variants here mirror the wasmos:sqlite shape for

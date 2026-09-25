@@ -214,6 +214,17 @@ pub mod well_known {
     pub const WASMOS_HOST_CALLBACK_REENTRY: CapabilityId =
         CapabilityId(Cow::Borrowed("wasmos:host-callback-reentry"));
 
+    /// Host-produced streams (WASI 0.3 `stream<T>`). An adapter that
+    /// advertises this capability implements
+    /// [`crate::HostCallCtxImpl::new_host_stream`] and can hand the
+    /// guest a value-stream driven by a host-side iterator. Deferred-
+    /// plan Item 4 of the database-API — required for the
+    /// `wasmos:data/result-set.stream: func() -> stream<batch>`
+    /// method. Adapters without WASI 0.3 concurrency support leave
+    /// the trait default (`CapabilityUnavailable`) in place.
+    pub const WASMOS_HOST_STREAM: CapabilityId =
+        CapabilityId(Cow::Borrowed("wasmos:host-stream"));
+
     /// Fuel-based execution metering. Placeholder for future
     /// opt-in — callers MUST test
     /// `capabilities().contains(&WASMOS_FUEL)` before setting

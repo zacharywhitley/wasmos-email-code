@@ -1,0 +1,26 @@
+[package]
+name = "wasmos-sqlite-e2e-guest"
+version = "0.1.0"
+edition = "2021"
+description = "Slice B.7 (2026-09-25) definition-of-done evidence — a minimal wasm-component guest that imports wasmos:sqlite/session@1.0.0 + wasmos:data/result-set@1.0.0 and exports `run: func() -> result<u64, string>`. Built as a wasm32-wasip1 cdylib via plain cargo + wit-bindgen (not cargo-component), then wrapped into a component via `wasm-tools component new` in the parent crate's build.rs. The parent crate's `tests/e2e_wasm.rs` integration test loads the produced component, registers a SqliteService, instantiates via WasmtimeV48Runtime, invokes run(), and asserts the returned row count."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Same pin as `crates/wasmos-audit-provider` and the other in-tree
+# wasm-component guests — 0.44 keeps the emitted component-type
+# custom sections ABI-compatible.
+wit-bindgen = { version = "0.44", features = ["macros"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[profile.release]
+opt-level = "s"
+strip = true
+
+# Excluded from the root workspace (see the top-level Cargo.toml's
+# [workspace].exclude block). Own [workspace] here so this crate's
+# build doesn't walk up.
+[workspace]

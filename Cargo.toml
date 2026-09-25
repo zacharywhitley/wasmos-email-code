@@ -31,6 +31,14 @@ members = [
     "wit-js-bindgen",
 ]
 exclude = [
+    # Slice B.7 wasm-component guest — cargo-component-built
+    # wasm32-wasip1 cdylib exercising the whole wasmos:sqlite/session
+    # ABI end-to-end. Own [workspace] block; not part of the top-level
+    # walk. Built with `cargo component build -p wasmos-sqlite-e2e-guest
+    # --release --manifest-path crates/wasmos-sqlite/tests/e2e/guest/Cargo.toml`;
+    # the parent crate's `tests/e2e_wasm.rs` skips cleanly if the
+    # produced .wasm is absent.
+    "crates/wasmos-sqlite/tests/e2e/guest",
     # Nested workspace — wasm-cm/ has its own [workspace] block
     # defining ~30 members (crates/wasmcm-*, adapters/*, hosts/*,
     # tests/differential). Excluded from wasmos's top-level walk so

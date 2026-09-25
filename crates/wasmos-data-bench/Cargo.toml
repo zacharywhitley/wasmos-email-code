@@ -1,0 +1,16 @@
+[package]
+name = "wasmos-data-bench"
+version = "0.1.0"
+edition = "2021"
+description = "Deferred-plan Item 5 profiling harness — the cheapest evidence gate for Phase 6.c (wasmos:arrow). Measures the wasmos-sqlite streaming path's overhead versus a direct rusqlite baseline on a 1M-row mixed-type workload. Answers the design §36 threshold question ('> 5% overhead?') without committing to arrow-rs. Not part of the CI test suite — run as `cargo run --release -p wasmos-data-bench`."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[[bin]]
+name = "wasmos-data-bench"
+path = "src/main.rs"
+
+[dependencies]
+wasmos-sqlite = { path = "../wasmos-sqlite" }
+wasmos-data = { path = "../wasmos-data" }
+rusqlite = { version = "0.40", features = ["bundled"] }

@@ -1,0 +1,266 @@
+//! Deferred-plan Item 3 — end-to-end test for the
+//! `WasmosSqlCompatHost`. Constructs a Router with an in-memory
+//! SQLite backend, wraps in the compat service, and dispatches
+//! open → execute (DDL) → execute (INSERT) → execute (SELECT) →
+//! close directly through `HostCall::call`.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use wasmos_runtime_api::{
+    HostCall, HostCallContext, HostCallCtxImpl, RuntimeError, RuntimeResult, Value,
+};
+use wasmos_sql_compat::conversion::{sql_value_from_wire, sql_value_to_wire, SqlRow, SqlValue};
+use wasmos_sql_compat::host::WasmosSqlCompatHost;
+use wasmos_sql_compat::{Engine, Router, SchemaRouter};
+use wasmos_sqlite::{SqliteBackend, SqliteConfig};
+
+#[derive(Default)]
+struct StubCtxState {
+    reps: HashMap<(u64, u64), u32>,
+    next_handle: u64,
+}
+struct StubCtx {
+    state: Arc<Mutex<StubCtxState>>,
+}
+impl HostCallCtxImpl for StubCtx {
+    fn new_host_resource(
+        &mut self,
+        _iface: &str,
+        _res: &str,
+        rep: u32,
+    ) -> RuntimeResult<Value> {
+        let mut s = self.state.lock().unwrap();
+        let handle_id = s.next_handle;
+        s.next_handle += 1;
+        s.reps.insert((0xF00F, handle_id), rep);
+        Ok(Value::Resource {
+            store_id: 0xF00F,
+            handle_id,
+        })
+    }
+    fn resource_rep(&mut self, value: &Value) -> RuntimeResult<u32> {
+        let Value::Resource {
+            store_id,
+            handle_id,
+        } = value
+        else {
+            return Err(RuntimeError::msg("stub: expected Value::Resource"));
+        };
+        self.state
+            .lock()
+            .unwrap()
+            .reps
+            .get(&(*store_id, *handle_id))
+            .copied()
+            .ok_or_else(|| RuntimeError::msg("stub: no rep"))
+    }
+}
+
+async fn call(
+    host: &WasmosSqlCompatHost,
+    state: &Arc<Mutex<StubCtxState>>,
+    method: &str,
+    args: Vec<Value>,
+) -> Value {
+    let mut stub = StubCtx {
+        state: Arc::clone(state),
+    };
+    let mut ctx = HostCallContext::new(&mut stub);
+    let mut out = host.call(&mut ctx, method, args).await.unwrap();
+    assert_eq!(out.len(), 1);
+    out.remove(0)
+}
+
+fn ok_resource(v: Value) -> Value {
+    match v {
+        Value::Result(Ok(Some(payload))) => *payload,
+        other => panic!("expected result::ok(resource), got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn compat_host_open_execute_select_close_flow() {
+    let backend = Arc::new(SqliteBackend::open(&SqliteConfig::in_memory()).unwrap());
+    let router = Arc::new(
+        Router::new(SchemaRouter::new(Engine::Sqlite)).with_sqlite(backend),
+    );
+    let host = WasmosSqlCompatHost::new(router);
+    let state = Arc::new(Mutex::new(StubCtxState::default()));
+
+    // open → connection
+    let conn = ok_resource(call(&host, &state, "open", vec![]).await);
+
+    // DDL — CREATE TABLE. No schema qualifier → default sqlite.
+    let ddl = call(
+        &host,
+        &state,
+        "[method]connection.execute",
+        vec![
+            conn.clone(),
+            Value::String("CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER)".into()),
+            Value::List(vec![]),
+        ],
+    )
+    .await;
+    match ddl {
+        Value::Result(Ok(Some(_))) => {}
+        other => panic!("DDL expected ok, got {other:?}"),
+    }
+
+    // INSERT three rows with parameters.
+    for n in [10i32, 20, 30] {
+        let ins = call(
+            &host,
+            &state,
+            "[method]connection.execute",
+            vec![
+                conn.clone(),
+                Value::String("INSERT INTO t (n) VALUES (?1)".into()),
+                Value::List(vec![sql_value_to_wire(&SqlValue::S32(n))]),
+            ],
+        )
+        .await;
+        match &ins {
+            Value::Result(Ok(Some(payload))) => match payload.as_ref() {
+                Value::Record(fields) => {
+                    let ra = fields
+                        .iter()
+                        .find(|(k, _)| k == "rows-affected")
+                        .map(|(_, v)| v.clone());
+                    assert!(matches!(ra, Some(Value::U64(1))));
+                }
+                other => panic!("expected record, got {other:?}"),
+            },
+            other => panic!("expected ok, got {other:?}"),
+        }
+    }
+
+    // SELECT — materialised query-result.
+    let sel = call(
+        &host,
+        &state,
+        "[method]connection.execute",
+        vec![
+            conn.clone(),
+            Value::String("SELECT id, n FROM t ORDER BY id".into()),
+            Value::List(vec![]),
+        ],
+    )
+    .await;
+    let record = match sel {
+        Value::Result(Ok(Some(inner))) => match *inner {
+            Value::Record(fields) => fields,
+            other => panic!("expected record, got {other:?}"),
+        },
+        other => panic!("expected ok, got {other:?}"),
+    };
+    let names = record.iter().find(|(k, _)| k == "column-names").unwrap();
+    let rows = record.iter().find(|(k, _)| k == "rows").unwrap();
+    match &names.1 {
+        Value::List(items) => {
+            let names: Vec<String> = items
+                .iter()
+                .map(|v| match v {
+                    Value::String(s) => s.clone(),
+                    _ => panic!("expected string name"),
+                })
+                .collect();
+            assert_eq!(names, vec!["id", "n"]);
+        }
+        other => panic!("expected column-names list, got {other:?}"),
+    }
+    let rows_out: Vec<SqlRow> = match &rows.1 {
+        Value::List(items) => items
+            .iter()
+            .map(|row_val| match row_val {
+                Value::Record(fields) => {
+                    let values = fields.iter().find(|(k, _)| k == "values").unwrap();
+                    match &values.1 {
+                        Value::List(vals) => SqlRow {
+                            values: vals
+                                .iter()
+                                .map(|v| sql_value_from_wire(v).unwrap())
+                                .collect(),
+                        },
+                        other => panic!("expected values list, got {other:?}"),
+                    }
+                }
+                other => panic!("expected row record, got {other:?}"),
+            })
+            .collect(),
+        other => panic!("expected rows list, got {other:?}"),
+    };
+    assert_eq!(rows_out.len(), 3);
+    // Rows: id=1 n=10, id=2 n=20, id=3 n=30.
+    for (i, row) in rows_out.iter().enumerate() {
+        assert_eq!(row.values.len(), 2);
+        assert_eq!(row.values[0], SqlValue::S64((i + 1) as i64));
+        assert_eq!(row.values[1], SqlValue::S64(((i + 1) * 10) as i64));
+    }
+
+    // close (returns Value::Unit)
+    let closed = call(&host, &state, "[method]connection.close", vec![conn]).await;
+    assert!(matches!(closed, Value::Unit));
+}
+
+#[tokio::test]
+async fn compat_host_reports_syntax_errors() {
+    let backend = Arc::new(SqliteBackend::open(&SqliteConfig::in_memory()).unwrap());
+    let router = Arc::new(
+        Router::new(SchemaRouter::new(Engine::Sqlite)).with_sqlite(backend),
+    );
+    let host = WasmosSqlCompatHost::new(router);
+    let state = Arc::new(Mutex::new(StubCtxState::default()));
+
+    let conn = ok_resource(call(&host, &state, "open", vec![]).await);
+    let out = call(
+        &host,
+        &state,
+        "[method]connection.execute",
+        vec![
+            conn,
+            Value::String("SELCT bogus".into()),
+            Value::List(vec![]),
+        ],
+    )
+    .await;
+    match out {
+        Value::Result(Err(Some(payload))) => match *payload {
+            Value::Variant { discriminant, .. } => {
+                assert_eq!(discriminant, "syntax");
+            }
+            other => panic!("expected sql-error variant, got {other:?}"),
+        },
+        other => panic!("expected err, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn compat_host_reports_prepare_unimplemented() {
+    let backend = Arc::new(SqliteBackend::open(&SqliteConfig::in_memory()).unwrap());
+    let router = Arc::new(
+        Router::new(SchemaRouter::new(Engine::Sqlite)).with_sqlite(backend),
+    );
+    let host = WasmosSqlCompatHost::new(router);
+    let state = Arc::new(Mutex::new(StubCtxState::default()));
+    let conn = ok_resource(call(&host, &state, "open", vec![]).await);
+    let out = call(
+        &host,
+        &state,
+        "[method]connection.prepare",
+        vec![conn, Value::String("SELECT 1".into())],
+    )
+    .await;
+    // prepare returns sql-error::internal (mapped from Unsupported).
+    match out {
+        Value::Result(Err(Some(payload))) => match *payload {
+            Value::Variant { discriminant, .. } => {
+                assert_eq!(discriminant, "internal");
+            }
+            other => panic!("expected err variant, got {other:?}"),
+        },
+        other => panic!("expected err, got {other:?}"),
+    }
+}
+

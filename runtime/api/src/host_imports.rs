@@ -164,6 +164,64 @@ pub trait HostCallCtxImpl {
     fn reentry_capability<'a>(&'a mut self) -> Option<ReentryCapability<'a>> {
         None
     }
+
+    /// Construct a host-produced value stream — a
+    /// `stream<T>` handle the guest reads from. Values arrive via
+    /// the supplied `producer` iterator; each yielded `Value` is
+    /// marshalled by the adapter to whatever wasm-level type the
+    /// stream carries.
+    ///
+    /// # Semantics
+    ///
+    /// - `interface` + `resource_name`: same shape as
+    ///   [`Self::new_host_resource`] — must match a stream-typed
+    ///   guest import.
+    /// - `producer`: an owned iterator over `RuntimeResult<Value>`.
+    ///   Each item is lifted into the stream. `Err` items abort
+    ///   the stream mid-flight.
+    /// - Returns a [`Value::Stream`] the caller includes in its
+    ///   return vec. The adapter takes ownership of the producer
+    ///   and drives it lazily as the guest reads.
+    ///
+    /// # Default
+    ///
+    /// Returns [`RuntimeError::CapabilityUnavailable`] naming
+    /// [`crate::capability::well_known::WASMOS_HOST_STREAM`] —
+    /// deferred-plan Item 4 (database-api). Adapters that support
+    /// WASI 0.3 stream construction override this method.
+    /// Consumers who require streaming surface the gap loudly
+    /// rather than silently degrading.
+    ///
+    /// # Rationale for `Box<dyn Iterator>` shape
+    ///
+    /// The trait method is object-safe (no generics), so
+    /// `HostCallCtxImpl` stays a trait object. Adapters that want
+    /// concrete producer types (e.g., wasmtime's typed
+    /// [`StreamProducer<T>`]) implement the erased iterator by
+    /// materialising to Val::Record + wrapping in a wit-bindgen-
+    /// generated batch type.
+    ///
+    /// # Added
+    ///
+    /// Deferred-plan Item 4 (2026-09-25). See
+    /// [`docs/design/database-api/deferred-items-plan.md`](
+    /// ../../../docs/design/database-api/deferred-items-plan.md)
+    /// for the sequencing.
+    fn new_host_stream(
+        &mut self,
+        _interface: &str,
+        _resource_name: &str,
+        _producer: Box<
+            dyn Iterator<Item = RuntimeResult<Value>> + Send + 'static,
+        >,
+    ) -> RuntimeResult<Value> {
+        Err(RuntimeError::CapabilityUnavailable(
+            crate::error::CapabilityError::new(
+                crate::capability::well_known::WASMOS_HOST_STREAM.clone(),
+                Vec::new(),
+            ),
+        ))
+    }
 }
 
 /// Adapter-facing hook backing [`ReentryCapability`]. Each runtime
@@ -348,6 +406,21 @@ impl<'a> HostCallContext<'a> {
     /// [`HostCallCtxImpl::resource_rep`] for semantics.
     pub fn resource_rep(&mut self, value: &Value) -> RuntimeResult<u32> {
         self.inner.resource_rep(value)
+    }
+
+    /// Construct a host-produced value stream. See
+    /// [`HostCallCtxImpl::new_host_stream`] for semantics.
+    ///
+    /// Returns [`RuntimeError::CapabilityUnavailable`] on adapters
+    /// that don't support the WASI 0.3 stream primitive.
+    /// Deferred-plan Item 4 (database-api).
+    pub fn new_host_stream(
+        &mut self,
+        interface: &str,
+        resource_name: &str,
+        producer: Box<dyn Iterator<Item = RuntimeResult<Value>> + Send + 'static>,
+    ) -> RuntimeResult<Value> {
+        self.inner.new_host_stream(interface, resource_name, producer)
     }
 
     /// Phase 6.7.e — typed convenience over [`Self::new_host_resource`]:
