@@ -1671,6 +1671,30 @@ impl TypedHostRet for crate::Bytes {
     }
 }
 
+// Value itself: single-slot arg accepting any single Value shape.
+// Used by consumers who don't need static-typing on a particular
+// export's Args or Ret — the typed method still runs (skips manual
+// vec construction), but the untyped Value is threaded through.
+// Priority 3 follow-up: unblocks ducklink's opaque-payload dispatch
+// (`Result<loadresult, duckerror>` where both sides are treated as
+// opaque values by the caller).
+impl TypedHostArgs for Value {
+    fn from_values(mut vals: Vec<Value>) -> RuntimeResult<Self> {
+        if vals.len() != 1 {
+            return Err(crate::RuntimeError::msg(format!(
+                "expected 1 value for Value, got {}",
+                vals.len()
+            )));
+        }
+        Ok(vals.pop().unwrap())
+    }
+}
+impl TypedHostRet for Value {
+    fn to_values(self) -> Vec<Value> {
+        vec![self]
+    }
+}
+
 // () (unit): 0 args in, 0 vals out.
 impl TypedHostArgs for () {
     fn from_values(vals: Vec<Value>) -> RuntimeResult<Self> {
