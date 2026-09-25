@@ -1,0 +1,21 @@
+[package]
+name    = "pkcs11-store-adapter"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Layer-2 OSSL_OP_STORE backend: exports openssl:store/store, imports pkcs11:host. Maps `pkcs11:` URIs (RFC 7512) to C_FindObjects walks and emits certs/CRLs/key-references per the WIT store-object shape."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen    = { version = "0.44", default-features = false, features = ["macros"] }
+wit-bindgen-rt = { version = "0.44", features = ["bitflags"] }
+
+[profile.release]
+codegen-units = 1
+opt-level     = "s"
+debug         = false
+strip         = true
+lto           = true
