@@ -1,0 +1,17 @@
+[package]
+name = "wasmos-duckdb"
+version = "0.1.0"
+edition = "2021"
+description = "DuckDB service on the wasmos-native data substrate — Phase 5 (the falsification step) of the database-API design. Backing is the `duckdb` crate (native driver). Peer of `wasmos-sqlite`; both crates depend on `wasmos-data` and honour design invariant §2.1 (no wasmtime types in the public surface)."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# Shared tabular-data types.
+wasmos-data = { path = "../wasmos-data" }
+# Service trait.
+wasmos-runtime-api = { path = "../../runtime/api" }
+# Native DuckDB driver, bundled build.
+duckdb = { version = "1.10", features = ["bundled"] }

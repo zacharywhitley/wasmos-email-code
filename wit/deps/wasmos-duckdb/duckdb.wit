@@ -1,0 +1,155 @@
+// wasmos:duckdb — DuckDB semantics on the wasmos-native data
+// substrate. Design/database-api/design.md §24-25.
+//
+// Peer of wasmos:sqlite. Same core resource shape (database /
+// connection / statement / transaction) so consumers share the
+// same batch pipeline. Adds a DuckDB-specific `create-appender` on
+// connection per design §25 — appender support is intrinsically
+// more important to DuckDB than SQLite and must not be forced into
+// a generic database interface.
+//
+// This package deliberately excludes:
+//   - Arrow interchange (design §26; future `wasmos:arrow` package)
+//   - Table functions / replacement scans / virtual tables
+//     (design §16, §25; Phase 6)
+//   - Extension management APIs (design §37 non-goal)
+//   - Object stores / filesystem integration (design §25 reserves;
+//     concrete surface waits for a real consumer)
+
+package wasmos:duckdb@1.0.0;
+
+interface session {
+    use wasmos:data/types@1.0.0.{database-error, schema, value};
+    use wasmos:data/result-set@1.0.0.{result-set};
+
+    /// DuckDB's transaction modes. DuckDB does not distinguish
+    /// deferred / immediate / exclusive the way SQLite does; the
+    /// variants here mirror the wasmos:sqlite shape for
+    /// consumer-code portability. DuckDB collapses all three onto
+    /// its single BEGIN TRANSACTION semantic.
+    enum transaction-mode {
+        deferred,
+        immediate,
+        exclusive,
+    }
+
+    /// Result of a non-query statement.
+    record execution-result {
+        /// Rows affected (DuckDB `rows_changed`).
+        rows-affected: u64,
+        /// DuckDB has no `last_insert_rowid`; this field is always
+        /// `none` on the DuckDB path. Kept in the record for
+        /// wasmos:sqlite parity (design §4: SQLite + DuckDB retain
+        /// separate SEMANTICS, but portable-code paths appreciate
+        /// a shared record shape).
+        last-insert-id: option<s64>,
+    }
+
+    /// A live DuckDB database.
+    resource database {
+        /// Open a new connection to this database. DuckDB supports
+        /// multiple concurrent connections on one database file
+        /// (or the in-memory database).
+        connect: func() -> result<connection, database-error>;
+    }
+
+    /// A live DuckDB connection.
+    ///
+    /// Dropping this resource closes the connection and finalises
+    /// every statement / transaction / appender created through it.
+    resource connection {
+        /// Compile + execute a non-query statement.
+        execute: func(
+            sql: string,
+            parameters: list<value>
+        ) -> result<execution-result, database-error>;
+
+        /// Compile + execute a query; results stream back through
+        /// a wasmos:data result-set.
+        query: func(
+            sql: string,
+            parameters: list<value>
+        ) -> result<result-set, database-error>;
+
+        /// Compile once, reuse.
+        prepare: func(sql: string) -> result<statement, database-error>;
+
+        /// Begin a transaction on this connection.
+        begin: func(mode: transaction-mode) -> result<transaction, database-error>;
+
+        /// DuckDB-specific: create a bulk-load appender for the
+        /// given schema.table. Appenders are the fast path for
+        /// column-store ingestion — orders of magnitude faster
+        /// than repeated INSERT statements. Design §25 reserves
+        /// this on the DuckDB-specific path only; SQLite does not
+        /// expose it.
+        create-appender: func(
+            %schema: string,
+            table: string
+        ) -> result<appender, database-error>;
+    }
+
+    /// A compiled DuckDB statement bound to its connection.
+    resource statement {
+        /// Number of `?` placeholders in the compiled SQL.
+        parameter-count: func() -> u32;
+
+        /// Schema of the rows this statement produces, or `none`
+        /// for non-query statements.
+        %schema: func() -> option<schema>;
+
+        /// Execute the statement as a non-query.
+        execute: func(parameters: list<value>) -> result<execution-result, database-error>;
+
+        /// Execute the statement as a query.
+        query: func(parameters: list<value>) -> result<result-set, database-error>;
+    }
+
+    /// A live DuckDB transaction. Dropping without committing
+    /// rolls back (design §22 invariant).
+    resource transaction {
+        execute: func(
+            sql: string,
+            parameters: list<value>
+        ) -> result<execution-result, database-error>;
+
+        query: func(
+            sql: string,
+            parameters: list<value>
+        ) -> result<result-set, database-error>;
+
+        prepare: func(sql: string) -> result<statement, database-error>;
+
+        commit: func() -> result<_, database-error>;
+        rollback: func() -> result<_, database-error>;
+    }
+
+    /// DuckDB-specific bulk-load appender. Design §25.
+    ///
+    /// An appender bypasses the normal SQL parser + optimizer for
+    /// straight columnar inserts into a specific table. Consumers
+    /// call `append-row` for each row, then `flush` to force a
+    /// batch commit; dropping the appender without flushing may
+    /// leave rows uncommitted (implementation-defined per DuckDB's
+    /// own docs).
+    resource appender {
+        /// Append one row's worth of values. The value list length
+        /// must match the target table's column count; individual
+        /// value types must be assignable to their column's DuckDB
+        /// type.
+        append-row: func(row: list<value>) -> result<_, database-error>;
+
+        /// Flush any buffered rows to the underlying table.
+        %flush: func() -> result<_, database-error>;
+
+        /// Explicit close (releases the appender). Also implicit
+        /// on resource-drop; call explicitly if you need error
+        /// propagation for a failed flush at close-time.
+        close: func() -> result<_, database-error>;
+    }
+}
+
+/// World a guest component targets to speak DuckDB.
+world duckdb {
+    import session;
+}

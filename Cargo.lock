@@ -6913,6 +6913,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-duckdb"
+version = "0.1.0"
+dependencies = [
+ "duckdb",
+ "wasmos-data",
+ "wasmos-runtime-api",
+]
+
+[[package]]
 name = "wasmos-girder-continuity"
 version = "0.1.0"
 dependencies = [
