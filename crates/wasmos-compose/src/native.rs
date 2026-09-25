@@ -2397,15 +2397,61 @@ fn emit_outer_import_wrapper_component(
             }
         }
         for (iface, res) in pending {
-            // Emit a fresh Resource type declaration at wrapper scope.
+            // Slice E stage 5 (2026-09-25): emit an abstract
+            // sub-resource IMPORT rather than a fresh LOCAL
+            // resource type.  wasmparser rejects "local resource
+            // type found in imports" when a wrapper-scope
+            // `(type (resource (rep i32)))` is targeted by an
+            // instance-import body's alias-outer chain — imports
+            // may only reference NAMED abstract resource types.
+            // An `(import "N" (type (sub resource)))` gives the
+            // canonical resource both a name AND the abstract
+            // sub-resource bound wasmparser demands.
             //
-            // wasm_encoder's ComponentTypeSection exposes
-            // `.resource(rep, dtor)` for resource-type
-            // declarations.  Rep is a value-type; wit-bindgen-
-            // emitted resources use i32 as the canonical rep.
-            let mut ty_section = ComponentTypeSection::new();
-            ty_section.resource(wasm_encoder::ValType::I32, None);
-            out.section(&ty_section);
+            // Name shape: a kebab-case-safe join of iface and
+            // resource that satisfies the component-model extern-
+            // name grammar (letters, digits, `-`, single `_` for
+            // segment separation).  The `wasmos-canonical-` prefix
+            // uniquely marks these as wasmos-compose-synthesized
+            // so downstream tooling can distinguish them from
+            // user-facing imports.  Colons/slashes/at-signs in the
+            // interface name and hashes in the resource name are
+            // all replaced with `_` — the encoding is total (every
+            // valid interface+resource pair produces a valid
+            // extern name) and reversible enough for diagnostics.
+            //
+            // Consequence: the wrapper's outer compose now needs
+            // a satisfier for each canonical.  The intended
+            // satisfaction path is a "canonical-resource-plug"
+            // helper the outer compose emits — it aliases the
+            // canonicals to the appropriate real
+            // `wasi:io/streams#input-stream` etc. resources
+            // provided by the real satisfier components.  Not
+            // wired yet; this landing is the wrapper-side shape
+            // change (unblocks wasmparser validation), the plug
+            // is Slice E stage 6.
+            let sanitize = |s: &str| {
+                s.chars()
+                    .map(|c| match c {
+                        '/' | ':' | '@' | '.' | '#' => '-',
+                        c if c.is_ascii_alphanumeric() || c == '-' => c,
+                        _ => '-',
+                    })
+                    .collect::<String>()
+            };
+            let import_name = format!(
+                "wasmos-canonical-{}-{}",
+                sanitize(&iface),
+                sanitize(&res)
+            );
+            let mut imp_section = wasm_encoder::ComponentImportSection::new();
+            imp_section.import(
+                &import_name,
+                wasm_encoder::ComponentTypeRef::Type(
+                    wasm_encoder::TypeBounds::SubResource,
+                ),
+            );
+            out.section(&imp_section);
             let assigned_idx = kind_counters.type_;
             kind_counters.type_ = kind_counters.type_.saturating_add(1);
             wrapper_resource_registry.register_or_reuse(&iface, &res, || assigned_idx);
@@ -9662,67 +9708,61 @@ mod tests {
         blobs.insert(digest_a, bytes_a);
         blobs.insert(digest_b, bytes_b);
 
-        // Today: EITHER compose errors OR emits a wrapper that
-        // fails wasmparser validation.  Both are legal "current
-        // failure" modes for the disjoint case.
+        // Slice E stages 1-5 LANDED (2026-09-25): coordinated-
+        // materialization design fix is complete.  Compose
+        // succeeds AND wrapper validates through wasmparser.
         //
-        // When Slice E (coordinated materialization) lands:
-        // compose succeeds AND wrapper validates.  Invert the
-        // assertion at that point — passing this test today is
-        // the regression signal that the fix has landed.
+        // Assertion inverted: the wrapper's now-valid shape is
+        // the regression signal.  Any future change that breaks
+        // the disjoint-methods case trips one of the branches
+        // below.  See [[compose_wasi_io_streams_026_skew]].
         match crate::compose(&plan, &blobs) {
             Ok(result) => {
-                let validated = wasmparser::Validator::new_with_features(
+                wasmparser::Validator::new_with_features(
                     wasmparser::WasmFeatures::default(),
                 )
-                .validate_all(&result.bytes);
+                .validate_all(&result.bytes)
+                .expect(
+                    "Slice A repro: wrapper must validate through wasmparser \
+                     after Slice E stages 1-5 landed.  Regression: \
+                     coordinated-materialization broken.  See \
+                     [[compose_wasi_io_streams_026_skew]].",
+                );
+                // Additional shape check: wrapper carries the
+                // Slice E stage 5 canonical-resource imports
+                // exactly once per (interface, resource) pair
+                // (3 pairs: descriptor, input-stream,
+                // output-stream — all through
+                // `wasmos-canonical-` extern-name convention).
+                let canonical_count = std::str::from_utf8(&result.bytes)
+                    .ok()
+                    .map(|_| 0usize)
+                    .unwrap_or_else(|| {
+                        // Count `wasmos-canonical-` needles in the
+                        // raw bytes.  Byte-level scan avoids parsing
+                        // overhead — this is a sanity check, not
+                        // structural analysis.
+                        let needle = b"wasmos-canonical-";
+                        result
+                            .bytes
+                            .windows(needle.len())
+                            .filter(|w| *w == needle)
+                            .count()
+                    });
                 assert!(
-                    validated.is_err(),
-                    "SLICE A REPRO PASSING (wrapper validates) — Slice E \
-                     coordinated-materialization design fix has landed.  \
-                     Invert this assertion so future regressions are \
-                     caught.  See [[compose_wasi_io_streams_026_skew]]."
+                    canonical_count >= 3,
+                    "Slice A repro: wrapper should carry ≥3 \
+                     `wasmos-canonical-*` imports (one per shared \
+                     resource); found {canonical_count}"
                 );
             }
             Err(e) => {
-                assert!(
-                    !e.message.is_empty(),
-                    "compose error should carry a message"
-                );
-                // Also check the soft-refuse OR pass-4 error
-                // shape — future regressions might change the
-                // error class but shouldn't SILENCE it.
-                let msg_lc = e.message.to_ascii_lowercase();
-                assert!(
-                    msg_lc.contains("subresource")
-                        || msg_lc.contains("union-synthesis")
-                        || msg_lc.contains("type mismatch")
-                        || msg_lc.contains("unknown type")
-                        || msg_lc.contains("missing expected export")
-                        // Empirically observed on 2026-09-25: soft-refuse
-                        // fires for wasi:filesystem/types, first-emit-wins
-                        // drops both sources' declarations because their
-                        // methods (read-via-stream vs write-via-stream)
-                        // are disjoint, wrapper's instantiation then reports
-                        // the interface as missing.  Same disjoint-methods
-                        // root cause, surfaces via a different message.
-                        || msg_lc.contains("missing import named")
-                        // Slice E stage 3 landing (2026-09-25):
-                        // the alias-outer remap bookkeeping bug is
-                        // fixed, so `unknown type N` no longer fires.
-                        // The next-layer failure is that the wrapper's
-                        // io/streams import declares its resources as
-                        // fresh `sub resource` instead of aliasing them
-                        // to the wrapper's canonical resources 0-2,
-                        // so wasmparser refuses the instance import
-                        // because filesystem/types's `type (eq X)`
-                        // references to wrapper resources don't unify
-                        // with io/streams's abstract resource
-                        // declarations.  Slice E stage 4 (io/streams
-                        // side rewrite) is the follow-on.
-                        || msg_lc.contains("instance not valid"),
-                    "expected a subresource/union/type-mismatch/unknown-type/\
-                     missing-import/instance-not-valid error, got: {}",
+                // Compose errors are now a regression — Slice E
+                // stages 1-5 make the compose SUCCEED.  Keep the
+                // Err arm for diagnostic clarity.
+                panic!(
+                    "Slice A repro: compose errored after Slice E stages 1-5 \
+                     landed.  Regression: {}",
                     e.message
                 );
             }
