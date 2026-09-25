@@ -281,3 +281,74 @@ Three heavy consumers have now been audited (sqlink-host, ducklink-runtime, gird
 - **§23 escape hatches** (WASI's `build_wasi_ctx`; async/sync `install_stateless_host_call`) are the honest boundary. They are USED (girder, sqlink compose_provider, ducklink native mirror), not eliminated. Design doc §23 is validated by the walkthroughs; §7's "Instance is the most important missing abstraction" is only ~15% right in practice.
 
 Girder-wasmtime's story fits: the primitives exist, the consumer just hasn't finished migrating. The one small new-primitive gap (typed core dispatch) is a P3-shaped mirror, not a new axis.
+
+---
+
+## 11. Attempted migration wedge (2026-09-24) — blockers discovered
+
+After the P4 API sketch landed (`ceb69e5a5`), an attempt to start the girder-side migration surfaced specific engineering-cost items future migration should plan for. Not blockers *per se* — every one has a concrete resolution — but they are cross-cutting behavior changes that make the migration genuinely multi-session as the walkthrough anticipated.
+
+### 11.1 `WasmtimeV48Runtime::from_engine` requires `consume_fuel(true)` + `epoch_interruption(true)` on the passed-in engine
+
+Girder's `Config` at `lib.rs:519` sets `epoch_interruption(true)` conditionally (only when `preempt` is set — production paths always are) but **never sets `consume_fuel(true)`**. The wasmos runtime's per-instantiate `Store::set_fuel(u64::MAX)` sentinel traps with "fuel is not configured in this store" against an engine built without `consume_fuel(true)`.
+
+**Two resolutions, both consumer-side:**
+
+Option A — set `RuntimeConfig::default().with_consume_fuel(false)` at the `from_engine` call. Wasmos honours this by skipping the sentinel (per the gate at `runtime.rs:1123` and the mirror at `runtime.rs:1423`). Girder loses no functionality; the wasmos runtime just doesn't try to touch fuel on this engine.
+
+Option B — add `config.consume_fuel(true)` to girder's `build_with` at `lib.rs:519`. Introduces a small wasmtime-side perf overhead (fuel decrement on every instruction, plus store-init cost), but unifies with the wasmos default. Not free.
+
+**Recommended: Option A.** Girder's actor architecture uses cooperative preemption via epoch, not fuel-based budgeting. Preserve that.
+
+### 11.2 `SharedRegion` construction currently uses `unsafe` raw-pointer fill; migration to wasmos `SharedMemory::write(offset, &[u8])` is a code-safety improvement but shape-invasive
+
+Girder's `create_region` (`lib.rs:1728-1745`) allocates via `wasmtime::SharedMemory::new` then does an unsafe raw-pointer `std::ptr::copy_nonoverlapping` to fill the region before sealing. The wasmos-side equivalent is:
+
+```rust
+let mem = runtime.create_shared_memory(SharedMemoryDescriptor::new(pages, pages)).await?;
+mem.write(0, data)?;  // safe; retires the unsafe block
+```
+
+**But** the migration requires `SharedRegion.mem` to switch type from `wasmtime::SharedMemory` to `wasmos_runtime_api::SharedMemory`, which cascades:
+
+- `SirActorInstance::spawn` currently does `linker.define(&store, "girder:sir", "region", region.mem.clone())` — must become `ExecutionContext::with_shared_memory_import("girder:sir", "region", region.mem.clone())` on the wasmos side
+- The `.clone()` still works — `wasmos_runtime_api::SharedMemory` is Arc-backed (per `shared_memory.rs:100`)
+- But the actor struct + spawn + handle all migrate atomically — this is why the migration is per-actor-flavor, not per-primitive
+
+### 11.3 `EpochDeadlineCallback` closure captures `wasmtime::StoreContextMut` — needs conversion to `EpochCallback` trait impl
+
+Girder's `spawn` (`lib.rs:1788-1805`) sets the epoch callback as a wasmtime closure that captures `wasmtime::StoreContextMut<'_, HostState>`. Under the wasmos `ExecutionContext::with_epoch_callback(Arc<dyn EpochCallback>)` shape, the callback receives a `EpochCallbackContext` (or similar; check the trait) and reaches `HostState` via `consumer_state<T>()`. Semantic-equivalent conversion, but the closure needs to become an `impl EpochCallback for TurnFairnessCallback`.
+
+Girder ALREADY writes this pattern in `actor_host_wasmos.rs`'s `TurnFairnessCallback` for the component path — mirror that pattern for the core-module actors.
+
+### 11.4 `GirderEngine` should hold `WasmtimeV48Runtime` as a peer field to `Engine`
+
+Cheapest wedge: `GirderEngine` gains a `runtime: WasmtimeV48Runtime` field constructed via `WasmtimeV48Runtime::from_engine(engine.clone(), RuntimeConfig::default().with_consume_fuel(false))` at build time. Existing wasmtime-native paths continue to use `.engine`; new wasmos-native paths use `.runtime`.
+
+Both coexist during the migration. Each actor flavor migrates atomically when its turn comes.
+
+**Cost:** clones the engine handle (Arc-backed, cheap) at build time. Adds one field. Not perf-relevant.
+
+### 11.5 Genuine cross-project coordination on tvm-wasm
+
+Girder's TVM-related actors (`RawTvmActorInstance`, `SharedRawTvmActorInstance`) call `raw_linker_wasmos::add_raw_imports_per_actor_projected` + `core_import_bridge::install_core_imports` from `tvm-wasm`. Those helpers install imports on a `wasmtime::Linker` directly. Migration to `Runtime::instantiate_module` requires either:
+
+- Adding a wasmos-owned analog to `tvm-wasm` that installs imports via `ExecutionContext::with_core_imports(CoreImports::…)` — coordinated tvm-wasm work
+- OR an §23 escape hatch on the girder side that keeps the raw linker install for the TVM path only, wrapping the wasmos side around it
+
+**Neither is bad.** Both are honest engineering shapes. The choice is a girder + tvm-wasm coordination call.
+
+### 11.6 Verdict
+
+The walkthrough's original "multi-session external arc" is correct. Individual actor flavors can migrate atomically; each migration is a real refactor. This attempted-wedge documentation is here so future migration doesn't repeat the discovery cost.
+
+**Concrete migration order** if girder chooses to start:
+
+1. Add `GirderEngine.runtime: WasmtimeV48Runtime` via `from_engine` (11.4). Zero behavior change.
+2. Migrate `create_region` + `SharedRegion.mem` to wasmos `SharedMemory` (11.2). Retires the unsafe block.
+3. Migrate `SirActorInstance` end-to-end (spawn + handle) — first atomic actor flavor migration.
+4. Repeat for LoopActorInstance, TurnActorInstance, etc. — each is its own atomic unit.
+5. Coordinate with tvm-wasm on the linker-install shape (11.5) — parallel arc.
+6. `TurnFairnessCallback` for core-module actors mirrors the component-path impl already in `actor_host_wasmos.rs` (11.3).
+
+Approximate scope: 200-400 lines per actor flavor. **Girder's team knows their own architecture better than any walkthrough** — this is a shopping list, not a mandate.
