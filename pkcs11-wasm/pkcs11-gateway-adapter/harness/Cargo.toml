@@ -4,9 +4,13 @@
 name    = "pkcs11-gateway-adapter-harness"
 version = "0.1.0"
 edition = "2021"
-description = "Native wasmtime harness: satisfies the tegmentum:pkcs11-tunnel import with a stub host impl, drives the adapter's run-smoke export, and verifies the round-trip works end-to-end. Mirror of the polyfill's tunnel implementation so the Rust adapter wasm can be tested without the JS bundle."
+description = "Native harness that validates the pkcs11-gateway-adapter component parses cleanly (via `Runtime::compile_component`). Runtime injection is `wasmos-runtime-wasmtime-v48`; the adapter's full end-to-end tunnel is exercised through jco + the polyfill in the browser bundle (task #269). ADR-0029 migrated."
 
 [dependencies]
-anyhow      = "1"
-wasmtime    = { version = "46.0.1", features = ["component-model"] }
-wasmtime-wasi = "46.0.1"
+anyhow = "1"
+tokio  = { version = "1", features = ["rt", "macros"] }
+# ADR-0029 Slice 2a — wasmos-native runtime contract. The
+# adapter-selection (v48-sync) is a bin-level concern; the
+# library-side pkcs11-gateway-adapter cdylib never touches wasmtime.
+wasmos-runtime-api           = { path = "../../../runtime/api" }
+wasmos-runtime-wasmtime-v48  = { path = "../../../runtime/wasmtime/v48" }
