@@ -209,3 +209,45 @@ Deferred (evidence too sparse for redesign investment):
 - Any `wasmos:data` / `wasmos:sqlite` / `wasmos:duckdb` WIT design (Phase 5) — sqlink and ducklink have not yet expressed a shared shape; the ledger evidence is native-side, not WIT-side.
 
 **Do not** begin Phase 2 by designing Rust types. Begin by pairing each Priority 1–3 finding with a candidate refactor of ONE representative consumer and verifying the friction disappears. If it does not, the abstraction is wrong.
+
+---
+
+## Coda (2026-09-24) — what the walkthroughs and code sketches found
+
+Every Priority in this ledger was pushed through the walkthrough → sketch → migrate → verify loop the closing paragraph specified. The findings below AMEND but do not replace the ledger — future readers should treat §§ 1–7 as first-pass evidence and this coda as the correction from actually attempting the work. Cross-references: `walkthrough-p1-wasi-capability{,-sqlink}.md`, `walkthrough-p2-sync-async.md`, `walkthrough-p3-instance-services.md`.
+
+### Corrections to specific counts
+
+- **ResourceTable — overstated ~10×.** This ledger reports "132 combined uses of ResourceTable across five consumers" and "93 in ducklink alone." The P3 walkthrough re-audited with `grep -v 'comment|doc'` and found the live-code count is single-digit per consumer. The grep-inflated counts survived here because comments and doc lines mention `ResourceTable` by name in migration notes. The typed-service argument in §6 still stands but the leak's SIZE was dramatically overstated.
+- **WASI sites — overstated by intent-shape conflation.** §7 reports "57 sites in sqlink + ducklink reach past `WasiEnvironment` for filesystem control." The P1 walkthroughs found 24 real sites in ducklink resolve to 8 distinct intent-shapes; 6 of 8 were ALREADY served by `WasiEnvironment`. The gap was 1 refinement (`with_stdin_bytes`) + 1 §23 escape hatch (`wasmos_runtime_wasmtime_v48::wasi::build_wasi_ctx`), which landed in ~103 lines total. Not the sweeping capability-model rewrite §S17 implied.
+- **`consumer_state<T>()` count of 99 uses is accurate but non-actionable.** This ledger frames it as a Priority 2 candidate ("`Store<T>`-shape state slot renamed"). The P2 walkthrough concluded the shape is defensible: 99 uses is evidence the abstraction WORKS at scale, not a leak. A `service_state<Service>` refinement would touch 99 sites for cosmetic-scale wins. **De-prioritise from evidence-driven arcs.**
+
+### Axis mis-conflations
+
+- **Priority 2 was three orthogonal axes, not one.** This ledger's "sync/async adaptation" section groups `register` vs `register_sync`, `RuntimeConfig::sync_dispatch`, and preemption together. The P2 walkthrough separated them: (a) sync-vs-async body is partially cosmetic (`#[host_iface(sync)]` already routes); (b) `sync_dispatch` is a wire choice that isn't derivable from `RuntimeConfig::async_support` because the two describe SEMANTICALLY DIFFERENT axes (capability declaration vs wire choice); (c) preemption is completely orthogonal — 1 consumer, 1 site, unrelated. **Priority 2's real deliverable was a deprecation marker + a walkthrough documenting the axes for future work.** No consumer migration; the "22 register_sync sites" migration is churn without semantic gain until a wasmos-owned replacement (probably `Instance::call_export_sync` — waiting on Phase 5) lands.
+
+### The 6-consumer surprise
+
+This ledger's "What the API already handles well" section notes "Six consumers reach the abstraction without wasmtime leaks." The P1 walkthroughs went further: **6 of 9 consumers audited are already fully abstracted.** Only sqlink-host (compose_provider), ducklink-runtime (mid-migration), and girder-wasmtime carry real leaks — and all three predate the ADR-0029 arcs that made the abstraction workable. The design doc's opening claim ("too much of the Wasmtime embedding model remains visible") is **wrong for the majority of the consumer base and right only for a specific pre-migration tail.**
+
+### Sizes of what actually landed vs what the ledger implied
+
+| Priority | Ledger implied | Actual API delta | Consumer migration |
+|---|---|---|---|
+| **P1 — WASI capability** | "Phase 4 target, 57 sites in 2 consumers" | +103 lines wasmos (`with_stdin_bytes` + escape hatch) | ducklink -9 lines (retire the wasi re-export) |
+| **P2 — sync/async unification** | "22 sites across 5 repos" | +65 lines wasmos (deprecation + docs only) | 0 lines — walkthrough surfaced the axis was wrong-framed |
+| **P3 — Instance + service-shaped resources** | "93 ResourceTable sites + 4 linker.instance + 40 wasmtime type refs" | +200 lines wasmos (`Instance::call_typed_export` + `TypedExportHandle` + vocabulary: `Result<T, E>`, `Vec<T>`, 1-tuple `(T,)`) | feature-creature -14 lines (typed dispatch smoke test); sqlink's compose_provider deferred to Phase 5 (§S3 composition primitive) |
+
+Total: ~370 net lines wasmos-side, ~-23 across two consumer migrations. Design-doc scope suggested >2 orders of magnitude more.
+
+### Where evidence-blocked work still lives
+
+- **§S3 composition primitive** — sqlink compose_provider's `TypedFunc` + `Store<ProviderState>` + compose-driven bridge cannot migrate without a wasmos-owned composition primitive. That's the design doc's Phase 5 (`wasmos:data` / `wasmos:sqlite`), which the P3 walkthrough explicitly parked as needing WIT-level convergence between sqlink and ducklink first.
+- **P2 replacement for `sync_dispatch`** — the wire-choice knob stays until a downstream-intent primitive (probably `Instance::call_export_sync` / `Instance::call_export_async` at the invocation site, with the runtime auto-detecting the required wire) is proposed. Phase 5-adjacent.
+- **§7's Instance abstraction growth** — the abstraction was ~85% delivered before this session; P3 added the last named refinement (typed dispatch). Further growth (§7's "instance.call(...)" for guest exports as a fluent builder over resources / capabilities) awaits Phase 5.
+
+### Methodology finding
+
+The walkthrough → sketch → migrate → verify loop caught wrong-first-verdict cycles TWICE in the P2 arc (§9 codas). It caught scope-inflation TWICE (P1 shrank from "57 sites" to "1 refinement + 1 escape hatch"; P3 shrank from "wholesale Instance abstraction" to "typed dispatch"). This IS the methodology working — the ledger's own §24 rule was "do not add an abstraction because it occurred once; attack recurring semantic patterns." The corollary the codas surfaced: **do not add an abstraction because a grep count is large; verify the count is real live code, not comment noise, before designing.**
+
+Future ledger passes should include a `real_live` grep column alongside the raw count. A `TODO(ledger-methodology)` for that improvement.
