@@ -4521,8 +4521,12 @@ fn try_synthesize_all_shared_unions<'a>(
             .iter()
             .map(|(_sid, bytes)| bytes.as_slice())
             .collect();
+        // Slice E stage 4: the interface name is carried in the ctx
+        // tuple so the inliner can look up
+        // `(interface_name, resource_name)` in the registry when it
+        // encounters a SubResource-typed export declaration.
         let ctx = wrapper_resource_registry
-            .map(|reg| (candidate_sources.as_slice(), reg));
+            .map(|reg| (name.as_str(), candidate_sources.as_slice(), reg));
         match try_synthesize_union_instance_type_with_outer_ctx(
             &candidate_refs,
             &candidate_outer_refs,
@@ -5000,28 +5004,56 @@ fn try_synthesize_union_instance_type_with_outer(
     try_synthesize_union_instance_type_with_outer_ctx(candidates, outer, None)
 }
 
-/// Slice E stage 2 variant — same shape as
+/// Slice E stage 2 + stage 4 variant — same shape as
 /// `try_synthesize_union_instance_type_with_outer` but plumbs an
-/// optional per-candidate `(source_bytes, wrapper_registry)`
-/// through to the inliner.  When present, each candidate's
-/// SubResource-outer-alias chain gets rewritten to target the
-/// wrapper-scope resource declarations emitted in
-/// `emit_outer_import_wrapper_component`'s stage-1 pre-population
-/// pass, preserving cross-candidate resource identity.
+/// optional per-candidate `(interface_name, source_bytes,
+/// wrapper_registry)` through to the inliner.  When present:
+///   * Stage 2 rewrite: SubResource-outer-alias chains get
+///     rewritten to target the wrapper-scope resource declarations
+///     emitted in `emit_outer_import_wrapper_component`'s stage-1
+///     pre-population pass (consumer side).
+///   * Stage 4 rewrite: `Export { ty: Type(SubResource) }` decls
+///     for resources in the registry are replaced with
+///     `Alias(Outer{...wrapper_idx}) + Export { ty: Type(Eq(alias))
+///     }` (declaration side).
+/// Both together preserve cross-import resource identity.
 ///
 /// `candidate_sources[i]` must correspond to `candidates[i]`.
 /// Length mismatch is a caller bug; falls back to no-ctx.
 fn try_synthesize_union_instance_type_with_outer_ctx<'a>(
     candidates: &[&[wasmparser::InstanceTypeDeclaration<'a>]],
     outer: &[&'a [Option<ResolvedOuterType<'a>>]],
-    ctx: Option<(&[&'a [u8]], &'a WrapperResourceRegistry)>,
+    ctx: Option<(&'a str, &[&'a [u8]], &'a WrapperResourceRegistry)>,
 ) -> Result<wasm_encoder::InstanceType, SynthesisError> {
     use wasmparser::InstanceTypeDeclaration as ITD;
     // Quick check: any aliases anywhere?
     let any_aliases = candidates
         .iter()
         .any(|d| d.iter().any(|itd| matches!(itd, ITD::Alias(_))));
-    if !any_aliases {
+    // Slice E stage 4 (2026-09-25): also need the RecursiveInliner
+    // path when the caller supplied a ctx AND any candidate has an
+    // `Export { ty: Type(SubResource) }` decl that the ctx's registry
+    // could rewrite.  Without this, io/streams-style bodies (no
+    // alias-outers, just SubResource declarations + methods) took the
+    // no-alias short-circuit and skipped the ctx entirely, leaving
+    // their SubResource declarations as fresh types instead of
+    // alias-eq to the wrapper's canonical resources.
+    let ctx_can_rewrite = ctx
+        .as_ref()
+        .map(|(iface, _, registry)| {
+            candidates.iter().any(|d| {
+                d.iter().any(|itd| {
+                    matches!(itd, ITD::Export {
+                        name,
+                        ty: wasmparser::ComponentTypeRef::Type(
+                            wasmparser::TypeBounds::SubResource,
+                        ),
+                    } if registry.get(iface, name.name).is_some())
+                })
+            })
+        })
+        .unwrap_or(false);
+    if !any_aliases && !ctx_can_rewrite {
         return try_synthesize_union_instance_type(candidates);
     }
     // Alias-target inlining path: translate each candidate directly
@@ -5061,10 +5093,11 @@ fn try_synthesize_union_instance_type_with_outer_ctx<'a>(
         // (length mismatch, missing sources) degrades gracefully
         // to the historical no-ctx path.
         let sub_resource_ctx = match ctx {
-            Some((sources, registry)) if sources.len() == candidates.len() => {
+            Some((iface, sources, registry)) if sources.len() == candidates.len() => {
                 Some(SubResourceCtx {
                     source_bytes: sources[i],
                     wrapper_registry: registry,
+                    interface_name: iface,
                 })
             }
             _ => None,
@@ -5124,10 +5157,11 @@ fn try_synthesize_union_instance_type_with_outer_ctx<'a>(
         // too — same graceful degradation on missing/mis-sized
         // sources.
         let sub_resource_ctx = match ctx {
-            Some((sources, registry)) if sources.len() == candidates.len() => {
+            Some((iface, sources, registry)) if sources.len() == candidates.len() => {
                 Some(SubResourceCtx {
                     source_bytes: sources[w],
                     wrapper_registry: registry,
+                    interface_name: iface,
                 })
             }
             _ => None,
@@ -5192,7 +5226,7 @@ struct RecursiveInliner<'a> {
 }
 
 /// Context threaded to `RecursiveInliner` for SubResource-outer-
-/// alias rewriting (Slice E stage 2).
+/// alias rewriting (Slice E stage 2 + stage 4).
 struct SubResourceCtx<'a> {
     /// Raw source bytes so
     /// `resolve_top_level_subresource_alias` can walk the source's
@@ -5201,6 +5235,15 @@ struct SubResourceCtx<'a> {
     /// Registry populated in the wrapper's stage-1 emit pass.
     /// Slice E stage 2's read side reads this map.
     wrapper_registry: &'a WrapperResourceRegistry,
+    /// Slice E stage 4 (2026-09-25): interface name being synthesized
+    /// so the inliner can look up `(interface_name, resource_name)` in
+    /// the registry when it encounters an `Export { ty: SubResource }`
+    /// declaration.  On a hit the inliner rewrites the declaration to
+    /// `Alias(Outer{...wrapper_idx}) + Export { ty: Type(Eq(alias_slot)) }`
+    /// so the wrapper's cross-import type identity is preserved (the
+    /// io/streams-side rewrite; Slice E stage 2 handled the
+    /// consumer-side alias-outer rewrite).
+    interface_name: &'a str,
 }
 
 /// Per-depth translation state for [`RecursiveInliner`]. Tracks the
@@ -5836,6 +5879,81 @@ impl<'a> wasm_encoder::reencode::ReencodeComponent for RecursiveInliner<'a> {
             ITD::Export { ty, .. } => matches!(ty, CTR::Type(_)),
         };
         let source_slot_before = self.scope_stack.last().map(|s| s.source_slot).unwrap_or(0);
+
+        // Slice E stage 4 (2026-09-25,
+        // [[compose_wasi_io_streams_026_skew]]):
+        // `Export { ty: Type(SubResource) }` declares a fresh
+        // resource type at the current instance body's scope.  In a
+        // union body that must UNIFY with the consumer side's
+        // wrapper-scope resources (which Slice E stage 1 emitted
+        // and stage 2 wires alias-outers to), a fresh SubResource
+        // declaration produces a DIFFERENT type identity — the
+        // wrapper's other imports' `type (eq X)` references then
+        // don't unify at wasmparser validation.  Rewrite: replace
+        // the SubResource export with
+        //   Alias(Outer{count, kind:Type, index:wrapper_idx})   -- adds 1 slot
+        //   Export {name, ty: Type(Eq(alias_slot))}             -- adds 1 slot
+        // so the union declares its resource as an alias-eq to the
+        // wrapper's canonical resource.
+        //
+        // Only fires when a `SubResourceCtx` is attached AND the
+        // `(interface_name, resource_name)` pair is in the
+        // registry.  Missing ctx or missing registration falls
+        // through to the default emit path (preserves the
+        // fresh-SubResource shape, which is correct when no
+        // wrapper-scope canonical exists).
+        if let ITD::Export {
+            name,
+            ty: CTR::Type(wasmparser::TypeBounds::SubResource),
+        } = &decl
+        {
+            if let Some(ctx) = self.sub_resource_ctx.as_ref() {
+                if let Some(wrapper_idx) = ctx
+                    .wrapper_registry
+                    .get(ctx.interface_name, name.name)
+                {
+                    // `count` is the number of enclosing scopes to
+                    // reach the wrapper.  RecursiveInliner tracks
+                    // depth: at depth D inside the outermost
+                    // instance body, count=D reaches the wrapper's
+                    // outer scope.  For a top-level instance body
+                    // (the common case), depth==1 and count=1.
+                    let count = self.depth as u32;
+                    instance.alias(wasm_encoder::Alias::Outer {
+                        count,
+                        kind: wasm_encoder::ComponentOuterAliasKind::Type,
+                        index: wrapper_idx,
+                    });
+                    let alias_slot = instance.type_count().saturating_sub(1);
+                    instance.export(
+                        name.name,
+                        wasm_encoder::ComponentTypeRef::Type(
+                            wasm_encoder::TypeBounds::Eq(alias_slot),
+                        ),
+                    );
+                    // We consumed ONE source slot (the SubResource
+                    // export) but emitted TWO union slots (alias +
+                    // Type-Eq export).  The remap must point the
+                    // source slot at the FINAL union slot (the
+                    // Type-Eq export) so downstream `Type Borrow(X)`
+                    // / `Type Own(X)` / `Type Func` params
+                    // referencing that source slot resolve through
+                    // `component_type_index` to the alias-eq target.
+                    if adds_type_slot {
+                        let post = instance.type_count();
+                        if let Some(frame) = self.scope_stack.last_mut() {
+                            frame.remap.insert(
+                                source_slot_before,
+                                post.saturating_sub(1),
+                            );
+                            frame.source_slot += 1;
+                        }
+                    }
+                    return Ok(());
+                }
+            }
+        }
+
         // Diagnostic: `WASMOS_COMPOSE_TRACE_UNIONS=1` traces every
         // Alias(Outer{Type,count,index}) the RecursiveInliner sees,
         // logging count vs depth and whether we took the inline path.
