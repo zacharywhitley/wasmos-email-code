@@ -25,7 +25,7 @@ tokio = { workspace = true }
 # T1 (spike S5 / DESIGN v0.9 §11): the tvm-wasm memory substrate, wired into
 # the actor linker via `add_shared_to_linker`. Path dep on the sibling repo —
 # upgrade-cadence coupling is accepted (both deep infra, same wasmtime pin).
-tvm-wasmtime = { path = "../../../../tvm-wasm/crates/tvm-wasmtime" }
+tvm-wasmtime = { path = "../../../tvm-wasm/crates/tvm-wasmtime" }
 
 # ADR-0029 Phase 6.9.d Session 3 + 6 — wasmos-native install path for
 # both raw-tvm actor variants. Path deps mirror the existing tvm-wasmtime

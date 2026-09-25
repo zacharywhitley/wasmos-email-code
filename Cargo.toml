@@ -169,6 +169,35 @@ exclude = [
     #
     # See docs/design/wasm-machine-consolidation.md.
     "wasm-machine",
+    # Nested workspace — tvm-wasm/ has its own [workspace] block
+    # (8 members: tvm-core, tvm-wasmtime, tvm-tests, tvm-guest-rt,
+    # tvm-guest-mm, tvm-guest-mm-rt, tvm-guest-mm-link,
+    # tvm-test-harness, plus bench-framework/runner{,-wasmer}).
+    # Consolidated 2026-09-25 via `git subtree add --prefix=tvm-wasm`
+    # from tegmentum/tvm-wasm main. Nested per convention (matches
+    # wasm-machine, girder, fortunecookie, feature-creature, etc.).
+    #
+    # Outward path deps retargeted on import: the two
+    # `[patch."https://github.com/tegmentum/wasmos.git"]` entries at
+    # the workspace root flipped from `../wasmos/runtime/…` to
+    # `../runtime/…` (the imported tree is now one level deeper — a
+    # sibling of `runtime/`, not a sibling of `wasmos/`).
+    #
+    # Inward path-dep retargeting on the consumer side (bumped
+    # `+1 ../` OR flipped the `../tvm-wasm/…` prefix to
+    # `../wasmos/tvm-wasm/…` depending on the consumer's location):
+    # cognition (8 crates), chimeradb, sqlink, fijivm's
+    # fiji-girder-actor, datafission, plus girder-wasmtime inside
+    # this workspace (`../../../../tvm-wasm/…` → `../../../tvm-wasm/…`).
+    #
+    # The `vendor/tvm-wasm` submodule (from tegmentum/tvm-wasm) is
+    # registered in wasmos's own .gitmodules so `git submodule
+    # update --init --recursive` fetches it; the subtree carries the
+    # authoritative in-tree copy, the submodule provides an
+    # upstream-tracking pointer for cross-checks.
+    #
+    # See docs/design/tvm-wasm-consolidation.md.
+    "tvm-wasm",
     # Nested workspace — feature-creature/ has its own [workspace] block
     # (5 members: detector, detector-component, browser-detector-component,
     # full-detector-component, host-wasmtime). Portable WebAssembly
