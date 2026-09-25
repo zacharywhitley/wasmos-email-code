@@ -1,0 +1,21 @@
+[package]
+name    = "pkcs11-webcrypto-adapter"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Layer-4 PKCS#11 adapter backed by SubtleCrypto + IndexedDB. Exports a pkcs11:host subset (find / sign / verify / encrypt / decrypt / generate / import) satisfied by crypto.subtle.* via the wasi-polyfill webcrypto-bridge plugin. Phase 9 of openssl-provider-wit."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen    = { version = "0.44", default-features = false, features = ["macros"] }
+wit-bindgen-rt = { version = "0.44", features = ["bitflags"] }
+
+[profile.release]
+codegen-units = 1
+opt-level     = "s"
+debug         = false
+strip         = true
+lto           = true

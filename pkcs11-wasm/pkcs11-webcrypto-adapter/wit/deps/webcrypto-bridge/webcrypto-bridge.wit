@@ -1,0 +1,128 @@
+package tegmentum:webcrypto-bridge@0.1.0;
+
+/// Narrow host interface the browser polyfill implements to bridge
+/// PKCS#11 sign / verify / encrypt / decrypt / generate / import
+/// calls to `crypto.subtle.*` and (optionally) IndexedDB-persisted
+/// CryptoKey storage.
+///
+/// Two storage backends are exposed via the polyfill plugin's
+/// constructor (chosen at compose / runtime time):
+///   - `idb`     — IndexedDB-persistent: keys survive page reload
+///   - `memory`  — process-lifetime only: cleared on close
+/// Both expose the same WIT; only the polyfill's storage strategy
+/// differs.
+///
+/// All CryptoKey objects in IndexedDB are non-extractable by
+/// default (private halves of generated pairs). The bridge can mark
+/// keys extractable at import / generate time when the caller
+/// explicitly opts in.
+interface bridge {
+    /// SubtleCrypto algorithm names. These are the strings the
+    /// adapter passes back unchanged; the polyfill plumbs them into
+    /// `algorithm: { name: ... }` for SubtleCrypto.
+    enum subtle-alg {
+        ecdsa-p256,       // ECDSA over P-256
+        ecdsa-p384,       // ECDSA over P-384
+        ecdsa-p521,       // ECDSA over P-521
+        rsassa-pkcs1v15, // RSASSA-PKCS1-v1_5
+        rsa-pss,          // RSA-PSS
+        rsa-oaep,         // RSA-OAEP encrypt/decrypt
+        aes-gcm,          // AES-GCM encrypt/decrypt
+        aes-kw,           // AES Key Wrap
+        ecdh-p256,        // ECDH derive
+        ecdh-p384,
+        hkdf,             // HKDF derive
+        ed25519,          // Ed25519 (where available)
+        x25519,           // X25519 derive (where available)
+    }
+
+    enum key-kind {
+        public,
+        private,
+        secret,
+    }
+
+    /// One key's metadata. The bridge stores these in IndexedDB (or
+    /// memory) keyed by `key-id`. CryptoKey itself stays inside
+    /// SubtleCrypto's opaque storage; the adapter only holds the id.
+    record key-info {
+        /// Stable identifier the adapter passes back for subsequent
+        /// sign/verify calls. Format: opaque base64-url string.
+        key-id:        string,
+        /// SubtleCrypto algorithm associated with this key.
+        algorithm:     subtle-alg,
+        /// Public / private / symmetric.
+        kind:          key-kind,
+        /// Whether the underlying CryptoKey was created with
+        /// extractable=true. Adapter surfaces this via CKA_EXTRACTABLE.
+        extractable:   bool,
+        /// SubtleCrypto key-usage list (subset of "sign", "verify",
+        /// "encrypt", "decrypt", "wrapKey", "unwrapKey", "deriveKey",
+        /// "deriveBits").
+        key-ops:       list<string>,
+        /// User-visible label. CKA_LABEL.
+        label:         string,
+        /// SPKI for public/private; null for symmetric. Adapter
+        /// surfaces via CKA_VALUE for cert chains and CKA_PUBLIC_KEY
+        /// for HSM-style introspection.
+        public-spki:   option<list<u8>>,
+    }
+
+    variant bridge-error {
+        /// `crypto.subtle.*` threw (DataError, OperationError, ...).
+        subtle-failed(string),
+        /// IndexedDB error (transaction aborted, quota exceeded, ...).
+        storage-error(string),
+        /// Algorithm not in `subtle-alg` enum or not supported by the
+        /// runtime (`window.crypto.subtle` is partial in some browsers).
+        unsupported-algorithm,
+        /// Key id not found in storage.
+        no-such-key,
+        /// Anything else.
+        internal(string),
+    }
+
+    /// Enumerate stored keys, optionally narrowing to keys whose
+    /// label starts with `label-prefix`. Adapter uses this to
+    /// satisfy session.find-objects-init.
+    list-keys: func(label-prefix: option<string>)
+        -> result<list<key-info>, bridge-error>;
+
+    /// One-shot sign via `crypto.subtle.sign(algorithm, key, data)`.
+    /// Returns raw signature bytes (already DER-encoded for ECDSA
+    /// by SubtleCrypto when the spec calls for DER).
+    sign: func(key-id: string, algorithm: subtle-alg, data: list<u8>)
+        -> result<list<u8>, bridge-error>;
+
+    verify: func(key-id: string, algorithm: subtle-alg,
+                 data: list<u8>, signature: list<u8>)
+        -> result<bool, bridge-error>;
+
+    encrypt: func(key-id: string, algorithm: subtle-alg, plaintext: list<u8>)
+        -> result<list<u8>, bridge-error>;
+
+    decrypt: func(key-id: string, algorithm: subtle-alg, ciphertext: list<u8>)
+        -> result<list<u8>, bridge-error>;
+
+    /// `crypto.subtle.generateKey`. Returns the public-half key-info
+    /// for asymmetric algorithms; private-half is stored under a
+    /// derived id reachable via list-keys.
+    generate-key: func(algorithm: subtle-alg, extractable: bool,
+                       key-ops: list<string>, label: string)
+        -> result<key-info, bridge-error>;
+
+    /// `crypto.subtle.importKey`. Format is one of "raw", "pkcs8",
+    /// "spki", "jwk".
+    import-key: func(format: string, key-bytes: list<u8>,
+                     algorithm: subtle-alg, extractable: bool,
+                     key-ops: list<string>, label: string)
+        -> result<key-info, bridge-error>;
+
+    /// Remove a key from storage. Called by pkcs11:host
+    /// object.destroy.
+    delete-key: func(key-id: string) -> result<_, bridge-error>;
+}
+
+world webcrypto-bridge {
+    export bridge;
+}

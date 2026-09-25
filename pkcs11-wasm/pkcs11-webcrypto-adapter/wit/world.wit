@@ -1,0 +1,38 @@
+package tegmentum:pkcs11-webcrypto-adapter@0.1.0;
+
+use pkcs11:token/slot-manager;
+use pkcs11:session/session;
+use pkcs11:object/object;
+use tegmentum:webcrypto-bridge/bridge@0.1.0;
+
+// Layer-4 alternative for the openssl-wasm component stack.
+//
+// Exports a broader pkcs11:host subset than pkcs11-webauthn-adapter
+// because SubtleCrypto is a full key-management surface:
+//   - slot-manager.get-slot-list / open-session  (single virtual slot)
+//   - session.find-objects-init / find-objects-next  (over the
+//     polyfill's CryptoKey storage — IndexedDB or in-memory)
+//   - session.sign / verify / encrypt / decrypt  (one-shot only —
+//     SubtleCrypto has no streaming API)
+//   - session.generate-key-pair, session.create-object (import)
+//   - object.get-attributes / destroy
+//
+// Multipart ops + derive/wrap/unwrap return CKR_FUNCTION_NOT_SUPPORTED
+// (SubtleCrypto is one-shot; deriveKey/wrap support is mechanism-
+// specific and shipped in Phase 2 of this adapter).
+//
+//   pkcs11-bridge / pkcs11-store-adapter   (Layer 2-3, unchanged)
+//     ↓ pkcs11:host
+//   pkcs11-webcrypto-adapter        ← THIS COMPONENT (Layer 4)
+//     ↓ tegmentum:webcrypto-bridge  (one polyfill plugin)
+//   crypto.subtle.{sign,verify,encrypt,decrypt,generateKey,importKey}
+//     ↓
+//   (browser-managed CryptoKey storage, IndexedDB or memory)
+
+world adapter {
+  export slot-manager;
+  export session;
+  export object;
+
+  import bridge;
+}
