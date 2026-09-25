@@ -1411,6 +1411,68 @@ impl<T: TypedHostRet> TypedExportArgs for T {}
 pub trait TypedExportRet: TypedHostArgs {}
 impl<T: TypedHostArgs> TypedExportRet for T {}
 
+/// Priority 3 follow-up (2026-09-24) — opt a user-defined type
+/// implementing [`crate::WitBridge`] (records via
+/// `#[derive(WitRecord)]`, variants via `#[derive(WitVariant)]`,
+/// enums via `#[derive(WitEnum)]`, or any hand-written
+/// `impl WitBridge`) into typed host + export dispatch. Expands
+/// the vocabulary beyond the primitives / tuples / containers
+/// wasmos ships with, at ONE macro invocation per user type.
+///
+/// # Usage
+///
+/// ```rust,ignore
+/// use wasmos_runtime_api::{WitRecord, WitBridge, impl_typed_host_for_wit_bridge};
+///
+/// #[derive(WitRecord, WitBridge)]
+/// struct Point { x: i32, y: i32 }
+///
+/// impl_typed_host_for_wit_bridge!(Point);
+///
+/// // Point is now usable in Instance::call_typed_export /
+/// // TypedExportHandle / TypedHostArgs / TypedHostRet slots.
+/// ```
+///
+/// # Why not a blanket impl?
+///
+/// A blanket `impl<T: WitBridge> TypedHostArgs for T` would
+/// conflict with the per-primitive impls this file ships (i32,
+/// String, etc.) — each primitive would then have two impl
+/// candidates. The opt-in macro lets user types add typed
+/// dispatch without touching the impl-coherence surface.
+///
+/// # Send + 'static
+///
+/// The macro requires the wrapped type to be `Send + 'static`
+/// (both required by `TypedHostArgs` / `TypedHostRet`). Types
+/// that aren't `Send` (unusual for wit-derived types) will fail
+/// to compile at the macro invocation with a clean rustc bound
+/// error.
+#[macro_export]
+macro_rules! impl_typed_host_for_wit_bridge {
+    ($ty:ty) => {
+        impl $crate::TypedHostArgs for $ty {
+            fn from_values(mut vals: ::std::vec::Vec<$crate::Value>) -> $crate::RuntimeResult<Self> {
+                if vals.len() != 1 {
+                    return ::std::result::Result::Err($crate::RuntimeError::msg(
+                        ::std::format!(
+                            "expected 1 value for {}, got {}",
+                            ::std::stringify!($ty),
+                            vals.len(),
+                        ),
+                    ));
+                }
+                <$ty as $crate::WitBridge>::from_value(vals.pop().unwrap())
+            }
+        }
+        impl $crate::TypedHostRet for $ty {
+            fn to_values(self) -> ::std::vec::Vec<$crate::Value> {
+                ::std::vec![<$ty as $crate::WitBridge>::to_value(&self)]
+            }
+        }
+    };
+}
+
 /// A method handler whose signature is typed rather than
 /// `Vec<Value>`-typed. Blanket-impl'd for closures of shape
 /// `Fn(&mut HostCallContext<'_>, Args) -> RuntimeResult<Ret>` where
