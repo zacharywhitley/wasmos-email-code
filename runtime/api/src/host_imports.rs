@@ -1386,6 +1386,31 @@ pub trait TypedHostRet: Send + 'static {
     fn to_values(self) -> Vec<Value>;
 }
 
+/// Priority 3 (2026-09-24) — marker for a Rust type that a
+/// consumer passes as typed args to a guest export via
+/// [`crate::Instance::call_typed_export`] or
+/// [`crate::TypedExportHandle::call`]. Semantic direction is the
+/// mirror of [`TypedHostRet`]: on the host-import side,
+/// `TypedHostRet::to_values` lowers a host handler's RETURN. On the
+/// guest-export side, the same `to_values` lowers the consumer's
+/// ARGS. Blanket impl'd so any type in the existing
+/// `TypedHostRet` vocabulary (primitives, tuples up to arity 6,
+/// unit, `()`) is a valid Args shape at zero migration cost.
+pub trait TypedExportArgs: TypedHostRet {}
+impl<T: TypedHostRet> TypedExportArgs for T {}
+
+/// Priority 3 (2026-09-24) — marker for a Rust type a consumer
+/// receives as the typed return from a guest export via
+/// [`crate::Instance::call_typed_export`] or
+/// [`crate::TypedExportHandle::call`]. Semantic direction is the
+/// mirror of [`TypedHostArgs`]: on the host-import side,
+/// `TypedHostArgs::from_values` lifts arriving args. On the
+/// guest-export side, the same `from_values` lifts the guest's
+/// returned Ret. Blanket impl'd over the same vocabulary as
+/// `TypedHostArgs`.
+pub trait TypedExportRet: TypedHostArgs {}
+impl<T: TypedHostArgs> TypedExportRet for T {}
+
 /// A method handler whose signature is typed rather than
 /// `Vec<Value>`-typed. Blanket-impl'd for closures of shape
 /// `Fn(&mut HostCallContext<'_>, Args) -> RuntimeResult<Ret>` where
@@ -2468,5 +2493,40 @@ mod is_sync_tests {
             "BuiltHostCall's methods are genuinely async (MethodFuture), so is_sync stays \
              at the trait default false"
         );
+    }
+
+    // Priority 3 (2026-09-24) — typed export marker traits blanket
+    // over the host-import typed vocabulary (scalars + tuples up
+    // to arity 6 + unit). Compile-only checks verify the blankets
+    // resolve at the vocabulary the walkthrough named. Extending
+    // the vocabulary to Result<T, E> / Option<T> / List<T> for
+    // WitBridge T is a follow-on: the sqlink `ResidentProvider.handle_fn`
+    // smoke test names `(Result<Vec<u8>, ComposeError>,)` which
+    // requires that expansion.
+
+    #[test]
+    fn typed_export_args_covers_sqlink_handle_fn_args_shape() {
+        // sqlink's ResidentProvider.handle_fn takes (String, list<u8>).
+        // In the typed vocabulary, list<u8> materialises as
+        // `bytes::Bytes` (see `TypedHostArgs for Bytes` above) — the
+        // Vec<u8>-to-Bytes conversion at the migration boundary is a
+        // ~1-line consumer change.
+        fn assert_args<T: TypedExportArgs>() {}
+        assert_args::<(String, crate::Bytes)>();
+    }
+
+    #[test]
+    fn typed_export_args_ret_reach_primitive_leaves() {
+        // Cheap coverage: primitive scalars + tuples + unit + Bytes.
+        fn args<T: TypedExportArgs>() {}
+        fn ret<T: TypedExportRet>() {}
+        args::<()>();
+        args::<u32>();
+        args::<(u32, u64)>();
+        args::<crate::Bytes>();
+        ret::<()>();
+        ret::<u32>();
+        ret::<(u32, u64)>();
+        ret::<crate::Bytes>();
     }
 }

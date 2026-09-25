@@ -391,6 +391,63 @@ impl Instance {
         self.inner.call_export_handle(handle, args).await
     }
 
+    /// Priority 3 (2026-09-24) — typed variant of [`Self::call_export`].
+    /// Consumer supplies `Args` that lower to `Vec<Value>` (via
+    /// [`crate::TypedExportArgs`]) and receives `Ret` lifted from
+    /// the guest's return values (via [`crate::TypedExportRet`]).
+    /// Same wire behaviour as `call_export`; the typed wrapper
+    /// retires the pattern where a consumer caches a
+    /// `wasmtime::component::TypedFunc<Args, Ret>` field directly
+    /// on its own state — the wasmos-owned `TypedExportHandle`
+    /// carries the same static-typing without naming wasmtime.
+    ///
+    /// # When to reach for the cached variant
+    ///
+    /// For per-invoke dispatch, this method resolves the export by
+    /// name each call. If you invoke the same export in a hot loop,
+    /// use [`Self::get_typed_export`] once at instantiate-time and
+    /// then call [`TypedExportHandle::call`] per invocation to skip
+    /// the name-lookup dance.
+    ///
+    /// Design: `docs/design/wasmos-api-redesign/walkthrough-p3-instance-services.md` §S1.
+    pub async fn call_typed_export<Args, Ret>(
+        &mut self,
+        name: &str,
+        args: Args,
+    ) -> RuntimeResult<Ret>
+    where
+        Args: crate::TypedExportArgs,
+        Ret: crate::TypedExportRet,
+    {
+        let vals = <Args as crate::TypedHostRet>::to_values(args);
+        let out = self.call_export(name, &vals).await?;
+        <Ret as crate::TypedHostArgs>::from_values(out)
+    }
+
+    /// Priority 3 (2026-09-24) — typed sibling of [`Self::get_export`].
+    /// Returns a [`TypedExportHandle<Args, Ret>`] that a consumer
+    /// caches on their own state alongside the [`Instance`] and
+    /// reuses across guest invocations. Skips per-call export name
+    /// lookup, retires the raw `wasmtime::component::TypedFunc`
+    /// caching pattern.
+    ///
+    /// Same adapter contract as [`Self::get_export`] — the returned
+    /// handle carries an adapter-owned name-resolution shortcut.
+    pub async fn get_typed_export<Args, Ret>(
+        &mut self,
+        name: &str,
+    ) -> RuntimeResult<TypedExportHandle<Args, Ret>>
+    where
+        Args: crate::TypedExportArgs,
+        Ret: crate::TypedExportRet,
+    {
+        let handle = self.get_export(name).await?;
+        Ok(TypedExportHandle {
+            handle,
+            _phantom: std::marker::PhantomData,
+        })
+    }
+
     /// ADR-0029 Phase 6.5.e follow-up (2026-09-02) — has this
     /// instance's memory-growth ever been vetoed by the
     /// ResourceLimiter enforcing
@@ -791,6 +848,64 @@ impl Clone for ExportHandle {
 pub trait ExportHandleImpl: ::std::any::Any + Send + Sync + 'static {
     /// ADR §8 downcast seam.
     fn as_any(&self) -> &dyn ::std::any::Any;
+}
+
+/// Priority 3 (2026-09-24) — cached typed export handle.
+///
+/// A typed sibling of [`ExportHandle`] parameterised by the
+/// export's `Args` + `Ret` shape. Obtained from
+/// [`Instance::get_typed_export`], invoked via
+/// [`TypedExportHandle::call`]. Skips the per-call
+/// export-name lookup while retaining static typing.
+///
+/// Retires the "cache a `wasmtime::component::TypedFunc<Args, Ret>`
+/// field on my own state" pattern the sqlink-host compose_provider
+/// uses. Under this abstraction the consumer's cached field type is
+/// `TypedExportHandle<(String, Vec<u8>), (Result<Vec<u8>, Error>,)>`
+/// — no wasmtime name at the consumer site.
+///
+/// # Send/Sync
+///
+/// `Send + Sync` bounds come from the underlying [`ExportHandle`] +
+/// the phantom `fn(Args) -> Ret` shape (which is `Send + Sync` even
+/// when `Args`/`Ret` aren't, matching the standard
+/// contravariant-fn-ptr phantom pattern).
+///
+/// Design: `docs/design/wasmos-api-redesign/walkthrough-p3-instance-services.md` §S1.
+pub struct TypedExportHandle<Args, Ret> {
+    pub(crate) handle: ExportHandle,
+    pub(crate) _phantom: std::marker::PhantomData<fn(Args) -> Ret>,
+}
+
+impl<Args, Ret> TypedExportHandle<Args, Ret>
+where
+    Args: crate::TypedExportArgs,
+    Ret: crate::TypedExportRet,
+{
+    /// Invoke the export on `instance` with `args`. Returns the
+    /// guest's return values lifted into `Ret`.
+    ///
+    /// Same adapter contract as [`Instance::call_export_handle`] —
+    /// the handle must originate from THIS instance and THIS
+    /// adapter; misuse surfaces as `RuntimeError::Internal`, not
+    /// silent data corruption.
+    pub async fn call(
+        &self,
+        instance: &mut Instance,
+        args: Args,
+    ) -> RuntimeResult<Ret> {
+        let vals = <Args as crate::TypedHostRet>::to_values(args);
+        let out = instance.call_export_handle(&self.handle, &vals).await?;
+        <Ret as crate::TypedHostArgs>::from_values(out)
+    }
+}
+
+impl<Args, Ret> std::fmt::Debug for TypedExportHandle<Args, Ret> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TypedExportHandle")
+            .field("handle", &self.handle)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Adapter-facing default: a synthetic handle carrying only the

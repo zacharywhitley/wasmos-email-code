@@ -87,8 +87,8 @@ pub use host_imports::{
     AsyncTypedMethodEntry, HostCall, HostCallBuilder, HostCallContext, HostCallCtxImpl,
     HostImports, MethodFuture, MethodHandler, ReentryCapability, ReentryCapabilityImpl,
     SyncHostCall, SyncHostCallAdapter, SyncHostCallBuilder, SyncMethodHandler,
-    SyncTypedMethodEntry, SyncTypedMethodHandler, TypedHostArgs, TypedHostRet, TypedMethodFuture,
-    TypedMethodHandler,
+    SyncTypedMethodEntry, SyncTypedMethodHandler, TypedExportArgs, TypedExportRet, TypedHostArgs,
+    TypedHostRet, TypedMethodFuture, TypedMethodHandler,
 };
 pub use http::{
     HttpAllowlist, HttpAllowlistScheme, HttpHost, HttpRequest, HttpResponse, SocketAddrSpec,
@@ -102,7 +102,7 @@ pub use resource::{HostResourceType, Resource, ResourceAny, ResourceError, Resou
 pub use runtime::{
     ExportHandle, ExportHandleImpl, GlobalDescriptor, Instance, InstanceImpl, MemoryView,
     MemoryViewImpl, ModuleInstance, ModuleInstanceImpl, Runtime, TableDescriptor,
-    TableElementType,
+    TableElementType, TypedExportHandle,
 };
 pub use shared_memory::{SharedMemory, SharedMemoryDescriptor, SharedMemoryImpl, WASM_PAGE_SIZE};
 pub use shared_memory_imports::SharedMemoryImports;
