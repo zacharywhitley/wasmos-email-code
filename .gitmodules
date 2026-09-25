@@ -4,3 +4,6 @@
 [submodule "tvm-wasm/vendor/tvm-wasm"]
 	path = tvm-wasm/vendor/tvm-wasm
 	url = https://github.com/tegmentum/tvm-wasm.git
+[submodule "tpm-wasm/libtpms-wasm/vendor/libtpms"]
+	path = tpm-wasm/libtpms-wasm/vendor/libtpms
+	url = https://github.com/stefanberger/libtpms.git

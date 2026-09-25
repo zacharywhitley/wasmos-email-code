@@ -9,5 +9,11 @@ target/
 # this ignore for that specific path.
 libtpms-wasm/build/
 libtpms-wasm/dist/
-libtpms-wasm/vendor/
+# Everything under vendor/ is fetched by
+# libtpms-wasm/scripts/{fetch,setup-wasi-sdk}.sh, except:
+# - `vendor/libtpms/` is a git submodule (pinned to upstream
+#   stefanberger/libtpms v0.10.0), whitelisted below so gitignore
+#   inheritance doesn't hide its gitlink or contents.
+libtpms-wasm/vendor/*
+!libtpms-wasm/vendor/libtpms
 libtpms-wasm/tests/smoke/target/
