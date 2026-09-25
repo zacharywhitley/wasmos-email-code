@@ -14,9 +14,7 @@ use girder_core::{ActorName, FailureClass, IncarnationId};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use wasmtime::component::Component;
-use wasmtime::{Config, Engine, Store};
-use wasmtime::Module;
+use wasmtime::{Config, Engine, Module, Store};
 // wasmtime::SharedMemory retired 2026-09-24 (Stage 2 migration):
 // SharedRegion.mem is now wasmos_runtime_api::SharedMemory.
 
@@ -406,8 +404,6 @@ pub(crate) fn tracing_event(level: tracing::Level, msg: &str) {
     }
 }
 
-/// Shared, compiled-once engine + component (§10.4: `Component` is
-/// `Send + Sync`; per-actor cost is instantiation only).
 /// Epoch ticker period — the runtime's reduction clock (§7.4).
 const EPOCH_PERIOD: std::time::Duration = std::time::Duration::from_millis(1);
 /// Epochs a running guest may consume before it yields back to Tokio.
@@ -441,10 +437,13 @@ impl Drop for Ticker {
 #[derive(Clone)]
 pub struct GirderEngine {
     engine: Engine,
-    /// Compile-once cache (§10.4): `Component` is `Send + Sync` and cheap to
-    /// clone; spawning N actors from one module must not recompile N times.
-    components: Arc<Mutex<HashMap<String, Component>>>,
-    /// Compile-once cache for core modules (the SIR path, §13.3).
+    /// Compile-once cache for core modules used by the §23 escape-hatch
+    /// TVM actor paths (raw-tvm / shared-raw-tvm / imported-tvm — see
+    /// [`RawTvmActorInstance`] et al.). Component-flavored actors are
+    /// now on the wasmos path and cache into `wasmos_components` below;
+    /// the SIR actor also caches into `wasmos_components`'s sibling
+    /// [`wasmos_runtime_api::CompiledModule`] map (accessed through
+    /// [`GirderEngine::load_module_wasmos`]).
     modules: Arc<Mutex<HashMap<String, Module>>>,
     /// Whether §7.4 epoch preemption is active. `false` only for the fairness
     /// demonstration (the cooperative-starvation counterfactual).
@@ -668,7 +667,6 @@ impl GirderEngine {
 
         Ok(Self {
             engine,
-            components: Arc::new(Mutex::new(HashMap::new())),
             modules: Arc::new(Mutex::new(HashMap::new())),
             preempt,
             _ticker: ticker,
@@ -760,29 +758,16 @@ impl GirderEngine {
         self.preempt
     }
 
-    /// Compile once, reuse (§10.4). Subsequent spawns of the same module clone
-    /// the cached `Component` and only pay instantiation cost.
-    pub fn load_component(&self, path: &str) -> wasmtime::Result<Component> {
-        if let Some(c) = self.components.lock().unwrap().get(path) {
-            return Ok(c.clone());
-        }
-        let c = Component::from_file(&self.engine, path)?;
-        self.components
-            .lock()
-            .unwrap()
-            .insert(path.to_string(), c.clone());
-        Ok(c)
-    }
-
-    /// ADR-0029 Phase 6.5.e Session 4 — wasmos-side compile-once
-    /// cache mirror. Loads the component bytes from `path`, compiles
-    /// via the wasmos-native Runtime, and caches the resulting
-    /// [`CompiledComponent`]. Callers who consume this hand the
-    /// handle to `wasmos-native` actor instance types (starting with
-    /// [`ControlActorInstance`] this session). A component that must
-    /// be loaded by BOTH the wit-bindgen and wasmos paths gets
-    /// compiled twice (one per engine) — the intended interim cost
-    /// until Sessions 5-7 migrate more actor flavors.
+    /// Compile once, reuse (§10.4). Subsequent spawns of the same
+    /// component clone the cached [`CompiledComponent`] and only pay
+    /// instantiation cost. Loads bytes from `path`, compiles via the
+    /// wasmos-native Runtime.
+    ///
+    /// Girder migration Stage 6 (2026-09-24) retired the legacy
+    /// `load_component` variant that returned a raw
+    /// `wasmtime::component::Component`; every component-flavored actor
+    /// (Turn / Loop / Control / TvmTurn) went through this path
+    /// already, so the legacy cache was dead code.
     pub async fn load_component_wasmos(
         &self,
         path: &str,
@@ -2054,6 +2039,16 @@ impl wasmtime::ResourceLimiter for RawTvmState {
 
 /// One core-module raw-tvm actor bound to its own `Store`, with a host-owned
 /// per-actor region. ABI (SIR-style scalar): `handle(region_id, n) -> i64`.
+///
+/// **§23 escape hatch (ADR-0029) — girder migration Stage 5 Path B.**
+/// Stays on raw wasmtime intentionally: the tvm-wasm raw-imports fast path
+/// (`add_raw_imports_per_actor_projected::<RawTvmState>`) has no
+/// `ExecutionContext`-shaped install helper yet. Consciously off the portable
+/// wasmos path per §23 policy — the seam that closes the loop would be a
+/// tvm-wasm `add_raw_imports_per_actor_via_execution_context`; when that
+/// lands (Path A), Stage 5 flips this actor onto `Runtime::instantiate_module`
+/// like SIR did in Stage 3. See `docs/design/wasmos-api-redesign/
+/// girder-migration-plan.md` Stage 5.
 pub struct RawTvmActorInstance {
     store: Store<RawTvmState>,
     handle: wasmtime::TypedFunc<(i64, i64), i64>,
@@ -2217,6 +2212,13 @@ impl wasmtime::ResourceLimiter for SharedRawTvmState {
 /// One raw-tvm actor on the shared substrate. Two exports: `wr(region, n)`
 /// fills+allocs+writes and returns the packed handle; `rd(handle, n)` reads
 /// it back and returns a checksum. Negative returns are error sentinels.
+///
+/// **§23 escape hatch (ADR-0029) — girder migration Stage 5 Path B.**
+/// Same rationale as [`RawTvmActorInstance`]: the shared-substrate raw
+/// imports (`add_raw_shared`) currently install through
+/// `wasmtime::Linker` directly; when tvm-wasm gains an
+/// `ExecutionContext`-shaped install helper (Path A), Stage 5 flips this
+/// actor onto `Runtime::instantiate_module` too.
 pub struct SharedRawTvmActorInstance {
     store: Store<SharedRawTvmState>,
     wr: wasmtime::TypedFunc<(i64, i64), i64>,
@@ -2317,6 +2319,14 @@ impl SharedRawTvmActorInstance {
 
 /// One core-module actor reading a host-filled tvm imported region in place.
 /// ABI (SIR S1): `handle(offset_bytes, count_u64) -> i64` XOR-reduce.
+///
+/// **§23 escape hatch (ADR-0029) — girder migration Stage 5 Path B.**
+/// The `tvm_wasmtime::prelude::ImportedRegion` primitive constructs its
+/// wasmtime `Memory` directly inside the store via
+/// `ImportedRegion::new(&mut cx, ...)`; there is no wasmos-native
+/// equivalent yet. Consciously off the portable path per §23 policy —
+/// Stage 5 flips this actor when tvm-wasm exposes an
+/// `ExecutionContext`-shaped `ImportedRegion` builder.
 pub struct ImportedTvmActorInstance {
     store: Store<HostState>,
     handle: wasmtime::TypedFunc<(i64, i64), i64>,
