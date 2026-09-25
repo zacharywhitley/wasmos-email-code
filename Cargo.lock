@@ -7481,6 +7481,16 @@ name = "wasmos-sql-types"
 version = "0.1.0"
 
 [[package]]
+name = "wasmos-sqlite"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "tokio",
+ "wasmos-data",
+ "wasmos-runtime-api",
+]
+
+[[package]]
 name = "wasmos-time"
 version = "0.1.0"
 

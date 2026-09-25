@@ -1,0 +1,26 @@
+[package]
+name = "wasmos-sqlite"
+version = "0.1.0"
+edition = "2021"
+description = "SQLite service on the wasmos-native data substrate — Phase 4 of the database-API design (see docs/design/database-api/). Backing is rusqlite (native driver); the crate speaks wasmos:data types on the outside and honours design invariant §2.1 (no wasmtime types in the public surface) + §35 (no dep on the wasmtime adapter crate)."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# Shared tabular data types (Phase 3). Contains Value / Schema /
+# Batch / ColumnData / DatabaseError / ErrorCategory / DataType +
+# helpers.
+wasmos-data = { path = "../wasmos-data" }
+# Service trait + ServiceRegistry (Phase 2). SqliteService impls
+# Service so consumers register it on a registry rather than
+# hand-composing HostImports.
+wasmos-runtime-api = { path = "../../runtime/api" }
+# Native SQLite driver. Bundled build so consumers don't need a
+# system libsqlite3 present at link time; matches how existing
+# in-tree SQLite consumers (wasmos-runtime's sqlite path) build.
+rusqlite = { version = "0.40", features = ["bundled"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }
