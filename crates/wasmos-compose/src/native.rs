@@ -5225,6 +5225,136 @@ impl WrapperResourceRegistry {
     }
 }
 
+/// One SubResource-typed export inside a source's instance
+/// import body — returned by [`extract_subresource_exports`].
+///
+/// `resource_name` is the WIT-declared export identifier (e.g.
+/// "input-stream").  `source_type_idx` is the SOURCE-SIDE
+/// type-index inside the instance body at which the SubResource
+/// declaration lives — the same index a downstream outer-alias
+/// chain would target.
+///
+/// Slice C of the design fix for
+/// [[compose_wasi_io_streams_026_skew]].  Feeds into slice D's
+/// wiring where a `RecursiveInliner`, on hitting a SubResource-
+/// terminating alias, uses the source type-idx to look up the
+/// export name + WrapperResourceRegistry-materialize a wrapper-
+/// scope resource type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SubResourceExport {
+    pub resource_name: String,
+    pub source_type_idx: u32,
+}
+
+/// Walk `bytes` and return every SubResource-typed export in the
+/// top-level import named `import_name`.  Returns an empty vec
+/// when the import doesn't exist, isn't declared as an inline
+/// instance type, or the instance body has no SubResource
+/// exports.
+///
+/// The returned `source_type_idx` values are the LOCAL-to-the-
+/// instance-body type-space indices (0-based, in declaration
+/// order), matching the indices an outer-alias would target from
+/// a downstream body.
+///
+/// Slice C of the fully-disjoint-methods design fix.  Standalone
+/// (no integration yet); slice D calls this from
+/// `translate_instance_body_with_alias_inlining`'s SubResource
+/// path to look up the qualified `(import_name, resource_name)`
+/// for [`WrapperResourceRegistry::register_or_reuse`].
+pub(crate) fn extract_subresource_exports<'a>(
+    bytes: &'a [u8],
+    import_name: &str,
+) -> Vec<SubResourceExport> {
+    use wasmparser::{
+        ComponentType, ComponentTypeRef, InstanceTypeDeclaration, Parser, Payload, TypeBounds,
+    };
+    // Two-phase walk:
+    //   1. Collect the outermost component's top-level type
+    //      declarations into `slots` (concrete inline ComponentTypes
+    //      only; aliases don't declare inline instance bodies).
+    //   2. Scan its imports for the requested `import_name`; if
+    //      declared as `ComponentTypeRef::Instance(idx)`, look up
+    //      `slots[idx]`, and if that slot is a `ComponentType::
+    //      Instance(body)`, walk the body's Export entries pulling
+    //      out every SubResource-typed one.
+    //
+    // Nested component/module payloads are skipped via depth
+    // tracking — same pattern the existing
+    // `extract_named_import_instance_body` uses.
+    let mut slots: Vec<Option<ComponentType<'a>>> = Vec::new();
+    let mut import_type_idx: Option<u32> = None;
+    let mut depth: i32 = 0;
+
+    for payload in Parser::new(0).parse_all(bytes) {
+        let Ok(payload) = payload else { return Vec::new() };
+        match payload {
+            Payload::ComponentSection { .. } | Payload::ModuleSection { .. } => depth += 1,
+            Payload::End(_) if depth > 0 => depth -= 1,
+            Payload::ComponentTypeSection(reader) if depth == 0 => {
+                for ty in reader {
+                    match ty {
+                        Ok(ty) => slots.push(Some(ty)),
+                        Err(_) => return Vec::new(),
+                    }
+                }
+            }
+            Payload::ComponentImportSection(reader) if depth == 0 => {
+                for import in reader {
+                    let Ok(import) = import else { return Vec::new() };
+                    if import.name.name == import_name {
+                        if let ComponentTypeRef::Instance(idx) = import.ty {
+                            import_type_idx = Some(idx);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let Some(idx) = import_type_idx else {
+        return Vec::new();
+    };
+    let Some(Some(slot)) = slots.get(idx as usize) else {
+        return Vec::new();
+    };
+    let ComponentType::Instance(decls) = slot else {
+        return Vec::new();
+    };
+
+    // Walk the instance body.  The type-namespace index inside
+    // the body advances by 1 for every ITD::Type / ITD::Alias /
+    // ITD::CoreType (per the component-model spec — Exports do
+    // NOT bump the type index).  SubResource-typed exports carry
+    // the source_type_idx == current type-namespace count at the
+    // point the export is declared (a fresh anonymous type slot
+    // is materialized for a SubResource export).
+    let mut out: Vec<SubResourceExport> = Vec::new();
+    let mut type_space: u32 = 0;
+    for decl in decls.iter() {
+        match decl {
+            InstanceTypeDeclaration::Type(_)
+            | InstanceTypeDeclaration::Alias(_)
+            | InstanceTypeDeclaration::CoreType(_) => {
+                type_space = type_space.saturating_add(1);
+            }
+            InstanceTypeDeclaration::Export { name, ty } => {
+                if let ComponentTypeRef::Type(TypeBounds::SubResource) = ty {
+                    out.push(SubResourceExport {
+                        resource_name: name.name.to_string(),
+                        source_type_idx: type_space,
+                    });
+                    // A SubResource-typed export also declares a
+                    // fresh type slot.
+                    type_space = type_space.saturating_add(1);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Widen an `Error<Infallible>` (the default reencoder / helpers
 /// return this) into `Error<Box<dyn Error + Send + Sync>>` — the
 /// error type `RecursiveInliner` uses so it can bail out via
@@ -8513,6 +8643,107 @@ mod tests {
             None,
             "version mismatch on the interface half of the key must MISS"
         );
+    }
+
+    // ── extract_subresource_exports (Slice C of the design fix) ──
+
+    #[test]
+    fn extract_subresource_exports_empty_when_no_matching_import() {
+        // Bytes contain a component with NO imports; helper
+        // returns empty.
+        let bytes = wat::parse_str("(component)").expect("valid");
+        let out = extract_subresource_exports(&bytes, "wasi:io/streams@0.2.12");
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn extract_subresource_exports_finds_single_resource() {
+        // One imported instance with one SubResource-typed export.
+        let src = r#"
+(component
+  (import "wasi:io/streams@0.2.12" (instance $s
+    (export "input-stream" (type $is (sub resource)))
+  ))
+)"#;
+        let bytes = wat::parse_str(src).expect("valid component wat");
+        let out = extract_subresource_exports(&bytes, "wasi:io/streams@0.2.12");
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].resource_name, "input-stream");
+    }
+
+    #[test]
+    fn extract_subresource_exports_captures_multiple_resources() {
+        // The wasi:io/streams shape declares both input-stream and
+        // output-stream (plus an error resource).  The helper must
+        // enumerate all of them.
+        let src = r#"
+(component
+  (import "wasi:io/streams@0.2.12" (instance $s
+    (export "input-stream" (type $is (sub resource)))
+    (export "output-stream" (type $os (sub resource)))
+    (export "error" (type $e (sub resource)))
+  ))
+)"#;
+        let bytes = wat::parse_str(src).expect("valid component wat");
+        let out = extract_subresource_exports(&bytes, "wasi:io/streams@0.2.12");
+        let names: Vec<&str> = out.iter().map(|e| e.resource_name.as_str()).collect();
+        assert_eq!(names, vec!["input-stream", "output-stream", "error"]);
+        // Indices must be strictly increasing (each SubResource
+        // consumes one type-space slot).
+        for w in out.windows(2) {
+            assert!(w[0].source_type_idx < w[1].source_type_idx);
+        }
+    }
+
+    #[test]
+    fn extract_subresource_exports_ignores_method_exports() {
+        // Method-shaped exports (Func) are NOT SubResource; the
+        // helper must skip them and only report the resource itself.
+        let src = r#"
+(component
+  (import "wasi:io/streams@0.2.12" (instance $s
+    (export "input-stream" (type $is (sub resource)))
+    (export "[method]input-stream.read" (func
+      (param "self" (borrow $is))
+      (result u32)
+    ))
+    (export "[method]input-stream.write" (func
+      (param "self" (borrow $is))
+      (param "byte" u8)
+    ))
+  ))
+)"#;
+        let bytes = wat::parse_str(src).expect("valid component wat");
+        let out = extract_subresource_exports(&bytes, "wasi:io/streams@0.2.12");
+        assert_eq!(out.len(), 1, "only input-stream is a SubResource");
+        assert_eq!(out[0].resource_name, "input-stream");
+    }
+
+    #[test]
+    fn extract_subresource_exports_targets_the_right_import() {
+        // Two instance imports; only the requested one gets
+        // scanned.
+        let src = r#"
+(component
+  (import "wasi:io/streams@0.2.12" (instance $s
+    (export "input-stream" (type $is (sub resource)))
+  ))
+  (import "wasi:filesystem/types@0.2.12" (instance $f
+    (export "descriptor" (type $d (sub resource)))
+  ))
+)"#;
+        let bytes = wat::parse_str(src).expect("valid component wat");
+
+        let a = extract_subresource_exports(&bytes, "wasi:io/streams@0.2.12");
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].resource_name, "input-stream");
+
+        let b = extract_subresource_exports(&bytes, "wasi:filesystem/types@0.2.12");
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].resource_name, "descriptor");
+
+        let none = extract_subresource_exports(&bytes, "nope:absent/interface@0.1.0");
+        assert!(none.is_empty());
     }
 
     // ── collect_method_sets_by_source (diagnostic helper) ────────
