@@ -8,3 +8,8 @@ license = "Apache-2.0"
 [dependencies]
 wasmtime = "46.0.1"
 wasmtime-wasi = "46.0.1"
+# ADR-0029 Slice 1 pilot — the wasmos-native host-binding surface
+# for the imported `tegmentum:tpm/device` interface. Parallel to
+# the existing wasmtime bindgen impl in `engine.rs`; the full
+# engine migration lands in Slice 3.
+wasmos-runtime-api = { path = "../../runtime/api" }
