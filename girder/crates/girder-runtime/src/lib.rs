@@ -1045,7 +1045,7 @@ impl Runtime {
         region_capacity: u32,
         budgets: girder_core::Budgets,
     ) -> wasmtime::Result<ActorRef> {
-        let module = self.engine.load_module(wat_path)?;
+        let module = self.engine.load_module_wasmos(wat_path)?;
         let incarnation = self.fresh_incarnation();
         let (mailbox, rx) = Mailbox::new(budgets.mailbox_capacity as usize);
         let (signal, _cancel) = self.registry.register(name.clone(), incarnation, mailbox);
@@ -1084,7 +1084,7 @@ impl Runtime {
         dataset: Vec<u8>,
         budgets: girder_core::Budgets,
     ) -> wasmtime::Result<ActorRef> {
-        let module = self.engine.load_module(wat_path)?;
+        let module = self.engine.load_module_wasmos(wat_path)?;
         let incarnation = self.fresh_incarnation();
         let (mailbox, rx) = Mailbox::new(budgets.mailbox_capacity as usize);
         let (signal, _cancel) = self.registry.register(name.clone(), incarnation, mailbox);
@@ -1128,7 +1128,7 @@ impl Runtime {
         wat_path: &str,
         budgets: girder_core::Budgets,
     ) -> wasmtime::Result<ActorRef> {
-        let module = self.engine.load_module(wat_path)?;
+        let module = self.engine.load_module_wasmos(wat_path)?;
         let incarnation = self.fresh_incarnation();
         let (mailbox, rx) = Mailbox::new(budgets.mailbox_capacity as usize);
         let (signal, _cancel) = self.registry.register(name.clone(), incarnation, mailbox);

@@ -14,7 +14,7 @@ use girder_core::{ActorName, FailureClass, IncarnationId};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use wasmtime::{Config, Engine, Module, Store};
+use wasmtime::{Config, Engine};
 // wasmtime::SharedMemory retired 2026-09-24 (Stage 2 migration):
 // SharedRegion.mem is now wasmos_runtime_api::SharedMemory.
 
@@ -228,33 +228,28 @@ pub struct RoutingCtx {
 
 /// Per-store host state.
 ///
-/// # Phase 6.5.e Session F+ (2026-09-02) — cleanup pass
+/// # Girder migration (2026-09-24) — post-Stage 5 Path A cleanup
 ///
-/// Post-D1-arc, wasmos owns the WASI context (via
-/// `ExecutionContext::wasi`) and the memory-limit enforcement
-/// (via `ExecutionLimits::memory_bytes`). HostState shed:
-/// - `wasi: wasmtime_wasi::WasiCtx` + `wasi_table: ResourceTable`
-///   (wasmos manages these inside AdapterHostState)
-/// - `max_memory_bytes` + `mem_tripped` (enforcement moved to
-///   wasmos; classification recovers via
-///   `classify_wasmos_failure`'s rust_oom pattern)
-/// - `impl wasmtime_wasi::WasiView for HostState` (dead)
-/// - `impl wasmtime::ResourceLimiter for HostState` (dead)
+/// Every actor flavor (Turn / Loop / Control / TvmTurn / SIR /
+/// RawTvm / SharedRawTvm / ImportedTvm) now uses the wasmos-
+/// native path — memory-limit enforcement lives in
+/// `ExecutionContext::limits.memory_bytes` (adapter-side
+/// `ResourceLimiter` in [`crate::instance::ModuleStoreState`] for
+/// core modules, [`AdapterHostState`] for components), and the
+/// tripped flag is surfaced through
+/// `Instance::memory_limit_tripped` /
+/// `ModuleInstance::memory_limit_tripped`.
+///
+/// HostState no longer implements `wasmtime::ResourceLimiter` and
+/// no longer carries `max_memory_bytes` / `mem_tripped` fields —
+/// both were dead weight after Stage 5 Path A retired the last
+/// `Store<HostState>` consumer (imported-tvm).
 pub struct HostState {
     pub self_ref: crate::actor_host_wasmos::ActorRef,
     /// Epoch slices consumed by the current turn (reset each turn). The epoch
     /// callback yields under budget and traps over it (§7.4/§8.4).
     turn_slices: u64,
     max_turn_slices: u64,
-    /// Linear-memory budget (§13.2). Post-D1: dead-weight on the
-    /// wasmos-native actor path (wasmos enforces via
-    /// `ExecutionLimits::memory_bytes`), but still consulted by
-    /// the SIR + imported_tvm paths that keep Store<HostState> on
-    /// the wasmtime-native side. `mem_tripped` lets a fatal error
-    /// be classified `ResourceExhausted` rather than a plain
-    /// `Trap` on those paths (§8.4).
-    max_memory_bytes: usize,
-    mem_tripped: bool,
     /// §9 capability context for guest-initiated `call`.
     routing: RoutingCtx,
     /// B1 loop-actor only: the guest-facing inbox the runtime bridges the
@@ -287,8 +282,6 @@ impl HostState {
             },
             turn_slices: 0,
             max_turn_slices: limits.max_turn_slices,
-            max_memory_bytes: limits.max_memory_bytes,
-            mem_tripped: false,
             routing: RoutingCtx::default(),
             loop_rx: None,
             pending: HashMap::new(),
@@ -348,36 +341,10 @@ impl AsMut<tvm_wasmtime::PerActorTvmHost> for HostState {
     }
 }
 
-/// ResourceLimiter kept for the SIR + imported_tvm actor paths
-/// that still consume `Store<HostState>` on the wasmtime-native
-/// side. The D1-arc actor paths (Turn / TurnWasi / Loop / Tvm /
-/// Control) don't need this — wasmos enforces via
-/// `ExecutionLimits::memory_bytes`, and memory-exhaustion
-/// classification recovers through `classify_wasmos_failure`'s
-/// rust_oom backtrace pattern.
-impl wasmtime::ResourceLimiter for HostState {
-    fn memory_growing(
-        &mut self,
-        _current: usize,
-        desired: usize,
-        _maximum: Option<usize>,
-    ) -> wasmtime::Result<bool> {
-        if desired > self.max_memory_bytes {
-            self.mem_tripped = true;
-            Ok(false)
-        } else {
-            Ok(true)
-        }
-    }
-    fn table_growing(
-        &mut self,
-        _current: usize,
-        _desired: usize,
-        _maximum: Option<usize>,
-    ) -> wasmtime::Result<bool> {
-        Ok(true)
-    }
-}
+// Girder migration Stage 5 Path A cleanup (2026-09-24) — retired
+// `impl wasmtime::ResourceLimiter for HostState`. No consumer:
+// every actor flavor now enforces memory bounds via
+// `ExecutionContext::limits.memory_bytes` on the wasmos path.
 
 // Phase 6.5.e Session 2 (2026-09-02): `impl
 // bind::girder::actor::host::Host for HostState` retired here.
@@ -436,15 +403,12 @@ impl Drop for Ticker {
 
 #[derive(Clone)]
 pub struct GirderEngine {
+    /// Girder's tuned wasmtime engine (epoch preemption + multi-memory
+    /// + shared-memory + optional pooling). Shared with the wasmos
+    /// runtime below via `WasmtimeV48Runtime::from_engine` (Stage 1),
+    /// exposed to external integrators through [`GirderEngine::engine`],
+    /// and used by the epoch-heartbeat ticker.
     engine: Engine,
-    /// Compile-once cache for core modules used by the §23 escape-hatch
-    /// TVM actor paths (raw-tvm / shared-raw-tvm / imported-tvm — see
-    /// [`RawTvmActorInstance`] et al.). Component-flavored actors are
-    /// now on the wasmos path and cache into `wasmos_components` below;
-    /// the SIR actor also caches into `wasmos_components`'s sibling
-    /// [`wasmos_runtime_api::CompiledModule`] map (accessed through
-    /// [`GirderEngine::load_module_wasmos`]).
-    modules: Arc<Mutex<HashMap<String, Module>>>,
     /// Whether §7.4 epoch preemption is active. `false` only for the fairness
     /// demonstration (the cooperative-starvation counterfactual).
     preempt: bool,
@@ -463,12 +427,14 @@ pub struct GirderEngine {
     /// gets an interim two-engine window until the whole set is
     /// on wasmos.
     wasmos_runtime: Arc<dyn wasmos_runtime_api::Runtime>,
-    /// Compile-once cache for wasmos-side components — path-keyed
-    /// mirror of the `components` cache above. Only populated by
-    /// `load_component_wasmos`; a component loaded by both paths
-    /// gets compiled twice (once per engine) which is the intended
-    /// interim cost.
+    /// Compile-once cache for wasmos components — populated by
+    /// [`GirderEngine::load_component_wasmos`], consumed by every
+    /// component-flavored actor (Turn / Loop / Control / TvmTurn).
     wasmos_components: Arc<Mutex<HashMap<String, wasmos_runtime_api::CompiledComponent>>>,
+    /// Compile-once cache for wasmos core modules — populated by
+    /// [`GirderEngine::load_module_wasmos`], consumed by every
+    /// core-module actor (SIR, RawTvm, SharedRawTvm, ImportedTvm).
+    wasmos_modules: Arc<Mutex<HashMap<String, wasmos_runtime_api::CompiledModule>>>,
     /// Additional wasmos `HostImports` composed into every
     /// component-flavored actor's linker at spawn time. Empty by
     /// default; populated by [`GirderEngine::add_host_imports`] (or
@@ -667,7 +633,7 @@ impl GirderEngine {
 
         Ok(Self {
             engine,
-            modules: Arc::new(Mutex::new(HashMap::new())),
+            wasmos_modules: Arc::new(Mutex::new(HashMap::new())),
             preempt,
             _ticker: ticker,
             wasmos_runtime,
@@ -1724,39 +1690,25 @@ pub fn wit_message(core: girder_core::Message) -> WitMessage {
 // ---------------------------------------------------------------------------
 
 impl GirderEngine {
-    /// Compile-once core module (the SIR path). `.wat` is accepted (the `wat`
-    /// feature is on); `Module` is `Send + Sync` and cheap to clone.
-    pub fn load_module(&self, path: &str) -> wasmtime::Result<Module> {
-        if let Some(m) = self.modules.lock().unwrap().get(path) {
-            return Ok(m.clone());
-        }
-        let m = Module::from_file(&self.engine, path)?;
-        self.modules
-            .lock()
-            .unwrap()
-            .insert(path.to_string(), m.clone());
-        Ok(m)
-    }
-
-    /// Girder migration Stage 3 (2026-09-24, plan `9f3b8d9a6`) — wasmos-native
-    /// module cache. Sibling to [`Self::load_module`] returning a
-    /// [`wasmos_runtime_api::CompiledModule`] that `SirActorInstance::spawn`
-    /// consumes through `Runtime::instantiate_module`. Reads the .wasm/.wat
-    /// file itself (no filesystem detour through wasmtime::Module::from_file).
-    ///
-    /// Kept as a parallel path to `load_module` until Stages 4+ migrate the
-    /// other actor flavors (RawTvm, SharedRawTvm, ImportedRegion). At that
-    /// point `load_module` retires and this becomes the single path.
+    /// Compile-once core-module cache — the wasmos-native single path
+    /// after girder migration Stage 5 Path A retired the legacy
+    /// `load_module` variant (2026-09-24). Returns a
+    /// [`wasmos_runtime_api::CompiledModule`] every core-module actor
+    /// (SIR, RawTvm, SharedRawTvm, ImportedTvm) consumes via
+    /// `Runtime::instantiate_module`. Reads the .wasm/.wat file itself;
+    /// `.wat` is transcoded transparently. Same clone-cheap semantic
+    /// as the retired `load_module`; `CompiledModule` is Arc-backed.
     pub fn load_module_wasmos(
         &self,
         path: &str,
     ) -> wasmtime::Result<wasmos_runtime_api::CompiledModule> {
-        // wasmos runtime shares the tuned engine (Stage 1), so a
-        // compiled module composes with instances produced through
-        // the same runtime.
+        if let Some(m) = self.wasmos_modules.lock().unwrap().get(path) {
+            return Ok(m.clone());
+        }
         let bytes = std::fs::read(path)
             .map_err(|e| wasmtime::Error::msg(format!("read {path}: {e}")))?;
-        // wat feature: transparently transcode .wat → .wasm.
+        // Transparently transcode .wat → .wasm (matches the retired
+        // load_module's `wat` feature behaviour).
         let wasm_bytes: bytes::Bytes = if path.ends_with(".wat") {
             wat::parse_bytes(&bytes)
                 .map_err(|e| wasmtime::Error::msg(format!("wat parse {path}: {e}")))?
@@ -1769,11 +1721,16 @@ impl GirderEngine {
             bytes: wasm_bytes,
             name: Some(path.to_string()),
         };
-        futures::executor::block_on(
+        let compiled = futures::executor::block_on(
             self.wasmos_runtime
                 .compile_module(source, wasmos_runtime_api::CompileOptions::default()),
         )
-        .map_err(|e| wasmtime::Error::msg(format!("compile_module {path}: {e}")))
+        .map_err(|e| wasmtime::Error::msg(format!("compile_module {path}: {e}")))?;
+        self.wasmos_modules
+            .lock()
+            .unwrap()
+            .insert(path.to_string(), compiled.clone());
+        Ok(compiled)
     }
 
     /// Create a Shared Immutable Region (§13.3 lifecycle: allocate → fill →
@@ -1984,14 +1941,15 @@ impl SirActorInstance {
 // mirroring SIR's host-owned region.
 // ---------------------------------------------------------------------------
 
-/// Per-actor store data for the raw-tvm path: an owned `TvmHost` plus the
-/// epoch/limiter subset `SirActorInstance` uses.
+/// Per-actor consumer-state for the raw-tvm path: an owned `TvmHost`
+/// plus the per-turn slice counters the fairness callback reads. The
+/// memory budget lives on `ExecutionContext::limits.memory_bytes` and
+/// its tripped flag is surfaced through `ModuleInstance::memory_limit_tripped`
+/// after Stage 5 Path A (2026-09-24).
 pub struct RawTvmState {
     tvm: TvmHost,
     turn_slices: u64,
     max_turn_slices: u64,
-    max_memory_bytes: usize,
-    mem_tripped: bool,
 }
 
 impl RawTvmState {
@@ -2000,118 +1958,110 @@ impl RawTvmState {
             tvm: TvmHost::new(),
             turn_slices: 0,
             max_turn_slices: limits.max_turn_slices,
-            max_memory_bytes: limits.max_memory_bytes,
-            mem_tripped: false,
         }
     }
 }
 
-/// Lets `tvm_wasmtime::add_raw_imports::<RawTvmState>` project to the host.
+/// Lets `tvm_wasmtime::add_raw_imports_per_actor_projected::<RawTvmState>`
+/// project to the per-actor `TvmHost`.
 impl AsMut<TvmHost> for RawTvmState {
     fn as_mut(&mut self) -> &mut TvmHost {
         &mut self.tvm
     }
 }
 
-impl wasmtime::ResourceLimiter for RawTvmState {
-    fn memory_growing(
-        &mut self,
-        _current: usize,
-        desired: usize,
-        _maximum: Option<usize>,
-    ) -> wasmtime::Result<bool> {
-        if desired > self.max_memory_bytes {
-            self.mem_tripped = true;
-            Ok(false)
+/// Epoch callback for the raw-tvm actor's per-turn fairness cadence.
+/// Mirrors [`SirTurnFairnessCallback`] but operates on
+/// [`RawTvmState`] rather than [`HostState`].
+struct RawTvmFairnessCallback;
+
+impl wasmos_runtime_api::EpochCallback for RawTvmFairnessCallback {
+    fn on_tick(
+        &self,
+        state: Option<&mut (dyn std::any::Any + Send)>,
+    ) -> wasmos_runtime_api::RuntimeResult<wasmos_runtime_api::EpochDecision> {
+        let st = state
+            .and_then(|s| s.downcast_mut::<RawTvmState>())
+            .ok_or_else(|| {
+                wasmos_runtime_api::RuntimeError::msg(
+                    "RawTvmFairnessCallback: no RawTvmState in consumer_state",
+                )
+            })?;
+        st.turn_slices += 1;
+        if st.turn_slices <= st.max_turn_slices {
+            Ok(wasmos_runtime_api::EpochDecision::YieldAndUpdate(EPOCH_SLICE))
         } else {
-            Ok(true)
+            Ok(wasmos_runtime_api::EpochDecision::Trap(
+                "girder: per-turn deadline exceeded".to_string(),
+            ))
         }
-    }
-    fn table_growing(
-        &mut self,
-        _current: usize,
-        _desired: usize,
-        _maximum: Option<usize>,
-    ) -> wasmtime::Result<bool> {
-        Ok(true)
     }
 }
 
-/// One core-module raw-tvm actor bound to its own `Store`, with a host-owned
-/// per-actor region. ABI (SIR-style scalar): `handle(region_id, n) -> i64`.
+/// One core-module raw-tvm actor bound to a wasmos-native
+/// [`ModuleInstance`](wasmos_runtime_api::ModuleInstance), with a
+/// host-owned per-actor region. ABI (SIR-style scalar):
+/// `handle(region_id, n) -> i64`.
 ///
-/// **§23 escape hatch (ADR-0029) — girder migration Stage 5 Path B.**
-/// Stays on raw wasmtime intentionally: the tvm-wasm raw-imports fast path
-/// (`add_raw_imports_per_actor_projected::<RawTvmState>`) has no
-/// `ExecutionContext`-shaped install helper yet. Consciously off the portable
-/// wasmos path per §23 policy — the seam that closes the loop would be a
-/// tvm-wasm `add_raw_imports_per_actor_via_execution_context`; when that
-/// lands (Path A), Stage 5 flips this actor onto `Runtime::instantiate_module`
-/// like SIR did in Stage 3. See `docs/design/wasmos-api-redesign/
-/// girder-migration-plan.md` Stage 5.
+/// Stage 5 Path A migration (2026-09-24): retired the raw
+/// `Store<RawTvmState>` + `wasmtime::Linker` in favour of
+/// `ExecutionContext::with_core_imports(add_raw_imports_per_actor_projected)`
+/// + `Runtime::instantiate_module` — the same shape SIR uses since
+/// Stage 3. Memory-limit enforcement moves to
+/// `ExecutionContext::limits.memory_bytes` (wasmos-side
+/// `ResourceLimiter`); the actor no longer implements
+/// `wasmtime::ResourceLimiter` directly.
 pub struct RawTvmActorInstance {
-    store: Store<RawTvmState>,
-    handle: wasmtime::TypedFunc<(i64, i64), i64>,
+    instance: wasmos_runtime_api::ModuleInstance,
+    handle: wasmos_runtime_api::TypedFunctionHandle<(i64, i64), i64>,
     region_id: u16,
 }
 
 impl RawTvmActorInstance {
     pub async fn spawn(
         engine: &GirderEngine,
-        module: &Module,
+        module: &wasmos_runtime_api::CompiledModule,
         _name: &ActorName,
         _incarnation: IncarnationId,
         limits: ActorLimits,
         region_capacity: u32,
-    ) -> wasmtime::Result<Self> {
-        let mut store = Store::new(&engine.engine, RawTvmState::new(limits));
-        store.limiter(|s| s as &mut dyn wasmtime::ResourceLimiter);
-        if engine.preempt {
-            store.set_epoch_deadline(EPOCH_SLICE);
-            store.epoch_deadline_callback(|mut ctx| {
-                let st = ctx.data_mut();
-                st.turn_slices += 1;
-                if st.turn_slices <= st.max_turn_slices {
-                    Ok(wasmtime::UpdateDeadline::Yield(EPOCH_SLICE))
-                } else {
-                    Err(wasmtime::Error::new(DeadlineExceededError("per-turn")))
-                }
-            });
-        }
+    ) -> wasmos_runtime_api::RuntimeResult<Self> {
+        let mut state = RawTvmState::new(limits);
         // Host pre-creates the region (raw imports expose no `create`).
+        // Done on the state BEFORE it's moved into the ExecutionContext.
         let region_id = {
             use tvm_wasmtime::prelude::RegionKind;
-            store
-                .data_mut()
+            state
                 .tvm
                 .create_region(RegionKind::HotHeap, region_capacity)
-                .map_err(|e| wasmtime::Error::msg(format!("tvm create-region: {e:?}")))?
+                .map_err(|e| {
+                    wasmos_runtime_api::RuntimeError::msg(format!("tvm create-region: {e:?}"))
+                })?
         };
-        let mut linker = wasmtime::Linker::new(&engine.engine);
-        // ADR-0029 Phase 6.9.d Session 6 — per-actor wasmos install
-        // path. The Session 5 tvm-wasm follow-up added
-        // `add_raw_imports_per_actor_projected::<T>` for stores
-        // whose data holds `TvmHost` through `AsMut<TvmHost>` —
-        // exactly `RawTvmState`'s shape. The v48 bridge populates
-        // `ctx.consumer_state` with `caller.data_mut()` per call;
-        // the extractor projects that through `RawTvmState::as_mut`
-        // to reach the per-actor `TvmHost`. Semantically identical
-        // to the retired `tvm_wasmtime::add_raw_imports` line —
-        // just routed through the wasmos abstraction so this call
-        // site is portable across every wasmos-backed runtime.
+        // tvm-wasm's `add_raw_imports_per_actor_projected::<T>` returns a
+        // wasmos `CoreImports`; the ExecutionContext wires them into the
+        // module instance and the v48 bridge populates `ctx.consumer_state`
+        // via `caller.data_mut()` per call. The `AsMut<TvmHost>` impl on
+        // `RawTvmState` lets the projected extractor reach the per-actor
+        // `TvmHost`.
         let wasmos_imports = tvm_wasmtime::raw_linker_wasmos::add_raw_imports_per_actor_projected::<
             RawTvmState,
         >(wasmos_runtime_api::CoreImports::new());
-        wasmos_runtime_wasmtime_v48::core_import_bridge::install_core_imports(
-            &mut linker,
-            module,
-            &wasmos_imports,
-        )
-        .map_err(|e| wasmtime::Error::msg(format!("wasmos install_core_imports: {e}")))?;
-        let instance = linker.instantiate_async(&mut store, module).await?;
-        let handle = instance.get_typed_func::<(i64, i64), i64>(&mut store, "handle")?;
+        let mut ctx = wasmos_runtime_api::ExecutionContext::new()
+            .with_consumer_state(state)
+            .with_core_imports(wasmos_imports);
+        if engine.preempt {
+            ctx = ctx.with_epoch_callback(Arc::new(RawTvmFairnessCallback));
+        }
+        if limits.max_memory_bytes > 0 {
+            ctx.limits.memory_bytes = Some(limits.max_memory_bytes as u64);
+        }
+        let mut instance = engine.wasmos_runtime.instantiate_module(module, ctx).await?;
+        let handle = instance
+            .get_typed_function::<(i64, i64), i64>("handle")
+            .await?;
         Ok(Self {
-            store,
+            instance,
             handle,
             region_id,
         })
@@ -2120,18 +2070,22 @@ impl RawTvmActorInstance {
     /// One turn: the guest round-trips `n` bytes through its region via the
     /// raw imports and returns a checksum (>=0), or a negative error
     /// sentinel (-1 alloc, -2 write, -3 read).
-    pub async fn handle(&mut self, n: u64) -> wasmtime::Result<i64> {
-        self.store.data_mut().turn_slices = 0;
+    pub async fn handle(&mut self, n: u64) -> wasmos_runtime_api::RuntimeResult<i64> {
+        // Reset per-turn slice counter on the wasmos-side RawTvmState
+        // (consumer state on the ModuleInstance).
+        if let Some(state) = self
+            .instance
+            .consumer_state_mut()
+            .and_then(|s| s.downcast_mut::<RawTvmState>())
+        {
+            state.turn_slices = 0;
+        }
         let rid = self.region_id as i64;
-        let r = self
-            .handle
-            .call_async(&mut self.store, (rid, n as i64))
-            .await?;
-        Ok(r)
+        self.handle.call(&mut self.instance, (rid, n as i64)).await
     }
 
     pub fn mem_tripped(&self) -> bool {
-        self.store.data().mem_tripped
+        self.instance.memory_limit_tripped()
     }
 }
 
@@ -2154,58 +2108,48 @@ pub fn create_shared_region(shared: &SharedTvmHost, capacity: u32) -> wasmtime::
         .map_err(|e| wasmtime::Error::msg(format!("tvm create-region: {e:?}")))
 }
 
-/// Per-actor store data for the *shared* raw path: a clone of the runtime's
-/// `SharedTvmHost` (so regions are visible across raw actors) + the
-/// epoch/limiter subset.
+/// Per-actor consumer-state for the *shared* raw path — the shared
+/// [`SharedTvmHost`] is closed into the handler closure that
+/// [`tvm_wasmtime::raw_linker_wasmos::add_raw_shared`] emits, so only
+/// the per-turn slice counters need to live on the state.
 pub struct SharedRawTvmState {
-    tvm: SharedTvmHost,
     turn_slices: u64,
     max_turn_slices: u64,
-    max_memory_bytes: usize,
-    mem_tripped: bool,
 }
 
 impl SharedRawTvmState {
-    fn new(limits: ActorLimits, tvm: SharedTvmHost) -> Self {
+    fn new(limits: ActorLimits) -> Self {
         Self {
-            tvm,
             turn_slices: 0,
             max_turn_slices: limits.max_turn_slices,
-            max_memory_bytes: limits.max_memory_bytes,
-            mem_tripped: false,
         }
     }
 }
 
-/// Lets `tvm_wasmtime::add_raw_shared::<SharedRawTvmState>` project to the
-/// shared host.
-impl AsMut<SharedTvmHost> for SharedRawTvmState {
-    fn as_mut(&mut self) -> &mut SharedTvmHost {
-        &mut self.tvm
-    }
-}
+/// Epoch callback for the shared raw-tvm actor's per-turn fairness cadence.
+/// Sibling of [`RawTvmFairnessCallback`]; operates on [`SharedRawTvmState`].
+struct SharedRawTvmFairnessCallback;
 
-impl wasmtime::ResourceLimiter for SharedRawTvmState {
-    fn memory_growing(
-        &mut self,
-        _current: usize,
-        desired: usize,
-        _maximum: Option<usize>,
-    ) -> wasmtime::Result<bool> {
-        if desired > self.max_memory_bytes {
-            self.mem_tripped = true;
-            Ok(false)
+impl wasmos_runtime_api::EpochCallback for SharedRawTvmFairnessCallback {
+    fn on_tick(
+        &self,
+        state: Option<&mut (dyn std::any::Any + Send)>,
+    ) -> wasmos_runtime_api::RuntimeResult<wasmos_runtime_api::EpochDecision> {
+        let st = state
+            .and_then(|s| s.downcast_mut::<SharedRawTvmState>())
+            .ok_or_else(|| {
+                wasmos_runtime_api::RuntimeError::msg(
+                    "SharedRawTvmFairnessCallback: no SharedRawTvmState in consumer_state",
+                )
+            })?;
+        st.turn_slices += 1;
+        if st.turn_slices <= st.max_turn_slices {
+            Ok(wasmos_runtime_api::EpochDecision::YieldAndUpdate(EPOCH_SLICE))
         } else {
-            Ok(true)
+            Ok(wasmos_runtime_api::EpochDecision::Trap(
+                "girder: per-turn deadline exceeded".to_string(),
+            ))
         }
-    }
-    fn table_growing(
-        &mut self,
-        _current: usize,
-        _desired: usize,
-        _maximum: Option<usize>,
-    ) -> wasmtime::Result<bool> {
-        Ok(true)
     }
 }
 
@@ -2213,94 +2157,86 @@ impl wasmtime::ResourceLimiter for SharedRawTvmState {
 /// fills+allocs+writes and returns the packed handle; `rd(handle, n)` reads
 /// it back and returns a checksum. Negative returns are error sentinels.
 ///
-/// **§23 escape hatch (ADR-0029) — girder migration Stage 5 Path B.**
-/// Same rationale as [`RawTvmActorInstance`]: the shared-substrate raw
-/// imports (`add_raw_shared`) currently install through
-/// `wasmtime::Linker` directly; when tvm-wasm gains an
-/// `ExecutionContext`-shaped install helper (Path A), Stage 5 flips this
-/// actor onto `Runtime::instantiate_module` too.
+/// Stage 5 Path A migration (2026-09-24): retired the raw
+/// `Store<SharedRawTvmState>` + `wasmtime::Linker` in favour of the
+/// wasmos-native module-instance path. `add_raw_shared` composes a
+/// `CoreImports` composite around a cloned [`SharedTvmHost`] handle;
+/// the ExecutionContext threads it into the module instance without a
+/// per-call consumer-state projection (the shared host lives inside
+/// the handler closure).
 pub struct SharedRawTvmActorInstance {
-    store: Store<SharedRawTvmState>,
-    wr: wasmtime::TypedFunc<(i64, i64), i64>,
-    rd: wasmtime::TypedFunc<(i64, i64), i64>,
+    instance: wasmos_runtime_api::ModuleInstance,
+    wr: wasmos_runtime_api::TypedFunctionHandle<(i64, i64), i64>,
+    rd: wasmos_runtime_api::TypedFunctionHandle<(i64, i64), i64>,
 }
 
 impl SharedRawTvmActorInstance {
     pub async fn spawn(
         engine: &GirderEngine,
-        module: &Module,
+        module: &wasmos_runtime_api::CompiledModule,
         _name: &ActorName,
         _incarnation: IncarnationId,
         limits: ActorLimits,
         tvm: SharedTvmHost,
-    ) -> wasmtime::Result<Self> {
-        let mut store = Store::new(&engine.engine, SharedRawTvmState::new(limits, tvm));
-        store.limiter(|s| s as &mut dyn wasmtime::ResourceLimiter);
-        if engine.preempt {
-            store.set_epoch_deadline(EPOCH_SLICE);
-            store.epoch_deadline_callback(|mut ctx| {
-                let st = ctx.data_mut();
-                st.turn_slices += 1;
-                if st.turn_slices <= st.max_turn_slices {
-                    Ok(wasmtime::UpdateDeadline::Yield(EPOCH_SLICE))
-                } else {
-                    Err(wasmtime::Error::new(DeadlineExceededError("per-turn")))
-                }
-            });
-        }
-        let mut linker = wasmtime::Linker::new(&engine.engine);
-        // ADR-0029 Phase 6.9.d Session 3 — wasmos install path.
-        // The shared-substrate raw actor is architecturally aligned
-        // with the wasmos raw_linker_wasmos (both close a
-        // SharedTvmHost into the handler struct — no per-call Store
-        // projection needed). Migrate this specific call site through
-        // the wasmos CoreImports composite + v48 core_import_bridge.
-        //
-        // The tvm.clone() here shares the same Arc<Mutex<Inner>> as
-        // the store's SharedTvmHost (see SharedRawTvmState::new
-        // above), so a region written by the guest via one path is
-        // observed by the other — exactly the shared-substrate
-        // invariant this actor variant guarantees.
+    ) -> wasmos_runtime_api::RuntimeResult<Self> {
+        // `add_raw_shared` closes the runtime's `SharedTvmHost` into
+        // the handler closures — the shared-substrate invariant this
+        // actor variant guarantees: a region written by one shared-raw-
+        // tvm actor is observable by another.
         let wasmos_imports = tvm_wasmtime::raw_linker_wasmos::add_raw_shared(
             wasmos_runtime_api::CoreImports::new(),
-            store.data().tvm.clone(),
+            tvm,
         );
-        wasmos_runtime_wasmtime_v48::core_import_bridge::install_core_imports(
-            &mut linker,
-            module,
-            &wasmos_imports,
-        )
-        .map_err(|e| wasmtime::Error::msg(format!("wasmos install_core_imports: {e}")))?;
-        let instance = linker.instantiate_async(&mut store, module).await?;
-        let wr = instance.get_typed_func::<(i64, i64), i64>(&mut store, "wr")?;
-        let rd = instance.get_typed_func::<(i64, i64), i64>(&mut store, "rd")?;
-        Ok(Self { store, wr, rd })
+        let state = SharedRawTvmState::new(limits);
+        let mut ctx = wasmos_runtime_api::ExecutionContext::new()
+            .with_consumer_state(state)
+            .with_core_imports(wasmos_imports);
+        if engine.preempt {
+            ctx = ctx.with_epoch_callback(Arc::new(SharedRawTvmFairnessCallback));
+        }
+        if limits.max_memory_bytes > 0 {
+            ctx.limits.memory_bytes = Some(limits.max_memory_bytes as u64);
+        }
+        let mut instance = engine.wasmos_runtime.instantiate_module(module, ctx).await?;
+        let wr = instance
+            .get_typed_function::<(i64, i64), i64>("wr")
+            .await?;
+        let rd = instance
+            .get_typed_function::<(i64, i64), i64>("rd")
+            .await?;
+        Ok(Self { instance, wr, rd })
+    }
+
+    fn reset_slices(&mut self) {
+        if let Some(state) = self
+            .instance
+            .consumer_state_mut()
+            .and_then(|s| s.downcast_mut::<SharedRawTvmState>())
+        {
+            state.turn_slices = 0;
+        }
     }
 
     /// Fill + alloc + write `n` bytes into shared region `region_id`;
     /// returns the packed handle (or a negative sentinel).
-    pub async fn write(&mut self, region_id: u16, n: u64) -> wasmtime::Result<i64> {
-        self.store.data_mut().turn_slices = 0;
-        let r = self
-            .wr
-            .call_async(&mut self.store, (region_id as i64, n as i64))
-            .await?;
-        Ok(r)
+    pub async fn write(&mut self, region_id: u16, n: u64) -> wasmos_runtime_api::RuntimeResult<i64> {
+        self.reset_slices();
+        self.wr
+            .call(&mut self.instance, (region_id as i64, n as i64))
+            .await
     }
 
     /// Read the packed handle's `n` bytes back; returns their checksum (or a
     /// negative sentinel). Visible cross-actor via the shared substrate.
-    pub async fn read(&mut self, packed: i64, n: u64) -> wasmtime::Result<i64> {
-        self.store.data_mut().turn_slices = 0;
-        let r = self
-            .rd
-            .call_async(&mut self.store, (packed, n as i64))
-            .await?;
-        Ok(r)
+    pub async fn read(&mut self, packed: i64, n: u64) -> wasmos_runtime_api::RuntimeResult<i64> {
+        self.reset_slices();
+        self.rd
+            .call(&mut self.instance, (packed, n as i64))
+            .await
     }
 
     pub fn mem_tripped(&self) -> bool {
-        self.store.data().mem_tripped
+        self.instance.memory_limit_tripped()
     }
 }
 
@@ -2320,85 +2256,78 @@ impl SharedRawTvmActorInstance {
 /// One core-module actor reading a host-filled tvm imported region in place.
 /// ABI (SIR S1): `handle(offset_bytes, count_u64) -> i64` XOR-reduce.
 ///
-/// **§23 escape hatch (ADR-0029) — girder migration Stage 5 Path B.**
-/// The `tvm_wasmtime::prelude::ImportedRegion` primitive constructs its
-/// wasmtime `Memory` directly inside the store via
-/// `ImportedRegion::new(&mut cx, ...)`; there is no wasmos-native
-/// equivalent yet. Consciously off the portable path per §23 policy —
-/// Stage 5 flips this actor when tvm-wasm exposes an
-/// `ExecutionContext`-shaped `ImportedRegion` builder.
+/// Stage 5 Path A migration (2026-09-24): backed by tvm-wasm's
+/// [`WasmosImportedRegion`](tvm_wasmtime::prelude::WasmosImportedRegion) —
+/// a `SharedMemory`-backed peer of the classic wasmtime-`Memory`-backed
+/// `ImportedRegion`. The shared memory is created through the wasmos
+/// runtime, host-filled with the dataset (via `SharedMemory::write`), and
+/// imported into the module instance via
+/// `ExecutionContext::with_shared_memory_import`. Same zero-copy
+/// invariant as the pre-migration path (the host and guest see the same
+/// underlying allocation) — just off wasmtime types.
 pub struct ImportedTvmActorInstance {
-    store: Store<HostState>,
-    handle: wasmtime::TypedFunc<(i64, i64), i64>,
-    /// Keeps the region (and its `Memory`/metadata) alive for the instance.
-    _region: tvm_wasmtime::prelude::ImportedRegion,
+    instance: wasmos_runtime_api::ModuleInstance,
+    handle: wasmos_runtime_api::TypedFunctionHandle<(i64, i64), i64>,
+    /// Keeps the region (and its metadata) alive for the instance.
+    _region: tvm_wasmtime::WasmosImportedRegion,
     base_off: i64,
 }
 
 impl ImportedTvmActorInstance {
     pub async fn spawn(
         engine: &GirderEngine,
-        module: &Module,
+        module: &wasmos_runtime_api::CompiledModule,
         name: &ActorName,
         incarnation: IncarnationId,
         limits: ActorLimits,
         dataset: &[u8],
-    ) -> wasmtime::Result<Self> {
-        use tvm_wasmtime::prelude::{AllocatorKind, ImportedRegion, PlacementPolicy, RegionKind};
-        use wasmtime::AsContextMut;
+    ) -> wasmos_runtime_api::RuntimeResult<Self> {
+        use tvm_wasmtime::prelude::{AllocatorKind, PlacementPolicy, RegionKind};
+        use tvm_wasmtime::WasmosImportedRegion;
 
-        let mut store = Store::new(&engine.engine, HostState::new(name, incarnation, limits));
-        store.limiter(|s| s as &mut dyn wasmtime::ResourceLimiter);
+        // Size the underlying wasmos SharedMemory to fit the dataset
+        // (rounded up to whole wasm pages, min 1).
+        let dataset_bytes = dataset.len().max(1);
+        let pages = dataset_bytes.div_ceil(WASM_PAGE_SIZE).max(1) as u32;
+        let descriptor = wasmos_runtime_api::SharedMemoryDescriptor::new(pages, pages);
+        let shared = engine
+            .wasmos_runtime
+            .create_shared_memory(descriptor)
+            .await?;
+
+        let capacity = dataset_bytes as u32;
+        let mut region = WasmosImportedRegion::new(
+            shared.clone_handle(),
+            0,
+            RegionKind::HotHeap,
+            capacity,
+            AllocatorKind::Bump,
+            PlacementPolicy::for_kind(RegionKind::HotHeap),
+        );
+        let h = region.alloc(dataset.len() as u32).map_err(|e| {
+            wasmos_runtime_api::RuntimeError::msg(format!("tvm alloc: {e:?}"))
+        })?;
+        region.write(h, dataset).map_err(|e| {
+            wasmos_runtime_api::RuntimeError::msg(format!("tvm host-fill write: {e:?}"))
+        })?;
+
+        let host_state = HostState::new(name, incarnation, limits);
+        let mut ctx = wasmos_runtime_api::ExecutionContext::new()
+            .with_consumer_state(host_state)
+            .with_shared_memory_import("tvm", &region.import_name(), shared);
         if engine.preempt {
-            store.set_epoch_deadline(EPOCH_SLICE);
-            store.epoch_deadline_callback(|mut ctx| {
-                let hs = ctx.data_mut();
-                // Forceful kill (Runtime::kill_actor): trap the in-flight turn.
-                if hs
-                    .routing
-                    .cancel
-                    .as_ref()
-                    .is_some_and(|c| c.load(Ordering::SeqCst))
-                {
-                    return Err(wasmtime::Error::msg("girder: actor killed"));
-                }
-                hs.turn_slices += 1;
-                if hs.turn_slices <= hs.max_turn_slices {
-                    Ok(wasmtime::UpdateDeadline::Yield(EPOCH_SLICE))
-                } else {
-                    Err(wasmtime::Error::new(DeadlineExceededError("per-turn")))
-                }
-            });
+            ctx = ctx.with_epoch_callback(Arc::new(SirTurnFairnessCallback));
         }
-        // Create the tvm region (its `Memory`) in this store, then host-fill
-        // it. The guest will read these bytes directly (zero-copy).
-        let capacity = dataset.len().max(1) as u32;
-        let mut region = {
-            let mut cx = store.as_context_mut();
-            ImportedRegion::new(
-                &mut cx,
-                0,
-                RegionKind::HotHeap,
-                capacity,
-                AllocatorKind::Bump,
-                PlacementPolicy::for_kind(RegionKind::HotHeap),
-            )
-            .map_err(|e| wasmtime::Error::msg(format!("tvm imported-region: {e:?}")))?
-        };
-        let h = region
-            .alloc(dataset.len() as u32)
-            .map_err(|e| wasmtime::Error::msg(format!("tvm alloc: {e:?}")))?;
-        region
-            .write(&mut store, h, dataset)
-            .map_err(|e| wasmtime::Error::msg(format!("tvm host-fill write: {e:?}")))?;
+        if limits.max_memory_bytes > 0 {
+            ctx.limits.memory_bytes = Some(limits.max_memory_bytes as u64);
+        }
 
-        let mut linker = wasmtime::Linker::new(&engine.engine);
-        let iname = region.import_name();
-        linker.define(&store, "tvm", &iname, region.memory())?;
-        let instance = linker.instantiate_async(&mut store, module).await?;
-        let handle = instance.get_typed_func::<(i64, i64), i64>(&mut store, "handle")?;
+        let mut instance = engine.wasmos_runtime.instantiate_module(module, ctx).await?;
+        let handle = instance
+            .get_typed_function::<(i64, i64), i64>("handle")
+            .await?;
         Ok(Self {
-            store,
+            instance,
             handle,
             _region: region,
             base_off: h.offset as i64,
@@ -2407,18 +2336,21 @@ impl ImportedTvmActorInstance {
 
     /// One turn (SIR S1 ABI): XOR-reduce `count` u64s at `offset` bytes into
     /// the host-filled region, read in place (zero-copy) — no per-actor copy.
-    pub async fn handle(&mut self, offset: u64, count: u64) -> wasmtime::Result<u64> {
-        self.store.data_mut().turn_slices = 0;
+    pub async fn handle(&mut self, offset: u64, count: u64) -> wasmos_runtime_api::RuntimeResult<u64> {
+        if let Some(hs) = self
+            .instance
+            .consumer_state_mut()
+            .and_then(|s| s.downcast_mut::<HostState>())
+        {
+            hs.turn_slices = 0;
+        }
         let off = self.base_off + offset as i64;
-        let r = self
-            .handle
-            .call_async(&mut self.store, (off, count as i64))
-            .await?;
+        let r = self.handle.call(&mut self.instance, (off, count as i64)).await?;
         Ok(r as u64)
     }
 
     pub fn mem_tripped(&self) -> bool {
-        self.store.data().mem_tripped
+        self.instance.memory_limit_tripped()
     }
 }
 

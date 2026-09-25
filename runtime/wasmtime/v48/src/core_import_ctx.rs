@@ -14,21 +14,53 @@
 
 use wasmos_runtime_api::{CoreImportCtxImpl, RuntimeError, RuntimeResult};
 
+use crate::instance::ModuleStoreState;
+
 /// The v48-native ctx impl. Holds a mutable borrow of the
 /// wasmtime `Caller` so the guest-memory access methods can
 /// `caller.get_export(name)` + `Memory::data{,_mut,_size}` /
 /// `Memory::grow` at call time.
 ///
-/// `T` is the store-data type (always `()` for core-module
-/// instantiations in the current v48 adapter — see
-/// `runtime.rs::instantiate_module`).
+/// `T` is the store-data type. Historically `()`; today it's
+/// [`crate::instance::ModuleStoreState`] on the module-instantiate
+/// path — the [`Self::consumer_state`] implementation unwraps that
+/// carrier so consumers see their own state (rather than the
+/// carrier). Set `unwrap_module_state = true` at construction to
+/// enable the unwrap (girder Stage 5 Path A, 2026-09-24).
 pub(crate) struct WasmtimeCoreImportCtx<'ctx, 'store, T: 'static> {
     caller: &'ctx mut wasmtime::Caller<'store, T>,
+    /// When true, `consumer_state()` returns
+    /// `caller.data_mut().consumer_state` (assuming `T` is
+    /// [`ModuleStoreState`]); when false, it returns `caller.data_mut()`
+    /// directly — the pre-existing dylink / component-projection
+    /// shape.
+    unwrap_module_state: bool,
 }
 
 impl<'ctx, 'store, T: 'static> WasmtimeCoreImportCtx<'ctx, 'store, T> {
     pub(crate) fn new(caller: &'ctx mut wasmtime::Caller<'store, T>) -> Self {
-        Self { caller }
+        Self {
+            caller,
+            unwrap_module_state: false,
+        }
+    }
+
+    /// Specialized constructor for the module-instantiate path.
+    /// `T` must be [`ModuleStoreState`]; `consumer_state()` will
+    /// unwrap `caller.data_mut().consumer_state` so consumers see
+    /// their own state slot instead of the store carrier.
+    pub(crate) fn new_module(caller: &'ctx mut wasmtime::Caller<'store, T>) -> Self
+    where
+        T: 'static,
+    {
+        debug_assert!(
+            std::any::TypeId::of::<T>() == std::any::TypeId::of::<ModuleStoreState>(),
+            "WasmtimeCoreImportCtx::new_module requires T = ModuleStoreState"
+        );
+        Self {
+            caller,
+            unwrap_module_state: true,
+        }
     }
 
     /// Look up a guest-exported memory by name. Returns
@@ -215,6 +247,19 @@ where
     /// unchecked because `Any` is auto-derived for any `'static`
     /// type.
     fn consumer_state(&mut self) -> Option<&mut (dyn std::any::Any + Send)> {
+        if self.unwrap_module_state {
+            // Module-instantiate path: `T` is `ModuleStoreState`, and
+            // the real consumer state (the caller's own type — e.g.
+            // girder's `RawTvmState`) lives in
+            // `ModuleStoreState.consumer_state`. Reach into it via a
+            // TypeId-checked cast so downcast lands on the correct
+            // type rather than the store carrier.
+            let data = self.caller.data_mut();
+            let any: &mut (dyn std::any::Any + Send) =
+                data as &mut (dyn std::any::Any + Send);
+            let module_state = any.downcast_mut::<ModuleStoreState>()?;
+            return module_state.consumer_state.as_deref_mut();
+        }
         Some(self.caller.data_mut() as &mut (dyn std::any::Any + Send))
     }
 

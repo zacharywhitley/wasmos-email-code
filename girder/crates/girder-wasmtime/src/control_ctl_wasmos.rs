@@ -46,7 +46,8 @@
 use std::sync::{Arc, Mutex};
 
 use wasmos_runtime_api::{
-    host_iface, HostCallContext, HostImports, RuntimeError, RuntimeResult, WitEnum, WitRecord,
+    host_iface, HostCallContext, HostImports, RuntimeError, RuntimeResult, SyncHostCall,
+    WitEnum, WitRecord,
 };
 
 use crate::ControlDriver;

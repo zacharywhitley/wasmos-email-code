@@ -1407,8 +1407,10 @@ impl Runtime for WasmtimeV48Runtime {
                 )
             })?;
 
-        let store_state =
-            crate::instance::ModuleStoreState::new(context.limits.memory_bytes);
+        let store_state = crate::instance::ModuleStoreState::new(
+            context.limits.memory_bytes,
+            context.consumer_state.take(),
+        );
         let mut store = wasmtime::Store::new(&self.engine, store_state);
         // Wire the ResourceLimiter — wasmtime consults it before
         // every `memory.grow`; a `desired > memory_bytes` grow
@@ -1416,11 +1418,36 @@ impl Runtime for WasmtimeV48Runtime {
         // (girder classifies this trap as `ResourceExhausted`,
         // §8.4 / B2).
         store.limiter(|s| s as &mut dyn wasmtime::ResourceLimiter);
-        // The engine has epoch_interruption(true); a store's default
-        // deadline is 0, so any code that checks the epoch trips
-        // immediately. u64::MAX/2 avoids arithmetic overflow in the
-        // +delta computation (Phase 6.2 latent bug).
-        store.set_epoch_deadline(u64::MAX / 2);
+        // Girder Stage 5 Path A (2026-09-24) — wire the
+        // ExecutionContext::epoch_callback for the core-module path
+        // (previously component-only). The callback reads consumer
+        // state off `ModuleStoreState` — the same slot core-import
+        // handlers see through `ctx.consumer_state()`.
+        if let Some(callback) = context.epoch_callback.take() {
+            store.set_epoch_deadline(1);
+            store.epoch_deadline_callback(move |mut ctx| {
+                let consumer_state: Option<&mut (dyn std::any::Any + Send)> =
+                    ctx.data_mut().consumer_state.as_deref_mut();
+                let decision = callback
+                    .on_tick(consumer_state)
+                    .map_err(|e| wasmtime::Error::msg(format!("epoch callback: {e}")))?;
+                match decision {
+                    wasmos_runtime_api::EpochDecision::YieldAndUpdate(delta) => {
+                        Ok(wasmtime::UpdateDeadline::Yield(delta))
+                    }
+                    wasmos_runtime_api::EpochDecision::Trap(msg) => {
+                        Err(wasmtime::Error::msg(msg))
+                    }
+                }
+            });
+        } else {
+            // The engine has epoch_interruption(true); a store's
+            // default deadline is 0, so any code that checks the
+            // epoch trips immediately. u64::MAX/2 avoids arithmetic
+            // overflow in the +delta computation (Phase 6.2 latent
+            // bug).
+            store.set_epoch_deadline(u64::MAX / 2);
+        }
         // Same rationale for fuel — but W5-aware. When the runtime
         // was built with `consume_fuel: true` the engine has fuel
         // decrements, so a fresh store starts at 0 and would trap
@@ -1500,7 +1527,7 @@ impl Runtime for WasmtimeV48Runtime {
                                 // so its borrow lifetime matches the
                                 // future's lifetime.
                                 let mut adapter_ctx =
-                                    crate::core_import_ctx::WasmtimeCoreImportCtx::new(&mut caller);
+                                    crate::core_import_ctx::WasmtimeCoreImportCtx::new_module(&mut caller);
                                 let mut ctx =
                                     ::wasmos_runtime_api::CoreImportContext::new(&mut adapter_ctx);
                                 let out = handler.call(&mut ctx, args).await.map_err(|e| {
@@ -1565,7 +1592,7 @@ impl Runtime for WasmtimeV48Runtime {
                             Box::new(async move {
                                 let args = lifted?;
                                 let mut adapter_ctx =
-                                    crate::core_import_ctx::WasmtimeCoreImportCtx::new(&mut caller);
+                                    crate::core_import_ctx::WasmtimeCoreImportCtx::new_module(&mut caller);
                                 let mut ctx =
                                     ::wasmos_runtime_api::CoreImportContext::new(&mut adapter_ctx);
                                 // Fn-ptr dispatch — no vtable walk.
@@ -1628,7 +1655,7 @@ impl Runtime for WasmtimeV48Runtime {
                                     ))
                                 })?;
                             let mut adapter_ctx =
-                                crate::core_import_ctx::WasmtimeCoreImportCtx::new(&mut caller);
+                                crate::core_import_ctx::WasmtimeCoreImportCtx::new_module(&mut caller);
                             let mut ctx =
                                 wasmos_runtime_api::CoreImportContext::new(&mut adapter_ctx);
                             let out = typed.call(&mut ctx, args).map_err(|e| {
@@ -1756,7 +1783,6 @@ impl Runtime for WasmtimeV48Runtime {
                 name: module.name().to_string(),
                 store,
                 instance,
-                consumer_state: context.consumer_state.take(),
             });
         Ok(wasmos_runtime_api::ModuleInstance::from_impl(handle))
     }

@@ -1013,13 +1013,26 @@ pub(crate) struct ModuleStoreState {
     /// returned an error to route the error into the right failure
     /// class (girder classifies this as `ResourceExhausted`).
     pub(crate) memory_limit_tripped: bool,
+    /// Consumer state (taken from `ExecutionContext::consumer_state`)
+    /// stored in the Store's data so it is reachable from core-import
+    /// handlers via `CoreImportContext::consumer_state()` and from the
+    /// epoch-deadline callback. Girder migration Stage 5 Path A
+    /// (2026-09-24) needed both surfaces to reach the same slot —
+    /// raw-tvm's `alloc` core-import call handler reads it to project
+    /// `TvmHost`, and the actor's fairness callback reads it to
+    /// increment `turn_slices`.
+    pub(crate) consumer_state: Option<Box<dyn std::any::Any + Send + 'static>>,
 }
 
 impl ModuleStoreState {
-    pub(crate) fn new(memory_bytes: Option<u64>) -> Self {
+    pub(crate) fn new(
+        memory_bytes: Option<u64>,
+        consumer_state: Option<Box<dyn std::any::Any + Send + 'static>>,
+    ) -> Self {
         Self {
             memory_bytes,
             memory_limit_tripped: false,
+            consumer_state,
         }
     }
 }
@@ -1063,13 +1076,6 @@ pub(crate) struct WasmtimeModuleInstance {
     pub(crate) name: String,
     pub(crate) store: Store<ModuleStoreState>,
     pub(crate) instance: wasmtime::Instance,
-    /// Phase 6.14 — consumer-state carrier for core-module
-    /// instances. Populated from `ExecutionContext::consumer_state`
-    /// at instantiate time; accessed via `consumer_state_mut`.
-    /// Distinct from the component-model path, which threads
-    /// consumer_state through `AdapterHostState` inside the Store's
-    /// data.
-    pub(crate) consumer_state: Option<Box<dyn std::any::Any + Send + 'static>>,
 }
 
 #[async_trait]
@@ -1191,7 +1197,14 @@ impl ModuleInstanceImpl for WasmtimeModuleInstance {
     fn consumer_state_mut(
         &mut self,
     ) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
-        self.consumer_state.as_deref_mut()
+        // Girder Stage 5 Path A (2026-09-24): consumer state now lives
+        // on `ModuleStoreState` inside the Store's data (was on the
+        // WasmtimeModuleInstance struct) so core-import handlers can
+        // reach it through `CoreImportContext::consumer_state`. This
+        // accessor mirrors the same slot for callers who reach it
+        // through `ModuleInstance` directly (girder's actor-level
+        // `mem_tripped` / per-turn-slice reset routes).
+        self.store.data_mut().consumer_state.as_deref_mut()
     }
 
     async fn call_indirect(

@@ -15,17 +15,17 @@ use crate::registry::{signal as ctl, ControlSignal, Registry};
 use crate::supervisor::{rebind, should_escalate};
 use crate::ControlSlot;
 use girder_core::{ActorName, Budgets, CallError, IncarnationId, MonitorEvent, Termination};
-use girder_wasmtime::{classify_failure, ActorLimits, GirderEngine, RawTvmActorInstance};
+use girder_wasmtime::{classify_wasmos_failure, ActorLimits, GirderEngine, RawTvmActorInstance};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
-use wasmtime::Module;
+use wasmos_runtime_api::CompiledModule;
 
 #[allow(clippy::too_many_arguments)]
 async fn run_raw_tvm_incarnation(
     engine: &GirderEngine,
-    module: &Module,
+    module: &CompiledModule,
     region_capacity: u32,
     name: &ActorName,
     incarnation: IncarnationId,
@@ -44,7 +44,7 @@ async fn run_raw_tvm_incarnation(
     {
         Ok(i) => i,
         Err(e) => {
-            let class = classify_failure(&e, false);
+            let class = classify_wasmos_failure(&e, false);
             tracing::error!(actor = %name, "raw-tvm spawn failed: {e:#}");
             return Termination::Failed(class);
         }
@@ -80,7 +80,7 @@ async fn run_raw_tvm_incarnation(
                 }
             }
             Err(e) => {
-                let class = classify_failure(&e, inst.mem_tripped());
+                let class = classify_wasmos_failure(&e, inst.mem_tripped());
                 if let Some(reply) = env.reply {
                     let _ = reply.send(Err(CallError::CalleeFailed(format!("{class}"))));
                 }
@@ -99,7 +99,7 @@ async fn run_raw_tvm_incarnation(
 #[allow(clippy::too_many_arguments)]
 pub async fn supervise_raw_tvm(
     engine: GirderEngine,
-    module: Module,
+    module: CompiledModule,
     region_capacity: u32,
     name: ActorName,
     budgets: Budgets,
