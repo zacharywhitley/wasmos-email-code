@@ -227,15 +227,29 @@ Recommended sequencing:
 
 ---
 
-## 9. What this walkthrough did NOT resolve (Step 9) — expected outcomes
+## 9. What this walkthrough did NOT resolve (Step 9) — outcomes from the code sketch
 
-Open questions with anticipated answers pending code-sketch stage:
+Open questions annotated with the code-sketch stage outcome (2026-09-24, wasmos `ceb69e5a5`).
 
 1. **Does `ModuleInstance::call_typed_function` need a cached-handle variant, or does per-call typed lookup suffice at girder's dispatch rate?** Girder's `handle()` fires per turn — potentially millions of times over an actor lifetime. P3's `TypedExportHandle` cached lookup exists to avoid name resolution on each call. Same argument applies: **land the cached variant**, matching P3's shape.
+
+   **Resolved (2026-09-24, wasmos `ceb69e5a5`):** `TypedFunctionHandle<Args, Ret>` landed as the cached variant. Current shape carries just the export name (mirrors `SyntheticExportHandle` on the component path) — correct + portable, not cache-optimised at the wasmtime layer. A future adapter refinement MAY stash a native `wasmtime::Func` inside a wasmos wrapper if profiling shows the name resolution is hot.
+
 2. **Should the typed core-Wasm vocabulary reuse `TypedCoreArgs`/`TypedCoreRet` or introduce parallel `TypedFunctionArgs`/`TypedFunctionRet`?** Reuse is cheaper; parallel is more discoverable. Follow P3's precedent: reuse existing traits with marker sibling traits (`TypedFunctionArgs: TypedCoreRet`, `TypedFunctionRet: TypedCoreArgs`) — same "empty marker over blanket-compatible existing trait" pattern.
+
+   **Resolved (2026-09-24, wasmos `ceb69e5a5`):** followed the P3 precedent exactly. `TypedFunctionArgs: TypedCoreRet` + `TypedFunctionRet: TypedCoreArgs` blanket-impl. Zero migration cost for existing typed core-value shapes. Semantic-direction naming matches the P3 export shape (`TypedExportArgs: TypedHostRet`).
+
 3. **Should `classify_failure`'s `Trap::Interrupt` distinction migrate to `RuntimeError::Trap { kind: TrapKind }` on the wasmos side?** Interesting §24 test. Cooperative-preemption exit is a semantic distinction (guest yield vs. hard trap) other runtimes may want. **Defer** until a second consumer surfaces it; girder's classifier can stay engine-adjacent as a helper.
+
+   **Deferred (2026-09-24):** no second consumer during the code-sketch phase. Waiting on evidence per §24.
+
 4. **How does the tvm-wasm coordination proceed?** External-repo dependency; needs a walkthrough in tvm-wasm-scope if girder wants to fully migrate. Alternatively, wrap tvm-wasm's existing `Linker`-shaped install calls in a girder-side helper that internally still touches `wasmtime::Linker` — an §23-style bounded escape hatch until tvm-wasm catches up.
+
+   **Parked to girder-side migration arc (2026-09-24):** not a wasmos concern. Girder can proceed on its own timeline; §23 escape-hatch shape is the interim if tvm-wasm coordination is slow.
+
 5. **Does girder-runtime's error-propagation collapse (48 `wasmtime::Error::msg` sites) happen alongside the migration or separately?** Almost certainly separately — the migration is per-actor-struct; the error collapse is a cross-crate boundary type change. Ordered second.
+
+   **Parked to girder-side migration arc (2026-09-24):** separate refactor from the wasmos-side primitive landing.
 
 ---
 

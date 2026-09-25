@@ -236,9 +236,21 @@ This ledger's "What the API already handles well" section notes "Six consumers r
 |---|---|---|---|
 | **P1 — WASI capability** | "Phase 4 target, 57 sites in 2 consumers" | +103 lines wasmos (`with_stdin_bytes` + escape hatch) | ducklink -9 lines (retire the wasi re-export) |
 | **P2 — sync/async unification** | "22 sites across 5 repos" | +65 lines wasmos (deprecation + docs only) | 0 lines — walkthrough surfaced the axis was wrong-framed |
-| **P3 — Instance + service-shaped resources** | "93 ResourceTable sites + 4 linker.instance + 40 wasmtime type refs" | +200 lines wasmos (`Instance::call_typed_export` + `TypedExportHandle` + vocabulary: `Result<T, E>`, `Vec<T>`, 1-tuple `(T,)`) | feature-creature -14 lines (typed dispatch smoke test); sqlink's compose_provider deferred to Phase 5 (§S3 composition primitive) |
+| **P3 — Instance + service-shaped resources** | "93 ResourceTable sites + 4 linker.instance + 40 wasmtime type refs" | +362 lines wasmos (`Instance::call_typed_export` + `TypedExportHandle` + vocabulary: `Result<T, E>`, `Vec<T>`, 1-tuple `(T,)`, `Value` opaque, records/variants via macro; SyncInstance mirror; sync-facade migration) | feature-creature -14 lines (typed dispatch smoke test); ducklink extension load() -14 lines (SyncInstance typed dispatch smoke test); sqlink's compose_provider deferred to Phase 5 (§S3 composition primitive) |
+| **P4 — girder-wasmtime core-module dispatch** | "7 wasmtime imports, 15 Store<T>, 11 Linker refs — heavy core-module leak" | +219 lines wasmos (`ModuleInstance::call_typed_function` + `TypedFunctionHandle` — core-module mirror of P3) | 0 lines — 8 of 9 girder intent-shapes turned out to be MIGRATION gaps (girder just doesn't call existing wasmos primitives); girder-side adoption parked as multi-session external arc |
 
-Total: ~370 net lines wasmos-side, ~-23 across two consumer migrations. Design-doc scope suggested >2 orders of magnitude more.
+Total: **~749 net lines wasmos-side**, ~-37 across three consumer migrations. Design-doc scope suggested >2 orders of magnitude more.
+
+### Priority 4 addendum (2026-09-24, wasmos `cbd02178a` + `ceb69e5a5`)
+
+Girder-wasmtime is the 3rd heavy consumer the ledger flagged. The P4 walkthrough audit found:
+
+- **9 intent-shapes** underneath ~57 raw wasmtime touches — the highest intent count of any priority, driven by 5 actor flavors (Turn / TurnWasi / Loop / Tvm / Control) each combining lifecycle + memory + preemption + typed dispatch + linker.define.
+- **~95% migration gap, ~5% design gap.** 8 of 9 intents map to existing wasmos primitives (`Runtime::instantiate_module`, `SharedMemory` + `SharedMemoryImports`, `ExecutionLimits.memory_bytes`, `with_epoch_callback`, `consumer_state<T>`) that girder simply doesn't call yet.
+- **1 genuine design gap:** typed dispatch on core-module `ModuleInstance` (girder names raw `wasmtime::TypedFunc<Args, Ret>` at per-actor sites). Landed as `ModuleInstance::call_typed_function` + `TypedFunctionHandle<Args, Ret>` — mirrors P3's component-model typed dispatch, +219 lines.
+- **§23 escape hatches already in place** (`async_bridge` + `sync_bridge`) cover component-model consumers; stay honest for cases where consumers own their own linker.
+
+**The design-doc thesis update from P4:** The "Instance is the most important missing abstraction" claim is ~15% right — for BOTH component (P3) and core-module (P4) paths, the missing piece was **typed dispatch, not the whole abstraction**. Everything else was already there. The consistent methodology finding across all four priorities: **the abstraction was ~85% delivered before this session started**; the remaining work is targeted refinements the ledger's grep counts overstated by ~10×.
 
 ### Where evidence-blocked work still lives
 
