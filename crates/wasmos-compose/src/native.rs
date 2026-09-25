@@ -5225,6 +5225,58 @@ impl WrapperResourceRegistry {
     }
 }
 
+/// Populate a [`WrapperResourceRegistry`] with every
+/// SubResource-typed export found across a set of divergent
+/// import names in a set of source bytes.  Slice D of the
+/// design fix for [[compose_wasi_io_streams_026_skew]].
+///
+/// **Contract**: for every `import_name` in
+/// `divergent_names`, walk every source in `blob_bytes` (in
+/// `plan_order`), extract the import's SubResource exports
+/// (via [`extract_subresource_exports`]), and register each
+/// `(import_name, resource_name)` pair via
+/// `registry.register_or_reuse` using the caller-supplied
+/// `alloc` closure to allocate fresh wrapper-type indices.
+///
+/// The `alloc` closure is invoked ONCE per unique
+/// `(import_name, resource_name)` — the registry's
+/// idempotence guarantee (Slice B contract) means repeated
+/// sightings across sources reuse the earlier allocation.
+///
+/// Returns the count of unique wrapper-scope resources the
+/// registry gained.  Zero means either no divergent name is
+/// a resource-carrying interface OR every source's body was
+/// empty — both are legitimate no-op cases.
+///
+/// Not yet wired into the emit path — slice E integrates
+/// this pre-population pass with the outer wrapper emit +
+/// `RecursiveInliner` read-side resolution.  Standing alone
+/// it's zero-behavior-change on the existing compose path.
+pub(crate) fn populate_registry_for_divergent_names(
+    registry: &mut WrapperResourceRegistry,
+    divergent_names: &[String],
+    plan_order: &[String],
+    blob_bytes: &std::collections::HashMap<String, Vec<u8>>,
+    mut alloc: impl FnMut() -> u32,
+) -> usize {
+    let before = registry.len();
+    for import_name in divergent_names {
+        for sid in plan_order {
+            let Some(bytes) = blob_bytes.get(sid) else {
+                continue;
+            };
+            for export in extract_subresource_exports(bytes, import_name) {
+                registry.register_or_reuse(
+                    import_name,
+                    &export.resource_name,
+                    &mut alloc,
+                );
+            }
+        }
+    }
+    registry.len().saturating_sub(before)
+}
+
 /// One SubResource-typed export inside a source's instance
 /// import body — returned by [`extract_subresource_exports`].
 ///
@@ -5296,6 +5348,26 @@ pub(crate) fn extract_subresource_exports<'a>(
                     match ty {
                         Ok(ty) => slots.push(Some(ty)),
                         Err(_) => return Vec::new(),
+                    }
+                }
+            }
+            Payload::ComponentAliasSection(reader) if depth == 0 => {
+                // Type-kind aliases (e.g. `alias export $s
+                // "input-stream" (type $is-outer)`) DO consume
+                // a top-level type-namespace index — the WIT
+                // `use` clause hoists an inner-instance resource
+                // into the outer scope at a fresh idx.  Every
+                // such alias shifts the import's declared
+                // type-idx by one relative to the imports'
+                // OWN reading of the component's structure.  We
+                // push `None` (opaque) as a placeholder — the
+                // import's `Instance(idx)` lookup only matters
+                // when idx points at a concrete `ComponentType`
+                // slot, which aliases don't produce.
+                for alias in reader {
+                    let Ok(alias) = alias else { return Vec::new() };
+                    if is_type_kind_alias(&alias) {
+                        slots.push(None);
                     }
                 }
             }
@@ -8643,6 +8715,235 @@ mod tests {
             None,
             "version mismatch on the interface half of the key must MISS"
         );
+    }
+
+    // ── populate_registry (Slice D of the design fix) ────────────
+
+    #[test]
+    fn populate_registry_no_op_when_no_divergent_names() {
+        let mut registry = WrapperResourceRegistry::new();
+        let plan_order: Vec<String> = vec![];
+        let blob_bytes = HashMap::<String, Vec<u8>>::new();
+        let mut next = 100u32;
+        let added = populate_registry_for_divergent_names(
+            &mut registry,
+            &[],
+            &plan_order,
+            &blob_bytes,
+            || {
+                let i = next;
+                next += 1;
+                i
+            },
+        );
+        assert_eq!(added, 0);
+        assert!(registry.is_empty());
+        assert_eq!(next, 100, "alloc closure never invoked");
+    }
+
+    #[test]
+    fn populate_registry_picks_up_subresources_from_disjoint_sources() {
+        // Component A: streams declares input-stream + read.
+        let src_a = r#"
+(component
+  (type $s-type (instance
+    (export "input-stream" (type $is (sub resource)))
+    (export "[method]input-stream.read" (func
+      (param "self" (borrow $is))
+      (result (list u8))
+    ))
+  ))
+  (import "wasi:io/streams@0.2.12" (instance $s (type $s-type)))
+)"#;
+        // Component B: streams declares output-stream + write
+        // (DISJOINT from A).
+        let src_b = r#"
+(component
+  (type $s-type (instance
+    (export "output-stream" (type $os (sub resource)))
+    (export "[method]output-stream.write" (func
+      (param "self" (borrow $os))
+      (param "bytes" (list u8))
+    ))
+  ))
+  (import "wasi:io/streams@0.2.12" (instance $s (type $s-type)))
+)"#;
+        let bytes_a = wat::parse_str(src_a).unwrap();
+        let bytes_b = wat::parse_str(src_b).unwrap();
+
+        let mut blob_bytes = HashMap::<String, Vec<u8>>::new();
+        blob_bytes.insert("a".into(), bytes_a);
+        blob_bytes.insert("b".into(), bytes_b);
+
+        let plan_order = vec!["a".to_string(), "b".to_string()];
+        let divergent = vec!["wasi:io/streams@0.2.12".to_string()];
+
+        let mut registry = WrapperResourceRegistry::new();
+        let mut next = 10u32;
+        let added = populate_registry_for_divergent_names(
+            &mut registry,
+            &divergent,
+            &plan_order,
+            &blob_bytes,
+            || {
+                let i = next;
+                next += 1;
+                i
+            },
+        );
+        assert_eq!(added, 2, "input-stream + output-stream from disjoint sources");
+        assert_eq!(registry.len(), 2);
+        assert!(registry.get("wasi:io/streams@0.2.12", "input-stream").is_some());
+        assert!(registry.get("wasi:io/streams@0.2.12", "output-stream").is_some());
+        // Distinct indices — the fresh-index allocator was
+        // invoked twice.
+        assert_ne!(
+            registry.get("wasi:io/streams@0.2.12", "input-stream"),
+            registry.get("wasi:io/streams@0.2.12", "output-stream")
+        );
+        // Allocator invoked exactly twice.
+        assert_eq!(next, 12);
+    }
+
+    #[test]
+    fn populate_registry_idempotent_on_repeat_pass() {
+        // Running the pre-population TWICE across the same
+        // sources must be idempotent — registry doesn't grow,
+        // allocator doesn't re-fire.
+        let src = r#"
+(component
+  (import "wasi:io/streams@0.2.12" (instance $s
+    (export "input-stream" (type $is (sub resource)))
+  ))
+)"#;
+        let bytes = wat::parse_str(src).unwrap();
+
+        let mut blob_bytes = HashMap::<String, Vec<u8>>::new();
+        blob_bytes.insert("a".into(), bytes);
+        let plan_order = vec!["a".to_string()];
+        let divergent = vec!["wasi:io/streams@0.2.12".to_string()];
+
+        let mut registry = WrapperResourceRegistry::new();
+        let mut next = 0u32;
+
+        let added_1 = populate_registry_for_divergent_names(
+            &mut registry,
+            &divergent,
+            &plan_order,
+            &blob_bytes,
+            || {
+                let i = next;
+                next += 1;
+                i
+            },
+        );
+        assert_eq!(added_1, 1);
+        assert_eq!(registry.len(), 1);
+        let saved_idx = registry.get("wasi:io/streams@0.2.12", "input-stream");
+
+        let added_2 = populate_registry_for_divergent_names(
+            &mut registry,
+            &divergent,
+            &plan_order,
+            &blob_bytes,
+            || {
+                let i = next;
+                next += 1;
+                i
+            },
+        );
+        assert_eq!(added_2, 0, "no new entries on repeat pass");
+        assert_eq!(registry.len(), 1);
+        assert_eq!(
+            registry.get("wasi:io/streams@0.2.12", "input-stream"),
+            saved_idx,
+            "recorded index must be stable across passes"
+        );
+    }
+
+    #[test]
+    fn populate_registry_captures_the_real_slice_a_repro_shape() {
+        // The exact wat from the Slice A test — TWO imports
+        // (wasi:io/streams + wasi:filesystem/types), the second
+        // referencing the first via alias-outer.  Both
+        // interfaces are divergent, each carries at least one
+        // SubResource.  Full end-to-end stress test of Slice B
+        // + Slice C + Slice D together against the real bug
+        // shape.
+        let src_a = r#"
+(component
+  (type $s-type (instance
+    (export "input-stream" (type $is (sub resource)))
+    (export "[method]input-stream.read" (func
+      (param "self" (borrow $is))
+      (result (list u8))
+    ))
+  ))
+  (import "wasi:io/streams@0.2.12" (instance $s (type $s-type)))
+  (alias export $s "input-stream" (type $is-outer))
+  (type $fs-type (instance
+    (alias outer 1 $is-outer (type $is-inner))
+    (export "input-stream" (type (eq $is-inner)))
+    (export "descriptor" (type $desc (sub resource)))
+  ))
+  (import "wasi:filesystem/types@0.2.12" (instance (type $fs-type)))
+)"#;
+        let src_b = r#"
+(component
+  (type $s-type (instance
+    (export "output-stream" (type $os (sub resource)))
+    (export "[method]output-stream.write" (func
+      (param "self" (borrow $os))
+      (param "bytes" (list u8))
+    ))
+  ))
+  (import "wasi:io/streams@0.2.12" (instance $s (type $s-type)))
+  (alias export $s "output-stream" (type $os-outer))
+  (type $fs-type (instance
+    (alias outer 1 $os-outer (type $os-inner))
+    (export "output-stream" (type (eq $os-inner)))
+    (export "descriptor" (type $desc (sub resource)))
+  ))
+  (import "wasi:filesystem/types@0.2.12" (instance (type $fs-type)))
+)"#;
+
+        let bytes_a = wat::parse_str(src_a).unwrap();
+        let bytes_b = wat::parse_str(src_b).unwrap();
+
+        let mut blob_bytes = HashMap::<String, Vec<u8>>::new();
+        blob_bytes.insert("a".into(), bytes_a);
+        blob_bytes.insert("b".into(), bytes_b);
+
+        let plan_order = vec!["a".to_string(), "b".to_string()];
+        let divergent = vec![
+            "wasi:io/streams@0.2.12".to_string(),
+            "wasi:filesystem/types@0.2.12".to_string(),
+        ];
+
+        let mut registry = WrapperResourceRegistry::new();
+        let mut next = 100u32;
+        populate_registry_for_divergent_names(
+            &mut registry,
+            &divergent,
+            &plan_order,
+            &blob_bytes,
+            || {
+                let i = next;
+                next += 1;
+                i
+            },
+        );
+
+        // Expected registered pairs:
+        //   (streams, input-stream)   from source a
+        //   (streams, output-stream)  from source b
+        //   (filesystem/types, descriptor) from BOTH sources —
+        //     idempotent, only registered once.
+        assert_eq!(registry.len(), 3);
+        assert!(registry.get("wasi:io/streams@0.2.12", "input-stream").is_some());
+        assert!(registry.get("wasi:io/streams@0.2.12", "output-stream").is_some());
+        assert!(registry.get("wasi:filesystem/types@0.2.12", "descriptor").is_some());
+        assert_eq!(next, 103, "3 fresh allocations, one per unique pair");
     }
 
     // ── Slice A repro: disjoint-methods with cross-instance aliases
