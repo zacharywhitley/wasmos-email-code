@@ -8,12 +8,21 @@
 
 ## Files in this directory
 
+**Read first:**
+
+- **`plan.md`** — the entry-point plan that sequences Slice B + Slice C + Phase 6 in one document, with per-item scope estimates + dependencies + gating conditions. Start here if you're picking up execution.
+
+**Design + phase status (reference material):**
+
 - **`design.md`** — the 40-section design spec that scopes the API + the runtime abstractions the database work forces us to introduce. Verbatim from the design hand-off; treat as authoritative reference for scope + invariants + phasing.
 - **`phase-1-inventory.md`** — Phase 1 deliverable: runtime-leakage inventory across the existing SQLite/DuckDB integration surface.
 - **`phase-2-status.md`** — Phase 2 landing report: Service trait + ServiceRegistry.
 - **`phase-3-status.md`** — Phase 3 landing report: wasmos:data@1.0.0 WIT + Rust mirror.
 - **`phase-4-status.md`** — Phase 4 Slice A landing report: wasmos:sqlite@1.0.0.
 - **`phase-5-status.md`** — Phase 5 Slice A landing report + falsification finding.
+
+**Per-phase detail (referenced by `plan.md`):**
+
 - **`phase-5-slice-b-plan.md`** — concrete work plan for WIT resource dispatch (both engines).
 - **`phase-5-slice-c-plan.md`** — concrete work plan for consumer migration (sqlink/ducklink extensions + wasmos:sql compatibility).
 - **`phase-6-gate.md`** — Phase 6 gating doc: what evidence opens the gate, sub-item scope estimates, deliberate non-start rationale.
