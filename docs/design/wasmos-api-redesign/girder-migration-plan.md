@@ -2,19 +2,21 @@
 
 Actionable follow-up to `walkthrough-p4-girder-wasmtime.md` §11 ("Attempted migration wedge findings"). The walkthrough documented what's needed; this plan sequences it into PR-shape stages with concrete estimates, dependencies, and rollback paths.
 
-**Status: Stages 0–7 LANDED (2026-09-24).** Stage 5 executed as Path B — RawTvm / SharedRawTvm / ImportedTvm actors stay on raw wasmtime as documented §23 escape hatches, flipping to Path A when tvm-wasm exposes an `ExecutionContext`-shaped install helper. Commit trail:
+**Status: Stages 0–7 LANDED (2026-09-24 – 2026-09-25).** Stage 5 initially executed as Path B (§23 escape hatches), then upgraded to **Path A** the next day — RawTvm / SharedRawTvm / ImportedTvm actors now go through `Runtime::instantiate_module`. Only `use wasmtime::{Config, Engine}` remains in girder-wasmtime — the honest boundary of the tuned engine construction. Commit trail:
 
 | Stage | Commit | Landing note |
 |---|---|---|
-| 0 pre-migration triage | — | Path B chosen for TVM |
+| 0 pre-migration triage | — | Path B chosen for TVM; upgraded to Path A on 2026-09-25 |
 | 1 `GirderEngine` wedge | `f71727484` | wasmos runtime alongside girder's tuned engine |
 | 2+3 SharedRegion + SIR | `4e8e44908` | Includes wasmos v48 adapter gap-close: `ModuleStoreState` + `ResourceLimiter` honouring `ExecutionContext::limits.memory_bytes` |
 | 4 Turn / Loop / Control | `6a01fad62` | Verified no-op — actors already on wasmos from earlier sessions (D/E/4) |
-| 5 Path B (TVM §23) | `6a01fad62` | Doc-only — RawTvm / SharedRawTvm / ImportedTvm marked escape hatches |
+| 5 Path B (TVM §23) | `6a01fad62` | Interim — RawTvm / SharedRawTvm / ImportedTvm marked escape hatches (superseded by `dd169bd5a`) |
 | 6 Module cache retire | `6a01fad62` | Dead `components` cache + `load_component` deleted |
 | 7 Cleanup + verify | `6a01fad62` | wasmtime use-lines down to 3, `AsContextMut` audit done |
+| Cleanup | `2f0570eee` | Retired dead in-tree `install_actor_host_imports` / `install_control_ctl_imports` |
+| **5 Path A (TVM)** | `dd169bd5a` | **All three TVM actors on wasmos.** Adapter gap-closes: `ModuleStoreState.consumer_state` slot + `WasmtimeCoreImportCtx::new_module` unwrap + epoch-callback wiring on the core-module path. `HostState` shed `ResourceLimiter` + `mem_tripped`; `load_module` + `modules` cache retired; wasmtime use-lines 3 → 1 |
 
-Verification: girder-runtime 48/48, girder-wasmtime 24/24, wasmos-runtime-wasmtime-v48 164/164 — all green after Stage 7.
+Verification: girder-runtime 48/48, girder-wasmtime 24/24, wasmos-runtime-wasmtime-v48 164/164 — all green after each landing.
 
 ---
 
@@ -225,30 +227,23 @@ Verification: girder-runtime 48/48, girder-wasmtime 24/24, wasmos-runtime-wasmti
 
 ---
 
-## Stage 5 — TVM actor migration (`RawTvmActorInstance`, `SharedRawTvmActorInstance`)
+## Stage 5 — TVM actor migration (`RawTvmActorInstance`, `SharedRawTvmActorInstance`, `ImportedTvmActorInstance`)
 
-**Purpose:** migrate the TVM-integrated actor flavors. Blocked on the Stage-0 tvm-wasm coordination decision (Path A vs Path B).
+**Landed as Path A on 2026-09-25 (`dd169bd5a`).** The Path A vs Path B triage from Stage 0 initially chose Path B on 2026-09-24 (documented §23 escape hatches, `6a01fad62`); the next day discovery that tvm-wasm already exposed the right shape — `raw_linker_wasmos::add_raw_imports_per_actor_projected::<T>` returning `wasmos_runtime_api::CoreImports` for the raw-imports path, plus `WasmosImportedRegion` (SharedMemory-backed peer of `ImportedRegion`) for the imported-memory path — turned the "cross-repo coordination" premise Path A rested on into "no coordination needed", and Path A landed. Two wasmos v48 adapter gap-closes were required alongside the girder-side rewrites:
 
-### Stage 5.A — if tvm-wasm coordination lands (Path A)
+1. **Consumer state reachable from core-import handlers.** `WasmtimeCoreImportCtx::consumer_state()` on the module-instance path used to return `caller.data_mut()` — which is `&mut ModuleStoreState`, not the caller's own state. Fixed by moving the consumer-state slot into `ModuleStoreState.consumer_state` and adding a specialised `WasmtimeCoreImportCtx::new_module(caller)` constructor whose `consumer_state()` unwraps it.
+2. **Epoch-callback wiring on the module path.** The component path threaded `ExecutionContext::epoch_callback` into `store.epoch_deadline_callback(...)`; the module path just seeded a `u64::MAX/2` deadline. Now mirrored end-to-end.
 
-- tvm-wasm exposes `add_raw_imports_per_actor_via_execution_context(ctx: &mut ExecutionContext, …)` and equivalent for the shared variant.
-- Girder's `RawTvmActorInstance::spawn` builds an `ExecutionContext`, calls the new tvm-wasm helper, and routes through `runtime.instantiate_module` end-to-end.
-- Same pattern as Stage 3 with the added tvm imports.
+Fixture change: `tvm-imported-actor.wat`'s memory import flipped from `(memory 1)` to `(memory 1 65536 shared)` — wasmos `SharedMemory` is always shared, and shared wasm memory is inherently non-relocatable so the zero-copy invariant is preserved without needing `memory_may_move(false)`.
 
-### Stage 5.B — if girder wraps tvm-wasm as §23 escape hatch (Path B)
+### Stage 5 archive — the original Path A / Path B triage (kept for record)
 
-- Girder introduces a `girder-wasmtime::escape_hatch::tvm` module.
-- The RawTvm actors continue to construct a raw `wasmtime::Linker`, call tvm-wasm's install, and use `wasmtime::Linker::instantiate_async` — the wasmos runtime is not used for these actors.
-- Document the boundary: RawTvm actors are consciously off the portable wasmos path per §23 policy.
+- **Path A** (the direction that landed): tvm-wasm exposes an `ExecutionContext`-shaped install helper; girder's `RawTvmActorInstance::spawn` builds an `ExecutionContext`, calls the tvm-wasm helper, and routes through `runtime.instantiate_module` end-to-end. Same pattern as Stage 3 with the added tvm imports.
+- **Path B** (the interim landing before Path A): girder wraps tvm-wasm as a §23 escape hatch. RawTvm actors continue to construct a raw `wasmtime::Linker` and use `wasmtime::Linker::instantiate_async`; the wasmos runtime is not used for these actors. Documented boundary; no cross-repo coordination.
 
-**Verification:**
-- TVM actor tests pass (both allocation strategies + tiered memory paths).
-- girder's `ImportedRegion` continues to work with `memory_may_move(false)` optimization intact (verify JIT LICM behavior didn't regress).
+**Verification (actual):** girder-runtime 48/48, girder-wasmtime 24/24, wasmos-runtime-wasmtime-v48 164/164. TVM actor tests all pass (`s6b_raw_tvm_round_trips_via_raw_imports`, `s6b_raw_shared_cross_actor`, `s6c_imported_memory_zero_copy_reduce`).
 
-**Rollback:** per-actor.
-
-**Estimated cost (5.A):** ~250 lines girder + ~200 lines tvm-wasm. 3-5 days coordinated.
-**Estimated cost (5.B):** ~150 lines girder. 2 days.
+**Actual cost:** ~500 lines net (mostly deletions — HostState `ResourceLimiter` + `mem_tripped`, `load_module` + `modules` cache, three actor Store-based scaffolds). Wasmos v48 adapter side ~80 lines (`ModuleStoreState.consumer_state`, `new_module` ctx constructor, module-path epoch callback wiring).
 
 **Risks (5.A):** cross-project version pinning; tvm-wasm's new install shape must precisely mirror the existing linker-install semantics.
 **Risks (5.B):** two dispatch styles in one crate is a maintenance overhead; consider whether the §23 escape hatch is worth the split.
