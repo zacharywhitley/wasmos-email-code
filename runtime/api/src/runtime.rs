@@ -235,6 +235,39 @@ pub trait Runtime: Send + Sync + 'static {
     // TODO(phase-3): add `precompile_to_cache` for the
     //   `engine.precompile_component` path. Lands when a workload
     //   asks.
+
+    /// Adapter-specific extension surface — the sanctioned escape
+    /// hatch (engine-independence arc Slice 2, docs/design/
+    /// runtime-abstraction/engine-independence-arc.md).
+    ///
+    /// Returns adapter-specific state as `&(dyn Any + Send +
+    /// Sync)` for consumers that must reach a wasmtime-specific
+    /// (or future adapter-specific) capability the wasmos-runtime-
+    /// api trait deliberately does not expose. Downcast via
+    /// [`std::any::Any::downcast_ref`].
+    ///
+    /// # When to use
+    ///
+    /// Never — or only when the operation is (1) truly
+    /// engine-specific with no cross-adapter shape possible, AND
+    /// (2) not yet available on the wasmos-runtime-api surface.
+    /// Every use is a candidate friction-ledger entry:
+    /// `docs/design/database-api/friction-ledger.md`.
+    ///
+    /// # Grep-ability
+    ///
+    /// The method name is stable across adapters so a CI grep
+    /// (`grep -rn 'engine_extension' --include=*.rs`) enumerates
+    /// every escape-hatch use in the workspace. Recurring uses
+    /// across consumers are evidence for a proper API abstraction
+    /// — file the pattern in the friction ledger before adding
+    /// another one-off escape.
+    ///
+    /// Default implementation returns `None`. Adapters override
+    /// only when they have a concrete extension type to expose.
+    fn engine_extension(&self) -> Option<&(dyn std::any::Any + Send + Sync)> {
+        None
+    }
 }
 
 /// Opaque per-instantiation instance handle. Owns the runtime's
@@ -494,6 +527,34 @@ impl Instance {
     /// perform the downcast internally.
     pub fn as_any_mut(&mut self) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
         self.inner.as_any_mut()
+    }
+
+    /// Sanctioned escape hatch (engine-independence arc Slice 2,
+    /// docs/design/runtime-abstraction/engine-independence-arc.md)
+    /// mirroring [`Runtime::engine_extension`] at the instance
+    /// level. Returns adapter-specific instance state for
+    /// consumers that must reach an engine-specific capability the
+    /// wasmos-runtime-api trait deliberately does not expose.
+    ///
+    /// Delegates to [`Self::as_any_mut`]. Downcast via
+    /// [`std::any::Any::downcast_mut`].
+    ///
+    /// # When to use
+    ///
+    /// Same discipline as `Runtime::engine_extension`: only for
+    /// truly engine-specific operations, and every use is a
+    /// candidate friction-ledger entry
+    /// (`docs/design/database-api/friction-ledger.md`).
+    ///
+    /// # Grep-ability
+    ///
+    /// `grep -rn 'engine_extension' --include=*.rs` finds every
+    /// escape-hatch use in the workspace. Recurring uses across
+    /// consumers signal a missing WasmOS abstraction.
+    pub fn engine_extension_mut(
+        &mut self,
+    ) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
+        self.as_any_mut()
     }
 
     /// Install a cooperative-preemption handler (ADR-0029 Phase
