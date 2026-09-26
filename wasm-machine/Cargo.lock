@@ -3521,7 +3521,7 @@ dependencies = [
  "bytes",
  "tokio",
  "wasmos-runtime-api",
- "wasmos-runtime-wasmtime-v48",
+ "wasmos-runtime-select",
 ]
 
 [[package]]
@@ -3765,6 +3765,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-data"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "wasmos-runtime-api",
+]
+
+[[package]]
+name = "wasmos-data-wasmtime"
+version = "0.1.0"
+dependencies = [
+ "wasmos-data",
+ "wasmtime",
+]
+
+[[package]]
 name = "wasmos-runtime-api"
 version = "0.1.0"
 dependencies = [
@@ -3786,17 +3802,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-runtime-select"
+version = "0.1.0"
+dependencies = [
+ "wasmos-runtime-api",
+ "wasmos-runtime-wasmtime-v48",
+]
+
+[[package]]
 name = "wasmos-runtime-wasmtime-v48"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "blake3",
  "bytes",
+ "futures",
  "http",
  "http-body",
  "http-body-util",
+ "serde",
+ "serde_json",
  "tokio",
+ "wasmos-data",
+ "wasmos-data-wasmtime",
  "wasmos-runtime-api",
+ "wasmparser 0.253.0",
  "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-http",
@@ -3824,6 +3855,19 @@ dependencies = [
  "hashbrown 0.16.1",
  "indexmap",
  "semver",
+]
+
+[[package]]
+name = "wasmparser"
+version = "0.253.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "19db11f87d2486580e1e8b6f494c54df7e0566b87d0b599db843c24019667339"
+dependencies = [
+ "bitflags 2.11.0",
+ "hashbrown 0.17.0",
+ "indexmap",
+ "semver",
+ "serde",
 ]
 
 [[package]]
@@ -4383,7 +4427,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "wasmos-runtime-api",
- "wasmos-runtime-wasmtime-v48",
+ "wasmos-runtime-select",
  "wat",
  "webmachine-types",
 ]

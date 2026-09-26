@@ -2738,7 +2738,7 @@ dependencies = [
  "tracing",
  "tvm-wasmtime",
  "wasmos-runtime-api",
- "wasmos-runtime-wasmtime-v48",
+ "wasmos-runtime-select",
  "wasmtime 48.0.1",
  "wasmtime-wasi 48.0.1",
  "wat 1.258.0",
@@ -6189,7 +6189,7 @@ dependencies = [
  "wasmos-compose",
  "wasmos-object-store-memory",
  "wasmos-runtime-api",
- "wasmos-runtime-wasmtime-v48",
+ "wasmos-runtime-select",
 ]
 
 [[package]]
@@ -7127,7 +7127,7 @@ dependencies = [
  "wasmos-artifact-cache",
  "wasmos-compose",
  "wasmos-runtime-api",
- "wasmos-runtime-wasmtime-v48",
+ "wasmos-runtime-select",
  "wat 1.258.0",
 ]
 
@@ -7819,7 +7819,7 @@ dependencies = [
  "wasmos-data",
  "wasmos-duckdb",
  "wasmos-runtime-api",
- "wasmos-runtime-wasmtime-v48",
+ "wasmos-runtime-select",
  "wasmos-sqlite",
 ]
 
@@ -7837,7 +7837,7 @@ dependencies = [
  "tokio",
  "wasmos-data",
  "wasmos-runtime-api",
- "wasmos-runtime-wasmtime-v48",
+ "wasmos-runtime-select",
 ]
 
 [[package]]

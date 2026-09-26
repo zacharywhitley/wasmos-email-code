@@ -772,7 +772,7 @@ dependencies = [
  "tokio",
  "toml",
  "wasmos-runtime-api",
- "wasmos-runtime-wasmtime-v48",
+ "wasmos-runtime-select",
  "wit-component",
 ]
 
@@ -1927,6 +1927,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-data"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "wasmos-runtime-api",
+]
+
+[[package]]
+name = "wasmos-data-wasmtime"
+version = "0.1.0"
+dependencies = [
+ "wasmos-data",
+ "wasmtime",
+]
+
+[[package]]
 name = "wasmos-runtime-api"
 version = "0.1.0"
 dependencies = [
@@ -1948,6 +1964,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-runtime-select"
+version = "0.1.0"
+dependencies = [
+ "wasmos-runtime-api",
+ "wasmos-runtime-wasmtime-v48",
+]
+
+[[package]]
 name = "wasmos-runtime-wasmtime-v48"
 version = "0.1.0"
 dependencies = [
@@ -1962,6 +1986,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "wasmos-data",
+ "wasmos-data-wasmtime",
  "wasmos-runtime-api",
  "wasmparser 0.253.0",
  "wasmtime",
