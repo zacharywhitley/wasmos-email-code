@@ -61,6 +61,6 @@ sha2 = { workspace = true }
 # the fixture wasm hasn't been built yet — the WIT drift guard
 # in `guest-demo-compose-via-wrapper/tests/fixture_shape.rs`
 # still runs in that case.
-wasmos-runtime-wasmtime-v48 = { workspace = true }
+wasmos-runtime-select = { workspace = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
 bytes = { workspace = true }

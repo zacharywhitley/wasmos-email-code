@@ -25,7 +25,7 @@ use wasmos_runtime_api::{
     CompileOptions, ComponentSource, ExecutionContext, HostCall, HostImports, Runtime,
     WasiEnvironment,
 };
-use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
+use wasmos_runtime_select::SelectedRuntime;
 
 /// Component id for zerofs-wasm/guest inside our composition plan.
 const ZEROFS_GUEST_ID: &str = "zerofs";
@@ -119,7 +119,7 @@ pub async fn run_composed_component(
     composed_wasm: Vec<u8>,
 ) -> Result<(i32, Arc<MemoryObjectStore>)> {
     let rt: Arc<dyn Runtime> = Arc::new(
-        WasmtimeV48Runtime::new(Default::default())
+        SelectedRuntime::new(Default::default())
             .map_err(|e| anyhow::anyhow!("build wasmos runtime: {e}"))?,
     );
     let component = rt

@@ -15,7 +15,7 @@
 //! > A simple component can be instantiated with a WasmOS service
 //! > without application code touching `Store` or `Linker`.
 //!
-//! This test's harness reaches for `WasmtimeV48Runtime`,
+//! This test's harness reaches for `SelectedRuntime`,
 //! `ExecutionContext::with_services`, and the shipped
 //! `SqliteService`. There is no `wasmtime::Linker`, no
 //! `wasmtime::Store`, no wasmtime-owned type crossing the caller's
@@ -44,7 +44,7 @@ use wasmos_runtime_api::{
     ComponentSource, ExecutionContext, Runtime, RuntimeConfig, ServiceRegistry, Value,
     WasiEnvironment,
 };
-use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
+use wasmos_runtime_select::SelectedRuntime;
 use wasmos_sqlite::{SqliteConfig, SqliteService};
 
 fn guest_wasm_path() -> PathBuf {
@@ -64,7 +64,7 @@ async fn wasm_guest_runs_sqlite_end_to_end() {
         return;
     }
 
-    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("engine");
+    let runtime = SelectedRuntime::new(RuntimeConfig::default()).expect("engine");
     let bytes = Bytes::from(std::fs::read(&path).expect("read guest wasm"));
     let component = runtime
         .compile_component(

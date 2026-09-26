@@ -83,7 +83,7 @@ use wasmos_runtime_api::wasi::WasiEnvironment;
 use wasmos_runtime_api::{
     ComponentSource, ExecutionContext, HostImports, Runtime, RuntimeConfig, Value,
 };
-use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
+use wasmos_runtime_select::SelectedRuntime;
 
 fn fixture_wasm_path() -> PathBuf {
     // From `crates/wasmos-compose-host/tests/` up to the
@@ -118,7 +118,7 @@ async fn fixture_instantiates_and_runs_under_v48_with_compose_host_installed() {
     }
 
     let bytes = std::fs::read(&path).expect("read fixture wasm");
-    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("engine");
+    let runtime = SelectedRuntime::new(RuntimeConfig::default()).expect("engine");
     let component = runtime
         .compile_component(
             ComponentSource::Bytes {
@@ -240,7 +240,7 @@ async fn fixture_composes_end_to_end_when_blob_store_carries_root() {
     let mut blobs: std::collections::HashMap<Vec<u8>, Vec<u8>> = std::collections::HashMap::new();
     blobs.insert(root_digest.clone(), root_bytes.clone());
 
-    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("engine");
+    let runtime = SelectedRuntime::new(RuntimeConfig::default()).expect("engine");
     let component = runtime
         .compile_component(
             ComponentSource::Bytes {
@@ -322,7 +322,7 @@ async fn install_sys_compose_matching_reads_component_imports() {
         return;
     }
 
-    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("engine");
+    let runtime = SelectedRuntime::new(RuntimeConfig::default()).expect("engine");
 
     // ── Case 1: fixture wasm — imports both sys:compose/*. ──
     let fixture_bytes = std::fs::read(&path).expect("read fixture wasm");

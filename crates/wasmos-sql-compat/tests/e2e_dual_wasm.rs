@@ -5,7 +5,7 @@
 //! `wasmos:sqlite/session@1.0.0` and `wasmos:duckdb/session@1.0.0`,
 //! wires both engine services with a shared
 //! `SharedResultSetRouter`, instantiates through
-//! `WasmtimeV48Runtime`, calls the guest's `run` export, and
+//! `SelectedRuntime`, calls the guest's `run` export, and
 //! asserts that both engines returned data.
 //!
 //! The complementary in-process router test lives at
@@ -30,7 +30,7 @@ use wasmos_runtime_api::{
     ComponentSource, ExecutionContext, Runtime, RuntimeConfig, ServiceRegistry, Value,
     WasiEnvironment,
 };
-use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
+use wasmos_runtime_select::SelectedRuntime;
 use wasmos_sqlite::{SqliteConfig, SqliteService};
 
 fn guest_wasm_path() -> PathBuf {
@@ -51,7 +51,7 @@ async fn dual_engine_wasm_guest_runs_end_to_end() {
         return;
     }
 
-    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("engine");
+    let runtime = SelectedRuntime::new(RuntimeConfig::default()).expect("engine");
     let bytes = Bytes::from(std::fs::read(&path).expect("read guest wasm"));
     let component = runtime
         .compile_component(
