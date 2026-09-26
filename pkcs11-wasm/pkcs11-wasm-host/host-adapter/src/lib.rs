@@ -43,7 +43,7 @@ use bindings::exports::pkcs11::session::session as session_iface;
 use bindings::exports::pkcs11::token::slot_manager;
 use bindings::pkcs11::buffer::buffer::Chunk;
 use bindings::pkcs11::core::core::{
-    Attribute as WitAttribute, AttributePayload, AttributeTemplate, AttributeValue, ErrorCode,
+    Attribute as WitAttribute, AttributeTemplate, AttributeValue, ErrorCode,
     Mechanism, MechanismFlags, MechanismInfo, MechanismType, ModuleInfo, ObjectHandle,
     OutputBuffer, SessionFlags as WitSessionFlags, SessionState as WitSessionState, SlotFlags,
     SlotInfo, TokenFlags, TokenInfo, UserType, VendorUserType, Version,
@@ -878,36 +878,20 @@ unsafe fn load_symbol<'lib, T>(
 }
 
 fn attribute_value_to_bytes(value: &AttributeValue) -> Result<Vec<u8>, ErrorCode> {
-    match &value.payload {
-        AttributePayload::Boolean(v) => Ok(vec![*v as u8]),
-        AttributePayload::Uint32(v) => Ok(v.to_ne_bytes().to_vec()),
-        AttributePayload::Uint64(v) => Ok(v.to_ne_bytes().to_vec()),
-        AttributePayload::ByteString(v) => Ok(v.clone()),
-        AttributePayload::DateString(date) => Ok(date.as_bytes().to_vec()),
-        AttributePayload::MechanismType(mech) => Ok(mech.to_ne_bytes().to_vec()),
-        AttributePayload::KeyKind(kind) => Ok(kind.to_ne_bytes().to_vec()),
-        AttributePayload::ObjectKind(class) => Ok(class.to_ne_bytes().to_vec()),
-        AttributePayload::VendorBytes(v) => Ok(v.clone()),
-    }
-}
-
-#[cfg(test)]
-fn attribute_value_from_payload(payload: AttributePayload) -> AttributeValue {
-    let length_hint = match &payload {
-        AttributePayload::Boolean(_) => Some(1),
-        AttributePayload::Uint32(_) => Some(4),
-        AttributePayload::Uint64(_) => Some(8),
-        AttributePayload::MechanismType(_) => Some(8),
-        AttributePayload::KeyKind(_) => Some(4),
-        AttributePayload::ObjectKind(_) => Some(4),
-        AttributePayload::DateString(s) => Some(s.len() as u64),
-        AttributePayload::ByteString(bytes) => Some(bytes.len() as u64),
-        AttributePayload::VendorBytes(bytes) => Some(bytes.len() as u64),
-    };
-    AttributeValue {
-        payload,
-        length_hint,
-        partial: false,
+    // Post-WIT-drift-fix: `AttributeValue` is now the variant directly
+    // (the old `AttributePayload` variant collapsed into it, and the
+    // `length_hint` / `partial` fields on the previous `record
+    // attribute-value` shape are gone).
+    match value {
+        AttributeValue::Boolean(v) => Ok(vec![*v as u8]),
+        AttributeValue::Uint32(v) => Ok(v.to_ne_bytes().to_vec()),
+        AttributeValue::Uint64(v) => Ok(v.to_ne_bytes().to_vec()),
+        AttributeValue::ByteString(v) => Ok(v.clone()),
+        AttributeValue::DateString(date) => Ok(date.as_bytes().to_vec()),
+        AttributeValue::MechanismType(mech) => Ok(mech.to_ne_bytes().to_vec()),
+        AttributeValue::KeyKind(kind) => Ok(kind.to_ne_bytes().to_vec()),
+        AttributeValue::ObjectKind(class) => Ok(class.to_ne_bytes().to_vec()),
+        AttributeValue::VendorBytes(v) => Ok(v.clone()),
     }
 }
 
@@ -959,23 +943,25 @@ const CKM_RSA_PKCS: u64 = 0x0000_0001;
 #[cfg(test)]
 const CKM_SHA256: u64 = 0x0000_0250;
 
-fn decode_attribute_payload(tag: u32, data: &[u8]) -> AttributePayload {
+fn decode_attribute_payload(tag: u32, data: &[u8]) -> AttributeValue {
+    // Post-WIT-drift-fix: returns the flattened `AttributeValue`
+    // variant directly (old `AttributePayload` is gone).
     if is_bool_attribute(tag) {
-        return AttributePayload::Boolean(read_bool(data));
+        return AttributeValue::Boolean(read_bool(data));
     }
 
     match tag {
         CKA_CLASS => read_u32(data)
-            .map(AttributePayload::ObjectKind)
-            .unwrap_or_else(|| AttributePayload::ByteString(data.to_vec())),
+            .map(AttributeValue::ObjectKind)
+            .unwrap_or_else(|| AttributeValue::ByteString(data.to_vec())),
         CKA_KEY_TYPE => read_u32(data)
-            .map(AttributePayload::KeyKind)
-            .unwrap_or_else(|| AttributePayload::ByteString(data.to_vec())),
+            .map(AttributeValue::KeyKind)
+            .unwrap_or_else(|| AttributeValue::ByteString(data.to_vec())),
         CKA_MODULUS_BITS | CKA_VALUE_LEN => read_u64(data)
-            .map(AttributePayload::Uint64)
-            .or_else(|| read_u32(data).map(|v| AttributePayload::Uint64(v as u64)))
-            .unwrap_or_else(|| AttributePayload::ByteString(data.to_vec())),
-        _ => AttributePayload::ByteString(data.to_vec()),
+            .map(AttributeValue::Uint64)
+            .or_else(|| read_u32(data).map(|v| AttributeValue::Uint64(v as u64)))
+            .unwrap_or_else(|| AttributeValue::ByteString(data.to_vec())),
+        _ => AttributeValue::ByteString(data.to_vec()),
     }
 }
 
@@ -2099,22 +2085,18 @@ impl NativePkcs11 {
                 } else {
                     buffers[idx][..length.min(buffers[idx].len())].to_vec()
                 };
-                let payload = decode_attribute_payload(tags[idx], &bytes);
-                let buffer_len = buffers[idx].len();
-                let partial =
-                    (buffer_len > 0 && length > buffer_len) || (buffer_len == 0 && length > 0);
-                let length_hint = if raw_len == ffi::CK_UNAVAILABLE_INFORMATION {
-                    None
-                } else {
-                    Some(raw_len)
-                };
+                let value = decode_attribute_payload(tags[idx], &bytes);
+                // Post-WIT-drift-fix: the `length_hint` / `partial`
+                // fields on the old `record attribute-value` shape are
+                // gone in the current WIT (see 6cddb094…). `raw_len`
+                // and the derived buffer-sizing signal no longer flow
+                // through to the guest — a follow-on WIT revision
+                // could reintroduce them as a separate
+                // `attribute-status` record if consumers need them.
+                let _ = (raw_len, length);
                 result.push(WitAttribute {
                     tag: tags[idx],
-                    value: AttributeValue {
-                        payload,
-                        length_hint,
-                        partial,
-                    },
+                    value,
                 });
             }
 
@@ -3816,21 +3798,13 @@ impl session_iface::GuestSession for SessionHost {
         self.with_inner(|inner| inner.digest(mechanism, data))
     }
 
-    fn digest_encrypt_update(&self, part: Chunk) -> Result<Vec<u8>, ErrorCode> {
-        self.with_inner(|inner| inner.digest_encrypt_update(part))
-    }
-
-    fn decrypt_digest_update(&self, part: Chunk) -> Result<Vec<u8>, ErrorCode> {
-        self.with_inner(|inner| inner.decrypt_digest_update(part))
-    }
-
-    fn sign_encrypt_update(&self, part: Chunk) -> Result<Vec<u8>, ErrorCode> {
-        self.with_inner(|inner| inner.sign_encrypt_update(part))
-    }
-
-    fn decrypt_verify_update(&self, part: Chunk) -> Result<Vec<u8>, ErrorCode> {
-        self.with_inner(|inner| inner.decrypt_verify_update(part))
-    }
+    // Post-WIT-drift-fix: the four dual-op session methods
+    // (digest-encrypt-update, decrypt-digest-update,
+    // sign-encrypt-update, decrypt-verify-update) were removed from
+    // the WIT (pkcs11-wit HEAD `6cddb094…`). The inherent methods
+    // on `NativePkcs11` are still callable from Rust and stay in
+    // place for future reintroduction — they just no longer dispatch
+    // from the WIT `session` interface.
 
     fn encrypt_init(
         &self,
@@ -5432,23 +5406,23 @@ mod tests {
                 let template: AttributeTemplate = vec![
                     WitAttribute {
                         tag: CKA_CLASS,
-                        value: attribute_value_from_payload(AttributePayload::Uint32(CKO_DATA)),
+                        value: AttributeValue::Uint32(CKO_DATA),
                     },
                     WitAttribute {
                         tag: CKA_TOKEN,
-                        value: attribute_value_from_payload(AttributePayload::Boolean(false)),
+                        value: AttributeValue::Boolean(false),
                     },
                     WitAttribute {
                         tag: CKA_LABEL,
-                        value: attribute_value_from_payload(AttributePayload::ByteString(
+                        value: AttributeValue::ByteString(
                             label.clone().into_bytes(),
-                        )),
+                        ),
                     },
                     WitAttribute {
                         tag: CKA_VALUE,
-                        value: attribute_value_from_payload(AttributePayload::ByteString(
+                        value: AttributeValue::ByteString(
                             test_data.clone(),
-                        )),
+                        ),
                     },
                 ];
 
@@ -5635,41 +5609,41 @@ mod tests {
         vec![
             WitAttribute {
                 tag: CKA_CLASS,
-                value: attribute_value_from_payload(AttributePayload::Uint32(CKO_PUBLIC_KEY)),
+                value: AttributeValue::Uint32(CKO_PUBLIC_KEY),
             },
             WitAttribute {
                 tag: CKA_TOKEN,
-                value: attribute_value_from_payload(AttributePayload::Boolean(false)),
+                value: AttributeValue::Boolean(false),
             },
             WitAttribute {
                 tag: CKA_LABEL,
-                value: attribute_value_from_payload(AttributePayload::ByteString(
+                value: AttributeValue::ByteString(
                     label.as_bytes().to_vec(),
-                )),
+                ),
             },
             WitAttribute {
                 tag: CKA_ID,
-                value: attribute_value_from_payload(AttributePayload::ByteString(id.to_vec())),
+                value: AttributeValue::ByteString(id.to_vec()),
             },
             WitAttribute {
                 tag: CKA_KEY_TYPE,
-                value: attribute_value_from_payload(AttributePayload::Uint32(CKK_RSA)),
+                value: AttributeValue::Uint32(CKK_RSA),
             },
             WitAttribute {
                 tag: CKA_MODULUS_BITS,
-                value: attribute_value_from_payload(AttributePayload::Uint32(2048)),
+                value: AttributeValue::Uint32(2048),
             },
             WitAttribute {
                 tag: CKA_PUBLIC_EXPONENT,
-                value: attribute_value_from_payload(AttributePayload::ByteString(vec![1, 0, 1])),
+                value: AttributeValue::ByteString(vec![1, 0, 1]),
             },
             WitAttribute {
                 tag: CKA_VERIFY,
-                value: attribute_value_from_payload(AttributePayload::Boolean(true)),
+                value: AttributeValue::Boolean(true),
             },
             WitAttribute {
                 tag: CKA_VERIFY_RECOVER,
-                value: attribute_value_from_payload(AttributePayload::Boolean(true)),
+                value: AttributeValue::Boolean(true),
             },
         ]
     }
@@ -5678,45 +5652,45 @@ mod tests {
         vec![
             WitAttribute {
                 tag: CKA_CLASS,
-                value: attribute_value_from_payload(AttributePayload::Uint32(CKO_PRIVATE_KEY)),
+                value: AttributeValue::Uint32(CKO_PRIVATE_KEY),
             },
             WitAttribute {
                 tag: CKA_TOKEN,
-                value: attribute_value_from_payload(AttributePayload::Boolean(false)),
+                value: AttributeValue::Boolean(false),
             },
             WitAttribute {
                 tag: CKA_LABEL,
-                value: attribute_value_from_payload(AttributePayload::ByteString(
+                value: AttributeValue::ByteString(
                     label.as_bytes().to_vec(),
-                )),
+                ),
             },
             WitAttribute {
                 tag: CKA_ID,
-                value: attribute_value_from_payload(AttributePayload::ByteString(id.to_vec())),
+                value: AttributeValue::ByteString(id.to_vec()),
             },
             WitAttribute {
                 tag: CKA_KEY_TYPE,
-                value: attribute_value_from_payload(AttributePayload::Uint32(CKK_RSA)),
+                value: AttributeValue::Uint32(CKK_RSA),
             },
             WitAttribute {
                 tag: CKA_PRIVATE,
-                value: attribute_value_from_payload(AttributePayload::Boolean(true)),
+                value: AttributeValue::Boolean(true),
             },
             WitAttribute {
                 tag: CKA_SENSITIVE,
-                value: attribute_value_from_payload(AttributePayload::Boolean(false)),
+                value: AttributeValue::Boolean(false),
             },
             WitAttribute {
                 tag: CKA_EXTRACTABLE,
-                value: attribute_value_from_payload(AttributePayload::Boolean(true)),
+                value: AttributeValue::Boolean(true),
             },
             WitAttribute {
                 tag: CKA_SIGN,
-                value: attribute_value_from_payload(AttributePayload::Boolean(true)),
+                value: AttributeValue::Boolean(true),
             },
             WitAttribute {
                 tag: CKA_SIGN_RECOVER,
-                value: attribute_value_from_payload(AttributePayload::Boolean(true)),
+                value: AttributeValue::Boolean(true),
             },
         ]
     }
