@@ -120,6 +120,130 @@ categories added only when an entry genuinely does not fit.
 
 ## Entries
 
-_(Entries land here as migrations discover leaks. Empty at Slice
-1 land time; expected to fill through Slices 3-5 + subsequent
-consumer migrations.)_
+### wamr-cm surfaces Internal instead of Compilation on malformed bytes
+
+- **Category:** Error conversion
+- **Consumer:** `runtime/wamr-cm/`
+- **Migration slice:** second-adapter arc Slice 4 differential
+  (`runtime/differential/tests/v48_vs_wamr_cm.rs`)
+- **Location:** `runtime/wamr-cm/src/sdk.rs` `compile_component`
+- **Concept exposed:** `wasmcm_ir::BadPreamble` wrapped in
+  `RuntimeInternalError`
+- **Operation attempted:** distinguish "compile-time" errors
+  (bad bytes) from "runtime failure" errors (adapter crash)
+- **Why current WasmOS API insufficient:** wasmtime maps parse
+  failures to `RuntimeError::Compilation`; wamr-cm currently
+  wraps them as `Internal`. Conformance suite treats them as
+  disagreements — legitimately, since consumers pattern-match
+  on the variant.
+- **Candidate abstraction:** wamr-cm's error-mapping helper
+  should route `wasmcm_ir::BadPreamble`, `wasmcm_ir::BadMagic`,
+  etc. to `Compilation` explicitly. No new API — just correct
+  the mapping.
+- **Frequency:** 1 (this occurrence)
+- **Date filed:** 2026-09-26
+
+### wamr-cm surfaces Internal instead of Compilation on Precompiled sources
+
+- **Category:** Error conversion
+- **Consumer:** `runtime/wamr-cm/`
+- **Migration slice:** second-adapter arc Slice 4 differential
+- **Location:** `runtime/wamr-cm/src/sdk.rs` `compile_component`
+- **Concept exposed:** unsupported-source rejection
+- **Operation attempted:** reject `ComponentSource::Precompiled`
+  cleanly
+- **Why current WasmOS API insufficient:** wamr-cm returns
+  `Internal("wamr-cm adapter does not support Precompiled
+  sources")`; wasmtime returns `Compilation`. Same variant
+  discipline as the malformed-bytes entry above.
+- **Candidate abstraction:** wrap in `RuntimeError::Compilation`
+  with the same message.
+- **Frequency:** 1
+- **Date filed:** 2026-09-26
+
+### wamr-cm returns 0 imported_instance_names for a component that imports one interface
+
+- **Category:** Other (component introspection)
+- **Consumer:** `runtime/wamr-cm/`
+- **Migration slice:** second-adapter arc Slice 4 differential
+- **Location:** wamr-cm has no `imported_instance_names`
+  implementation — inherits default that returns empty
+- **Concept exposed:** WIT-canonical import names extracted from
+  a compiled component
+- **Operation attempted:** given a `CompiledComponent`, return
+  the names of imported interface instances
+- **Why current WasmOS API insufficient:** the recon called this
+  out as Risk #2 (import walking). wamr-cm needs a wasmparser
+  walk over the component's declared imports; not yet
+  implemented.
+- **Candidate abstraction:** wamr-cm sdk.rs `compile_component`
+  parses the component with wasmparser at compile time + caches
+  the import list on the `WamrCmCompiled` struct;
+  `imported_instance_names` returns from the cache.
+- **Frequency:** 1
+- **Date filed:** 2026-09-26
+
+### wamr-cm returns Internal("export not found") instead of MissingImport
+
+- **Category:** Error conversion
+- **Consumer:** `runtime/wamr-cm/`
+- **Migration slice:** second-adapter arc Slice 4 differential
+- **Location:** `runtime/wamr-cm/src/sdk.rs` `call_export`
+- **Concept exposed:** missing-export error
+- **Operation attempted:** distinguish "export doesn't exist"
+  from "runtime crashed"
+- **Why current WasmOS API insufficient:** wamr-cm wraps
+  wasmcm-runtime's "export not found" as `Internal`; consumers
+  need `MissingImport` to pattern-match on the specific
+  failure.
+- **Candidate abstraction:** map wasmcm-runtime's
+  export-not-found variant to `RuntimeError::MissingImport`.
+- **Frequency:** 1
+- **Date filed:** 2026-09-26
+
+### wamr-cm surfaces CapabilityUnavailable(wasi:p2) where suite expects MissingImport
+
+- **Category:** Other (error-taxonomy semantic question)
+- **Consumer:** `runtime/wamr-cm/`
+- **Migration slice:** second-adapter arc Slice 4 differential
+- **Location:** wamr-cm's `call_wasi_command` default path
+- **Concept exposed:** WASI capability vs missing-import
+- **Operation attempted:** call `wasi:cli/run.run` on a guest
+  that doesn't import it
+- **Why current WasmOS API insufficient:** wamr-cm has no WASI
+  wiring, so declaring `wasi:p2` unavailable at construction
+  time is architecturally CORRECT. The conformance suite
+  expects `MissingImport` (a per-call error, not a
+  capability-negotiation error). Two legitimate ways to
+  represent the same situation — the suite is wasmtime-shaped.
+- **Candidate abstraction:** either (a) suite gains an
+  IntersectionOnly-friendly variant for "adapter honestly
+  reports unavailability at call time via
+  CapabilityUnavailable", or (b) wamr-cm additionally short-
+  circuits `call_wasi_command` with `MissingImport` before the
+  capability check fires. Prefer (a) — the CapabilityUnavailable
+  path is more honest.
+- **Frequency:** 1 (but of a category likely to recur across
+  future non-wasmtime adapters)
+- **Date filed:** 2026-09-26
+
+### wamr-cm returns unexpected shape from memory.grow
+
+- **Category:** Other (Value marshal shape)
+- **Consumer:** `runtime/wamr-cm/`
+- **Migration slice:** second-adapter arc Slice 4 differential
+- **Location:** `runtime/wamr-cm/src/marshal.rs` /
+  `call_export` return marshal
+- **Concept exposed:** signed vs unsigned int marshaling from
+  wasmcm-runtime's ComponentValue to wasmos Value
+- **Operation attempted:** call an export that returns i32/u32
+  from a Wasm `memory.grow`
+- **Why current WasmOS API insufficient:** wamr-cm returns
+  `[S32(2)]`; suite expects a different shape (probably `U32`
+  or unwrapped scalar). Marshal-side signedness discipline
+  mismatch.
+- **Candidate abstraction:** review the marshal helpers for
+  the signed/unsigned round-trip; align with wasmtime v48's
+  choice.
+- **Frequency:** 1
+- **Date filed:** 2026-09-26

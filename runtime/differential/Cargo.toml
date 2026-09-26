@@ -21,6 +21,15 @@ crate-type = ["rlib"]
 # clang for `wamrx-sys` to build the WAMR C library. Off by
 # default so a workspace default build doesn't need any of that.
 wamr = ["dep:wasmos-runtime-wamr", "wasmos-runtime-wamr/wamr-sdk"]
+# Second-adapter arc Slice 4 (docs/design/runtime-abstraction/
+# second-adapter-arc.md). When enabled, integration tests build
+# against the WAMR-CM adapter (component-model over
+# wasmcm-runtime-on-WAMR) with its `wamr-cm-sdk` feature on.
+# Same toolchain gate as `wamr`; on Apple Silicon requires
+# `source scripts/wamr-env.sh` first (see the script for the
+# LIBCLANG_PATH / PATH-strip / CMAKE_POLICY_VERSION_MINIMUM
+# fixes).
+wamr-cm = ["dep:wasmos-runtime-wamr-cm", "wasmos-runtime-wamr-cm/wamr-cm-sdk"]
 
 [dependencies]
 wasmos-runtime-api        = { workspace = true }
@@ -30,6 +39,9 @@ wasmos-runtime-conformance = { workspace = true }
 # when the `wamr` feature above is on so a workspace-default build
 # does not require the WAMR C toolchain.
 wasmos-runtime-wamr = { workspace = true, optional = true }
+# Second-adapter arc Slice 4 — same shape as the wamr dep, gated
+# on the `wamr-cm` feature. Test at `tests/v48_vs_wamr_cm.rs`.
+wasmos-runtime-wamr-cm = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio                          = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }

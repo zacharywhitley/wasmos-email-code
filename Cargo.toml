@@ -804,6 +804,7 @@ wasmos-runtime-wasmtime-edge = { path = "runtime/wasmtime/edge",                
 # `wamr-rust-sdk` dep yet (deferred to Session 2), so this crate
 # builds cleanly on any workstation.
 wasmos-runtime-wamr          = { path = "runtime/wamr",                          version = "0.1.0" }
+wasmos-runtime-wamr-cm       = { path = "runtime/wamr-cm",                       version = "0.1.0" }
 # ADR-0029 §6.5 selector/facade — feature-gated pick between adapters
 # at build time. Consumers depend on this crate + program against
 # wasmos-runtime-api; the adapter choice is a Cargo feature flag.
