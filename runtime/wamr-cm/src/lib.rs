@@ -99,6 +99,15 @@ mod host_ctx;
 mod marshal;
 #[cfg(feature = "wamr-cm-sdk")]
 mod sdk;
+#[cfg(all(feature = "wamr-cm-sdk", feature = "sync-facade"))]
+mod sync_runtime;
+
+/// Sync facade over [`WamrCmRuntime`] — mirror of
+/// `wasmos_runtime_wasmtime_v48::SyncRuntime`. Owns a private
+/// tokio runtime; every async trait method becomes a sync method
+/// via `block_on`. See [`sync_runtime`] module docs.
+#[cfg(all(feature = "wamr-cm-sdk", feature = "sync-facade"))]
+pub use sync_runtime::{SyncInstance, SyncRuntime};
 
 /// The WAMR-CM adapter's `Runtime` implementation.
 ///
@@ -858,5 +867,58 @@ mod sdk_tests {
             .expect("call run(41)");
         assert_eq!(results, vec![wasmos_runtime_api::Value::U32(141)]);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    /// Sync-facade sibling of [`slice3_import_free_roundtrip`]:
+    /// same fixture (import-free `greet() -> u32` returning 42),
+    /// but driven through [`crate::SyncRuntime`] +
+    /// [`crate::SyncInstance`] with NO `.await` in the caller
+    /// scope. Proves the sync facade correctly bridges the
+    /// worker-thread async surface for sync consumers.
+    ///
+    /// Uses `#[test]` (not `#[tokio::test]`) — critical to prove
+    /// the facade works from a plain-sync caller context. The
+    /// facade builds its own private tokio runtime internally
+    /// via `build_private_tokio_runtime`.
+    #[cfg(feature = "sync-facade")]
+    #[test]
+    fn sync_facade_roundtrip() {
+        use wasmos_runtime_api::RuntimeConfig;
+
+        let component_wat = r#"
+            (component
+              (core module $m
+                (func (export "greet-core") (result i32) i32.const 42)
+              )
+              (core instance $m_inst (instantiate $m))
+              (func (export "greet") (result u32)
+                (canon lift (core func $m_inst "greet-core"))
+              )
+            )
+        "#;
+        let component_bytes = wat::parse_str(component_wat).expect("wat");
+
+        let sync_rt = crate::SyncRuntime::new(RuntimeConfig::default())
+            .expect("SyncRuntime::new");
+        let compiled = sync_rt
+            .compile_component(
+                ComponentSource::Bytes {
+                    bytes: bytes::Bytes::from(component_bytes),
+                    name: Some("sync-facade-hello".to_string()),
+                },
+                CompileOptions::default(),
+            )
+            .expect("sync compile");
+        let mut inst = sync_rt
+            .instantiate(&compiled, ExecutionContext::new())
+            .expect("sync instantiate");
+        let results = inst
+            .call_export("greet", &[])
+            .expect("sync call_export");
+        assert_eq!(
+            results,
+            vec![wasmos_runtime_api::Value::U32(42)],
+            "sync-facade roundtrip: greet() should return U32(42)"
+        );
     }
 }

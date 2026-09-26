@@ -52,6 +52,21 @@ wamr-cm-sdk = [
     "dep:bytes",
 ]
 
+# `sync-facade` — opt-in `SyncRuntime` + `SyncInstance` wrappers
+# that let mid-migration consumers drive the wasmos-native
+# `Runtime::instantiate` + `Instance::call_export` paths from
+# sync code without absorbing the async cascade. Mirror of the
+# v48 adapter's `sync-facade` feature. Widens tokio to
+# `rt-multi-thread` because the wrapper owns a private
+# multi-thread runtime for its block_on hops.
+#
+# Only meaningful with `wamr-cm-sdk` also enabled — the sync
+# facade wraps the SDK-backed async surface. Enabling
+# `sync-facade` without `wamr-cm-sdk` compiles (no code fires),
+# but produces an unusable adapter (metadata still reports the
+# skeleton posture, no compile_component / instantiate work).
+sync-facade = ["tokio/rt-multi-thread"]
+
 [dependencies]
 wasmos-runtime-api = { workspace = true }
 async-trait = "0.1"

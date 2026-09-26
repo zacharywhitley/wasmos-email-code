@@ -147,19 +147,23 @@ pub const SELECTED_ADAPTER_LABEL: &str = "wamr-cm";
 // differently.
 //
 // Compile-time mutex: `sync-facade` requires an adapter that ships
-// one. Wasmtime-LTS is currently the only such adapter — wasmtime-
-// edge lacks a sync-facade feature today, and turning on
-// `sync-facade` alongside it fires this diagnostic. WAMR/browser
-// adapters, when added, would either expose their native sync
-// handles under the `SelectedSync*` names (preserving portability)
-// or trigger this same compile_error.
+// one. `wasmtime-lts` + `wamr-cm` both qualify — wamr-cm added
+// 2026-09-26 (second-adapter arc closure follow-on). wasmtime-edge
+// lacks a sync-facade feature today; turning on `sync-facade`
+// alongside it (without wasmtime-lts or wamr-cm also enabled)
+// fires this diagnostic. Future adapters either expose their
+// native sync handles under the `SelectedSync*` names or trigger
+// this same compile_error.
 // ------------------------------------------------------------------
 
-#[cfg(all(feature = "sync-facade", not(feature = "wasmtime-lts")))]
+#[cfg(all(
+    feature = "sync-facade",
+    not(any(feature = "wasmtime-lts", feature = "wamr-cm"))
+))]
 compile_error!(
     "wasmos-runtime-select: the `sync-facade` feature requires an adapter that \
-     ships a sync facade. Today only `wasmtime-lts` qualifies. Either add \
-     `wasmtime-lts` to the enabled adapter features, or drop `sync-facade` \
+     ships a sync facade. Today `wasmtime-lts` and `wamr-cm` qualify. Either \
+     add one of those to the enabled adapter features, or drop `sync-facade` \
      and consume the async `SelectedRuntime` directly."
 );
 
@@ -169,14 +173,26 @@ compile_error!(
 #[cfg(all(feature = "sync-facade", feature = "wasmtime-lts"))]
 pub type SelectedSyncRuntime = wasmos_runtime_wasmtime_v48::SyncRuntime;
 
+/// wamr-cm variant of [`SelectedSyncRuntime`]. Same shape;
+/// wraps `WamrCmRuntime` instead of `WasmtimeV48Runtime`.
+#[cfg(all(feature = "sync-facade", feature = "wamr-cm"))]
+pub type SelectedSyncRuntime = wasmos_runtime_wamr_cm::SyncRuntime;
+
 /// Sync wrapper over an instantiated component — mirror of
 /// [`Instance`] with block-on wrappers. Produced by
 /// [`SelectedSyncRuntime::instantiate`].
 #[cfg(all(feature = "sync-facade", feature = "wasmtime-lts"))]
 pub type SelectedSyncInstance = wasmos_runtime_wasmtime_v48::SyncInstance;
 
+/// wamr-cm variant of [`SelectedSyncInstance`].
+#[cfg(all(feature = "sync-facade", feature = "wamr-cm"))]
+pub type SelectedSyncInstance = wasmos_runtime_wamr_cm::SyncInstance;
+
 /// Cross-instance reentry handle for sync callers — the sync
 /// counterpart to [`Instance::cross_instance_reentry_handle`].
+/// Only exposed under the `wasmtime-lts` adapter today — wamr-cm
+/// does not implement cross-instance sync reentry (would return
+/// `CapabilityUnavailable` if it did).
 #[cfg(all(feature = "sync-facade", feature = "wasmtime-lts"))]
 pub type SelectedSyncCrossInstanceHandle =
     wasmos_runtime_wasmtime_v48::SyncCrossInstanceHandle;

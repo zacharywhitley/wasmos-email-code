@@ -63,7 +63,10 @@ wasmtime-edge = [
 # Today only the wasmtime-lts adapter carries a sync facade — mixing
 # `sync-facade` with an adapter that lacks it is caught at build
 # time by the compile_error alternation in src/lib.rs.
-sync-facade = ["wasmos-runtime-wasmtime-v48?/sync-facade"]
+sync-facade = [
+    "wasmos-runtime-wasmtime-v48?/sync-facade",
+    "wasmos-runtime-wamr-cm?/sync-facade",
+]
 
 # WAMR-CM adapter — component-model on top of wamrx + wasmcm-
 # runtime (second-adapter arc Slice 5, docs/design/runtime-abstraction/
