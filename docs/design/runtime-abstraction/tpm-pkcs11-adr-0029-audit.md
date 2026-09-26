@@ -102,40 +102,31 @@ The `#[host_iface]` procedural macro lives in
 `use wasmos_runtime_api::{HostImports, HostCallContext,
 Runtime, WasiEnvironment, host_iface, WitVariant, WitRecord}`.
 
-## WIT-drift status
+## WIT-drift status — RESOLVED
 
-**`object.handle → object.get-handle` is resolved**; other WIT
-drift breaks host-adapter's build today.
+**All pkcs11-wit drift on host-adapter is fixed.** Two commits:
 
-The user's pre-consolidation WIP included commit `395347416`
-(`fix(host-adapter): rename handle to get_handle in test call
-sites`), so `host-adapter/src/lib.rs:4440` already defines
-`fn get_handle(&self) -> u32` and `grep .handle()` on
-host-adapter/src returned no lingering old-name call sites.
+- `395347416` (pre-consolidation WIP): `object.handle →
+  object.get-handle` rename call sites.
+- `5a74bf8d2` (2026-09-25): the other 7 wit-bindgen mismatches
+  the audit originally noted — `AttributePayload` / `AttributeValue`
+  collapse (the old nested record→variant flattened into a single
+  variant with cases `boolean(bool)` / `uint32(u32)` / etc.) and
+  4 dual-op session methods (`digest_encrypt_update` and 3
+  siblings) removed from the WIT. ~20 caller sites collapsed
+  from `attribute_value_from_payload(AttributePayload::X(y))` to
+  `AttributeValue::X(y)`; dead `attribute_value_from_payload`
+  helper deleted; trait-impl methods removed with a comment
+  explaining the inherent methods on `NativePkcs11` are retained
+  in case the dual-op surface returns.
+- `ce199e6e2`: `#[allow(dead_code)]` on the 8 retained inherent
+  dual-op methods.
+- `cac312b4a`: post-drift cleanup — dropped the intermediate
+  `raw_len` / `length` bindings that were kept as a minimum-diff
+  workaround alongside the drift fix.
 
-However, `cargo check` on
-`pkcs11-wasm/pkcs11-wasm-host/host-adapter/` post-consolidation
-fails with 7 pre-existing errors from OTHER pkcs11-wit changes
-made between the pinned pkcs11-wit sha `6feed5ed` (the WIP was
-built against this) and the current in-tree pkcs11-wit HEAD
-`6cddb09`:
-
-- `E0432 unresolved import bindings::pkcs11::core::core::AttributePayload`
-- `E0407 method digest_encrypt_update is not a member of trait session_iface::GuestSession`
-- `E0407 method decrypt_digest_update` (same)
-- `E0407 method sign_encrypt_update` (same)
-- `E0407 method decrypt_verify_update` (same)
-- `E0574 expected struct, variant or union type, found enum AttributeValue`
-- `E0609 no field payload on type &AttributeValue`
-
-All 7 are wit-bindgen mismatches between generated bindings and
-the source code. **Out of scope for this arc** — host-adapter is
-guest-side wit-bindgen only (no wasmtime consumption); the WIT
-drift is a separate follow-on tracked in the pkcs11-wasm
-consolidation memory. This audit's `cargo check` on host-adapter
-after dropping the stale wasmtime dep still hits these same 7
-errors, so the dep drop is neutral to the failure (the dep was
-genuinely unused).
+`cargo build -p pkcs11-host-adapter` now clean (0 errors, 0
+warnings on the previously-flagged sites).
 
 ## Housekeeping in this commit
 
@@ -168,6 +159,65 @@ genuinely unused).
   called); `main` flipped to `#[tokio::main(flavor =
   "current_thread")]` because `Runtime::compile_component` is
   async. `cargo check` in the harness clean.
+- **Slice 2b (`24b84b2cf`).** pkcs11-bridge/harness full Shape-A
+  migration; `HostPinResource` via `#[host_iface(sync)]`, WASI
+  env with preopens + env + stderr capture via
+  `WasiEnvironment::sandboxed()`, guest exports through untyped
+  `call_export` + `Value` tree lifting. `cargo build` clean.
+- **Slice 3a (`df522b5b4`).** vtpm-wasm engine retire — bindings.rs
+  hand-authored with WitEnum/WitFlags/WitRecord, engine.rs on
+  SyncRuntime + call_export helpers, error.rs off wasmtime::Error.
+- **Slice 3b (`f26c7e429`).** hwtpm-host engine retire — same
+  pattern as 3a; Slice 1's DeviceHost becomes production wiring
+  via `install_on(HostImports)` in `HwTpmEngine::from_bytes`.
+- **Typed-export refactor (`c2d149304`).** vtpm-wasm + hwtpm-host
+  swapped from untyped `call_export` + per-shape lift helpers to
+  typed `SyncInstance::call_typed_export<Args, Ret>` with
+  `impl_typed_host_for_wit_bridge!` opt-ins for each WIT-mirror
+  type. Method bodies collapse to 2-3 lines. vtpm-wasm engine.rs
+  404→272 (-33%), hwtpm-host 334→181 (-46%).
+- **Typed-export refactor for bridge harness (`93f1323bf`).**
+  pkcs11-bridge/harness gains the same treatment. 7 WIT mirrors
+  (DigestAlgorithm/RsaInfo/EcInfo/RsaPssParams/KeyAlgorithm/
+  SignatureMechanism/BackendError) + macro opts. Guest-exported
+  resource handle stays `Value::Resource` (opaque) since typed
+  dispatch for guest-side resources isn't in the current
+  Priority-3 surface.
+- **Runtime smoke examples.**
+  - `pkcs11-gateway-adapter/harness` — parse-validate on built
+    wasm32-wasip2 adapter (`7fb165d1f`, verified end-to-end).
+  - `vtpm-wasm/examples/smoke.rs` (`c2d149304` era) — loads
+    `~/git/libtpms-wasm/dist/tpm-ephemeral.component.wasm`
+    (WASI_SDK_PATH → wasi-sdk-34), calls `get-version` returning
+    `0x00000A00` (libtpms 0.10.0 = submodule pin).
+  - `hwtpm-host/examples/smoke.rs` — hwtpm-wasm cdylib + MockDevice
+    DeviceHandler; 7-step lifecycle/commands/tis round-trip.
+  - `pkcs11-bridge/harness` full end-to-end (`d1e9a8c16`,
+    `93f1323bf`) — composed 3-layer stack (bridge + provider +
+    softhsm2 via `wac plug`) + persistent tokens dir provisioned
+    by softhsm-wasm's keystore-pkcs11. All three signature
+    algorithms sign + verify: Ed25519 (`d1e9a8c16`), RSA-2048
+    + ECDSA-P256 (verified via bridge's `init=true;algorithm=…`
+    bootstrap path).
+- **WIT dedup (`—` in-tree symlink commits).** 36 duplicate WIT
+  trees in the pkcs11-wasm adapters replaced with symlinks to
+  central `pkcs11-wit/pkcs11-*/`; only
+  `pkcs11-gateway-adapter/wit/deps/pkcs11-tunnel/` remains as
+  legitimate local-only (no central peer).
+- **Runtime lift bug fixed inline.** `list<u8>` returns
+  canonicalise to `Value::Bytes` but `Vec<T>::from_values` only
+  accepts `Value::List`. Switched internal type to `Result<Bytes,
+  u32>` + `.to_vec()` at the crate boundary. Zero-behavior
+  change on public API; discovered while running the hwtpm-host
+  smoke.
+- **Bridge lib.rs improvements** (`d1e9a8c16` for wasmos, mirrored
+  upstream in sibling `~/git/pkcs11-bridge/`): `slot-any=true`
+  URI attr (non-destructive slot enumeration — SoftHSM aborts on
+  out-of-range slot access with a WASM trap, so enumeration must
+  happen BEFORE open_session), Ed25519/Ed448 detection (via
+  CKA_EC_PARAMS OID sniff `2B 65 70` / `2B 65 71` and
+  ByteString-encoded CKA_KEY_TYPE fallback), RFC-8410 Ed25519
+  SPKI construction in `spki.rs`.
 
 ## Concrete anchors for Slice 2b + Slice 3
 
