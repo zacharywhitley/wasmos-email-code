@@ -54,6 +54,7 @@ use wasmcm_runtime::{
 use wasmos_runtime_api::component::CompiledComponentImpl;
 use wasmos_runtime_api::error::{CapabilityError, CompilationError, MissingImportError};
 use wasmos_runtime_api::host_imports::{HostCall, HostCallContext};
+use wasmos_runtime_api::wasi::WasiEnvironment;
 use wasmos_runtime_api::{
     CompiledComponent, ComponentSource, ExecutionContext, Instance, InstanceImpl, RuntimeError,
     RuntimeResult, Value,
@@ -178,6 +179,20 @@ enum Cmd {
         /// Empty vec = the pre-follow-on behaviour (empty
         /// ImportBag). Preserves the Slice-3 fixture path.
         host_imports: Vec<(String, Arc<dyn HostCall>)>,
+        /// WasiEnvironment carrier — roadmap-post-second-adapter §A1a
+        /// Slice 1. Extracted from `ExecutionContext.wasi` on the
+        /// caller side and threaded across the mpsc so the worker can
+        /// translate it into wamrx's `WasiCtxBuilder` before
+        /// `Instance::new_with_args`. `None` means the caller did
+        /// not opt into WASI — the guest gets no WASI wiring.
+        ///
+        /// Slice 1 (this landing): field carries the environment
+        /// verbatim; the worker LOGS its presence via
+        /// `wasmcm-cm-host-wamr`'s diagnostic surface but does not
+        /// yet call `Module::set_wasi_context`. Slice 2 wires the
+        /// actual wamrx call + adds the preview1↔preview2 shim
+        /// composition.
+        wasi_env: Option<WasiEnvironment>,
         /// Captured tokio runtime handle. The dispatch closures
         /// live on the wamr-cm worker OS thread and need to
         /// `.block_on(HostCall::call(...).await)` because
@@ -371,9 +386,34 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
             Cmd::Instantiate {
                 component_id,
                 host_imports,
+                wasi_env,
                 tokio_handle,
                 resp,
             } => {
+                // Slice 1 of the wasi-on-wamr-cm arc: acknowledge
+                // the WasiEnvironment carrier. Slice 2 turns this
+                // into an actual `Module::set_wasi_context` call
+                // through the wasmcm-cm-host-wamr layer. Until
+                // then, log the intent so smokes can observe that
+                // the plumbing works even before the wamrx wiring
+                // lands. `WASMOS_WAMR_WASI_TRACE=1` opts into the
+                // trace.
+                if wasi_env.is_some()
+                    && std::env::var("WASMOS_WAMR_WASI_TRACE").ok().as_deref() == Some("1")
+                {
+                    let env = wasi_env.as_ref().expect("checked");
+                    eprintln!(
+                        "wamr-cm: instantiate received WasiEnvironment \
+                         (args={}, env={}, preopens={}, allow_network={}) \
+                         — Slice 1 wiring; wamrx set_wasi_context call \
+                         lands in Slice 2",
+                        env.args.len(),
+                        env.env.len(),
+                        env.preopens.len(),
+                        env.allow_network,
+                    );
+                }
+                let _ = wasi_env; // Slice 2 will consume this.
                 // Route through the provider-trait empty-bag path
                 // ONLY when the component has NO imports at all —
                 // preserves the Slice-3 fixture shape (no walker parse
@@ -1079,6 +1119,13 @@ pub(crate) async fn instantiate(
     // on `WamrCmInstance::consumer_state` for the current
     // Instance-side surface vs the deferred host-callback thread.
     let consumer_state = context.consumer_state;
+    // Roadmap-post-second-adapter §A1a Slice 1: extract the caller's
+    // WasiEnvironment (if any) and thread it through the mpsc so
+    // Slice 2's `Module::set_wasi_context` call has the data. `None`
+    // means the caller did not opt into WASI wiring — same effect
+    // as the pre-Slice-1 behaviour where `context.wasi` was silently
+    // dropped.
+    let wasi_env = context.wasi.clone();
     // Capture the tokio runtime handle NOW (caller side, still in
     // async context) so the worker's dispatch closures can enter
     // it later. If the caller isn't inside a tokio runtime, this
@@ -1115,6 +1162,7 @@ pub(crate) async fn instantiate(
     worker.send(Cmd::Instantiate {
         component_id: wc.id,
         host_imports,
+        wasi_env,
         tokio_handle,
         resp: tx,
     })?;

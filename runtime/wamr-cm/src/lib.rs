@@ -995,4 +995,77 @@ mod sdk_tests {
             assert_eq!(s.label, "after-mutation");
         }
     }
+
+    /// Roadmap-post-second-adapter §A1a Slice 1 — verify that a
+    /// non-trivial WasiEnvironment survives the mpsc round-trip
+    /// without breaking any pre-existing path. The env carrier is
+    /// silently consumed on the worker side (Slice 1 wiring); Slice
+    /// 2 will call `Module::set_wasi_context` and gate this test
+    /// with an actual WASI-import fixture. Until then, the promise
+    /// is: instantiate a plain (no-WASI-imports) component under a
+    /// non-empty WasiEnvironment and observe that:
+    ///   - the mpsc plumbing accepts every WasiEnvironment field
+    ///     shape (args, env, preopens, capture buffers, sink)
+    ///   - instantiate still succeeds — the env carrier does not
+    ///     drop, panic, or trip any assertion.
+    /// Failure mode this test guards against: a future Slice-2
+    /// wiring that panics or errors when `context.wasi` is Some
+    /// but the guest declares no WASI imports.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn wasi_env_survives_mpsc_roundtrip() {
+        use wasmos_runtime_api::wasi::{Preopen, WasiEnvironment};
+
+        const IMPORT_FREE_WAT: &str = r#"
+(component
+  (core module $m
+    (func (export "identity") (param i32) (result i32)
+      local.get 0))
+  (core instance $m_inst (instantiate $m))
+  (func (export "identity") (param "v" u32) (result u32)
+    (canon lift (core func $m_inst "identity"))))
+"#;
+
+        let rt = WamrCmRuntime::try_new().expect("wamr-cm init");
+        let bytes =
+            bytes::Bytes::from(wat::parse_str(IMPORT_FREE_WAT).expect("wat parse"));
+        let compiled = rt
+            .compile_component(
+                ComponentSource::Bytes {
+                    bytes,
+                    name: Some("import-free-wasi-carrier".into()),
+                },
+                CompileOptions::default(),
+            )
+            .await
+            .expect("compile");
+
+        // Non-trivial WasiEnvironment exercising every carrier
+        // shape the mpsc must survive: args, env pairs, preopens,
+        // captured stdout/stderr, network toggles.
+        let (env, _stdout_buf) = WasiEnvironment::sandboxed()
+            .with_args(vec!["prog".to_string(), "arg1".to_string()])
+            .with_env("KEY_A", "val-a")
+            .with_env("KEY_B", "val-b")
+            .with_preopen(Preopen::read_only("/tmp", "/sandbox"))
+            .with_network()
+            .with_ip_name_lookup()
+            .with_stdout_capture();
+        let (env, _stderr_buf) = env.with_stderr_capture();
+
+        let mut instance = rt
+            .instantiate(
+                &compiled,
+                ExecutionContext::new().with_wasi(env),
+            )
+            .await
+            .expect("instantiate under non-trivial WasiEnvironment");
+
+        // Prove the round-trip completed cleanly by exercising the
+        // resulting instance.
+        let results = instance
+            .call_export("identity", &[wasmos_runtime_api::Value::U32(42)])
+            .await
+            .expect("call identity(42) under WasiEnvironment carrier");
+        assert_eq!(results, vec![wasmos_runtime_api::Value::U32(42)]);
+    }
 }
