@@ -41,5 +41,14 @@ export LIBCLANG_PATH=/opt/homebrew/opt/llvm/lib
 PATH=$(echo "$PATH" | tr ':' '\n' | grep -v '\.tegmentum/wsvm' | paste -sd: -)
 export PATH
 
+# wasmcm-cm-host-wamr's wamr-rust-sdk pulls a WAMR C source tree
+# whose top-level CMakeLists.txt targets `cmake_minimum_required(3.0)`.
+# Modern cmake (4.x on Homebrew) rejects that as a policy without
+# an explicit opt-in; setting CMAKE_POLICY_VERSION_MINIMUM=3.5
+# accepts the older minimum so the wamr build finishes. Discovered
+# during second-adapter arc Slice 3 landing (fea8ea748).
+export CMAKE_POLICY_VERSION_MINIMUM=3.5
+
 echo "wamr-env: LIBCLANG_PATH=$LIBCLANG_PATH"
 echo "wamr-env: PATH cleaned of .tegmentum/wsvm/*/bin"
+echo "wamr-env: CMAKE_POLICY_VERSION_MINIMUM=$CMAKE_POLICY_VERSION_MINIMUM"
