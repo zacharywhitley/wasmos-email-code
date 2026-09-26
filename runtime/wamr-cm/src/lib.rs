@@ -94,6 +94,8 @@ use wasmos_runtime_api::{
 };
 
 #[cfg(feature = "wamr-cm-sdk")]
+mod host_ctx;
+#[cfg(feature = "wamr-cm-sdk")]
 mod marshal;
 #[cfg(feature = "wamr-cm-sdk")]
 mod sdk;
@@ -730,5 +732,131 @@ mod sdk_tests {
         // the conformance fixture's initial=1 gets bumped by
         // canon-ABI scratch to 2). If we get S32(4), canon-ABI adds
         // 1 page regardless of declaration.
+    }
+
+    /// HostImports plumbing follow-on to Slice 3 (recon §"HostImports
+    /// plumbing answer" originally punted). Guest imports
+    /// `example:host/echo` with method `bump(v: u32) -> u32`; the
+    /// wamr-cm consumer registers a `HostCall` that returns
+    /// `v + 100`; guest `run(3)` calls host `bump(3)` and returns
+    /// 103.
+    ///
+    /// Fixture WAT matches `runtime/wasmtime/v48/tests/host_imports.rs`
+    /// so the two adapters exercise the SAME shape.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn host_import_handler_receives_guest_call() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::Arc;
+
+        use async_trait::async_trait;
+        use wasmos_runtime_api::{
+            wasi::WasiEnvironment, HostCall, HostImports,
+        };
+
+        const CALLER_COMPONENT_WAT: &str = r#"
+(component
+  (import "example:host/echo"
+    (instance $host
+      (export "bump" (func (param "v" u32) (result u32)))))
+
+  (core module $shim
+    (import "" "bump" (func $bump (param i32) (result i32)))
+    (func (export "run") (param i32) (result i32)
+      local.get 0
+      call $bump))
+
+  (core func $bump (canon lower (func $host "bump")))
+  (core instance $inst (instantiate $shim
+    (with "" (instance
+      (export "bump" (func $bump))))))
+
+  (func (export "run") (param "v" u32) (result u32)
+    (canon lift (core func $inst "run"))))
+"#;
+
+        struct BumpHandler {
+            calls: Arc<AtomicU32>,
+        }
+
+        #[async_trait]
+        impl HostCall for BumpHandler {
+            async fn call(
+                &self,
+                _ctx: &mut wasmos_runtime_api::HostCallContext<'_>,
+                method: &str,
+                args: Vec<wasmos_runtime_api::Value>,
+            ) -> wasmos_runtime_api::RuntimeResult<Vec<wasmos_runtime_api::Value>>
+            {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(method, "bump");
+                let arg = match args.as_slice() {
+                    [wasmos_runtime_api::Value::U32(n)] => *n,
+                    other => panic!("bump expected [U32(_)], got {other:?}"),
+                };
+                Ok(vec![wasmos_runtime_api::Value::U32(arg + 100)])
+            }
+        }
+
+        let rt = WamrCmRuntime::try_new().expect("wamr-cm init");
+        let bytes = bytes::Bytes::from(
+            wat::parse_str(CALLER_COMPONENT_WAT).expect("wat parse"),
+        );
+        let compiled = rt
+            .compile_component(
+                ComponentSource::Bytes {
+                    bytes,
+                    name: Some("caller".into()),
+                },
+                CompileOptions::default(),
+            )
+            .await
+            .expect("compile");
+
+        let calls = Arc::new(AtomicU32::new(0));
+        let imports = HostImports::new().register(
+            "example:host/echo",
+            Arc::new(BumpHandler {
+                calls: Arc::clone(&calls),
+            }),
+        );
+
+        let mut instance = rt
+            .instantiate(
+                &compiled,
+                ExecutionContext::new()
+                    .with_wasi(WasiEnvironment::sandboxed())
+                    .with_host_imports(imports),
+            )
+            .await
+            .expect("instantiate");
+
+        // Guest's `run(v)` calls host `bump(v)` which returns
+        // v + 100. First call proves the funcref-index reverse
+        // lookup + sync-in-async-out marshaling + arg roundtrip.
+        let results = instance
+            .call_export("run", &[wasmos_runtime_api::Value::U32(3)])
+            .await
+            .expect("call run(3)");
+        eprintln!("wamr-cm HostImports test: run(3) = {results:?}");
+        assert_eq!(
+            results,
+            vec![wasmos_runtime_api::Value::U32(103)],
+            "guest run(3) should have called host bump(3) which \
+             returns 103"
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "host handler should have been called exactly once"
+        );
+
+        // Second call — same handler, incrementing counter. Proves
+        // dispatch closures survive across call_export boundaries.
+        let results = instance
+            .call_export("run", &[wasmos_runtime_api::Value::U32(41)])
+            .await
+            .expect("call run(41)");
+        assert_eq!(results, vec![wasmos_runtime_api::Value::U32(141)]);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }

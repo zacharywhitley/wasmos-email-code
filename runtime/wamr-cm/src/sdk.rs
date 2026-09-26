@@ -39,15 +39,28 @@ use tokio::sync::oneshot;
 
 use wasmcm_cm_host_wamr::WamrPortableRuntime;
 use wasmcm_runtime::RuntimeError as WasmcmRuntimeError;
+// wasmcm-runtime-api types — used for compile/get_export/call.
 use wasmcm_runtime_api::{ComponentRuntime, ImportBag};
-use wasmos_runtime_api::error::{CapabilityError, CompilationError, MissingImportError};
+// wasmcm-runtime INTERNAL types — used to bypass provider.rs:115's
+// non-empty-bag refusal by calling `Runtime::instantiate_with_imports`
+// directly. Recon Risk #1 workaround: the provider trait's
+// instantiate refuses non-empty bags at this milestone; the
+// internal Runtime layer accepts the wider `ImportedInstance` map
+// shape.
+use wasmcm_runtime::{
+    HostCallbackDispatch as WrHostCallbackDispatch,
+    HostProviderId as WrHostProviderId, ImportedInstance as WrImportedInstance,
+};
 use wasmos_runtime_api::component::CompiledComponentImpl;
+use wasmos_runtime_api::error::{CapabilityError, CompilationError, MissingImportError};
+use wasmos_runtime_api::host_imports::{HostCall, HostCallContext};
 use wasmos_runtime_api::{
     CompiledComponent, ComponentSource, ExecutionContext, Instance, InstanceImpl, RuntimeError,
     RuntimeResult, Value,
 };
 
-use crate::marshal::{component_to_value, value_to_component};
+use crate::host_ctx::WamrCmHostCallCtx;
+use crate::marshal::{api_to_canonical, canonical_to_api, component_to_value, value_to_component};
 
 /// Classification of a wasmcm-side failure the worker returns.
 /// Preserves the variant across the mpsc channel so the caller can
@@ -154,6 +167,25 @@ enum Cmd {
     },
     Instantiate {
         component_id: Id,
+        /// HostImports plumbing (2026-09-26 Slice-3 follow-on).
+        /// Each entry is `(interface_name, HostCall handle)`; the
+        /// worker walks the component's declared imports, matches
+        /// each instance-typed import to a HostCall by name, and
+        /// builds an `ImportBag::add_host_callback` per match.
+        /// Missing required imports surface as
+        /// `SdkError::UnsatisfiedImport`.
+        ///
+        /// Empty vec = the pre-follow-on behaviour (empty
+        /// ImportBag). Preserves the Slice-3 fixture path.
+        host_imports: Vec<(String, Arc<dyn HostCall>)>,
+        /// Captured tokio runtime handle. The dispatch closures
+        /// live on the wamr-cm worker OS thread and need to
+        /// `.block_on(HostCall::call(...).await)` because
+        /// `HostCall::call` is `async`. The handle is captured on
+        /// the caller side (which owns the tokio context) and
+        /// carried across the channel so the worker can enter it
+        /// synchronously per-dispatch.
+        tokio_handle: tokio::runtime::Handle,
         resp: oneshot::Sender<Result<Id, SdkError>>,
     },
     CallExport {
@@ -276,8 +308,25 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
     // Populated at compile time (recon Risk #3 fix) so `imported_instance_names`
     // returns the same list v48 emits.
     let mut component_imports: BTreeMap<Id, Vec<String>> = BTreeMap::new();
-    let mut instances: BTreeMap<Id, wasmcm_runtime::provider::RuntimeInstanceHandle> =
-        BTreeMap::new();
+    // HostImports plumbing companion (Slice-3 follow-on): per
+    // instance-typed import, the ordered method-name list that the
+    // Instantiate command's dispatch closure uses for func-idx
+    // reverse lookup. Populated at compile time by
+    // `walk_imported_interface_methods` to avoid re-parsing on
+    // every instantiate.
+    let mut component_import_methods: BTreeMap<
+        Id,
+        std::collections::BTreeMap<String, Vec<String>>,
+    > = BTreeMap::new();
+    // Cached parsed `Arc<Component>` per id. Needed for the
+    // HostImports-plumbing path which calls
+    // `wasmcm_runtime::Runtime::instantiate_with_imports` directly
+    // (recon Risk #1: the provider trait's `instantiate` refuses
+    // non-empty ImportBags at this milestone). The empty-bag path
+    // still routes through the provider trait via
+    // `WamrPortableRuntime::instantiate` (component handle).
+    let mut component_ir: BTreeMap<Id, Arc<wasmcm_ir::Component>> = BTreeMap::new();
+    let mut instances: BTreeMap<Id, InstanceEntry> = BTreeMap::new();
     let mut next_component_id: Id = 1;
     let mut next_instance_id: Id = 1;
 
@@ -290,16 +339,18 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
                 // build. If either side rejects the bytes, we classify
                 // the error variant so the caller can produce the
                 // correct RuntimeError shape.
-                let import_names = match wasmcm_parser::parse(&bytes) {
-                    Ok(ir) => walk_imported_instance_names(&ir),
-                    Err(e) => {
-                        // Parse failure on our side maps 1:1 to
-                        // Compilation. Skip the WamrPortableRuntime call
-                        // since it would fail the same way.
-                        let _ = resp.send(Err(SdkError::Compilation(e.to_string())));
-                        continue;
-                    }
-                };
+                let (ir_arc, import_names, import_methods) =
+                    match wasmcm_parser::parse(&bytes) {
+                        Ok(ir) => {
+                            let names = walk_imported_instance_names(&ir);
+                            let methods = walk_imported_interface_methods(&ir);
+                            (Arc::new(ir), names, methods)
+                        }
+                        Err(e) => {
+                            let _ = resp.send(Err(SdkError::Compilation(e.to_string())));
+                            continue;
+                        }
+                    };
                 let out = runtime
                     .compile(&bytes)
                     .map(|handle| {
@@ -307,6 +358,8 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
                         next_component_id += 1;
                         components.insert(id, handle);
                         component_imports.insert(id, import_names.clone());
+                        component_import_methods.insert(id, import_methods);
+                        component_ir.insert(id, ir_arc);
                         CompiledEntry {
                             id,
                             imported_instance_names: import_names,
@@ -317,29 +370,82 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
             }
             Cmd::Instantiate {
                 component_id,
+                host_imports,
+                tokio_handle,
                 resp,
             } => {
-                let out: Result<Id, SdkError> = match components.get(&component_id) {
-                    Some(component) => {
-                        // Slice 3 fixture is import-free per recon
-                        // Risk #1. Empty ImportBag is the only shape
-                        // WamrPortableRuntime's provider trait
-                        // accepts without hitting provider.rs:115's
-                        // non-empty-bag refusal.
-                        let empty = ImportBag::new();
-                        runtime
-                            .instantiate(component, &empty)
-                            .map(|handle| {
-                                let id = next_instance_id;
-                                next_instance_id += 1;
-                                instances.insert(id, handle);
-                                id
-                            })
-                            .map_err(SdkError::from_wasmcm)
+                let out: Result<Id, SdkError> = if host_imports.is_empty() {
+                    // Empty-imports path: unchanged — route through
+                    // the provider trait via WamrPortableRuntime's
+                    // ComponentRuntime::instantiate with an empty
+                    // bag. Preserves the Slice-3 fixture shape.
+                    match components.get(&component_id) {
+                        Some(component) => {
+                            let empty = ImportBag::new();
+                            runtime
+                                .instantiate(component, &empty)
+                                .map(|handle| {
+                                    let id = next_instance_id;
+                                    next_instance_id += 1;
+                                    instances
+                                        .insert(id, InstanceEntry::ProviderHandle(handle));
+                                    id
+                                })
+                                .map_err(SdkError::from_wasmcm)
+                        }
+                        None => Err(SdkError::Other(format!(
+                            "no such component id: {component_id}"
+                        ))),
                     }
-                    None => Err(SdkError::Other(format!(
-                        "no such component id: {component_id}"
-                    ))),
+                } else {
+                    // Non-empty-imports path: bypass the provider
+                    // trait (which refuses non-empty bags at this
+                    // milestone, recon Risk #1) and call the inner
+                    // `Runtime::instantiate_with_imports` directly.
+                    // Needs the cached `Arc<Component>` we stashed
+                    // at compile time.
+                    let ir_opt = component_ir.get(&component_id).cloned();
+                    let methods_opt = component_import_methods.get(&component_id);
+                    match (ir_opt, methods_opt) {
+                        (Some(ir), Some(methods)) => {
+                            match build_wasmcm_import_map(
+                                &host_imports,
+                                methods,
+                                tokio_handle,
+                            ) {
+                                Ok(imports_map) => {
+                                    // Reach through to the inner
+                                    // Runtime<E> and call the M7
+                                    // entry that accepts non-empty
+                                    // bags.
+                                    let inner = runtime.portable_runtime_mut();
+                                    inner
+                                        .instantiate_with_imports(ir, imports_map)
+                                        .map(|inst| {
+                                            // Wrap the raw
+                                            // RuntimeInstance in the
+                                            // provider's
+                                            // RuntimeInstanceHandle
+                                            // shape so downstream
+                                            // get_export / call go
+                                            // through the same code
+                                            // path as the empty-bag
+                                            // route.
+                                            let handle = wrap_runtime_instance(inst);
+                                            let id = next_instance_id;
+                                            next_instance_id += 1;
+                                            instances.insert(id, handle);
+                                            id
+                                        })
+                                        .map_err(SdkError::from_wasmcm)
+                                }
+                                Err(e) => Err(e),
+                            }
+                        }
+                        _ => Err(SdkError::Other(format!(
+                            "no such component id or missing cached IR: {component_id}"
+                        ))),
+                    }
                 };
                 let _ = resp.send(out);
             }
@@ -349,13 +455,53 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
                 args,
                 resp,
             } => {
-                let out = match instances.get(&instance_id) {
-                    Some(instance) => match runtime.get_export(instance, &export) {
-                        Ok(func) => runtime
-                            .call(&func, &args)
-                            .map_err(SdkError::from_wasmcm),
-                        Err(e) => Err(SdkError::from_wasmcm(e)),
-                    },
+                let out = match instances.get_mut(&instance_id) {
+                    Some(InstanceEntry::ProviderHandle(handle)) => {
+                        // Empty-imports path — provider trait route.
+                        // Immutable-handle-based; safe to keep the
+                        // pre-follow-on shape.
+                        match runtime.get_export(handle, &export) {
+                            Ok(func) => runtime
+                                .call(&func, &args)
+                                .map_err(SdkError::from_wasmcm),
+                            Err(e) => Err(SdkError::from_wasmcm(e)),
+                        }
+                    }
+                    Some(InstanceEntry::Raw(instance)) => {
+                        // HostImports-plumbing path — direct
+                        // RuntimeInstance::call_export. Translates
+                        // args + results through wasmcm-canonical
+                        // (the shape RuntimeInstance uses; distinct
+                        // from wasmcm-runtime-api's ComponentValue
+                        // that the provider-trait layer expects).
+                        let canon_args_res: RuntimeResult<Vec<_>> = args
+                            .iter()
+                            .map(api_to_canonical)
+                            .collect();
+                        match canon_args_res {
+                            Ok(canon_args) => {
+                                let engine = runtime.portable_runtime_mut().engine_mut();
+                                match instance.call_export(engine, &export, &canon_args) {
+                                    Ok(canon_results) => {
+                                        let api_results: RuntimeResult<Vec<_>> =
+                                            canon_results
+                                                .iter()
+                                                .map(canonical_to_api)
+                                                .collect();
+                                        api_results.map_err(|e| {
+                                            SdkError::Other(format!(
+                                                "wamr-cm call_export result lift failed: {e}"
+                                            ))
+                                        })
+                                    }
+                                    Err(e) => Err(SdkError::from_wasmcm(e)),
+                                }
+                            }
+                            Err(e) => Err(SdkError::Other(format!(
+                                "wamr-cm call_export arg lower failed: {e}"
+                            ))),
+                        }
+                    }
                     None => Err(SdkError::Other(format!(
                         "no such instance id: {instance_id}"
                     ))),
@@ -365,6 +511,8 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
             Cmd::DropComponent(id) => {
                 components.remove(&id);
                 component_imports.remove(&id);
+                component_import_methods.remove(&id);
+                component_ir.remove(&id);
             }
             Cmd::DropInstance(id) => {
                 instances.remove(&id);
@@ -401,6 +549,259 @@ fn walk_imported_instance_names(ir: &wasmcm_ir::Component) -> Vec<String> {
     names.sort();
     names.dedup();
     names
+}
+
+/// HostImports plumbing companion to [`walk_imported_instance_names`]:
+/// build a per-interface `Vec<String>` of method names in
+/// declaration order (that ordering IS the func-idx numbering
+/// wasmcm-runtime's `HostCallbackDispatch` uses, per the recon).
+///
+/// Reverse-lookup shape: `func_idx N` → `interface_methods[iface][N]`
+/// gives the wasmos-side WIT method name to hand to
+/// `HostCall::call(iface, method, args, ctx)`.
+///
+/// Interfaces whose type doesn't resolve (a type alias chain we
+/// don't handle here) map to an empty vec — the eventual dispatch
+/// will fail with `IndexOutOfBounds`-style error rather than
+/// misdispatch. The Slice-3 fixture range is direct
+/// `TypeDef::Instance` bodies via `Origin::Definition`.
+pub(crate) fn walk_imported_interface_methods(
+    ir: &wasmcm_ir::Component,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut out: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+    for imp in &ir.imports {
+        let wasmcm_ir::ExternType::Instance(type_idx) = imp.ty else {
+            continue;
+        };
+        let name = imp.name.name.to_string();
+        let methods = resolve_instance_type_methods(ir, type_idx);
+        out.insert(name, methods);
+    }
+    out
+}
+
+/// An instance entry — either from the provider-trait path
+/// (empty imports) or the raw internal Runtime path (non-empty
+/// imports). The two paths return different container shapes for
+/// legacy reasons (provider trait wraps in a public handle;
+/// internal Runtime returns raw RuntimeInstance).
+///
+/// CallExport branches on this to dispatch through the right
+/// path — but ultimately the SAME `RuntimeInstance::call_export`
+/// implementation runs on both, so behaviour matches.
+pub(crate) enum InstanceEntry {
+    /// Provider-trait handle. Compile→instantiate produced this
+    /// via `WamrPortableRuntime::instantiate` (empty ImportBag).
+    ProviderHandle(wasmcm_runtime::provider::RuntimeInstanceHandle),
+    /// Raw `RuntimeInstance` produced by
+    /// `Runtime::instantiate_with_imports`. HostImports-plumbing
+    /// path (recon Risk #1 workaround).
+    Raw(wasmcm_runtime::RuntimeInstance),
+}
+
+/// Wrap a raw `RuntimeInstance` in the enum variant CallExport
+/// dispatches on. Kept as a fn for symmetry — the enum variant
+/// is trivial to construct inline but the fn makes the callsite's
+/// intent explicit.
+fn wrap_runtime_instance(inst: wasmcm_runtime::RuntimeInstance) -> InstanceEntry {
+    InstanceEntry::Raw(inst)
+}
+
+/// Translate wasmos-side host_imports + method-name tables into
+/// the wasmcm_runtime-internal `ImportedInstance::HostCallback`
+/// map shape that `Runtime::instantiate_with_imports` accepts.
+///
+/// Sibling to the (removed) `build_import_bag` — this bypasses
+/// the wasmcm-runtime-api layer's `HostCallbackError` /
+/// `HostProviderId` newtypes in favour of the internal
+/// `wasmcm_runtime::{HostCallbackDispatch, HostProviderId,
+/// ImportedInstance}` shapes.
+fn build_wasmcm_import_map(
+    host_imports: &[(String, Arc<dyn HostCall>)],
+    import_methods: &std::collections::BTreeMap<String, Vec<String>>,
+    tokio_handle: tokio::runtime::Handle,
+) -> Result<std::collections::BTreeMap<String, WrImportedInstance<'static>>, SdkError> {
+    let host_by_name: std::collections::BTreeMap<&str, &Arc<dyn HostCall>> = host_imports
+        .iter()
+        .map(|(k, v)| (k.as_str(), v))
+        .collect();
+    for iface in import_methods.keys() {
+        if !host_by_name.contains_key(iface.as_str()) {
+            return Err(SdkError::UnsatisfiedImport(iface.clone()));
+        }
+    }
+
+    let mut map: std::collections::BTreeMap<String, WrImportedInstance<'static>> =
+        std::collections::BTreeMap::new();
+
+    for (idx, (iface_name, host_call)) in host_imports.iter().enumerate() {
+        let Some(method_names) = import_methods.get(iface_name).cloned() else {
+            continue;
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let num_funcs = method_names.len() as u32;
+        let provider_id = WrHostProviderId(idx as u32);
+        let dispatch = build_wasmcm_dispatch(
+            iface_name.clone(),
+            method_names,
+            host_call.clone(),
+            tokio_handle.clone(),
+        );
+        map.insert(
+            iface_name.clone(),
+            WrImportedInstance::HostCallback {
+                provider_id,
+                num_funcs,
+                dispatch,
+                memory: None,
+            },
+        );
+    }
+    Ok(map)
+}
+
+/// Build a `wasmcm_runtime::HostCallbackDispatch` closure. Same
+/// shape as `build_host_callback_dispatch` below (which targets
+/// the API layer's shape) but returns wasmcm-runtime's
+/// `RuntimeError` directly.
+fn build_wasmcm_dispatch(
+    iface_name: String,
+    method_names: Vec<String>,
+    host_call: Arc<dyn HostCall>,
+    tokio_handle: tokio::runtime::Handle,
+) -> WrHostCallbackDispatch {
+    // The closure signature uses wasmcm_canonical::ComponentValue
+    // (that's the type wasmcm_runtime::HostCallbackDispatch expects
+    // at call sites like `RuntimeInstance::call_export_core`). Our
+    // wasmos-side HostCall uses wasmos Value; we translate through
+    // wasmcm-runtime-api's ComponentValue (via wamr-cm's own
+    // marshal module) plus the api↔canonical translator.
+    use wasmcm_canonical::ComponentValue as CanonicalValue;
+    Arc::new(
+        move |func_idx: u32, args: &[CanonicalValue]| -> Result<Vec<CanonicalValue>, WasmcmRuntimeError> {
+            let method = method_names.get(func_idx as usize).ok_or_else(|| {
+                WasmcmRuntimeError::Unsupported(format!(
+                    "wamr-cm dispatch: func_idx {func_idx} out of range \
+                     for interface {iface_name:?} (has {} methods)",
+                    method_names.len()
+                ))
+            })?;
+
+            // canonical → api → wasmos Value
+            let mut wasmos_args: Vec<Value> = Vec::with_capacity(args.len());
+            for (i, arg) in args.iter().enumerate() {
+                let api_val = canonical_to_api(arg).map_err(|e| {
+                    WasmcmRuntimeError::Unsupported(format!(
+                        "wamr-cm dispatch: arg #{i} canonical→api for \
+                         {iface_name}.{method}: {e}"
+                    ))
+                })?;
+                let wasmos_val = component_to_value(&api_val).map_err(|e| {
+                    WasmcmRuntimeError::Unsupported(format!(
+                        "wamr-cm dispatch: arg #{i} api→wasmos for \
+                         {iface_name}.{method}: {e}"
+                    ))
+                })?;
+                wasmos_args.push(wasmos_val);
+            }
+
+            // block_on the async HostCall::call — sync-in-async-out
+            // hop the recon §"HostImports plumbing answer" prescribes.
+            let host_call_ref = host_call.clone();
+            let iface_for_call = iface_name.clone();
+            let method_for_call = method.clone();
+            let handle_ref = tokio_handle.clone();
+            let call_result: RuntimeResult<Vec<Value>> = handle_ref.block_on(async move {
+                let mut ctx_impl = WamrCmHostCallCtx;
+                let mut ctx = HostCallContext::new(&mut ctx_impl);
+                host_call_ref
+                    .call(&mut ctx, &method_for_call, wasmos_args)
+                    .await
+            });
+            let results = call_result.map_err(|e| {
+                WasmcmRuntimeError::Unsupported(format!(
+                    "wamr-cm dispatch: {iface_for_call}.{method} \
+                     handler failed: {e}"
+                ))
+            })?;
+
+            // wasmos Value → api → canonical
+            let mut out: Vec<CanonicalValue> = Vec::with_capacity(results.len());
+            for (i, v) in results.iter().enumerate() {
+                let api_val = value_to_component(v).map_err(|e| {
+                    WasmcmRuntimeError::Unsupported(format!(
+                        "wamr-cm dispatch: result #{i} wasmos→api for \
+                         {iface_name}.{method}: {e}"
+                    ))
+                })?;
+                let canon_val = api_to_canonical(&api_val).map_err(|e| {
+                    WasmcmRuntimeError::Unsupported(format!(
+                        "wamr-cm dispatch: result #{i} api→canonical for \
+                         {iface_name}.{method}: {e}"
+                    ))
+                })?;
+                out.push(canon_val);
+            }
+            Ok(out)
+        },
+    )
+}
+
+/// Resolve an instance-typed `TypeIdx` to its exported method-name
+/// list (in wire order). Mirrors the `pub(crate)`
+/// `wasmcm_runtime::interface_slot::extract_iface_func_names`
+/// helper — reimplemented here because that helper isn't
+/// accessible to downstream crates.
+///
+/// Only the `Origin::Definition` case is walked: the type was
+/// introduced by an inline `type` declaration in this component
+/// (the common case for wasi-style / example-fixture imports).
+/// Alias / re-import chains resolve to an empty vec — a Slice-4
+/// follow-on when a workload hits them.
+fn resolve_instance_type_methods(
+    ir: &wasmcm_ir::Component,
+    type_idx: wasmcm_ir::TypeIdx,
+) -> Vec<String> {
+    // `TypeIdx` is a producer-order index into `types_by_idx`
+    // (introducing-space), which for `Origin::Definition(N)`
+    // points at `types[N]` (the raw TypeDef). Other origins
+    // (Import / Alias) are Slice-4 follow-ons.
+    // Synthetic TypeIdx entries live in `synthetic_type_store`, not
+    // the wire-parsed types_by_idx — Slice-4 follow-on. Slice-3
+    // wamr-cm import fixtures use plain wire-parsed types.
+    if type_idx.is_synthetic() {
+        return Vec::new();
+    }
+    let raw = type_idx.0;
+    let resolved = ir.types_by_idx.get(raw as usize).copied();
+    let type_def_idx = match resolved.map(|r| r.origin) {
+        Some(wasmcm_ir::Origin::Definition(n)) => n as usize,
+        _ => return Vec::new(),
+    };
+    let Some(td) = ir.types.get(type_def_idx) else {
+        return Vec::new();
+    };
+    let wasmcm_ir::TypeDef::Instance(body) = td else {
+        return Vec::new();
+    };
+    let mut methods: Vec<String> = Vec::new();
+    for decl in body.decls.iter() {
+        let wasmcm_ir::InstanceTypeDecl::Export { name, ty } = decl else {
+            continue;
+        };
+        let wasmcm_ir::ComponentTypeExtern::Func(_) = ty else {
+            continue;
+        };
+        // `name` is a StringId — resolve via the component's
+        // string table. Missing entries would be a parser bug;
+        // skip defensively rather than panic.
+        let Some(method_name) = ir.strings.get(*name) else {
+            continue;
+        };
+        methods.push(method_name.to_string());
+    }
+    methods
 }
 
 // ── wasmos-runtime-api CompiledComponent impl ────────────────────
@@ -560,22 +961,24 @@ pub(crate) async fn compile_component(
 }
 
 /// SDK-side `instantiate`: recover the wamr-cm component id, send
-/// `Cmd::Instantiate` with empty ImportBag (per recon Risk #1).
+/// `Cmd::Instantiate` with an `ImportBag` built from
+/// `context.host_imports` (2026-09-26 HostImports-plumbing
+/// follow-on to Slice 3's original empty-bag punt).
+///
+/// Host_imports flow:
+/// - Empty `context.host_imports` → empty `ImportBag` (Slice 3
+///   fixture path — behavior unchanged).
+/// - Non-empty → worker walks the component's declared
+///   instance-typed imports, matches each to a HostCall by
+///   interface name, builds a `HostCallback` per match with a
+///   dispatch closure routing func-idx → method-name → wasmos
+///   `HostCall::call(...)`. See `build_import_bag` in this file
+///   for the wiring.
 pub(crate) async fn instantiate(
     worker: &WorkerHandle,
     component: &CompiledComponent,
     context: ExecutionContext,
 ) -> RuntimeResult<Instance> {
-    // Non-empty host_imports = a workload asking for HostImports
-    // plumbing that Slice 3 explicitly punts (recon §"HostImports
-    // plumbing answer"). Surface as CapabilityUnavailable so the
-    // consumer's guard sees the miss rather than a silent no-op.
-    if !context.host_imports.is_empty() {
-        return Err(RuntimeError::CapabilityUnavailable(CapabilityError::new(
-            wasmos_runtime_api::capability::well_known::WASM_COMPONENT_MODEL,
-            Vec::new(),
-        )));
-    }
     let component_impl = component.as_any().downcast_ref::<WamrCmCompiledComponent>();
     let wc = match component_impl {
         Some(wc) => wc,
@@ -585,9 +988,52 @@ pub(crate) async fn instantiate(
             ));
         }
     };
+    // Flatten HostImports to a Vec<(String, Arc<dyn HostCall>)>
+    // that survives the mpsc hop. Vec is convenient because we
+    // don't require map-lookup on the worker side — the worker
+    // iterates for provider-id assignment + method-list matching.
+    let host_imports: Vec<(String, Arc<dyn HostCall>)> = context
+        .host_imports
+        .iter()
+        .map(|(iface, handler)| (iface.to_string(), handler.clone()))
+        .collect();
+    // Capture the tokio runtime handle NOW (caller side, still in
+    // async context) so the worker's dispatch closures can enter
+    // it later. If the caller isn't inside a tokio runtime, this
+    // returns an error — surface it as a wamr-cm-side setup
+    // failure rather than crash the worker.
+    let tokio_handle = if host_imports.is_empty() {
+        // Placeholder handle — worker won't call .block_on when the
+        // bag is empty. Reach for current handle only when needed;
+        // fabricate a dummy that never gets used.
+        match tokio::runtime::Handle::try_current() {
+            Ok(h) => h,
+            Err(_) => {
+                // No tokio context AND empty host_imports = fine;
+                // give the worker something valid (a fresh
+                // single-thread runtime handle it never uses).
+                // Building a Runtime just to grab its handle is
+                // wasteful; instead pass the current handle if
+                // present or synthesize one on-demand — for the
+                // no-imports fast path we skip this branch (worker
+                // never touches the handle).
+                fabricate_never_used_handle()?
+            }
+        }
+    } else {
+        tokio::runtime::Handle::try_current().map_err(|e| {
+            RuntimeError::msg(format!(
+                "wamr-cm instantiate: host_imports present but no \
+                 tokio runtime in scope: {e}. Wrap the caller in \
+                 `#[tokio::main]` or spawn on a Runtime handle."
+            ))
+        })?
+    };
     let (tx, rx) = oneshot::channel();
     worker.send(Cmd::Instantiate {
         component_id: wc.id,
+        host_imports,
+        tokio_handle,
         resp: tx,
     })?;
     let id = rx
@@ -600,4 +1046,33 @@ pub(crate) async fn instantiate(
         worker: worker.clone(),
     });
     Ok(Instance::from_impl(inner))
+}
+
+/// Fabricate a tokio runtime handle when the caller isn't in a
+/// tokio context AND the worker won't actually use it (empty
+/// host_imports case).
+///
+/// Creates a fresh single-thread runtime, keeps it alive via a
+/// leaked `Box` (justified: this path is exceedingly rare — a
+/// caller with no host_imports NOT in a tokio context — and the
+/// runtime is process-lifetime OK; the leak amounts to one
+/// idle runtime per unusual caller which is bounded in practice).
+///
+/// A cleaner design would restructure `Cmd::Instantiate` to make
+/// `tokio_handle` `Option<Handle>` and thread the None through to
+/// the worker's dispatch site. Deferred to a follow-on because
+/// this path isn't reached by any current consumer (every wamr-cm
+/// caller today is a tokio test).
+fn fabricate_never_used_handle() -> RuntimeResult<tokio::runtime::Handle> {
+    use std::sync::OnceLock;
+    static FALLBACK: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    let rt = FALLBACK.get_or_init(|| {
+        // If this fails, panicking is the right call — we're in a
+        // process-startup path with no way to recover.
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("wamr-cm fallback tokio runtime init")
+    });
+    Ok(rt.handle().clone())
 }

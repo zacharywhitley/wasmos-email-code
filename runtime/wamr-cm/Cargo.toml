@@ -45,6 +45,7 @@ wamr-cm-sdk = [
     "wasmcm-cm-host-wamr/wamr",
     "dep:wasmcm-runtime",
     "dep:wasmcm-runtime-api",
+    "dep:wasmcm-canonical",
     "dep:wasmcm-parser",
     "dep:wasmcm-ir",
     "dep:tokio",
@@ -63,6 +64,13 @@ wasmcm-cm-host-wamr = { path = "../../wasm-cm/hosts/wamr-cm", optional = true }
 # builds ImportBag values on our side.
 wasmcm-runtime = { path = "../../wasm-cm/crates/wasmcm-runtime", optional = true }
 wasmcm-runtime-api = { path = "../../wasm-cm/crates/wasmcm-runtime-api", optional = true }
+# HostImports-plumbing follow-on (2026-09-26): the internal
+# `wasmcm_runtime::Runtime::instantiate_with_imports` path
+# (recon Risk #1 bypass) requires canonical-ABI ComponentValue
+# shape at its call_export boundary — different from the
+# wasmcm-runtime-api's ComponentValue used at the ComponentRuntime
+# trait layer. Pull wasmcm-canonical directly for the translator.
+wasmcm-canonical = { path = "../../wasm-cm/crates/wasmcm-canonical", optional = true }
 # Slice 4 friction-ledger entry #3 closed: worker walks a parsed
 # `wasmcm_ir::Component` at compile time to enumerate imported
 # instance names for `CompiledComponentImpl::imported_instance_names`.

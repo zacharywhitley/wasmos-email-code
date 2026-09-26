@@ -268,15 +268,34 @@ its `#[ignore]` message. Flip it off when #6 closes.
   numeric handles; the trait wants `Value::Resource { store_id,
   handle_id }`. Mapping likely straightforward but needs
   verification.
-- **HostImports plumbing.** The `HostImports` composite installs
+- **HostImports plumbing.** ~~The `HostImports` composite installs
   wasmtime-shaped closures on wasmtime; on WAMR-CM it needs to
   route through wasmcm-runtime's hostcall mechanism. This is
-  probably the largest slice-3 risk item.
+  probably the largest slice-3 risk item.~~ **CLOSED
+  2026-09-26 evening** as a Slice-3 follow-on: `Cmd::Instantiate`
+  now carries `Vec<(String, Arc<dyn HostCall>)>` + a
+  `tokio::runtime::Handle`; the worker walks the parsed
+  `wasmcm_ir::Component`'s instance-typed imports, matches each
+  interface name to a HostCall, and builds a
+  `wasmcm_runtime::ImportedInstance::HostCallback` per interface
+  whose dispatch closure funcref-indexes to a WIT method name
+  and block_ons the async `HostCall::call(...)`. Bypasses the
+  provider-trait's non-empty-bag refusal (recon Risk #1) by
+  calling `Runtime::instantiate_with_imports` directly through
+  `WamrPortableRuntime::portable_runtime_mut()`. Test:
+  `runtime/wamr-cm/src/lib.rs::sdk_tests::
+  host_import_handler_receives_guest_call` — guest `run(3)`
+  imports `example:host/echo/bump(v: u32) -> u32`, handler
+  returns `v + 100`; result `U32(103)`, call count 2 after
+  two invocations. Same WAT fixture as
+  `runtime/wasmtime/v48/tests/host_imports.rs` so the two
+  adapters exercise the same shape.
 - **Async model.** WAMR is a sync engine. `Runtime` trait is
   async; the WAMR core adapter (Session 2) resolved this with
-  `Handle::block_on`. Same shape probably works for CM but needs
-  verification when wasmcm-runtime host-call dispatch enters
-  the picture.
+  `Handle::block_on`. Same shape works for CM's HostImports
+  plumbing — dispatch closures capture the caller-side tokio
+  runtime handle and `.block_on()` the async `HostCall::call`.
+  Verified in the HostImports test above.
 
 ## Post-arc invariant
 

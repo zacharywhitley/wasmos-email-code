@@ -217,6 +217,218 @@ pub fn component_to_value(cv: &ComponentValue) -> RuntimeResult<Value> {
     })
 }
 
+// ── wasmcm-runtime-api ↔ wasmcm-canonical translators ────────────
+//
+// Two ComponentValue types exist in the wasm-cm stack:
+//
+//   - `wasmcm_runtime_api::ComponentValue` — the trait-boundary
+//     shape returned by `ComponentRuntime::call` and consumed by
+//     the HostImports plumbing's wasmos-side interface.
+//   - `wasmcm_canonical::ComponentValue` — the canonical-ABI
+//     representation the `wasmcm_runtime::Runtime::instantiate_
+//     with_imports` + `RuntimeInstance::call_export` +
+//     `wasmcm_runtime::HostCallbackDispatch` all take.
+//
+// wamr-cm's HostImports-plumbing follow-on bypasses the provider
+// trait (which refuses non-empty ImportBags) and calls the
+// internal `Runtime::instantiate_with_imports` directly — so it
+// needs canonical-shape values at those boundaries. These
+// translators are the same shape as `wasmcm_runtime::provider::
+// {api_to_canonical, canonical_to_api}` (which are `pub(crate)`
+// and not accessible to downstream crates); duplicated here with
+// the primitive + string + list + record + tuple + option +
+// result + enum + flags variants Slice-3 fixtures need. Own /
+// Borrow / Bytes deliberately unsupported (Slice-3 punt; friction-
+// ledger entry when a workload asks).
+
+use wasmcm_canonical::ComponentValue as CanonicalValue;
+
+/// Convert `wasmcm_runtime_api::ComponentValue` →
+/// `wasmcm_canonical::ComponentValue`. Mirror of
+/// `wasmcm_runtime::provider::api_to_canonical` (pub(crate) there,
+/// duplicated here for wamr-cm's HostImports-plumbing path).
+pub(crate) fn api_to_canonical(v: &ComponentValue) -> RuntimeResult<CanonicalValue> {
+    Ok(match v {
+        ComponentValue::Bool(x) => CanonicalValue::Bool(*x),
+        ComponentValue::S8(x) => CanonicalValue::S8(*x),
+        ComponentValue::U8(x) => CanonicalValue::U8(*x),
+        ComponentValue::S16(x) => CanonicalValue::S16(*x),
+        ComponentValue::U16(x) => CanonicalValue::U16(*x),
+        ComponentValue::S32(x) => CanonicalValue::S32(*x),
+        ComponentValue::U32(x) => CanonicalValue::U32(*x),
+        ComponentValue::S64(x) => CanonicalValue::S64(*x),
+        ComponentValue::U64(x) => CanonicalValue::U64(*x),
+        ComponentValue::F32(x) => CanonicalValue::F32(*x),
+        ComponentValue::F64(x) => CanonicalValue::F64(*x),
+        ComponentValue::Char(x) => CanonicalValue::Char(*x),
+        ComponentValue::String(x) => CanonicalValue::Str(x.clone()),
+        ComponentValue::List(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(api_to_canonical(item)?);
+            }
+            CanonicalValue::List(out)
+        }
+        ComponentValue::Record(fields) => {
+            let mut out = Vec::with_capacity(fields.len());
+            for (name, val) in fields {
+                out.push((name.clone(), api_to_canonical(val)?));
+            }
+            CanonicalValue::Record(out)
+        }
+        ComponentValue::Tuple(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(api_to_canonical(item)?);
+            }
+            CanonicalValue::Tuple(out)
+        }
+        ComponentValue::Option(inner) => match inner {
+            Some(p) => CanonicalValue::Option(Some(Box::new(api_to_canonical(p)?))),
+            None => CanonicalValue::Option(None),
+        },
+        ComponentValue::Result(r) => {
+            let mapped = match r {
+                Ok(Some(p)) => Ok(Some(Box::new(api_to_canonical(p)?))),
+                Ok(None) => Ok(None),
+                Err(Some(p)) => Err(Some(Box::new(api_to_canonical(p)?))),
+                Err(None) => Err(None),
+            };
+            CanonicalValue::Result(mapped)
+        }
+        ComponentValue::Enum { case, case_index } => CanonicalValue::Enum {
+            case: case.clone(),
+            case_index: *case_index,
+        },
+        ComponentValue::Flags(labels) => CanonicalValue::Flags(labels.clone()),
+        ComponentValue::Variant {
+            case,
+            case_index,
+            payload,
+        } => {
+            let payload = match payload {
+                Some(p) => Some(Box::new(api_to_canonical(p)?)),
+                None => None,
+            };
+            CanonicalValue::Variant {
+                case: case.clone(),
+                case_index: *case_index,
+                payload,
+            }
+        }
+        // Own / Borrow: Slice-3 punts host-minted handles on the
+        // wamr-cm import path (recon §"Value::Resource marshaling").
+        // The wasmcm-runtime provider layer refuses these at the
+        // call boundary too — matching that shape here.
+        ComponentValue::Own(_) | ComponentValue::Borrow(_) => {
+            return Err(RuntimeError::msg(
+                "wamr-cm api_to_canonical: resource handles (own/borrow) \
+                 are Slice-3 punted; file a friction-ledger entry when a \
+                 workload needs them",
+            ));
+        }
+        other => {
+            return Err(RuntimeError::msg(format!(
+                "wamr-cm api_to_canonical: unsupported variant {other:?} — \
+                 Slice-3 scope is primitives + string + list + record + \
+                 tuple + option + result + enum + flags + variant"
+            )));
+        }
+    })
+}
+
+/// Reverse of [`api_to_canonical`]. Same coverage.
+pub(crate) fn canonical_to_api(v: &CanonicalValue) -> RuntimeResult<ComponentValue> {
+    Ok(match v {
+        CanonicalValue::Bool(x) => ComponentValue::Bool(*x),
+        CanonicalValue::S8(x) => ComponentValue::S8(*x),
+        CanonicalValue::U8(x) => ComponentValue::U8(*x),
+        CanonicalValue::S16(x) => ComponentValue::S16(*x),
+        CanonicalValue::U16(x) => ComponentValue::U16(*x),
+        CanonicalValue::S32(x) => ComponentValue::S32(*x),
+        CanonicalValue::U32(x) => ComponentValue::U32(*x),
+        CanonicalValue::S64(x) => ComponentValue::S64(*x),
+        CanonicalValue::U64(x) => ComponentValue::U64(*x),
+        CanonicalValue::F32(x) => ComponentValue::F32(*x),
+        CanonicalValue::F64(x) => ComponentValue::F64(*x),
+        CanonicalValue::Char(x) => ComponentValue::Char(*x),
+        CanonicalValue::Str(x) => ComponentValue::String(x.clone()),
+        CanonicalValue::List(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(canonical_to_api(item)?);
+            }
+            ComponentValue::List(out)
+        }
+        // ADR-018 Option B: canonical `Bytes` is a flat list<u8>.
+        // Materialise as `List(Vec<U8>)` for the api boundary —
+        // matches the wasmcm_runtime provider's lift shape.
+        CanonicalValue::Bytes(bytes) => {
+            let mut out = Vec::with_capacity(bytes.len());
+            for b in bytes.iter() {
+                out.push(ComponentValue::U8(*b));
+            }
+            ComponentValue::List(out)
+        }
+        CanonicalValue::Record(fields) => {
+            let mut out = Vec::with_capacity(fields.len());
+            for (name, val) in fields {
+                out.push((name.clone(), canonical_to_api(val)?));
+            }
+            ComponentValue::Record(out)
+        }
+        CanonicalValue::Tuple(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(canonical_to_api(item)?);
+            }
+            ComponentValue::Tuple(out)
+        }
+        CanonicalValue::Option(inner) => match inner {
+            Some(p) => ComponentValue::Option(Some(Box::new(canonical_to_api(p)?))),
+            None => ComponentValue::Option(None),
+        },
+        CanonicalValue::Result(r) => {
+            let mapped = match r {
+                Ok(Some(p)) => Ok(Some(Box::new(canonical_to_api(p)?))),
+                Ok(None) => Ok(None),
+                Err(Some(p)) => Err(Some(Box::new(canonical_to_api(p)?))),
+                Err(None) => Err(None),
+            };
+            ComponentValue::Result(mapped)
+        }
+        CanonicalValue::Enum { case, case_index } => ComponentValue::Enum {
+            case: case.clone(),
+            case_index: *case_index,
+        },
+        CanonicalValue::Flags(labels) => ComponentValue::Flags(labels.clone()),
+        CanonicalValue::Variant {
+            case,
+            case_index,
+            payload,
+        } => {
+            let payload = match payload {
+                Some(p) => Some(Box::new(canonical_to_api(p)?)),
+                None => None,
+            };
+            ComponentValue::Variant {
+                case: case.clone(),
+                case_index: *case_index,
+                payload,
+            }
+        }
+        CanonicalValue::Own(h) => ComponentValue::Own(h.0),
+        CanonicalValue::Borrow(h) => ComponentValue::Borrow(h.0),
+        other => {
+            return Err(RuntimeError::msg(format!(
+                "wamr-cm canonical_to_api: unsupported variant {other:?} — \
+                 Slice-3 scope is primitives + string + list + record + \
+                 tuple + option + result + enum + flags + variant + bytes"
+            )));
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
