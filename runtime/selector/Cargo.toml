@@ -65,9 +65,19 @@ wasmtime-edge = [
 # time by the compile_error alternation in src/lib.rs.
 sync-facade = ["wasmos-runtime-wasmtime-v48?/sync-facade"]
 
+# WAMR-CM adapter — component-model on top of wamrx + wasmcm-
+# runtime (second-adapter arc Slice 5, docs/design/runtime-abstraction/
+# second-adapter-arc.md). Async-only today (no sync-facade — the
+# `sync-facade` compile_error alternation catches the mix).
+# Requires WAMR C toolchain; on Apple Silicon source
+# scripts/wamr-env.sh first. Not yet §6.5 authorisation-gated
+# because wamr-cm is architecturally the sanctioned facade
+# alternative (the whole point of §25 falsification).
+wamr-cm = ["dep:wasmos-runtime-wamr-cm", "wasmos-runtime-wamr-cm?/wamr-cm-sdk"]
+
 # Future feature flags corresponding to future adapters:
 #
-# wamr    = ["dep:wasmos-runtime-wamr"]     # WAMR adapter
+# wamr    = ["dep:wasmos-runtime-wamr"]     # WAMR adapter (core-Wasm only)
 # browser = ["dep:wasmos-runtime-browser"]  # browser JS adapter
 # endive  = ["dep:wasmos-runtime-endive"]   # Endive adapter
 
@@ -82,6 +92,7 @@ wasmos-runtime-api = { workspace = true }
 # one selected" invariant via the assertion in src/lib.rs.
 wasmos-runtime-wasmtime-v48 = { workspace = true, optional = true }
 wasmos-runtime-wasmtime-edge = { workspace = true, optional = true }
+wasmos-runtime-wamr-cm = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The executable specification — same crate every adapter tests

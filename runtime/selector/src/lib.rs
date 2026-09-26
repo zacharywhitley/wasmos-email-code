@@ -50,12 +50,16 @@
 // When adding a new adapter feature: (1) add it to the "at least one"
 // alternation below, (2) add every 2-combination to the mutex
 // alternation below.
-#[cfg(not(any(feature = "wasmtime-lts", feature = "wasmtime-edge")))]
+#[cfg(not(any(
+    feature = "wasmtime-lts",
+    feature = "wasmtime-edge",
+    feature = "wamr-cm"
+)))]
 compile_error!(
     "wasmos-runtime-select: at least one adapter feature must be enabled. \
-     Enable exactly one of: `wasmtime-lts` (default), `wasmtime-edge`. Future: \
-     `wamr`, `browser`, `endive` — see the adapter-development guide at \
-     docs/design/runtime-abstraction/ADAPTER_GUIDE.md."
+     Enable exactly one of: `wasmtime-lts` (default), `wasmtime-edge`, `wamr-cm`. \
+     Future: `wamr` (core-Wasm only), `browser`, `endive` — see the \
+     adapter-development guide at docs/design/runtime-abstraction/ADAPTER_GUIDE.md."
 );
 
 #[cfg(all(feature = "wasmtime-lts", feature = "wasmtime-edge"))]
@@ -65,6 +69,21 @@ compile_error!(
      adapters ship distinct wasmtime versions (or will, once wasmtime \
      49+ lands and edge bumps first). Enabling both would leave the \
      `SelectedRuntime` type alias ambiguous."
+);
+
+#[cfg(all(feature = "wasmtime-lts", feature = "wamr-cm"))]
+compile_error!(
+    "wasmos-runtime-select: select exactly ONE adapter feature. \
+     `wasmtime-lts` and `wamr-cm` are mutually exclusive — they are \
+     distinct engine implementations, and enabling both would leave the \
+     `SelectedRuntime` type alias ambiguous. §25 falsification is proven \
+     by BUILDING each adapter separately, not by enabling both at once."
+);
+
+#[cfg(all(feature = "wasmtime-edge", feature = "wamr-cm"))]
+compile_error!(
+    "wasmos-runtime-select: select exactly ONE adapter feature. \
+     `wasmtime-edge` and `wamr-cm` are mutually exclusive."
 );
 
 // Re-export the runtime-api entry points so consumers only import
@@ -95,6 +114,14 @@ pub type SelectedRuntime = wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
 #[cfg(feature = "wasmtime-edge")]
 pub type SelectedRuntime = wasmos_runtime_wasmtime_edge::WasmtimeEdgeRuntime;
 
+/// See [`SelectedRuntime`] — the `wamr-cm` variant. Component-
+/// model over `wamrx` + `wasmcm-runtime` + `WamrPortableRuntime`.
+/// Second-adapter arc landing
+/// (docs/design/runtime-abstraction/second-adapter-arc.md);
+/// closes proposal §25 Test E.
+#[cfg(feature = "wamr-cm")]
+pub type SelectedRuntime = wasmos_runtime_wamr_cm::WamrCmRuntime;
+
 /// A short label describing which adapter was selected. Consumers
 /// use this only for diagnostics; behaviour is dictated by the
 /// [`Runtime`] trait, not by this string.
@@ -104,6 +131,10 @@ pub const SELECTED_ADAPTER_LABEL: &str = "wasmtime-lts";
 /// See [`SELECTED_ADAPTER_LABEL`].
 #[cfg(feature = "wasmtime-edge")]
 pub const SELECTED_ADAPTER_LABEL: &str = "wasmtime-edge";
+
+/// See [`SELECTED_ADAPTER_LABEL`].
+#[cfg(feature = "wamr-cm")]
+pub const SELECTED_ADAPTER_LABEL: &str = "wamr-cm";
 
 // ------------------------------------------------------------------
 // Sync-facade re-exports (opt-in via the `sync-facade` feature).
