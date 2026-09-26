@@ -452,6 +452,79 @@ impl ExecutionContext {
         self.socket_allowlist = Some(list);
         self
     }
+
+    /// Apply a [`InstanceGrant`] to this context (engine-independence
+    /// arc Slice 3, `docs/design/runtime-abstraction/
+    /// engine-independence-arc.md`).
+    ///
+    /// The sanctioned capability-oriented instantiation verb. A
+    /// grant package (typically a `StorageCapability`,
+    /// `NetworkCapability`, etc. from a consumer's own crate)
+    /// installs everything the instance needs to exercise a given
+    /// capability — WASI environment adjustments, host-import
+    /// registrations, consumer-state slots — behind a single
+    /// call. Consumers write `.grant(storage)` instead of composing
+    /// 3-4 lower-level `.with_*` builders by hand.
+    ///
+    /// Returns `RuntimeResult<Self>` because a grant may consult
+    /// external state that can legitimately fail (open a storage
+    /// backend, check an authority, materialise a token). Chain
+    /// grants with `?` between calls, or use `.with_*` builders
+    /// alongside `.grant(...)` where the low-level shape is
+    /// preferred.
+    pub fn grant<G: InstanceGrant>(mut self, cap: G) -> crate::RuntimeResult<Self> {
+        cap.grant_on(&mut self)?;
+        Ok(self)
+    }
+}
+
+/// A capability package that mutates an [`ExecutionContext`] to
+/// wire everything an instance needs to exercise the capability.
+///
+/// Implement this on your crate's capability types (storage,
+/// network, telemetry, ...) so consumers can write
+/// `ctx.grant(storage)` instead of composing several
+/// `.with_*` builders by hand. The trait is intentionally
+/// permissive: implementors mutate whatever slots on
+/// [`ExecutionContext`] they need (typically
+/// [`ExecutionContext::wasi`] +
+/// [`ExecutionContext::host_imports`]).
+///
+/// See the engine-independence arc Slice 3 (`docs/design/
+/// runtime-abstraction/engine-independence-arc.md`) for the
+/// motivating shape from the WasmOS Runtime API Redesign
+/// proposal §11.
+///
+/// # Example
+///
+/// ```ignore
+/// struct StorageCapability { root: PathBuf }
+///
+/// impl InstanceGrant for StorageCapability {
+///     fn grant_on(
+///         self,
+///         ctx: &mut ExecutionContext,
+///     ) -> RuntimeResult<()> {
+///         let env = WasiEnvironment::sandboxed()
+///             .with_preopen(Preopen::read_write(self.root, "/data"));
+///         ctx.wasi = Some(env);
+///         Ok(())
+///     }
+/// }
+///
+/// let instance = runtime
+///     .instantiate(
+///         &component,
+///         ExecutionContext::new()
+///             .grant(StorageCapability { root: "/var/lib/db".into() })?,
+///     )
+///     .await?;
+/// ```
+pub trait InstanceGrant {
+    /// Mutate `ctx` to wire everything the capability needs. Runs
+    /// inside [`ExecutionContext::grant`]; may return an error if
+    /// external state consultation fails.
+    fn grant_on(self, ctx: &mut ExecutionContext) -> crate::RuntimeResult<()>;
 }
 
 #[cfg(test)]
@@ -480,5 +553,25 @@ mod tests {
         assert_eq!(ctx.limits.fuel, Some(1_000_000));
         assert_eq!(ctx.limits.memory_bytes, Some(64 * 1024 * 1024));
         assert!(ctx.strict_host_registration);
+    }
+
+    #[test]
+    fn grant_applies_capability_package() {
+        struct StorageStub {
+            fuel_bump: u64,
+        }
+        impl super::InstanceGrant for StorageStub {
+            fn grant_on(
+                self,
+                ctx: &mut ExecutionContext,
+            ) -> crate::RuntimeResult<()> {
+                ctx.limits.fuel = Some(self.fuel_bump);
+                Ok(())
+            }
+        }
+        let ctx = ExecutionContext::new()
+            .grant(StorageStub { fuel_bump: 42 })
+            .expect("grant succeeds");
+        assert_eq!(ctx.limits.fuel, Some(42));
     }
 }
