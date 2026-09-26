@@ -41,6 +41,15 @@
 //! `ENOSYS` at runtime (mapped to `TpmSyscallError::NotSupported`),
 //! so a Linux CI build with the feature on stays safe — the syscall
 //! numbers do not collide with anything on real Linux at 500/501.
+//!
+//! The real `libc::syscall` dispatch is additionally gated on
+//! `target_os = "linux"`: on macOS syscall 500 is `SYS_pthread_kill`
+//! and 501 is `SYS_aio_cancel`, so a raw dispatch would misfire.
+//! `nanos-syscall` on non-Linux hosts falls through to the same
+//! NotSupported stub as feature-off — the crate still compiles and
+//! links (fixing the earlier `libc::syscall` arg-type mismatch that
+//! blocked `wasmos-node --features nanos-tpm` on macOS dev hosts)
+//! and every entry point safely reports NotSupported.
 
 #![allow(clippy::cast_possible_truncation)]
 #![allow(clippy::cast_sign_loss)]
@@ -51,13 +60,13 @@ use core::time::Duration;
 /// `src/x86_64/unix_syscalls.h::SYS_nanos_tpm_command` on branch
 /// `wasmos/tpm-crb-transport` (tegmentum/nanos PR #1). Update in
 /// lockstep if the number ever shifts on the Nanos side.
-#[cfg(feature = "nanos-syscall")]
+#[cfg(all(feature = "nanos-syscall", target_os = "linux"))]
 const SYSCALL_TPM_COMMAND: libc::c_long = 500;
 
 /// `nanos_sys_tpm_status` — pinned by the Nanos-side integration in
 /// `src/x86_64/unix_syscalls.h::SYS_nanos_tpm_status` (tegmentum/nanos
 /// PR #1). See [`SYSCALL_TPM_COMMAND`] for the coupling.
-#[cfg(feature = "nanos-syscall")]
+#[cfg(all(feature = "nanos-syscall", target_os = "linux"))]
 const SYSCALL_TPM_STATUS: libc::c_long = 501;
 
 // ---------------------------------------------------------------------
@@ -363,7 +372,7 @@ fn errno_to_error(raw: libc::c_long) -> TpmSyscallError {
 // Nanos-only extern declaration + syscall glue
 // ---------------------------------------------------------------------
 
-#[cfg(feature = "nanos-syscall")]
+#[cfg(all(feature = "nanos-syscall", target_os = "linux"))]
 mod imp {
     use super::{
         errno_to_error, NanosTpmStatusAbi, TpmSyscallError, SYSCALL_TPM_COMMAND, SYSCALL_TPM_STATUS,
@@ -395,9 +404,14 @@ mod imp {
         // and a valid `&mut usize`; the kernel is contracted (per
         // §5.2) to clamp response writes to `response_capacity`, so
         // no OOB write into `response` is possible.
+        // `libc::syscall`'s number arg and return type differ by
+        // OS: `c_long` on Linux/Nanos, `c_int` on Darwin. Cast at
+        // the boundary so the same source compiles on both. Our
+        // internal type is `c_long` throughout (see
+        // `SYSCALL_TPM_COMMAND` + `errno_to_error`).
         let raw = unsafe {
             libc::syscall(
-                SYSCALL_TPM_COMMAND,
+                SYSCALL_TPM_COMMAND as _,
                 command.as_ptr(),
                 command.len(),
                 response.as_mut_ptr(),
@@ -405,7 +419,7 @@ mod imp {
                 &mut response_length as *mut usize,
                 timeout.as_nanos().min(u64::MAX as u128) as u64,
             )
-        };
+        } as libc::c_long;
         if raw < 0 {
             Err(errno_to_error(raw))
         } else {
@@ -417,7 +431,10 @@ mod imp {
         let mut out = NanosTpmStatusAbi::default();
         // SAFETY: `out` is a valid `&mut` local; the kernel writes
         // exactly one `NanosTpmStatusAbi` and returns.
-        let raw = unsafe { libc::syscall(SYSCALL_TPM_STATUS, &mut out as *mut NanosTpmStatusAbi) };
+        // See the boundary-cast comment above `tpm_command_raw`.
+        let raw = unsafe {
+            libc::syscall(SYSCALL_TPM_STATUS as _, &mut out as *mut NanosTpmStatusAbi)
+        } as libc::c_long;
         if raw < 0 {
             Err(errno_to_error(raw))
         } else {
@@ -426,7 +443,7 @@ mod imp {
     }
 }
 
-#[cfg(not(feature = "nanos-syscall"))]
+#[cfg(not(all(feature = "nanos-syscall", target_os = "linux")))]
 mod imp {
     //! Non-Nanos fallback. Every syscall reports NotSupported so the
     //! caller (typically `security::NanosSecurityProbe::probe`) emits
