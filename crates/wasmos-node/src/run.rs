@@ -286,16 +286,20 @@ mod tests {
     }
 
     #[test]
-    // Gated on `nanos-tpm` alone (see the sibling comment in
-    // crate::tpm::tests::probe_returns_absent_summary_on_non_nanos_hosts).
-    // The absent-shape assertion is Nanos-specific.
-    #[cfg(feature = "nanos-tpm")]
-    fn render_json_includes_absent_tpm_shape_on_non_nanos_hosts() {
-        // Feature-on path — the JSON summary gains a `tpm` field. The
-        // real syscall is unreachable on this host so the probe
-        // returns an "absent" shape; the field must still exist so
-        // Phase N5 e2e can distinguish "TPM probe ran + found
-        // nothing" from "probe never ran".
+    // Under any TPM backend feature: force absent-summary via
+    // `WASMOS_TPM_PREFER=none` so the JSON includes the `tpm`
+    // field with the absent shape regardless of which backends
+    // are compiled in (see the sibling
+    // `probe_returns_absent_summary_when_prefer_none`).
+    #[cfg(feature = "_tpm-any")]
+    fn render_json_includes_absent_tpm_shape_when_prefer_none() {
+        // Feature-on path — the JSON summary gains a `tpm` field.
+        // With `WASMOS_TPM_PREFER=none` no backend selects, so the
+        // probe returns the absent shape and the field must still
+        // exist (Phase N5 e2e distinguishes "TPM probe ran + found
+        // nothing" from "probe never ran" by the field's presence).
+        let _guard = crate::test_env::ENV_LOCK.lock().unwrap();
+        std::env::set_var("WASMOS_TPM_PREFER", "none");
         let summary = BootSummary {
             manifest_name: None,
             verified_kid: None,
@@ -303,10 +307,12 @@ mod tests {
             digest_count: 0,
             total_bytes: 0,
         };
-        let parsed: serde_json::Value = serde_json::from_str(&render_json(&summary)).unwrap();
+        let rendered = render_json(&summary);
+        std::env::remove_var("WASMOS_TPM_PREFER");
+        let parsed: serde_json::Value = serde_json::from_str(&rendered).unwrap();
         let tpm = parsed
             .get("tpm")
-            .expect("nanos-tpm feature must emit tpm field");
+            .expect("any TPM backend feature must emit tpm field");
         assert_eq!(tpm["present"], false);
         assert_eq!(tpm["provider_count"], 0);
         assert_eq!(tpm["health"], "absent");
@@ -337,22 +343,17 @@ mod tests {
     }
 
     #[test]
-    // Gated on `nanos-tpm` alone — asserts that on a non-Nanos
-    // host the Nanos backend emits zero rows and the JSON drops
-    // the `providers` field. The userspace backends can succeed
-    // on this host and emit real rows, so gating on `_tpm-any`
-    // would flap the test.
-    #[cfg(feature = "nanos-tpm")]
-    fn render_json_omits_providers_field_when_probe_finds_no_rows() {
-        // Feature-on but non-Nanos host (every dev / CI runner today) —
-        // the probe returns an "absent" `TpmSummary` alongside an
-        // empty `Vec<Provider>`. The `providers` field must NOT land
-        // in that case; emitting an empty `providers:
-        // {registered_count:0, rows:[]}` would be operator noise, and
-        // the `tests/nanos-boot-integration` no-TPM path asserts
-        // absence explicitly. The `tpm` field with
-        // `present: false` still lands as the "probe ran + found
-        // nothing" signal.
+    // Under any TPM backend feature: `WASMOS_TPM_PREFER=none`
+    // forces the probe to return an empty row set. The
+    // `providers` field must NOT land in that case (emitting an
+    // empty `providers: {registered_count:0, rows:[]}` would be
+    // operator noise, and `tests/nanos-boot-integration` asserts
+    // absence explicitly). The `tpm` field with `present: false`
+    // still lands as the "probe ran + found nothing" signal.
+    #[cfg(feature = "_tpm-any")]
+    fn render_json_omits_providers_field_when_prefer_none() {
+        let _guard = crate::test_env::ENV_LOCK.lock().unwrap();
+        std::env::set_var("WASMOS_TPM_PREFER", "none");
         let summary = BootSummary {
             manifest_name: None,
             verified_kid: None,
@@ -360,7 +361,9 @@ mod tests {
             digest_count: 0,
             total_bytes: 0,
         };
-        let parsed: serde_json::Value = serde_json::from_str(&render_json(&summary)).unwrap();
+        let rendered = render_json(&summary);
+        std::env::remove_var("WASMOS_TPM_PREFER");
+        let parsed: serde_json::Value = serde_json::from_str(&rendered).unwrap();
         assert_eq!(parsed["tpm"]["present"], false);
         assert!(
             parsed.get("providers").is_none(),

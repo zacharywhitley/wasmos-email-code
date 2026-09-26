@@ -48,3 +48,14 @@ pub mod providers;
 pub mod run;
 pub mod tpm;
 pub mod tpm_backend;
+
+/// Test-only helpers. Kept crate-visible so per-module tests can
+/// serialize env-var mutations without depending on external
+/// crates like `serial_test`. Every test that mutates a
+/// `WASMOS_*` env var acquires `ENV_LOCK` for the duration of the
+/// mutation + assertion.
+#[cfg(test)]
+pub(crate) mod test_env {
+    use std::sync::Mutex;
+    pub(crate) static ENV_LOCK: Mutex<()> = Mutex::new(());
+}

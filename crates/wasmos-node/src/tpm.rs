@@ -272,21 +272,19 @@ mod tests {
     }
 
     #[test]
-    // Deliberately gated on `nanos-tpm` alone (not `_tpm-any`).
-    // The assertion here — "syscall wrappers short-circuit and
-    // the summary is absent" — is Nanos-specific; the
-    // vtpm-software / hwtpm-userspace backends can succeed on
-    // this host (they don't depend on Nanos syscalls), so
-    // asserting "absent" under those features would be wrong.
-    #[cfg(feature = "nanos-tpm")]
-    fn probe_returns_absent_summary_on_non_nanos_hosts() {
-        // Every current dev host / CI runner is not Nanos, so the
-        // syscall wrappers short-circuit to `NotSupported` and the
-        // probe emits an empty row set. The summary shape must still
-        // populate — `present: false`, no interface / manufacturer,
-        // `health: "absent"`. This is the shape downstream tooling
-        // uses to distinguish "TPM unavailable" from "feature off".
+    // Under any TPM backend feature: force absent-summary shape
+    // via `WASMOS_TPM_PREFER=none`. Without the override, a dev
+    // host with a built libtpms component would succeed on the
+    // vtpm-software backend and trip the "absent" assertions
+    // below. The `none` sentinel short-circuits `select_backend`
+    // to `None`, so the probe path falls back to
+    // `TpmSummary::absent()` (engine = None, health = "absent").
+    #[cfg(feature = "_tpm-any")]
+    fn probe_returns_absent_summary_when_prefer_none() {
+        let _guard = crate::test_env::ENV_LOCK.lock().unwrap();
+        std::env::set_var("WASMOS_TPM_PREFER", "none");
         let summary = probe_tpm().expect("feature on must return Some");
+        std::env::remove_var("WASMOS_TPM_PREFER");
         assert!(!summary.present);
         assert_eq!(summary.provider_count, 0);
         assert_eq!(summary.provider_id, None);

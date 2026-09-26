@@ -480,12 +480,52 @@ impl TpmBackend for HwtpmUserspaceBackend {
 ///   3. vtpm-software    (in-process libtpms component)         [slice 3]
 ///
 /// `WASMOS_TPM_PREFER` overrides for testing (values: `hwtpm`,
-/// `nanos`, `vtpm`). An unknown value is ignored (fall back to
-/// default precedence) rather than failing the boot.
+/// `nanos`, `vtpm`, `none`). `none` short-circuits to `None`
+/// unconditionally — useful for forcing the absent-summary path
+/// in tests even on hosts where a userspace backend would
+/// otherwise succeed. Any other unknown value is ignored (fall
+/// back to default precedence) rather than failing the boot.
 ///
 /// Returns `None` when no backend is available OR when all TPM
 /// features are off (the scaffold `cargo check` path).
 pub fn select_backend() -> Option<Box<dyn TpmBackend>> {
+    #[cfg(feature = "_tpm-any")]
+    let preference = std::env::var("WASMOS_TPM_PREFER").ok();
+    #[cfg(feature = "_tpm-any")]
+    if matches!(preference.as_deref(), Some("none")) {
+        return None;
+    }
+
+    // Explicit preference — try just the named backend. On a
+    // failure to select, fall through to the default precedence
+    // (so a wrong-host `PREFER=hwtpm` doesn't silently strand a
+    // real Nanos boot).
+    #[cfg(feature = "hwtpm-userspace")]
+    if matches!(preference.as_deref(), Some("hwtpm")) {
+        if let Some(b) = HwtpmUserspaceBackend::discover() {
+            if b.available() {
+                return Some(Box::new(b));
+            }
+        }
+    }
+    #[cfg(feature = "nanos-tpm")]
+    if matches!(preference.as_deref(), Some("nanos")) {
+        let b = NanosSyscallBackend::new();
+        if b.available() {
+            return Some(Box::new(b));
+        }
+    }
+    #[cfg(feature = "vtpm-software")]
+    if matches!(preference.as_deref(), Some("vtpm")) {
+        if let Some(b) = VtpmSoftwareBackend::discover() {
+            if b.available() {
+                return Some(Box::new(b));
+            }
+        }
+    }
+
+    // Default precedence — hardware first, then Nanos syscall,
+    // then software.
     #[cfg(feature = "hwtpm-userspace")]
     {
         if let Some(b) = HwtpmUserspaceBackend::discover() {
