@@ -174,6 +174,21 @@ pub type SelectedSyncCrossInstanceHandle =
 #[cfg(feature = "wasmtime-lts")]
 pub use wasmos_runtime_wasmtime_v48::sync_bridge;
 
+/// Sync host-call installation helpers for RESOURCE-typed WIT
+/// interfaces (with `[resource]` types).  Sibling of
+/// [`sync_bridge`] — same shape, extended with resource-table
+/// wiring so a handler like
+/// `HostArtifactServiceHost` (whose `install_host_call` requires
+/// resource-table hooks) can be installed via the abstracted
+/// facade instead of the wasmtime-tied adapter directly.
+///
+/// Added 2026-09-26 alongside the ADR-0029 §6.5 direct-adapter
+/// compile-error tightening — consumers that need this path
+/// (cognition's composed-host runners) can now stay on the
+/// facade without falling back to `wasmos-facade-authorized`.
+#[cfg(feature = "wasmtime-lts")]
+pub use wasmos_runtime_wasmtime_v48::sync_bridge_resource;
+
 /// Async host-call installation helpers — mirror of the adapter's
 /// `async_bridge` module.
 #[cfg(feature = "wasmtime-lts")]
