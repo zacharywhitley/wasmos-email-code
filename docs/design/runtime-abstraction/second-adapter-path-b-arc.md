@@ -1,0 +1,198 @@
+# Second-adapter Path B arc — browser adapter via wit-js-bindgen + vela (2026-09-26)
+
+**Scope:** open the second-adapter arc's queued Path B — a
+browser-native wasmos-runtime-api adapter that composes
+`wasm-cm`'s canonical ABI via `wit-js-bindgen` (the wasmos-native
+WIT → JS/TS bindings generator, successor to `jco` in the wasmos
+ecosystem) with the `vela-wasm` browser runtime infrastructure.
+This closes the "prove the SPI on a non-Rust-native engine"
+question that the WAMR path (Path A, closed 2026-09-26) only
+proves for a Rust-native + C-native engine stack.
+
+**Not started this arc.** Plan doc only (Slice 0). Execution
+scope is 3-4 weeks per the Path B cost estimate in the original
+second-adapter arc plan (`second-adapter-arc.md`); this opening
+sets up the ordering + open questions + tool choices so a future
+session can pick it up cleanly.
+
+## Rationale
+
+Path A (wamr-cm) proved the wasmos-runtime-api trait is
+engine-independent between wasmtime and WAMR — both Rust
+adapters running native. That's a strong signal but not the
+strongest: two Rust-shaped adapters share more assumptions than
+two arbitrary-language ones. A browser adapter would run
+wasm through the host's own `WebAssembly.instantiate` +
+JavaScript-native canon-ABI marshaling, with the wasmos-runtime-
+api's Rust trait surfacing behind `wasm-bindgen` or a hand-
+written FFI layer. If the trait accommodates THAT boundary
+without breakage, the abstraction genuinely holds across any
+engine shape.
+
+The redesign proposal's §25 Test E explicitly calls the browser
+path out: "a genuine JS-native engine e.g. [browser's own
+`WebAssembly.instantiate`] runtime would" — this arc lands that.
+
+## Toolchain choice — wit-js-bindgen + vela
+
+**Not jco.** Original Path B plan named jco (Bytecode
+Alliance's TypeScript/JS componentize-plus-glue tool). Revised
+to use `wit-js-bindgen` — the wasmos-native equivalent. Rationale:
+
+- **wasmos-canonical-ABI alignment.** `wit-js-bindgen` targets
+  `@tegmentum/wasm-cm`'s canonical-ABI implementation (per the
+  crate's README: "aligned with `@tegmentum/wasm-cm`'s
+  canonical ABI implementation"). jco targets the upstream
+  Bytecode Alliance CM spec, which drifts differently and
+  would require maintenance to keep the adapter aligned with
+  wasmos-side changes.
+- **First-party surface.** vela-wasm's SDK
+  (`vela-wasm/packages/sdk`) already consumes `wit-js-bindgen`
+  via `@tegmentum/wasmos-browser` (`vela-wasm/packages/sdk/
+  package.json`) — the browser adapter would layer on top of
+  that existing binding.
+- **Async / resources / streams.** wit-js-bindgen has landed
+  MVP + interfaces + resources + async + include (per the
+  crate README) — covers the async, resource-handle, and
+  stream shapes wasmos-runtime-api requires without needing a
+  jco-shaped async-shim layer.
+
+**vela-wasm role.** Provides the browser-side runtime
+scaffolding: `@wasmos/sdk` primitives, patch-stream consumption,
+framework-agnostic reactive integration, capsule boundary
+between browser and background execution. The second-adapter's
+crate wraps a subset of vela-sdk's existing browser-instantiation
+path + surfaces it as a `wasmos_runtime_api::Runtime`
+implementation.
+
+**Guest-side.** Rust guests keep using the standard
+`wit-bindgen-rt` (already in the workspace at `wit-bindgen-rt =
+"0.44.0"` per vela-wasm/PLAN.md:181) — no guest-side changes.
+
+## Architecture (candidate)
+
+```text
+wasmos-runtime-api::Runtime           ← this arc implements
+            ↓ (translate Value → JS-canonical + async marshal)
+runtime/browser/                      ← new crate (adapter shell)
+            ↓ (wasm-bindgen or napi-like FFI)
+wit-js-bindgen output (@tegmentum/wasmos-browser)
+            ↓
+vela-wasm/packages/sdk (@wasmos/sdk) — instantiate + dispatch
+            ↓
+Browser native WebAssembly.instantiate  ← the actual engine
+```
+
+The adapter is a Rust crate compiled to wasm32-wasip2 (or
+wasm32-unknown-unknown) that runs INSIDE a browser tab, exposes
+the wasmos-runtime-api trait, and internally calls out to
+JavaScript through wasm-bindgen to reach vela-sdk's instantiate
++ dispatch primitives.
+
+## Open architectural questions
+
+1. **Rust host running in browser.** The wasmos-runtime-api
+   trait is Rust; consumers are Rust. In a browser, the
+   "consumer" is either (a) also a Rust crate compiled to wasm
+   running under this same adapter — circular — or (b) a
+   JavaScript consumer using wit-js-bindgen'd glue. Path B
+   likely wants shape (b): the TRAIT lives in Rust but is
+   satisfied by a Rust-in-browser crate; consumers are either
+   Rust-in-browser or JS. Needs a concrete stack diagram in
+   Slice 1.
+2. **Async model.** wit-js-bindgen requires JSPI (JS Promise
+   Integration) or a shim to run async wire; wasmos-runtime-
+   api's `Runtime` trait is async-native. How does an async
+   Rust host running in-browser await into the async JS
+   binding? `wasm-bindgen-futures` is the obvious answer —
+   verify it composes cleanly.
+3. **`!Send` challenge.** Browser main-thread JS objects are
+   `!Send`; wit-js-bindgen'd handles live on the JS side. The
+   adapter's worker-thread pattern (used by wamr + wamr-cm)
+   doesn't apply because wasm-in-browser can't cross the
+   main-thread boundary. Different pattern needed — perhaps
+   single-threaded runtime + wasm-bindgen-futures for async.
+4. **Resource marshaling.** wit-js-bindgen resources are JS
+   `Symbol.dispose`-lifecycle objects; wasmos-runtime-api
+   `Value::Resource` is `(store_id, handle_id)`. Bidirectional
+   mapping needs a handle table on the Rust side.
+5. **HostImports.** Same funcref-index-vs-interface-name
+   bridging challenge Path A hit — but through wit-js-bindgen's
+   JS-shaped import bindings. Recon needed.
+6. **Build target.** wasm32-wasip2 gives more capability but
+   restricts what host functions are available; wasm32-unknown-
+   unknown is cleaner for pure wasm-bindgen. Pick one; document
+   why.
+7. **Testing infrastructure.** The workspace has no browser
+   test harness today. The differential test that closes §25
+   Test E for Path A can't run in a browser directly.
+   Playwright / headless Chrome / wasm-bindgen-test? Slice 4
+   answers this.
+
+## Slice order (draft)
+
+- **Slice 0 (this doc)** — plan + toolchain decision +
+  architectural questions catalog.
+- **Slice 1 — recon.** Read vela-sdk's instantiate path; map
+  wit-js-bindgen's runtime-guest role to what a Runtime trait
+  adapter would need; answer the 7 open questions above with
+  concrete decisions. Land companion `phase-6-11-wamr-adapter-
+  cm-recon.md`-shaped doc at `phase-XXX-browser-adapter-recon.md`.
+- **Slice 2 — skeleton crate.** New `runtime/browser/` peer to
+  `runtime/wasmtime/v48/` + `runtime/wamr-cm/`. Cargo.toml
+  under a `browser` feature (off by default). Every gated
+  method returns `CapabilityUnavailable` — same discipline as
+  Path A Slice 2.
+- **Slice 3 — first roundtrip.** Real bodies for
+  `compile_component` + `instantiate` + one export call in a
+  browser test harness. Success = the same `slice3_import_free_
+  roundtrip` shape passes through the browser adapter. Toolchain
+  work in this slice: set up wasm-bindgen-test or Playwright
+  harness for CI.
+- **Slice 4 — differential extension.** Add `browser` to
+  `runtime/differential/tests/` — but the differential test
+  itself may need to run headless-browser-hosted. Alternative:
+  run the browser adapter under wasmtime-in-browser-emulator
+  for CI (fake browser). Slice 4 answers this.
+- **Slice 5 — selector integration.** Add `browser` feature to
+  `wasmos-runtime-select` as a fourth `SelectedRuntime` variant.
+  Mutual-exclusion + sync-facade compile_error alternations
+  extended.
+- **Slice 6 — cross-adapter smoke.** vela-wasm's own SDK
+  smoke-test runs unchanged through the browser adapter. Docs
+  update.
+
+## Non-goals
+
+- **Jco replacement.** wit-js-bindgen serves the wasmos side of
+  this arc; jco stays a valid choice for consumers outside the
+  wasmos ecosystem. This arc isn't arguing jco is wrong — just
+  that wit-js-bindgen is the aligned choice HERE.
+- **Full JS-native Rust rewrite.** The adapter is a Rust crate
+  compiled to wasm running in the browser. JavaScript consumers
+  reach it through wit-js-bindgen'd bindings — same shape they
+  reach any other wasm module.
+- **Performance parity with native.** Browser wasm through the
+  spec-conformant `WebAssembly.instantiate` will not match
+  native wasmtime's JIT for hot paths. Semantic parity is the
+  target.
+
+## Prerequisites
+
+- vela-wasm's SDK stable (currently Phase 1 landed per
+  README.md — sufficient).
+- wit-js-bindgen MVP-plus feature set stable (currently
+  interfaces + resources + async + include landed per
+  README.md — sufficient).
+- Browser test harness (Slice 4 blocker).
+
+## Cross-references
+
+- Path A companion arc:
+  `docs/design/runtime-abstraction/second-adapter-arc.md`
+- Redesign proposal §25 Test E — the "genuine JS-native engine"
+  case this arc lands.
+- vela-wasm SDK: `vela-wasm/packages/sdk/`
+- wit-js-bindgen: `wit-js-bindgen/`
+- ADAPTER_GUIDE:
+  `docs/design/runtime-abstraction/ADAPTER_GUIDE.md`
