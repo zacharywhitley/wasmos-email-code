@@ -19,6 +19,7 @@ members = [
     "runtime/differential",
     "runtime/selector",
     "runtime/wamr",
+    "runtime/wamr-cm",
     "runtime/wasmtime/edge",
     "runtime/wasmtime/v46",
     "runtime/wasmtime/v48",

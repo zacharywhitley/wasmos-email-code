@@ -1,0 +1,59 @@
+[package]
+name        = "wasmos-runtime-wamr-cm"
+version     = "0.1.0"
+edition     = "2024"
+rust-version = "1.85"
+description = "Component-model WAMR adapter for wasmos-runtime-api. Composes runtime/wamr's core-Wasm path with wasmcm-runtime's portable CM layer via wasm-cm/hosts/wamr-cm's WamrPortableRuntime. Session 1 skeleton returns CapabilityUnavailable from every gated method. See docs/design/runtime-abstraction/{second-adapter-arc,phase-6-11-wamr-adapter-cm-recon}.md."
+license     = "MIT OR Apache-2.0"
+repository  = "https://github.com/tegmentum/wasmos"
+homepage    = "https://github.com/tegmentum/wasmos"
+keywords    = ["wasm", "webassembly", "wamr", "component-model"]
+categories  = ["wasm"]
+publish     = false
+
+# Second-adapter arc Slice 2 skeleton
+# (docs/design/runtime-abstraction/second-adapter-arc.md).
+# Peer to runtime/wasmtime/v48 and runtime/wamr — not a variant of
+# either. Composes wasmcm-runtime (CM-in-guest layer) with the WAMR
+# core-Wasm engine via wasm-cm/hosts/wamr-cm's WamrPortableRuntime.
+
+[lib]
+name       = "wasmos_runtime_wamr_cm"
+path       = "src/lib.rs"
+crate-type = ["rlib"]
+
+[features]
+# Session 1 default: no external runtime dep, every capability-gated
+# method returns CapabilityUnavailable. Workspace `cargo check`
+# stays clean on hosts without the WAMR C toolchain regardless of
+# whether wamrx-sys is installable.
+default = []
+
+# Sessions 3+: pull the wamrx-backed WamrPortableRuntime path.
+# Off by default so `cargo check` on hosts without the WAMR C
+# toolchain stays clean (mirrors runtime/wamr's `wamr-sdk` pattern).
+# The feature transitively enables:
+#   - `wasmcm-cm-host-wamr` — the CM-host provider crate that owns
+#     `WamrPortableRuntime`
+#   - `wasmos-runtime-wamr` — the core-Wasm adapter (needed for
+#     downstream helpers and shared session-metadata patterns)
+wamr-cm-sdk = [
+    "dep:wasmcm-cm-host-wamr",
+    "dep:wasmos-runtime-wamr",
+    "wasmos-runtime-wamr/wamr-sdk",
+]
+
+[dependencies]
+wasmos-runtime-api = { workspace = true }
+async-trait = "0.1"
+
+# Session 3+ optional deps. Not pulled by the default (skeleton) build.
+wasmcm-cm-host-wamr = { path = "../../wasm-cm/hosts/wamr-cm", optional = true }
+wasmos-runtime-wamr = { path = "../wamr", optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+bytes = "1"
+
+[lints]
+workspace = true

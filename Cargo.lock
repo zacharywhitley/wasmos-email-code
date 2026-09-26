@@ -6749,6 +6749,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmcm-cm-host-wamr"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.20",
+ "wasmcm-host-api",
+ "wasmcm-runtime",
+ "wasmcm-runtime-api",
+ "wasmcm-wamr-proxy",
+]
+
+[[package]]
 name = "wasmcm-host-api"
 version = "0.0.1"
 dependencies = [
@@ -6854,6 +6865,15 @@ name = "wasmcm-value-codec"
 version = "0.0.1"
 dependencies = [
  "wasmcm-canonical",
+]
+
+[[package]]
+name = "wasmcm-wamr-proxy"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.20",
+ "wasm-encoder 0.252.0",
+ "wasmparser 0.254.0",
 ]
 
 [[package]]
@@ -7669,6 +7689,18 @@ dependencies = [
  "wasmos-runtime-conformance",
  "wasmparser 0.253.0",
  "wat 1.258.0",
+]
+
+[[package]]
+name = "wasmos-runtime-wamr-cm"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "tokio",
+ "wasmcm-cm-host-wamr",
+ "wasmos-runtime-api",
+ "wasmos-runtime-wamr",
 ]
 
 [[package]]
