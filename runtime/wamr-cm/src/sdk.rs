@@ -1279,3 +1279,105 @@ fn fabricate_never_used_handle() -> RuntimeResult<tokio::runtime::Handle> {
     });
     Ok(rt.handle().clone())
 }
+
+#[cfg(test)]
+mod translate_wasi_env_tests {
+    //! Roadmap-post-second-adapter §A1a Slice 2 — direct unit tests
+    //! for the wasmos WasiEnvironment → wamrx WasiCtx translation.
+    //! Isolated from the mpsc plumbing test in `lib.rs::sdk_tests` so
+    //! failures here surface as translation bugs rather than
+    //! plumbing bugs.
+    //!
+    //! These tests do NOT need `#[cfg(feature = "wamr-cm-sdk")]`
+    //! because the translate helper is available in every sdk build
+    //! and the wamrx WasiCtx is a pure Rust struct with getters.
+    //! The tests DO need the wamr-cm-sdk feature transitively
+    //! because they name `wamr_rust_sdk` types re-exported through
+    //! wasmcm-cm-host-wamr.
+
+    use super::*;
+    use wasmos_runtime_api::wasi::WasiEnvironment;
+
+    #[test]
+    fn translate_empty_env_yields_empty_ctx() {
+        let env = WasiEnvironment::sandboxed();
+        let ctx = translate_wasi_env(&env);
+        assert!(ctx.get_arguments().is_empty(), "sandboxed has no args");
+        assert!(ctx.get_env_vars().is_empty(), "sandboxed has no env");
+        assert!(
+            ctx.get_preopen_real_paths().is_empty(),
+            "sandboxed has no preopens"
+        );
+    }
+
+    #[test]
+    fn translate_args_preserves_order_and_content() {
+        let env = WasiEnvironment::sandboxed().with_args(vec![
+            "prog".to_string(),
+            "--flag".to_string(),
+            "value".to_string(),
+        ]);
+        let ctx = translate_wasi_env(&env);
+        let args = ctx.get_arguments();
+        assert_eq!(args.len(), 3, "3 args in; 3 args in the WasiCtx");
+        assert_eq!(args[0].to_str().unwrap(), "prog");
+        assert_eq!(args[1].to_str().unwrap(), "--flag");
+        assert_eq!(args[2].to_str().unwrap(), "value");
+    }
+
+    #[test]
+    fn translate_env_pairs_flatten_to_key_equals_value() {
+        let env = WasiEnvironment::sandboxed()
+            .with_env("KEY_A", "val-a")
+            .with_env("KEY_B", "val-b");
+        let ctx = translate_wasi_env(&env);
+        let env_vars = ctx.get_env_vars();
+        assert_eq!(env_vars.len(), 2);
+        assert_eq!(env_vars[0].to_str().unwrap(), "KEY_A=val-a");
+        assert_eq!(env_vars[1].to_str().unwrap(), "KEY_B=val-b");
+    }
+
+    #[test]
+    fn translate_preopens_pair_host_and_guest_paths() {
+        // Cross-platform-safe paths (WAMR's preopen validator can
+        // reject non-existent paths at set_wasi_context time, but
+        // the translation helper itself just marshals the strings).
+        let env = WasiEnvironment::sandboxed()
+            .with_preopen(wasmos_runtime_api::wasi::Preopen::read_only(
+                "/host/one", "/guest/one",
+            ))
+            .with_preopen(wasmos_runtime_api::wasi::Preopen::read_write(
+                "/host/two", "/guest/two",
+            ));
+        let ctx = translate_wasi_env(&env);
+        let hosts = ctx.get_preopen_real_paths();
+        let guests = ctx.get_preopen_mapped_paths();
+        assert_eq!(hosts.len(), 2);
+        assert_eq!(guests.len(), 2);
+        assert_eq!(hosts[0].to_str().unwrap(), "/host/one");
+        assert_eq!(hosts[1].to_str().unwrap(), "/host/two");
+        assert_eq!(guests[0].to_str().unwrap(), "/guest/one");
+        assert_eq!(guests[1].to_str().unwrap(), "/guest/two");
+    }
+
+    #[test]
+    fn translate_drops_unsupported_wamrx_preview1_fields() {
+        // The helper's contract: fields with no wamrx preview1 hook
+        // are dropped silently. This test locks in that contract
+        // (WASMOS_WAMR_WASI_TRACE=1 emits a diagnostic but the
+        // returned WasiCtx is unaffected). Guards against a future
+        // Slice-3 change that surfaces these as errors without
+        // updating the contract.
+        let (env, _stdout) = WasiEnvironment::sandboxed()
+            .with_network()
+            .with_ip_name_lookup()
+            .with_stdout_capture();
+        let (env, _stderr) = env.with_stderr_capture();
+        let ctx = translate_wasi_env(&env);
+        // Args/env/preopens are unaffected by network toggles or
+        // capture buffers — they should still round-trip empty.
+        assert!(ctx.get_arguments().is_empty());
+        assert!(ctx.get_env_vars().is_empty());
+        assert!(ctx.get_preopen_real_paths().is_empty());
+    }
+}
