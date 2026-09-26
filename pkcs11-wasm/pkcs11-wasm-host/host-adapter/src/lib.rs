@@ -3084,18 +3084,28 @@ impl NativePkcs11 {
         self.update_with_symbol(handle, data, b"C_DecryptUpdate\0")
     }
 
+    // Kept in place across the WIT drift fix (2026-09-25): the four
+    // dual-op methods were removed from the pkcs11 session interface
+    // but the native PKCS#11 calls they front (C_DigestEncryptUpdate,
+    // etc.) still exist. Retained so a follow-on WIT revision that
+    // reintroduces the dual-op surface can dispatch here without
+    // re-plumbing.
+    #[allow(dead_code)]
     fn digest_encrypt_update(&mut self, handle: u32, data: &[u8]) -> Result<Vec<u8>, ErrorCode> {
         self.update_with_symbol(handle, data, b"C_DigestEncryptUpdate\0")
     }
 
+    #[allow(dead_code)]
     fn decrypt_digest_update(&mut self, handle: u32, data: &[u8]) -> Result<Vec<u8>, ErrorCode> {
         self.update_with_symbol(handle, data, b"C_DecryptDigestUpdate\0")
     }
 
+    #[allow(dead_code)]
     fn sign_encrypt_update(&mut self, handle: u32, data: &[u8]) -> Result<Vec<u8>, ErrorCode> {
         self.update_with_symbol(handle, data, b"C_SignEncryptUpdate\0")
     }
 
+    #[allow(dead_code)]
     fn decrypt_verify_update(&mut self, handle: u32, data: &[u8]) -> Result<Vec<u8>, ErrorCode> {
         self.update_with_symbol(handle, data, b"C_DecryptVerifyUpdate\0")
     }
@@ -4135,6 +4145,9 @@ impl SessionInner {
         Ok(digest)
     }
 
+    // Retained across the WIT drift fix — see the sibling block on
+    // `NativePkcs11` for rationale.
+    #[allow(dead_code)]
     fn digest_encrypt_update(&mut self, part: Chunk) -> Result<Vec<u8>, ErrorCode> {
         let data = part.data;
         let result = {
@@ -4144,6 +4157,7 @@ impl SessionInner {
         Ok(result)
     }
 
+    #[allow(dead_code)]
     fn decrypt_digest_update(&mut self, part: Chunk) -> Result<Vec<u8>, ErrorCode> {
         let data = part.data;
         let result = {
@@ -4153,6 +4167,7 @@ impl SessionInner {
         Ok(result)
     }
 
+    #[allow(dead_code)]
     fn sign_encrypt_update(&mut self, part: Chunk) -> Result<Vec<u8>, ErrorCode> {
         let data = part.data;
         let result = {
@@ -4162,6 +4177,7 @@ impl SessionInner {
         Ok(result)
     }
 
+    #[allow(dead_code)]
     fn decrypt_verify_update(&mut self, part: Chunk) -> Result<Vec<u8>, ErrorCode> {
         let data = part.data;
         let result = {
