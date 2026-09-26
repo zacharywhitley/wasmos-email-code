@@ -70,25 +70,102 @@ both methods. It has no reference to the enclosing
 `RuntimeInstance`'s `InstanceResources`, and no plumbing to look
 up a `ResourceId` from `(interface, resource_name)`.
 
+### Deeper obstacle surfaced by 2026-09-26 recon dive
+
+Dug in on the actual code shape and found the plumbing needs
+upstream API additions to `wasmcm-runtime`, not just changes on
+the wamr-cm side. Sequence of blockers:
+
+1. **`HostCallbackDispatch` closure signature is opaque.**
+   ```rust
+   pub type HostCallbackDispatch = Arc<
+       dyn Fn(u32, &[ComponentValue]) -> Result<Vec<ComponentValue>, RuntimeError>
+           + Send + Sync,
+   >;
+   ```
+   The closure has NO handle back into the enclosing
+   `RuntimeInstance`. When the callee's guest fires an imported
+   func → the closure runs synchronously → the closure needs to
+   mint a resource. The path to `RuntimeInstance` isn't there.
+
+2. **`InstanceResources` is `pub(crate)`.** The registry field
+   (`Arc<nospin::Mutex<CanonResourceRegistry>>`) is a natural
+   capture target for the dispatch closure — clone before
+   returning, capture, use inside the closure — but it's not
+   exposed at wasmcm-runtime's public boundary. Neither is
+   `SharedResourceRegistry`.
+
+3. **`RuntimeInstance` has no public `new_own`.** `drop_resource`,
+   `resource_rep`, `transfer_own_to`, and the borrow-lifecycle
+   helpers are all `pub`, but there's no way to MINT a fresh
+   host-owned handle from outside the crate. wasmtime's
+   `HostCallCtxAdapter` reaches this through wasmtime's
+   `ResourceDynamic::new_own(rep, discriminant)` /
+   `AdapterHostState::register_resource` — the equivalent
+   wasmcm-runtime API doesn't exist yet.
+
+4. **No `(interface, resource_name) → TypeIdx` lookup at the
+   public boundary.** The wasmtime adapter stashes this map in
+   its store-side `host_resource_types: BTreeMap<(String,String),
+   Discriminant>` populated at `wire_host_imports` time. On
+   wasmcm-runtime the equivalent (walk the component's IR for
+   the resource type declarations under each imported instance)
+   isn't exposed either.
+
+## Slice 1 revised (upstream-first)
+
+The prior draft of Slice 1 assumed wasmcm-runtime already had
+the surface a HostCallCtx impl could hook into. It doesn't. So
+Slice 1 splits into two sub-slices:
+
+- **Slice 1a — wasmcm-runtime public host-resource surface.**
+  Add on `RuntimeInstance`:
+    - `pub fn new_own_resource(&mut self, type_idx: TypeIdx, rep: u64) -> Result<ResourceHandle, RuntimeError>`
+      — mirror of the crate-private `InstanceResources::new_own`,
+      resolving TypeIdx through the same session-14 map.
+    - `pub fn resource_type_idx(&self, interface: &str, resource: &str) -> Result<TypeIdx, RuntimeError>`
+      — walks the component's declared imports to find the
+      resource-typed export named `resource` under the instance
+      import `interface`.
+  Alternatively, a facade: expose `pub struct HostResourceMinter`
+  as an Arc-clone-friendly handle carrying the shared registry
+  + type_idx_to_id map, with methods `new_own` and `rep` taking
+  either TypeIdx or (interface, resource) names. Preferred design
+  because it survives dispatch-closure capture without borrowing
+  &mut RuntimeInstance.
+
+- **Slice 1b — wamr-cm carries HostResourceMinter through the
+  SDK.** wamr-cm's `Cmd::Instantiate` receives back not just an
+  `InstanceHandle` but also a `HostResourceMinter` clone. The
+  dispatch closure captures it in an `Arc<Mutex<...>>` (or the
+  minter's own `Clone` provides). `WamrCmHostCallCtx` gains a
+  minter field. `new_host_resource` becomes a straight forward
+  to the minter; `resource_rep` similarly.
+
 ## Slice plan
 
 - **Slice 0 (this doc).** Recon + slice list.
 
-- **Slice 1 — `WamrCmHostCallCtx` reaches into `InstanceResources`.**
-  Extend the wamr-cm dispatch-time construction of the ctx to
-  carry:
-    - A mutable reference (or an `Arc<Mutex<...>>` / equivalent)
-      to the enclosing `RuntimeInstance`'s resource table.
-    - The current instance's `InstanceOwner` (needed for
-      ownership stamps).
-    - A lookup table from `(interface_name, resource_name)` →
-      `ResourceId`. wasmcm-runtime's IR walker already resolves
-      `TypeIdx` for interface resources at compile time; this
-      slice exposes the mapping so wamr-cm can consult it.
-  Test: a unit test that calls
-  `WamrCmHostCallCtx::new_host_resource("test:iface/x", "foo",
-  0x42)` inside a fake wamr-cm dispatch and gets back a
-  `Value::Resource` whose subsequent `resource_rep` round-trips.
+- **Slice 1a — wasmcm-runtime public host-resource surface.**
+  See the "Slice 1 revised" section above. Adds
+  `HostResourceMinter` (or an equivalent public shape) so the
+  wamr-cm dispatch closure can capture an Arc-clone-friendly
+  handle onto the enclosing RuntimeInstance's resource table +
+  type_idx_to_id map. Includes public (interface, resource) →
+  TypeIdx lookup so wamr-cm's WamrCmHostCallCtx can service the
+  `HostCallCtxImpl` trait's `(interface, resource_name)` shape
+  without holding a &mut RuntimeInstance.
+
+- **Slice 1b — wamr-cm carries HostResourceMinter through the
+  SDK.** `Cmd::Instantiate` receives the minter alongside the
+  instance handle; the SDK worker stashes it; the
+  `build_wasmcm_dispatch` closure captures a clone; the closure
+  builds `WamrCmHostCallCtx` around a live minter reference.
+  `new_host_resource` and `resource_rep` on the ctx forward to
+  the minter. Test: a unit test that instantiates a small
+  component with an imported resource-carrying interface, has
+  the HostCall dispatch mint a resource + return it, and confirms
+  the guest can round-trip the handle back through `resource_rep`.
 
 - **Slice 2 — `wasi:io/error@0.2.x`.** Smallest resource-carrying
   WASI interface. WIT:
@@ -159,8 +236,10 @@ up a `ResourceId` from `(interface, resource_name)`.
 
 ## Estimated size
 
-- Slice 1: 1-2 days (careful — the ctx has to survive the mpsc
-  hop; wamr-cm's SDK wire-shape complicates borrowing).
+- Slice 1a: 1-2 days (upstream wasmcm-runtime API additions —
+  design cost is bounded once the shape is decided).
+- Slice 1b: 1-2 days (wamr-cm side wiring; the ctx has to
+  survive the mpsc hop).
 - Slice 2: half a day (small).
 - Slice 3: 2-3 days (io/streams is the biggest single interface).
 - Slice 4: 1-2 days (three thin wrappers over Slice 3).
@@ -168,7 +247,7 @@ up a `ResourceId` from `(interface, resource_name)`.
   whatever last mile shows up).
 - Slice 6+: sized per-interface, opens on workload demand.
 
-Rough total (Slices 1-5): 1-2 weeks with focused effort.
+Rough total (Slices 1a-5): 1.5-2 weeks with focused effort.
 
 ## Cross-references
 
