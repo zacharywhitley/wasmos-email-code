@@ -60,8 +60,19 @@ async fn call_wasi_command_on_empty_guest_missing_import<R: Runtime>(
     };
 
     // Empty component cannot satisfy the wasip2 Command world.
-    // The runtime MUST surface this as RuntimeError::MissingImport,
-    // NOT a wasmtime trap and NOT a panic.
+    // The runtime MUST surface this cleanly — as one of:
+    //   - `RuntimeError::MissingImport { interface: "wasi:cli/run@0.2.0", method: "run" }`
+    //     (wasmtime path — adapter has WASI wired and reports the
+    //     specific missing symbol at call time)
+    //   - `RuntimeError::CapabilityUnavailable { required: <wasi:*> }`
+    //     (adapters that don't ship WASI at all — the wamr-cm path,
+    //     per second-adapter arc Slice 4 friction-ledger entry #5.
+    //     Reporting capability unavailability at construction time
+    //     is architecturally more honest than a per-call MissingImport
+    //     that echoes a symbol the adapter never wired anyway.)
+    //
+    // NOT accepted: a wasmtime trap, a panic, or any other RuntimeError
+    // variant.
     let outcome = match instance.call_wasi_command().await {
         Ok(_) => Outcome::Failed(
             "call_wasi_command succeeded on a component that doesn't export Command".to_string(),
@@ -77,8 +88,15 @@ async fn call_wasi_command_on_empty_guest_missing_import<R: Runtime>(
                 ))
             }
         }
+        Err(RuntimeError::CapabilityUnavailable(inner))
+            if inner.required.as_str().starts_with("wasi:") =>
+        {
+            // Adapter honestly reports "no WASI wiring here" —
+            // acceptable per Slice 4 friction-ledger #5 resolution.
+            Outcome::Passed
+        }
         Err(other) => Outcome::Failed(format!(
-            "expected RuntimeError::MissingImport; got {other:?}"
+            "expected RuntimeError::MissingImport OR CapabilityUnavailable(wasi:*); got {other:?}"
         )),
     };
     report.record(
