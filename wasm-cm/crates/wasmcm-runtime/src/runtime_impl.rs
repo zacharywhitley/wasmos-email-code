@@ -110,6 +110,7 @@ use crate::{
     resolve_component_arg_source,
     resolve_instance_ordinal_to_nested_idx,
     resolve_instance_ordinal_to_nested_path,
+    resolve_instance_type_func_count,
     resolve_interface_func_slot,
     resolve_resource_slot,
     resolve_type_def,
@@ -1430,6 +1431,24 @@ impl<E: HostEngine> Runtime<E> {
                             // imports (wit-js-bindgen's runtime-guest
                             // role does not today).
                             ImportSource::Type(TypeIdx(0))
+                        }
+                        // Type-only instance imports — identity-only per
+                        // roadmap-post-second-adapter §A2. Companion to
+                        // the `None` skip in `validate_ref_imports` for
+                        // `ExternType::Instance(idx)` whose instance-type
+                        // declares zero function exports. Record the
+                        // instance-type's own TypeIdx via
+                        // `ImportSource::Type` so the introspection diary
+                        // preserves the type-identity — the dispatch
+                        // surface never touches a zero-function-export
+                        // interface. Instance imports that declare any
+                        // function exports still hit the
+                        // `UnsatisfiedImport` diagnostic below (a real
+                        // caller-supplied source is required for those).
+                        ExternType::Instance(idx)
+                            if resolve_instance_type_func_count(&component, *idx) == Some(0) =>
+                        {
+                            ImportSource::Type(*idx)
                         }
                         _ => {
                             // Any other missing entry is still a walk /

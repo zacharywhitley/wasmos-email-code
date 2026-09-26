@@ -232,8 +232,9 @@ pub(crate) use val_shape::{val_shape_of, ScalarKind, ValShape};
 // still-in-lib.rs canon-lower / canon-lift / validate_ref_imports
 // paths don't need a `crate::type_resolve::` prefix at every call.
 pub(crate) use type_resolve::{
-    project_instance_body_type_export_inlined, resolve_outer_type_for_local_scope,
-    resolve_type_def, resolve_type_def_alias_ref, resolve_type_def_through_aliases,
+    project_instance_body_type_export_inlined, resolve_instance_type_func_count,
+    resolve_outer_type_for_local_scope, resolve_type_def, resolve_type_def_alias_ref,
+    resolve_type_def_through_aliases,
 };
 // type_needs_memory family — same shorthand pattern. The three
 // error/const helpers are `pub(crate) use`d so `val_shape.rs`'s

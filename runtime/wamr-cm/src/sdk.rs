@@ -654,17 +654,18 @@ fn build_wasmcm_import_map(
         // no functions) don't need a caller-supplied handler — the
         // component uses the types structurally but never CALLS the
         // interface. wamr-cm's `walk_imported_interface_methods`
-        // returns an empty Vec for these; a stub HostCallback with
-        // `num_funcs = 0` is built below to satisfy wasmcm-runtime's
-        // import_validation.rs:82 gate (which rejects any
-        // instance-typed import without an entry — it only auto-skips
-        // `ExternType::Type(_)`, not `ExternType::Instance(_)` even
-        // when the instance has zero function exports).
+        // returns an empty Vec for these; wasmcm-runtime's
+        // `validate_ref_imports` auto-skips a missing map entry for
+        // these too (roadmap-post-second-adapter §A2, landed
+        // alongside this simplification) — so the map may omit the
+        // interface entirely and no stub HostCallback is needed.
         //
         // Surfaced 2026-09-26 by the vtpm-wasm smoke on wamr-cm:
         // libtpms's `tpm-ephemeral.component.wasm` imports
         // `tegmentum:tpm/types@0.1.0` (a type-only interface) which
-        // wasmtime auto-satisfies and wamr-cm previously rejected.
+        // wasmtime auto-satisfies. Pre-A2, wamr-cm compensated by
+        // synthesizing a stub HostCallback with `num_funcs = 0`;
+        // post-A2, the omission is legal at the runtime layer.
         if import_methods.get(iface).is_none_or(Vec::is_empty) {
             continue;
         }
@@ -700,43 +701,15 @@ fn build_wasmcm_import_map(
         );
     }
 
-    // Second pass: register stub HostCallbacks for type-only
-    // interfaces (zero function exports) so wasmcm-runtime's
-    // import-validation gate accepts them. See the loop above for
-    // the wasmtime-parity rationale. The stub's dispatch unreachable!s
-    // — if it ever fires, the component called into a type-only
-    // interface which is a wasmcm-runtime-side bug.
-    let stub_base_idx = host_imports.len();
-    for (offset, (iface_name, methods)) in import_methods.iter().enumerate() {
-        if !methods.is_empty() {
-            continue; // handled by the first pass
-        }
-        if map.contains_key(iface_name) {
-            continue; // already registered
-        }
-        #[allow(clippy::cast_possible_truncation)]
-        let provider_id = WrHostProviderId((stub_base_idx + offset) as u32);
-        let iface_for_msg = iface_name.clone();
-        let dispatch: WrHostCallbackDispatch = Arc::new(
-            move |func_idx, _args| {
-                unreachable!(
-                    "wamr-cm stub HostCallback for type-only interface \
-                     {iface_for_msg:?} fired at func_idx {func_idx} — \
-                     wasmcm-runtime should never dispatch into a \
-                     zero-function-export interface"
-                )
-            },
-        );
-        map.insert(
-            iface_name.clone(),
-            WrImportedInstance::HostCallback {
-                provider_id,
-                num_funcs: 0,
-                dispatch,
-                memory: None,
-            },
-        );
-    }
+    // NOTE: pre-A2, a second pass here synthesized stub HostCallbacks
+    // (`num_funcs = 0`) for type-only interfaces so wasmcm-runtime's
+    // import-validation gate would accept them. Post-A2
+    // (roadmap-post-second-adapter §A2), the runtime auto-skips a
+    // missing map entry for `ExternType::Instance(idx)` whose
+    // instance-type declares zero function exports — same shape as
+    // the pre-existing `ExternType::Type(_)` auto-skip. The stub
+    // loop is no longer needed, so type-only interfaces simply
+    // fall through the first pass and remain absent from `map`.
     Ok(map)
 }
 

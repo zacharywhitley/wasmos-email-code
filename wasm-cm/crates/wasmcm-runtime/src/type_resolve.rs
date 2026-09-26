@@ -31,8 +31,8 @@ use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
 use wasmcm_ir::{
-    Alias, Component, DefValType, ExternType, InstanceTypeDecl, Origin, SortTag, TypeDef, TypeIdx,
-    ValType,
+    Alias, Component, ComponentTypeExtern, DefValType, ExternType, InstanceTypeDecl, Origin,
+    SortTag, TypeDef, TypeIdx, ValType,
 };
 
 /// Look up the [`TypeDef`] at a component-level [`TypeIdx`].
@@ -54,6 +54,55 @@ pub(crate) fn resolve_type_def(component: &Component, ty: TypeIdx) -> Option<&Ty
         // from the caller.
         _ => None,
     }
+}
+
+/// Count the function-exports of an instance-type at `ty_idx`.
+///
+/// Returns:
+/// - `Some(0)` for a type-only instance-type (an interface exporting
+///   only `type`, `alias`, and non-func-typed `export` decls — e.g.
+///   `tegmentum:tpm/types@0.1.0` whose WIT declares only records +
+///   aliases + resource-type stubs, no functions).
+/// - `Some(n)` when `n >= 1` exports have `ComponentTypeExtern::Func(_)`.
+/// - `None` when `ty_idx` does not resolve to a `TypeDef::Instance`
+///   (either the idx is out of range, points at a non-instance
+///   TypeDef, or lives in an alias / import / canon origin slot that
+///   [`resolve_type_def`] refuses to chase).
+///
+/// Used by [`crate::import_validation`] and
+/// [`crate::runtime_impl`]'s `import_satisfactions` walk to
+/// short-circuit callers of `instantiate_with_imports` that supplied
+/// no entry for a type-only instance-typed component-level import.
+/// The Runtime treats those (like [`ExternType::Type`] imports) as
+/// identity-only — no caller-supplied bag-of-exports is needed
+/// because the guest cannot CALL an interface with zero function
+/// exports, only reference its types structurally.
+///
+/// Instance-type-scoped nested `Alias`/`Type` decls extend the local
+/// type space but do NOT contribute functions; only
+/// `Export { ty: ComponentTypeExtern::Func(_), .. }` decls count.
+pub(crate) fn resolve_instance_type_func_count(
+    component: &Component,
+    ty_idx: TypeIdx,
+) -> Option<usize> {
+    let td = resolve_type_def(component, ty_idx)?;
+    let TypeDef::Instance(body) = td else {
+        return None;
+    };
+    let count = body
+        .decls
+        .iter()
+        .filter(|d| {
+            matches!(
+                d,
+                InstanceTypeDecl::Export {
+                    ty: ComponentTypeExtern::Func(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    Some(count)
 }
 
 /// Reference-returning alias-chaser used by

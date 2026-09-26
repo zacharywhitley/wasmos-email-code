@@ -20,6 +20,7 @@ use alloc::string::String;
 use wasmcm_host_api::HostEngine;
 use wasmcm_ir::{Component, ExternType};
 
+use crate::type_resolve::resolve_instance_type_func_count;
 use crate::{RefImportSource, Runtime, RuntimeError};
 
 impl<E: HostEngine> Runtime<E> {
@@ -78,6 +79,24 @@ impl<E: HostEngine> Runtime<E> {
                 // explicitly-registered stub when a caller chooses to
                 // supply one.
                 None if matches!(imp.ty, ExternType::Type(_)) => continue,
+                // Type-only instance imports (e.g. WIT interface
+                // `tegmentum:tpm/types@0.1.0` — records + aliases +
+                // abstract resource stubs, zero function exports) are
+                // architecturally equivalent to `ExternType::Type` from
+                // the runtime's dispatch perspective: the guest can
+                // reference the types structurally but has no functions
+                // to CALL, so no caller-supplied bag-of-exports is
+                // needed. Skip the UnsatisfiedImport gate for the same
+                // reason as the `Type(_)` arm above (roadmap-post-
+                // second-adapter §A2). Instance-typed imports that DO
+                // declare function exports still land as
+                // `UnsatisfiedImport` — a real caller-supplied source
+                // is required for those.
+                None if matches!(imp.ty, ExternType::Instance(idx)
+                    if resolve_instance_type_func_count(component, idx) == Some(0)) =>
+                {
+                    continue;
+                }
                 None => {
                     return Err(RuntimeError::UnsatisfiedImport { name: name.into() });
                 }

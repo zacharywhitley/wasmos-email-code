@@ -1335,3 +1335,207 @@ fn m15_7g_resolve_interface_func_slot_layers_sentinel_preimage_on_unaliased_subr
          re-entry into the same trampoline"
     );
 }
+
+// -----------------------------------------------------------------
+// roadmap-post-second-adapter §A2 — type-only instance-typed
+// component-level imports are architecturally equivalent to
+// `ExternType::Type` imports: identity-only, no caller-supplied
+// bag-of-exports needed. The runtime's import-validation gate must
+// therefore auto-skip a missing entry for `ExternType::Instance(idx)`
+// where `resolve_instance_type_func_count(component, idx) == Some(0)`,
+// exactly like it already does for `ExternType::Type(_)`.
+//
+// Concrete surface: `tegmentum:tpm/types@0.1.0` — a WIT interface
+// whose body declares only records + aliases + abstract resource-
+// type stubs, zero function exports. Pre-A2, wamr-cm compensated by
+// synthesizing stub HostCallbacks with `num_funcs = 0` in
+// `build_wasmcm_import_map`; post-A2, the omission is legal at the
+// runtime layer and the stub-synth loop is removed.
+// -----------------------------------------------------------------
+#[test]
+fn resolve_instance_type_func_count_returns_zero_for_type_only_body() {
+    use wasmcm_ir::instances::{Origin, ResolvedRef};
+    use wasmcm_ir::{ComponentTypeExtern, InstanceTypeBody, InstanceTypeDecl, TypeBound};
+    let mut c = Component::empty(0);
+    // A stand-in Defined body for a type-typed export slot.
+    let variant_body =
+        TypeDef::Defined(wasmcm_ir::DefValType::Variant(alloc::boxed::Box::from([
+            wasmcm_ir::VariantCase {
+                name: c.strings.intern("only-case"),
+                ty: None,
+                refines: None,
+            },
+        ])));
+    c.types.push(variant_body);
+    c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
+    let err_name = c.strings.intern("some-error");
+    let iface_body = InstanceTypeBody {
+        decls: alloc::boxed::Box::from([
+            // Type-typed export — does NOT count as a func slot.
+            InstanceTypeDecl::Export {
+                name: err_name,
+                ty: ComponentTypeExtern::Type(TypeBound::Eq(TypeIdx(0))),
+            },
+            // A type-body decl — grows the local type space, does
+            // NOT count as a func slot.
+            InstanceTypeDecl::Type(alloc::boxed::Box::new(TypeDef::Defined(
+                wasmcm_ir::DefValType::Prim(PrimValType::U32),
+            ))),
+        ]),
+    };
+    c.types.push(TypeDef::Instance(iface_body));
+    c.types_by_idx.push(ResolvedRef::new(Origin::Definition(1)));
+    assert_eq!(
+        resolve_instance_type_func_count(&c, TypeIdx(1)),
+        Some(0),
+        "A2: a type-only instance-type body (no Export{{ty: Func(_)}} \
+         decls) must count zero function exports so the runtime's \
+         import-validation gate treats it as identity-only"
+    );
+}
+
+#[test]
+fn resolve_instance_type_func_count_counts_only_func_exports() {
+    use wasmcm_ir::instances::{Origin, ResolvedRef};
+    use wasmcm_ir::{ComponentTypeExtern, InstanceTypeBody, InstanceTypeDecl, TypeBound};
+    let mut c = Component::empty(0);
+    let func_ty = FuncType {
+        params: alloc::boxed::Box::from([] as [(wasmcm_ir::StringId, ValType); 0]),
+        result: Some(ValType::Prim(PrimValType::U32)),
+        is_async: false,
+    };
+    c.types.push(TypeDef::Func(func_ty));
+    c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
+    let a_name = c.strings.intern("a-func");
+    let b_name = c.strings.intern("b-func");
+    let ty_name = c.strings.intern("some-error");
+    let iface_body = InstanceTypeBody {
+        decls: alloc::boxed::Box::from([
+            InstanceTypeDecl::Export {
+                name: a_name,
+                ty: ComponentTypeExtern::Func(TypeIdx(0)),
+            },
+            InstanceTypeDecl::Export {
+                name: ty_name,
+                ty: ComponentTypeExtern::Type(TypeBound::Eq(TypeIdx(0))),
+            },
+            InstanceTypeDecl::Export {
+                name: b_name,
+                ty: ComponentTypeExtern::Func(TypeIdx(0)),
+            },
+        ]),
+    };
+    c.types.push(TypeDef::Instance(iface_body));
+    c.types_by_idx.push(ResolvedRef::new(Origin::Definition(1)));
+    assert_eq!(
+        resolve_instance_type_func_count(&c, TypeIdx(1)),
+        Some(2),
+        "A2: only Export{{ty: Func(_)}} decls count — type-typed \
+         exports and type-body decls must be excluded"
+    );
+}
+
+#[test]
+fn resolve_instance_type_func_count_returns_none_for_non_instance() {
+    // A Defined type-def (not an instance-type) returns None so
+    // callers fall back to the general UnsatisfiedImport path.
+    use wasmcm_ir::instances::{Origin, ResolvedRef};
+    let mut c = Component::empty(0);
+    c.types.push(TypeDef::Defined(wasmcm_ir::DefValType::Prim(
+        PrimValType::U32,
+    )));
+    c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
+    assert_eq!(
+        resolve_instance_type_func_count(&c, TypeIdx(0)),
+        None,
+        "A2: non-instance TypeDef must return None so the caller \
+         does not accidentally auto-skip a func-typed import"
+    );
+}
+
+#[test]
+fn validate_ref_imports_skips_missing_entry_for_type_only_instance() {
+    // End-to-end: a component with ONE instance-typed import whose
+    // instance-type declares zero function exports must pass
+    // `validate_ref_imports` with an empty caller map — the same
+    // acceptance shape `ExternType::Type` imports already enjoyed.
+    use wasmcm_ir::instances::{Origin, ResolvedRef};
+    use wasmcm_ir::{ComponentTypeExtern, Import, InstanceTypeBody, InstanceTypeDecl, TypeBound};
+    let mut c = Component::empty(0);
+    c.types.push(TypeDef::Defined(wasmcm_ir::DefValType::Prim(
+        PrimValType::U32,
+    )));
+    c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
+    let ty_name = c.strings.intern("some-record");
+    let iface_body = InstanceTypeBody {
+        decls: alloc::boxed::Box::from([InstanceTypeDecl::Export {
+            name: ty_name,
+            ty: ComponentTypeExtern::Type(TypeBound::Eq(TypeIdx(0))),
+        }]),
+    };
+    c.types.push(TypeDef::Instance(iface_body));
+    c.types_by_idx.push(ResolvedRef::new(Origin::Definition(1)));
+    c.imports.push(Import {
+        name: wasmcm_ir::ExternName {
+            name: "tegmentum:tpm/types@0.1.0".into(),
+            attrs: alloc::boxed::Box::from([] as [wasmcm_ir::ExternAttribute; 0]),
+        },
+        ty: ExternType::Instance(TypeIdx(1)),
+    });
+    c.instances_by_idx.push(ResolvedRef::new(Origin::Import(0)));
+    let empty: alloc::collections::BTreeMap<alloc::string::String, RefImportSource<'_>> =
+        alloc::collections::BTreeMap::new();
+    let result = crate::Runtime::<wasmcm_adapter_mock::MockEngine>::validate_ref_imports(
+        &c, &empty,
+    );
+    assert!(
+        result.is_ok(),
+        "A2: validate_ref_imports must accept an empty caller map for a \
+         type-only instance-typed import (zero function exports) — got {result:?}",
+    );
+}
+
+#[test]
+fn validate_ref_imports_still_rejects_missing_entry_for_func_carrying_instance() {
+    // Adversarial companion: an instance-typed import WITH function
+    // exports must still fail as UnsatisfiedImport when the caller
+    // omits it — the A2 auto-skip is strictly for zero-function
+    // interfaces.
+    use wasmcm_ir::instances::{Origin, ResolvedRef};
+    use wasmcm_ir::{ComponentTypeExtern, Import, InstanceTypeBody, InstanceTypeDecl};
+    let mut c = Component::empty(0);
+    let func_ty = FuncType {
+        params: alloc::boxed::Box::from([] as [(wasmcm_ir::StringId, ValType); 0]),
+        result: Some(ValType::Prim(PrimValType::U32)),
+        is_async: false,
+    };
+    c.types.push(TypeDef::Func(func_ty));
+    c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
+    let f_name = c.strings.intern("only-func");
+    let iface_body = InstanceTypeBody {
+        decls: alloc::boxed::Box::from([InstanceTypeDecl::Export {
+            name: f_name,
+            ty: ComponentTypeExtern::Func(TypeIdx(0)),
+        }]),
+    };
+    c.types.push(TypeDef::Instance(iface_body));
+    c.types_by_idx.push(ResolvedRef::new(Origin::Definition(1)));
+    c.imports.push(Import {
+        name: wasmcm_ir::ExternName {
+            name: "iface:test/multi@0.1.0".into(),
+            attrs: alloc::boxed::Box::from([] as [wasmcm_ir::ExternAttribute; 0]),
+        },
+        ty: ExternType::Instance(TypeIdx(1)),
+    });
+    c.instances_by_idx.push(ResolvedRef::new(Origin::Import(0)));
+    let empty: alloc::collections::BTreeMap<alloc::string::String, RefImportSource<'_>> =
+        alloc::collections::BTreeMap::new();
+    let result = crate::Runtime::<wasmcm_adapter_mock::MockEngine>::validate_ref_imports(
+        &c, &empty,
+    );
+    assert!(
+        matches!(result, Err(RuntimeError::UnsatisfiedImport { .. })),
+        "A2: a func-carrying instance import must still raise \
+         UnsatisfiedImport when the caller omits it — got {result:?}",
+    );
+}

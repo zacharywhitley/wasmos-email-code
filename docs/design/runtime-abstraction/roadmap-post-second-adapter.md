@@ -342,7 +342,7 @@ WASI-free workload).
 | Second-adapter Path A | COMPLETE | `866fac4d5..fc27707a8` |
 | Second-adapter Path B | Slice 0/1/2 landed | `1c4c62ed3`, `5c69b20f6`, `fc27707a8` |
 | WASI in wamr-cm (A1) | THIS ROADMAP OPENS | — |
-| Wasmcm-runtime import fix (A2) | THIS ROADMAP OPENS | — |
+| Wasmcm-runtime import fix (A2) | COMPLETE | See `wasmcm-runtime-import-fix-arc.md` |
 | Consumer adapter flags (A3) | THIS ROADMAP OPENS | — |
 | Preemption / fuel / deadline (C1) | THIS ROADMAP OPENS | — |
 | Perf bench (D2) | THIS ROADMAP OPENS | — |
