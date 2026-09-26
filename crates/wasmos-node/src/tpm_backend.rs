@@ -33,13 +33,13 @@ pub trait TpmBackend: Send {
     /// Empty vec = no capabilities to publish (either because the
     /// backend is unavailable or because the probe returned no
     /// rows despite reporting availability).
-    #[cfg(feature = "nanos-tpm")]
+    #[cfg(any(feature = "nanos-tpm", feature = "vtpm-software"))]
     fn probe_rows(&self) -> Vec<wasmos_capability::Provider>;
 
     /// Condense to the boot-JSON summary shape. Called with the
     /// rows [`Self::probe_rows`] just produced so both entry
     /// points share a single probe pass on a real device.
-    #[cfg(feature = "nanos-tpm")]
+    #[cfg(any(feature = "nanos-tpm", feature = "vtpm-software"))]
     fn summarize(&self, rows: &[wasmos_capability::Provider]) -> TpmSummary;
 
     /// Feature-off fallback when the caller can't materialize
@@ -120,6 +120,169 @@ impl TpmBackend for NanosSyscallBackend {
     }
 }
 
+// ─── Vtpm software backend ───────────────────────────────────
+
+/// Wraps [`vtpm_wasm::VtpmEngine`]. In-process libtpms software
+/// TPM — no hardware needed. Available on any host with a
+/// libtpms `.component.wasm` at either `WASMOS_VTPM_COMPONENT`
+/// or a discoverable default path.
+#[cfg(feature = "vtpm-software")]
+pub struct VtpmSoftwareBackend {
+    component_path: std::path::PathBuf,
+}
+
+#[cfg(feature = "vtpm-software")]
+impl VtpmSoftwareBackend {
+    /// Discover a libtpms component path. Precedence:
+    ///
+    ///   1. `WASMOS_VTPM_COMPONENT` env var (absolute path).
+    ///   2. `~/git/libtpms-wasm/dist/tpm-ephemeral.component.wasm`
+    ///      (sibling checkout convention).
+    ///   3. In-tree
+    ///      `tpm-wasm/libtpms-wasm/dist/tpm-ephemeral.component.wasm`
+    ///      relative to the current working dir (dev builds).
+    ///
+    /// Returns `None` if no candidate resolves.
+    pub fn discover() -> Option<Self> {
+        if let Ok(p) = std::env::var("WASMOS_VTPM_COMPONENT") {
+            let p = std::path::PathBuf::from(p);
+            if p.exists() {
+                return Some(Self { component_path: p });
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            let p = std::path::PathBuf::from(home)
+                .join("git/libtpms-wasm/dist/tpm-ephemeral.component.wasm");
+            if p.exists() {
+                return Some(Self { component_path: p });
+            }
+        }
+        // Walk up from cwd looking for tpm-wasm/libtpms-wasm/dist.
+        let mut p = std::env::current_dir().ok()?;
+        loop {
+            let candidate =
+                p.join("tpm-wasm/libtpms-wasm/dist/tpm-ephemeral.component.wasm");
+            if candidate.exists() {
+                return Some(Self {
+                    component_path: candidate,
+                });
+            }
+            if !p.pop() {
+                break;
+            }
+        }
+        None
+    }
+}
+
+#[cfg(feature = "vtpm-software")]
+impl TpmBackend for VtpmSoftwareBackend {
+    fn engine(&self) -> &'static str {
+        "vtpm-software"
+    }
+
+    fn available(&self) -> bool {
+        // Component file exists AND VtpmEngine can load + call
+        // get-version (non-zero return = present). Loading the
+        // engine is the expensive part; caching a single instance
+        // is a future refinement (right now `available` and
+        // `summarize` both instantiate).
+        self.component_path.exists()
+            && vtpm_wasm::VtpmEngine::new(&self.component_path)
+                .and_then(|mut e| e.get_version())
+                .map(|v| v != 0)
+                .unwrap_or(false)
+    }
+
+    fn probe_rows(&self) -> Vec<wasmos_capability::Provider> {
+        use wasmos_capability::{
+            CapabilityId, Provider, ProviderId, ProviderProvenance, ProviderTrust,
+            TrustProperty,
+        };
+        // libtpms's software TPM doesn't have a native
+        // "provider row" concept; we synthesize one row per
+        // capability class the Nanos-CRB backend advertises
+        // (crypto.sign / attestation / random / seal / unseal —
+        // five total) so the downstream consumer sees a uniform
+        // shape regardless of backend.
+        let mut version = 0u32;
+        if let Ok(mut e) = vtpm_wasm::VtpmEngine::new(&self.component_path) {
+            version = e.get_version().unwrap_or(0);
+        }
+        if version == 0 {
+            return Vec::new();
+        }
+        let provider_id = match ProviderId::new("vtpm-libtpms-software") {
+            Ok(id) => id,
+            Err(_) => return Vec::new(),
+        };
+        let capability_names = [
+            "crypto.sign",
+            "crypto.attestation",
+            "crypto.random",
+            "crypto.seal",
+            "crypto.unseal",
+        ];
+        let caps: Vec<CapabilityId> = capability_names
+            .iter()
+            .filter_map(|c| CapabilityId::new(*c).ok())
+            .collect();
+        if caps.is_empty() {
+            return Vec::new();
+        }
+        // Software-tier trust — libtpms is a pure-software TPM
+        // implementation. It's persistent per-instance (ephemeral
+        // state is expected of the ephemeral-tpm world), extractable
+        // (no hardware root of trust), and not attestable.
+        let trust = ProviderTrust::only(TrustProperty::SoftwareBacked)
+            .with(TrustProperty::ExtractableKey)
+            .with(TrustProperty::Ephemeral);
+        let version_str = format!(
+            "{}.{}.{}",
+            (version >> 16) & 0xFF,
+            (version >> 8) & 0xFF,
+            version & 0xFF
+        );
+        let path_str = self.component_path.display().to_string();
+        caps.iter()
+            .map(|primary| {
+                let mut p = Provider::new(
+                    provider_id.clone(),
+                    primary.clone(),
+                    ProviderProvenance::SoftwareFallback,
+                )
+                .with_trust(trust)
+                .with_configuration("interface", "wasm-component")
+                .with_configuration("manufacturer", "libtpms")
+                .with_configuration("version", &version_str)
+                .with_configuration("component_path", &path_str);
+                for extra in &caps {
+                    if extra != primary {
+                        p = p.with_provides(extra.clone());
+                    }
+                }
+                p
+            })
+            .collect()
+    }
+
+    fn summarize(&self, rows: &[wasmos_capability::Provider]) -> TpmSummary {
+        if rows.is_empty() {
+            return self.absent_summary();
+        }
+        let first = &rows[0];
+        TpmSummary {
+            present: true,
+            provider_count: rows.len(),
+            provider_id: Some(first.id.as_str().to_string()),
+            interface: first.configuration.get("interface").cloned(),
+            manufacturer: first.configuration.get("manufacturer").cloned(),
+            health: Some("ready".to_string()),
+            engine: Some(self.engine().to_string()),
+        }
+    }
+}
+
 // ─── Selector ───────────────────────────────────────────────
 
 /// Walk the backend precedence and return the first available.
@@ -136,6 +299,7 @@ impl TpmBackend for NanosSyscallBackend {
 /// Returns `None` when no backend is available OR when all TPM
 /// features are off (the scaffold `cargo check` path).
 pub fn select_backend() -> Option<Box<dyn TpmBackend>> {
+    // hwtpm-userspace slot lands in slice 4.
     #[cfg(feature = "nanos-tpm")]
     {
         let b = NanosSyscallBackend::new();
@@ -143,7 +307,14 @@ pub fn select_backend() -> Option<Box<dyn TpmBackend>> {
             return Some(Box::new(b));
         }
     }
-    // hwtpm-userspace + vtpm-software slots land in slices 4 and 3.
+    #[cfg(feature = "vtpm-software")]
+    {
+        if let Some(b) = VtpmSoftwareBackend::discover() {
+            if b.available() {
+                return Some(Box::new(b));
+            }
+        }
+    }
     None
 }
 

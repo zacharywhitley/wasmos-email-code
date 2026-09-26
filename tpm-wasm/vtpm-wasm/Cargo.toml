@@ -10,7 +10,12 @@ description = "In-process virtual TPM 2.0 host via libtpms WASM component"
 # concern; vtpm-wasm's public API takes bytes/path and constructs
 # a private SyncRuntime internally to preserve sync ergonomics.
 wasmos-runtime-api          = { path = "../../runtime/api" }
-wasmos-runtime-wasmtime-v48 = { path = "../../runtime/wasmtime/v48", features = ["sync-facade"] }
+# ADR-0029 §6.5 gate: direct adapter consumers must enable
+# `wasmos-facade-authorized`. vtpm-wasm is a wasmos-internal
+# consumer (part of the TPM substrate) and legitimately programs
+# against the sync-facade path. Follow-on candidate: migrate to
+# `wasmos-runtime-select`'s SelectedSyncRuntime alias.
+wasmos-runtime-wasmtime-v48 = { path = "../../runtime/wasmtime/v48", features = ["sync-facade", "wasmos-facade-authorized"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }

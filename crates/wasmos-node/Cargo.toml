@@ -50,6 +50,11 @@ wasmos-platform-nanos = { workspace = true, optional = true }
 # when `nanos-tpm` is on, and its consumers (probe_tpm_rows_and_summary
 # + the JSON `providers` field) are all feature-gated.
 wasmos-capability = { workspace = true, optional = true }
+# Slice 3 of the userspace TPM integration
+# (docs/design/wasmos-node-userspace-tpm.md). Optional so the
+# scaffold cargo-check path stays dep-light; enabled by the
+# `vtpm-software` feature below.
+vtpm-wasm = { path = "../../tpm-wasm/vtpm-wasm", optional = true }
 serde_json = { workspace = true }
 hex = { workspace = true }
 thiserror = { workspace = true }
@@ -85,6 +90,16 @@ nanos-tpm = [
     # Task #21 sibling — the discovered TPM rows land in a local
     # `ProviderRegistry` and get rendered as the `providers` field on
     # the JSON boot summary. See `crate::providers` for the shape.
+    "dep:wasmos-capability",
+]
+# Userspace TPM via the in-tree vtpm-wasm crate (libtpms component).
+# Enables `VtpmSoftwareBackend` — the "software" backend in the
+# 3-way selection precedence (hwtpm-userspace / nanos-syscall /
+# vtpm-software). Pulls `wasmos-capability` too so the backend can
+# emit provider rows into the local registry alongside the Nanos
+# backend when both features are on.
+vtpm-software = [
+    "dep:vtpm-wasm",
     "dep:wasmos-capability",
 ]
 

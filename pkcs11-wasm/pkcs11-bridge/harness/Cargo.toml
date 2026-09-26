@@ -17,7 +17,11 @@ ed25519-dalek   = "2"
 # smoke example uses the raw async Runtime trait without the
 # facade — same adapter, no gate on the feature.
 wasmos-runtime-api          = { path = "../../../runtime/api" }
-wasmos-runtime-wasmtime-v48 = { path = "../../../runtime/wasmtime/v48", features = ["sync-facade"] }
+# ADR-0029 §6.5 gate: direct adapter consumers must enable
+# `wasmos-facade-authorized`. This harness is a wasmos-internal
+# smoke-test consumer. Follow-on candidate: migrate to
+# `wasmos-runtime-select`.
+wasmos-runtime-wasmtime-v48 = { path = "../../../runtime/wasmtime/v48", features = ["sync-facade", "wasmos-facade-authorized"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }
