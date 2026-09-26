@@ -12,10 +12,10 @@ mod bindings;
 mod device;
 mod engine;
 mod error;
-/// ADR-0029 Slice 1 pilot — wasmos-native host binding for the
-/// imported `tegmentum:tpm/device` interface. Parallel to the
-/// wasmtime bindgen impl in `engine`; the full engine migration
-/// lands in Slice 3. See
+/// ADR-0029 wasmos-native host binding for the imported
+/// `tegmentum:tpm/device` interface (originally landed as the
+/// Slice 1 pilot; consumed by the Slice 3b full-engine retire
+/// through `HwTpmEngine`). See
 /// `docs/design/runtime-abstraction/tpm-pkcs11-adr-0029-plan.md`.
 pub mod wasmos_install;
 
@@ -24,5 +24,5 @@ pub use engine::HwTpmEngine;
 pub use error::HwTpmError;
 pub use wasmos_install::{DeviceHost, INTERFACE_NAME as DEVICE_INTERFACE_NAME};
 
-// Re-export WIT-generated types that appear in the public API.
-pub use bindings::tegmentum::tpm::types::{BlobType, TpmVersion};
+// Re-export WIT-mirroring types that appear in the public API.
+pub use bindings::{BlobType, TpmError, TpmVersion};

@@ -6,10 +6,10 @@ description = "In-process host for the tegmentum:tpm/hardware-tpm WASM component
 license = "Apache-2.0"
 
 [dependencies]
-wasmtime = "46.0.1"
-wasmtime-wasi = "46.0.1"
-# ADR-0029 Slice 1 pilot — the wasmos-native host-binding surface
-# for the imported `tegmentum:tpm/device` interface. Parallel to
-# the existing wasmtime bindgen impl in `engine.rs`; the full
-# engine migration lands in Slice 3.
-wasmos-runtime-api = { path = "../../runtime/api" }
+# ADR-0029 Slice 3b — wasmos-native runtime contract; no direct
+# wasmtime dep. hwtpm-host constructs a private SyncRuntime
+# internally to preserve the sync public API; the imported
+# `tegmentum:tpm/device` interface is satisfied by the Slice 1
+# DeviceHost via `#[host_iface(sync)]` + HostImports.
+wasmos-runtime-api          = { path = "../../runtime/api" }
+wasmos-runtime-wasmtime-v48 = { path = "../../runtime/wasmtime/v48", features = ["sync-facade"] }
