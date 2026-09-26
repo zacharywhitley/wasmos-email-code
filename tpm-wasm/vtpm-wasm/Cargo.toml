@@ -11,3 +11,6 @@ description = "In-process virtual TPM 2.0 host via libtpms WASM component"
 # a private SyncRuntime internally to preserve sync ergonomics.
 wasmos-runtime-api          = { path = "../../runtime/api" }
 wasmos-runtime-wasmtime-v48 = { path = "../../runtime/wasmtime/v48", features = ["sync-facade"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }
