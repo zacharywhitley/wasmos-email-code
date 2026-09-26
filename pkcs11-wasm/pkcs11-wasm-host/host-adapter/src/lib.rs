@@ -2077,23 +2077,19 @@ impl NativePkcs11 {
             }
 
             let mut result = Vec::with_capacity(attrs.len());
-            for (idx, attr) in attrs.iter().enumerate() {
-                let raw_len = attr.ul_value_len;
-                let length = raw_len as usize;
-                let bytes = if length == 0 || buffers[idx].is_empty() {
+            // Post-WIT-drift-fix: the `length_hint` / `partial` fields
+            // on the old `record attribute-value` shape are gone in
+            // the current WIT (see 6cddb094…). The `ul_value_len` +
+            // buffer-sizing signal no longer flows to the guest — a
+            // follow-on WIT revision could reintroduce them as a
+            // separate `attribute-status` record if consumers need them.
+            for (idx, _attr) in attrs.iter().enumerate() {
+                let bytes = if buffers[idx].is_empty() {
                     Vec::new()
                 } else {
-                    buffers[idx][..length.min(buffers[idx].len())].to_vec()
+                    buffers[idx].clone()
                 };
                 let value = decode_attribute_payload(tags[idx], &bytes);
-                // Post-WIT-drift-fix: the `length_hint` / `partial`
-                // fields on the old `record attribute-value` shape are
-                // gone in the current WIT (see 6cddb094…). `raw_len`
-                // and the derived buffer-sizing signal no longer flow
-                // through to the guest — a follow-on WIT revision
-                // could reintroduce them as a separate
-                // `attribute-status` record if consumers need them.
-                let _ = (raw_len, length);
                 result.push(WitAttribute {
                     tag: tags[idx],
                     value,
