@@ -1,5 +1,34 @@
 # State of the ADR-0029 wasmos runtime abstraction
 
+**As of 2026-09-26 (afternoon)** — one landing on top of the
+2026-09-26 (morning) three-arc block below:
+
+4. **Selector-migration arc COMPLETE**
+   (`89a274e4d`..`1f722f7be`, 6 slices; Slice 4 collapsed).
+   14 wasmos consumers migrated off direct
+   `wasmos-runtime-wasmtime-v48` deps onto
+   `wasmos-runtime-select`'s `SelectedRuntime` /
+   `SelectedSyncRuntime` / `SelectedSyncInstance` type aliases.
+   Slice 1 added bridge module re-exports
+   (`sync_bridge` / `async_bridge` / `core_import_bridge`) so
+   the selector is a proper superset of the adapter's public
+   surface. Slice 5 expanded the §6.5 dual-dep test's whitelist
+   with 7 documented legitimate direct-adapter consumers (v46
+   adapter self-ref, 3 differential/perf harnesses,
+   fc-runtime-wasmtime-v48, 2 tvm-wasm entries deferred).
+   Post-arc invariant: every non-adapter, non-selector-aggregator
+   crate in the workspace either programs through the selector
+   or has a whitelist exception. See
+   `docs/design/runtime-abstraction/selector-migration-arc.md`
+   and memory `project_selector_migration_arc`.
+
+**Deferred:** tvm-wasm (both Cargo.tomls) — inner crate pins its
+dep via `git = tag = "v0.3.2"` which pre-dates
+wasmos-runtime-select. Retires when a new wasmos release lands
+and the git-tag bumps.
+
+Below: 2026-09-26 (morning) snapshot.
+
 **As of 2026-09-26** — three landings on top of the 2026-09-22
 Phase 6.22 + 6.24 baseline:
 
