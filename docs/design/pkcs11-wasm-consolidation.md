@@ -161,30 +161,67 @@ cargo <cmd> --manifest-path pkcs11-wasm/pkcs11-x509/Cargo.toml
 There is no umbrella-level `cargo build --workspace` here — a
 workspace walk from `pkcs11-wasm/` intentionally does nothing.
 
-## Follow-on
+## Follow-on — LANDED
 
-`pkcs11-wasm-host/host-adapter`, `pkcs11-bridge/harness`, and
-`pkcs11-gateway-adapter/harness` all pin `wasmtime = "46.0.1"`
-directly. Per project decision, they migrate onto
-`wasmos-runtime-api` per ADR-0029 as part of the same follow-on
-arc as tpm-wasm. Tracked as a separate arc, not part of this
-consolidation.
+The ADR-0029 migration completed same session as consolidation
+(2026-09-25). See [[project_adr0029_tpm_pkcs11_arc]] for the
+per-slice commit trail:
 
-WIT dedup across the seven cdylib crates' `wit/deps/pkcs11-*/`
-copies is also a follow-on candidate; recheck
-`project_wit_dedup_candidates` for the current disposition —
-prior guidance was to leave cross-workspace-isolation duplicates
-alone.
+- `pkcs11-bridge/harness` and `pkcs11-gateway-adapter/harness`
+  both migrated (Slice 2a `7fb165d1f` + Slice 2b `24b84b2cf`;
+  bridge harness got a Priority-3 typed_export refactor
+  `93f1323bf` + lib+bin split with async example smoke
+  `78cd637d7`).
+- `pkcs11-wasm-host/host-adapter` — the `wasmtime = "46.0.1"`
+  dep declaration turned out to be stale (no wasmtime types
+  used in src); dropped in Slice 0 (`f0287db38`). host-adapter
+  is guest-side wit-bindgen only.
+- Also fixed the pre-existing pkcs11-wit drift in host-adapter
+  (`5a74bf8d2` — AttributeValue/AttributePayload collapse + 4
+  dual-op session methods removed) so it now compiles.
+- Bridge lib.rs gained: `slot-any=true` URI attr, Ed25519/Ed448
+  detection + SPKI construction (mirrored upstream in sibling
+  `~/git/pkcs11-bridge/` as `03ba42e`).
+
+**WIT dedup done** — the cross-workspace-isolation boundary the
+prior `project_wit_dedup_candidates` guidance protected went
+away when the 8 source repos landed under one umbrella. 36
+duplicate WIT trees (7 clean packages × 4 adapters + 1
+pkcs11-crypto × 4 adapters) replaced with relative symlinks to
+central `pkcs11-wit/`. Only `pkcs11-gateway-adapter/wit/deps/
+pkcs11-tunnel/` remains as legitimate local-only (no central
+peer). Verified all 5 adapters + pkcs11-x509 cdylib rebuild
+clean post-symlink.
 
 ## Verification
 
 - `cargo metadata --no-deps --format-version=1` at wasmos root:
-  exit 0 (outer workspace parses with `pkcs11-wasm` in
-  `exclude = [...]`).
+  exit 0.
 - `cargo metadata --no-deps --format-version=1` at
-  `wasmos/pkcs11-wasm/`: exit 0 (empty-members umbrella parses,
-  every exclude honored, no sub-project accidentally picked up
-  as a virtual member).
-- No `cargo build` at import time — the ADR-0029 arc will bring
-  the wasmtime pin in line, and each crate already built against
-  wasmtime 46 / wit-bindgen 0.44 in its sibling checkout.
+  `wasmos/pkcs11-wasm/`: exit 0.
+- `cargo test` across all pkcs11-wasm sub-projects: 4 tests pass
+  across 4 sub-projects (gateway-adapter 2, x509 1, host-adapter
+  1); 0 failures.
+- `cargo build --target wasm32-wasip2 --release` on all 6 cdylibs
+  (pkcs11-{bridge,gateway,store,webauthn,webcrypto}-adapter +
+  pkcs11-x509/x509-path-component): all clean.
+- Real-runtime smoke:
+  - `pkcs11-gateway-adapter/harness` — parse-validate on the
+    built adapter, both sync (`src/main.rs`) and async paths.
+  - `pkcs11-bridge/harness` — full 5-step end-to-end SoftHSM
+    smoke against the composed 3-layer stack (bridge + provider
+    + softhsm2, `wac plug`'d together), with real signature
+    verification for all 5 supported signature-algorithm
+    combinations:
+    - RSA-2048 + RSA-PKCS1-SHA256
+    - RSA-2048 + RSA-PSS-SHA256 (`SIG_MECH=rsa-pss`)
+    - ECDSA-P256 + SHA-256
+    - ECDSA-P384 + SHA-256
+    - ECDSA-P521 + SHA-256
+    - Ed25519 (via keystore-pkcs11 bootstrapping)
+    Both sync (`src/main.rs`) and async
+    (`examples/smoke_async.rs`) driver paths validated.
+
+Token bootstrap via `~/git/softhsm-wasm/keystore-pkcs11` (with a
+compile fix in `ca1f163` upstreamed to that sibling), consumed
+by the bridge harness through the shared `TOKENS_DIR` env var.

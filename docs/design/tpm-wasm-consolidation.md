@@ -145,18 +145,26 @@ a different target (`hwtpm-wasm`), builds via a different
 toolchain (`libtpms-wasm`), or is not Cargo-shaped at all
 (`tpm-wit`).
 
-## Follow-on
+## Follow-on — LANDED
 
-`vtpm-wasm` and `hwtpm-host` currently pin `wasmtime = "46.0.1"`
-directly. Per project decision (recorded in the
-`project_runtime_abstraction_adr_0029` memory), all TPM/PKCS11
-crates migrate onto `wasmos-runtime-api` per ADR-0029 — the same
-arc that migrated `fc-*-wasmtime` in the FortuneCookie tree.
-Tracked as a separate arc, not part of this consolidation.
+The ADR-0029 migration of `vtpm-wasm` + `hwtpm-host` onto
+`wasmos-runtime-api` completed same session as consolidation
+(2026-09-25). See [[project_adr0029_tpm_pkcs11_arc]] for the
+per-slice commit trail. Both crates now depend on
+`wasmos-runtime-api` (library-only) + `wasmos-runtime-wasmtime-v48`
+(private `SyncRuntime`, sync public API preserved). Zero `use
+wasmtime::…` remain. Typed-export refactor (`c2d149304`) folded
+on top so method bodies collapse to 2-3 lines each via
+`SyncInstance::call_typed_export<Args, Ret>` +
+`impl_typed_host_for_wit_bridge!` opts on the WIT mirrors
+(`TpmVersion`/`StateType`/`TpmProperty`/`BlobType`/
+`StateValidationFlags`/`InfoFlags`/`BufferSizeInfo`).
 
-When the migration lands, `tpm-wasm/Cargo.toml` will gain a
-`[patch."https://github.com/tegmentum/wasmos.git"]` block matching
-the tvm-wasm pattern.
+`tpm-wasm/Cargo.toml` does NOT need a
+`[patch."github.com/tegmentum/wasmos.git"]` block because the
+migrated crates use direct `path = "../../runtime/api"` +
+`path = "../../runtime/wasmtime/v48"` deps (they're in-tree; no
+git-dep pattern needed).
 
 ## Verification
 
@@ -164,8 +172,20 @@ the tvm-wasm pattern.
   exit 0 (outer workspace still parses with `tpm-wasm` in
   `exclude = [...]`).
 - `cargo metadata --no-deps --format-version=1` at
-  `wasmos/tpm-wasm/`: exit 0 (umbrella workspace parses,
-  two members enumerated correctly, three excludes honored).
-- No `cargo build` at import time — the ADR-0029 arc will
-  bring the wasmtime pin in line, and the imported crates
-  already built against wasmtime 46 in their sibling checkouts.
+  `wasmos/tpm-wasm/`: exit 0 (umbrella workspace parses).
+- `cargo build --workspace` in `wasmos/tpm-wasm/`: exit 0 on
+  both `vtpm-wasm` + `hwtpm-host` post-migration.
+- `cargo test` in `wasmos/tpm-wasm/`: 2 tests pass (Slice 1
+  pilot's `wasmos_install` module).
+- Real-runtime smoke on both:
+  - `cargo run -p vtpm-wasm --example smoke` — loads real
+    libtpms 0.10.0 component, `get-version` returns `0x00000A00`
+    (matches submodule pin).
+  - `cargo run -p vtpm-wasm --example smoke_async` — same, but
+    via the async `Runtime` trait + `#[tokio::main]`.
+  - `cargo run -p hwtpm-host --example smoke` — hwtpm-wasm
+    cdylib + MockDevice; 7-step lifecycle/commands/tis
+    round-trip (Slice 1 DeviceHost via `#[host_iface(sync)]`
+    satisfies the guest's `device` import).
+  - `cargo run -p hwtpm-host --example smoke_async` — same 7
+    steps through the async path.
