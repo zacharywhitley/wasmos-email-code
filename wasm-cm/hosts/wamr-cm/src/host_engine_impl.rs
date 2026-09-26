@@ -428,6 +428,25 @@ impl HostEngine for WamrEngine {
                 uninstantiable_err(format!("re-load for import linking: {e:?}"))
             })?;
             // v1.0.0 `Instance::new_with_args(runtime, module, stack, heap)`
+            //
+            // `heap_size = 64 * 1024` (exactly 1 wasm page) allocates
+            // WAMR's built-in heap for `wasm_runtime_module_malloc` /
+            // `_free` INSIDE the app's linear memory. When the guest's
+            // declared initial memory has no spare room, WAMR grows
+            // the linear memory by 1 page to fit the heap. Consumer-
+            // observable effect: a guest declaring `(memory 1)` sees
+            // `memory.size == 2` at start-time, and `memory.grow(N)`
+            // returns 2 (not 1) as the previous size.
+            //
+            // Documented via second-adapter arc friction-ledger entry
+            // #6 (`docs/design/database-api/friction-ledger.md`) after
+            // the divergence surfaced in
+            // `runtime/differential/tests/v48_vs_wamr_cm.rs`. The
+            // conformance check now accepts any positive previous-size
+            // per the wasm spec's "at least N initial pages"
+            // allowance. Reducing `heap_size` to 0 would eliminate the
+            // +1 page but break consumers that rely on WAMR's
+            // built-in malloc; kept as-is for backwards compatibility.
             let inst = wamr_rust_sdk::instance::Instance::new_with_args(
                 rt,
                 &fresh,

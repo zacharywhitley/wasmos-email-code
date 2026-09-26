@@ -295,3 +295,15 @@ categories added only when an entry genuinely does not fit.
 - **Status:** CLOSED. Conformance check now spec-conformant
   ("at least N initial pages") rather than wasmtime-specific.
   Second-adapter arc Slice 4 differential test un-ignored.
+- **Root cause (traced 2026-09-26 evening #2):** the +1 page
+  comes from `wasm-cm/hosts/wamr-cm/src/host_engine_impl.rs:435`,
+  which passes `heap_size = 64 * 1024` (exactly 1 wasm page) to
+  `wasm_runtime_instantiate`. WAMR allocates that heap INSIDE
+  the app's linear memory; when the guest's declared initial
+  memory has no spare room, WAMR grows by 1 page to fit the
+  heap. Deliberate embedder default (supports
+  `wasm_runtime_module_malloc` / `_free`), not a bug. Reducing
+  `heap_size` to 0 would eliminate the +1 page but break
+  consumers that use WAMR's built-in malloc — kept as-is.
+  Code comment added at the callsite pointing back at this
+  ledger entry.
