@@ -41,13 +41,15 @@ default = []
 # pattern). Build with:
 #   cargo build --target wasm32-unknown-unknown --features browser-sdk
 #
-# NB: `web-sys`'s `FinalizationRegistry` binding (needed for the
-# JS-GC-driven resource-handle release path per recon Q4) is
-# NOT pulled here — the workspace has an older web-sys pinned
-# (0.3.28) via a transitive dep, which lacks
-# `FinalizationRegistry`. Session 3 wires this via a raw
-# `js-sys` extern binding instead + files a friction-ledger
-# entry noting the web-sys upgrade blocker.
+# NB: `FinalizationRegistry` (needed for the JS-GC-driven
+# resource-handle release path per recon Q4) is a JS built-in
+# accessed via `js_sys::FinalizationRegistry`, NOT web-sys. An
+# earlier draft of the recon called for a `web-sys` pin bump
+# to reach it — that was a phantom blocker. The workspace's
+# transitive js-sys pin (0.3.104+ at this writing) already
+# ships `FinalizationRegistry`, so Session 3+ can wire the
+# finalizer path without any dep-graph work. Roadmap-post-
+# second-adapter §B1 blockers reduced 3→2 as a result.
 browser-sdk = [
     "dep:wasm-bindgen",
     "dep:wasm-bindgen-futures",

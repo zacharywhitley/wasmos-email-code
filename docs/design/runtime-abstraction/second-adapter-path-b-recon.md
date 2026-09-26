@@ -299,9 +299,16 @@ struct BrowserResourceTable {
     next_slot: u64,
     slots: HashMap<u64, JsValue>,  // handle_id → JS resource
     // Rust-side finalizer registered via
-    // FinalizationRegistry (via js-sys) — when the JS GC
-    // collects the wrapper, we drop the Rust-side slot too.
-    finalizer: web_sys::FinalizationRegistry,
+    // FinalizationRegistry — a JS built-in exposed by js-sys, NOT
+    // web-sys. When the JS GC collects the wrapper, we drop the
+    // Rust-side slot too. Corrected from an earlier draft that
+    // named `web_sys::FinalizationRegistry`; the real path is
+    // `js_sys::FinalizationRegistry`, available since js-sys
+    // ~0.3.60. The workspace's transitive js-sys pin
+    // (0.3.104 at this writing) already covers it, so what an
+    // earlier draft of this recon called out as a "web-sys pin
+    // bump" blocker is a phantom — no dep upgrade is needed.
+    finalizer: js_sys::FinalizationRegistry,
 }
 ```
 
@@ -449,7 +456,10 @@ browser-sdk = [
     "dep:wasm-bindgen",
     "dep:wasm-bindgen-futures",
     "dep:js-sys",
-    "dep:web-sys",
+    # web-sys NOT needed for FinalizationRegistry — that JS
+    # built-in lives on `js-sys::FinalizationRegistry`. Pull
+    # web-sys only when the adapter starts touching DOM /
+    # browser-specific APIs (Slice 4+).
 ]
 
 [dependencies]
@@ -460,7 +470,6 @@ async-trait = "0.1"
 wasm-bindgen = { version = "0.2", optional = true }
 wasm-bindgen-futures = { version = "0.4", optional = true }
 js-sys = { version = "0.3", optional = true }
-web-sys = { version = "0.3", features = ["FinalizationRegistry"], optional = true }
 
 [dev-dependencies]
 # Native rlib build has no wasm dev-deps.

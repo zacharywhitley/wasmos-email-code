@@ -146,8 +146,9 @@ strongest possible falsification of the abstraction — a
 non-Rust-native, non-wasmtime, non-C-native engine satisfying
 the same `wasmos-runtime-api::Runtime` trait.
 
-**Three named blockers** (from `fc27707a8`'s plan-doc Slice 3
-Blocker section):
+**Two named blockers** (revised down from three after
+retracting the phantom web-sys blocker — see `second-adapter-
+path-b-arc.md` for the retraction note):
 
 1. **`wasm-pack test` harness for the workspace.** Nearest
    precedent is `wasm-continuity-engine-browser` but it's
@@ -161,10 +162,14 @@ Blocker section):
    needs the same access — either as a sibling pnpm workspace
    member or self-contained via a build script that materialises
    the JS glue.
-3. **`web-sys` version pin bump.** Workspace's transitive pin
-   at `web-sys = 0.3.28` predates `FinalizationRegistry`
-   support (needed by the recon's answer to Q4). Bump requires
-   auditing every wasm-bindgen consumer for API drift.
+
+**Retracted blocker (3):** an earlier draft named a `web-sys`
+pin bump as a third blocker (allegedly needed for a
+`FinalizationRegistry` binding used by recon Q4's JS-GC
+resource-handle release path). Wrong crate:
+`FinalizationRegistry` is a JS built-in exposed via
+`js_sys::FinalizationRegistry`, not web-sys. Workspace
+transitive js-sys pin (0.3.104+) already covers it.
 
 **Estimated size:** 1-2 weeks for all three blockers + Slice 3
 first roundtrip landing on top.

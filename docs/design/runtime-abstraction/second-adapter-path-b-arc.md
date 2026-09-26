@@ -142,20 +142,30 @@ from every gated method, feature `browser-sdk` off-by-default,
 feature = "browser-sdk"))]` (recon Q3), 2 native lib tests pass.
 Session 3+ pending; blockers below.
 
-**Slice 3 blocker** (surfaced 2026-09-26 evening): landing the
-first real browser roundtrip requires (a) a wasm-pack test
-harness in the workspace (currently absent — nearest precedent
-`wasm-continuity-engine-browser` is host-side rlib only, no
-in-browser test suite), (b) a live
+**Slice 3 blockers** (revised 2026-09-26 evening from three
+to two after eliminating the phantom web-sys blocker; roadmap
+§B1): landing the first real browser roundtrip requires
+(a) a wasm-pack test harness in the workspace (currently
+absent — nearest precedent `wasm-continuity-engine-browser` is
+host-side rlib only, no in-browser test suite), (b) a live
 `@tegmentum/wasmos-browser` npm setup with the runtime-guest
 binary served locally (vela-wasm has this via
 `vela-wasm/packages/sdk`'s `link:` dep but wasmos-runtime-browser
 would need a self-contained pnpm workspace or the existing
-vela pnpm-workspace-root's cooperation), (c) `web-sys 0.3.x >=
-version-with-FinalizationRegistry` — currently pinned to 0.3.28
-via transitive dep, no FinalizationRegistry binding. Slice 3
-lands when at least one of these is unblocked; until then,
-Slice 2's skeleton stands as the falsification foundation.
+vela pnpm-workspace-root's cooperation). Slice 3 lands when
+at least one of these is unblocked; until then, Slice 2's
+skeleton stands as the falsification foundation.
+
+**Phantom-blocker retraction** (2026-09-26): an earlier draft
+listed a third blocker — a `web-sys` pin bump for the
+`FinalizationRegistry` binding needed by recon Q4's JS-GC
+resource-handle release path. That was a lookup error:
+`FinalizationRegistry` is a JS built-in exposed via
+`js_sys::FinalizationRegistry`, not `web_sys::FinalizationRegistry`.
+The workspace's transitive js-sys pin (0.3.104+ at this
+writing) already covers it. The recon doc + runtime/browser
+Cargo.toml doc-comment were both corrected in the same
+landing that closed this note.
 
 ## Slice order (Path A)
 
