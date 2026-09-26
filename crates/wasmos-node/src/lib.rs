@@ -47,3 +47,4 @@ pub mod platform;
 pub mod providers;
 pub mod run;
 pub mod tpm;
+pub mod tpm_backend;

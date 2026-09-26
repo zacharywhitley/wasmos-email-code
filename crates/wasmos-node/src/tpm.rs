@@ -56,60 +56,70 @@
 //! / abi-version stamp (see
 //! [`wasmos_platform_nanos::security::build_row`]).
 
-#[cfg(feature = "nanos-tpm")]
-use wasmos_platform_nanos::security::{config_keys, NanosSecurityProbe, PROVIDER_ID};
+// The old direct imports of NanosSecurityProbe/config_keys/PROVIDER_ID
+// moved to `crate::tpm_backend::NanosSyscallBackend`.
 
 /// Boot-summary condensed view of the TPM probe result.
 ///
-/// Constructed only when the `nanos-tpm` feature is enabled — otherwise
-/// [`probe_tpm`] returns `None` and this type is unreachable at
-/// runtime. Kept publicly visible so downstream tooling (the eventual
-/// Phase N5 e2e recipe, an attestation-graph consumer) can pull it in.
+/// Populated by whichever backend
+/// [`crate::tpm_backend::select_backend`] selected — the
+/// [`Self::engine`] field names that backend for the boot JSON.
+/// Kept publicly visible so downstream tooling (the eventual
+/// Phase N5 e2e recipe, an attestation-graph consumer) can pull
+/// it in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TpmSummary {
-    /// `true` iff the SecurityProbe emitted at least one provider row.
-    /// Follows the row-emission rule in
-    /// [`wasmos_platform_nanos::security::probe_from_status`]: the
-    /// probe emits rows only when the kernel reports state=Ready and
-    /// the ABI version matches, so `present == true` means the guest
-    /// can actually reach a working TPM.
+    /// `true` iff the selected backend's probe returned a
+    /// non-empty row set. Follows each backend's own emission
+    /// rule (e.g. Nanos: state==Ready + matching ABI); `present
+    /// == true` means the guest can actually reach a working TPM.
     pub present: bool,
 
     /// Number of provider rows the probe emitted. One row per primary
-    /// capability the Nanos-CRB backend claims (crypto.attestation /
-    /// sign / random / seal / unseal — five today).
+    /// capability the backend claims (crypto.attestation / sign /
+    /// random / seal / unseal — five for Nanos-CRB today).
     pub provider_count: usize,
 
-    /// Provider id the rows carry — always `citadel-tpm2-nanos-crb`
-    /// when present. Absent when `present == false`. Stamped here so
-    /// operators reading the JSON see the exact row identifier the
-    /// resolver will match against.
+    /// Provider id the rows carry (e.g. `citadel-tpm2-nanos-crb`
+    /// for Nanos, backend-specific for others). Absent when
+    /// `present == false`. Stamped here so operators reading the
+    /// JSON see the exact row identifier the resolver will match
+    /// against.
     pub provider_id: Option<String>,
 
     /// Transport interface — `crb` / `tis` / `unknown` per the
-    /// [`wasmos_platform_nanos::syscall::InterfaceType`] decode.
-    /// Absent when `present == false`.
+    /// backend's decode. Absent when `present == false`.
     pub interface: Option<String>,
 
-    /// Manufacturer tag from the kernel status snapshot. Absent when
-    /// `present == false`. Swtpm-backed dev environments stamp
-    /// `"SWTPM"` / `"IBM SWTPM"`; real hardware stamps a vendor tag
-    /// (`STMicro`, `Infineon`, `Nuvoton`, …).
+    /// Manufacturer tag from the backend's status snapshot.
+    /// Absent when `present == false`. Swtpm-backed dev
+    /// environments stamp `"SWTPM"` / `"IBM SWTPM"`; real
+    /// hardware stamps a vendor tag (`STMicro`, `Infineon`,
+    /// `Nuvoton`, …).
     pub manufacturer: Option<String>,
 
-    /// Health snapshot summary. `"ready"` iff rows were emitted (the
-    /// probe conditions emission on state==Ready); `"absent"` if the
-    /// syscall returned any error class or the kernel reported a
-    /// non-Ready state. Absent from the struct when `present ==
-    /// false` and no diagnostic is available.
+    /// Health snapshot summary. `"ready"` iff rows were emitted;
+    /// `"absent"` if the backend returned no rows. Absent from
+    /// the struct only when `present == false` and no diagnostic
+    /// is available.
     pub health: Option<String>,
+
+    /// Which backend the summary came from — `"nanos-crb"` for
+    /// the Nanos syscall backend; `"hwtpm-host"` for the Linux
+    /// userspace path; `"vtpm-software"` for the software
+    /// fallback. Absent (`None`) only when no backend was even
+    /// attempted (all TPM features off — the scaffold path).
+    pub engine: Option<String>,
 }
 
 impl TpmSummary {
-    /// The `"absent"` shape emitted when the probe returns no rows
-    /// (syscall unavailable, non-Nanos host, kernel not ready, ABI
-    /// mismatch). Kept here so both the runtime path and tests share
-    /// the same constant shape.
+    /// The `"absent"` shape emitted when the probe returns no rows.
+    /// Kept here so both the runtime path and tests share the same
+    /// constant shape.
+    ///
+    /// `engine` is left as `None` — a caller that knows which
+    /// backend produced the absent summary should stamp it via
+    /// `TpmBackend::absent_summary` on the trait instead.
     #[must_use]
     pub fn absent() -> Self {
         Self {
@@ -119,6 +129,7 @@ impl TpmSummary {
             interface: None,
             manufacturer: None,
             health: Some("absent".to_string()),
+            engine: None,
         }
     }
 }
@@ -159,6 +170,12 @@ pub fn probe_tpm() -> Option<TpmSummary> {
     }
     #[cfg(not(feature = "nanos-tpm"))]
     {
+        // No TPM features → no probe path selected. When at
+        // least one backend feature is on but none available,
+        // `probe_tpm_rows_and_summary` returns an absent-shaped
+        // summary via the trait's default; when no features are
+        // on at all, we return None to match the pre-refactor
+        // scaffold behaviour.
         None
     }
 }
@@ -206,24 +223,22 @@ pub fn probe_tpm() -> Option<TpmSummary> {
 #[cfg(feature = "nanos-tpm")]
 #[must_use]
 pub fn probe_tpm_rows_and_summary() -> Option<(Vec<wasmos_capability::Provider>, TpmSummary)> {
-    let rows = NanosSecurityProbe::new().probe();
-    if rows.is_empty() {
-        return Some((rows, TpmSummary::absent()));
+    use crate::tpm_backend::{select_backend, TpmBackend};
+    // Fall back to the Nanos-only path when no backend selector
+    // returns something — either a slice-3/4 userspace backend is
+    // enabled but unavailable, or nanos-tpm is the only feature on
+    // and reports empty rows.
+    if let Some(backend) = select_backend() {
+        let rows = backend.probe_rows();
+        let summary = backend.summarize(&rows);
+        return Some((rows, summary));
     }
-    // Every row from a single probe carries the same interface /
-    // manufacturer / abi-version stamp (see security::build_row) —
-    // reading them off the first row is sufficient.
-    let first = &rows[0];
-    let cfg = &first.configuration;
-    let summary = TpmSummary {
-        present: true,
-        provider_count: rows.len(),
-        provider_id: Some(PROVIDER_ID.to_string()),
-        interface: cfg.get(config_keys::INTERFACE).cloned(),
-        manufacturer: cfg.get(config_keys::MANUFACTURER).cloned(),
-        health: Some("ready".to_string()),
-    };
-    Some((rows, summary))
+    // No backend available; return the absent shape but stamped
+    // with `nanos-crb` engine (the only feature-on backend in this
+    // build).
+    let mut summary = TpmSummary::absent();
+    summary.engine = Some("nanos-crb".to_string());
+    Some((Vec::new(), summary))
 }
 
 /// Fold the summary into a `serde_json::Value` suitable for embedding
@@ -241,6 +256,7 @@ pub fn summary_to_json(summary: &TpmSummary) -> serde_json::Value {
         "interface": summary.interface,
         "manufacturer": summary.manufacturer,
         "health": summary.health,
+        "engine": summary.engine,
     })
 }
 
@@ -305,6 +321,7 @@ mod tests {
             "interface",
             "manufacturer",
             "health",
+            "engine",
         ]
         .into_iter()
         .collect();
@@ -324,6 +341,7 @@ mod tests {
             interface: Some("crb".into()),
             manufacturer: Some("SWTPM".into()),
             health: Some("ready".into()),
+            engine: Some("nanos-crb".into()),
         };
         let v = summary_to_json(&s);
         assert_eq!(v["present"], true);
@@ -331,6 +349,7 @@ mod tests {
         assert_eq!(v["provider_id"], "citadel-tpm2-nanos-crb");
         assert_eq!(v["interface"], "crb");
         assert_eq!(v["manufacturer"], "SWTPM");
+        assert_eq!(v["engine"], "nanos-crb");
         assert_eq!(v["health"], "ready");
     }
 }
