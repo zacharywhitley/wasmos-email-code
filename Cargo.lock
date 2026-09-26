@@ -7693,6 +7693,7 @@ dependencies = [
  "wasmos-runtime-api",
  "wasmos-runtime-conformance",
  "wasmos-runtime-wamr",
+ "wasmos-runtime-wamr-cm",
  "wasmos-runtime-wasmtime-edge",
  "wasmos-runtime-wasmtime-v48",
 ]
@@ -7727,6 +7728,7 @@ dependencies = [
  "tokio",
  "wasmos-runtime-api",
  "wasmos-runtime-conformance",
+ "wasmos-runtime-wamr-cm",
  "wasmos-runtime-wasmtime-edge",
  "wasmos-runtime-wasmtime-v48",
  "wat 1.258.0",

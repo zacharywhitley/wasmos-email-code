@@ -1,5 +1,37 @@
 # State of the ADR-0029 wasmos runtime abstraction
 
+**As of 2026-09-26 (evening)** — two arcs on top of the
+afternoon landing:
+
+5. **Engine-independence arc COMPLETE**
+   (`e2a4e121d`..`505c5c1df`, 6 slices). 5 of 6 residual
+   API-surface leaks from the WasmOS Runtime API Redesign
+   proposal's fork survey closed: friction-ledger template +
+   `engine_extension()` escape hatch + `.grant(capability)` verb
+   + `HostCallContext::{deadline, cancelled, task_id}` +
+   `#[doc(hidden)]` `ResourceTable` with grep gate + workspace
+   verification. Second-adapter falsification (§25) split into
+   its own arc.
+
+6. **Second-adapter arc landed Slices 0-5 + Slice 6 docs**
+   (`866fac4d5`..`669fb1324`). **§25 Test E falsified**:
+   `runtime/wamr-cm/tests` `slice3_import_free_roundtrip`
+   (feature-on) executes a real component-model call through
+   `wamrx` + `wasmcm-runtime` + `WamrPortableRuntime` and
+   returns `U32(42)` — first CM call through a non-wasmtime
+   engine in the wasmos tree. Selector integration (Slice 5)
+   adds `wamr-cm` as a third `SelectedRuntime` variant.
+   Differential test (Slice 4) surfaced 6 real wamr-cm
+   divergences vs wasmtime v48 — filed in the friction ledger
+   (`docs/design/database-api/friction-ledger.md`), test
+   `#[ignore]`'d until those close. Consumer-level cross-adapter
+   smoke (e.g. vtpm-wasm on wamr-cm) deferred until those 6
+   plus the HostImports plumbing land. Toolchain fix:
+   `scripts/wamr-env.sh` unwedges wamrx-sys + WAMR cmake on
+   Apple Silicon.
+
+Below: 2026-09-26 (afternoon) snapshot.
+
 **As of 2026-09-26 (afternoon)** — one landing on top of the
 2026-09-26 (morning) three-arc block below:
 
