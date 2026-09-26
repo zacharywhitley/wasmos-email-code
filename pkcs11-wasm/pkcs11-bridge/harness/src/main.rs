@@ -151,7 +151,8 @@ fn lift_key_algorithm(v: &Value) -> Result<KeyAlgorithm> {
     match discriminant.as_str() {
         "rsa" => Ok(KeyAlgorithm::Rsa),
         "ec" => Ok(KeyAlgorithm::Ec),
-        "ed25519" | "ed448" | "x25519" | "x448" => {
+        "ed25519" => Ok(KeyAlgorithm::Ed25519),
+        "ed448" | "x25519" | "x448" => {
             bail!("unsupported algorithm for this harness: {discriminant}")
         }
         other => bail!("unknown key-algorithm case: {other}"),
@@ -162,18 +163,25 @@ fn lift_key_algorithm(v: &Value) -> Result<KeyAlgorithm> {
 enum KeyAlgorithm {
     Rsa,
     Ec,
+    Ed25519,
 }
 
-/// Build the `signature-mechanism` variant for a given base algorithm
-/// with SHA-256.
-fn build_mech_sha256(algo: KeyAlgorithm) -> Value {
-    let discriminant = match algo {
-        KeyAlgorithm::Rsa => "rsa-pkcs1",
-        KeyAlgorithm::Ec => "ecdsa",
-    };
-    Value::Variant {
-        discriminant: discriminant.to_string(),
-        payload: Some(Box::new(Value::Enum("sha256".to_string()))),
+/// Build the `signature-mechanism` variant for a given base algorithm.
+/// RSA/EC use SHA-256; Ed25519 uses pure EdDSA (no digest arg).
+fn build_mech(algo: KeyAlgorithm) -> Value {
+    match algo {
+        KeyAlgorithm::Rsa => Value::Variant {
+            discriminant: "rsa-pkcs1".to_string(),
+            payload: Some(Box::new(Value::Enum("sha256".to_string()))),
+        },
+        KeyAlgorithm::Ec => Value::Variant {
+            discriminant: "ecdsa".to_string(),
+            payload: Some(Box::new(Value::Enum("sha256".to_string()))),
+        },
+        KeyAlgorithm::Ed25519 => Value::Variant {
+            discriminant: "eddsa".to_string(),
+            payload: None,
+        },
     }
 }
 
@@ -195,9 +203,17 @@ fn main() -> Result<()> {
 
     // Set up the WASI directory layout softhsm2 expects: /config/
     // (read-only conf) and /data/tokens/ (read-write token storage).
-    let run = std::env::temp_dir().join(format!("pkcs11-bridge-harness-{}", std::process::id()));
-    let cfg_dir = run.join("config");
-    let data_dir = run.join("data");
+    // TOKENS_DIR env var lets the caller point at a persistent tokens
+    // dir shared with a bootstrap process (e.g. softhsm-wasm's
+    // keystore-pkcs11 harness). Default is a per-PID temp dir.
+    let (cfg_dir, data_dir) = if let Ok(dir) = std::env::var("TOKENS_DIR") {
+        let base = PathBuf::from(dir);
+        (base.join("config"), base.join("data"))
+    } else {
+        let run =
+            std::env::temp_dir().join(format!("pkcs11-bridge-harness-{}", std::process::id()));
+        (run.join("config"), run.join("data"))
+    };
     std::fs::create_dir_all(&cfg_dir)?;
     std::fs::create_dir_all(data_dir.join("tokens"))?;
     let conf = std::fs::read(&conf_path)
@@ -275,9 +291,9 @@ fn main() -> Result<()> {
         let spki = lift_result_bytes_or_backend_error(&results[0], "key.public-key-info")?;
         println!("    SPKI = {} bytes", spki.len());
 
-        println!("[4] key.sign(message, ECDSA-SHA256 or RSA-PKCS1-SHA256)");
+        println!("[4] key.sign(message, {algo:?}-appropriate mechanism)");
         let message = b"phase-4 pkcs11-bridge end-to-end smoke".to_vec();
-        let mech = build_mech_sha256(algo);
+        let mech = build_mech(algo);
         let results = instance
             .call_export(
                 &format!("{KEY_BACKEND_IFACE}#[method]key.sign"),
@@ -291,19 +307,44 @@ fn main() -> Result<()> {
         let signature = lift_result_bytes_or_backend_error(&results[0], "key.sign")?;
         println!("    signature = {} bytes", signature.len());
 
-        println!("[5] verify with openssl-rs against the returned SPKI");
-        let pubkey =
-            openssl::pkey::PKey::public_key_from_der(&spki).context("SPKI parse")?;
-        let mut verifier =
-            openssl::sign::Verifier::new(openssl::hash::MessageDigest::sha256(), &pubkey)
+        println!("[5] verify against the returned SPKI");
+        match algo {
+            KeyAlgorithm::Rsa | KeyAlgorithm::Ec => {
+                let pubkey = openssl::pkey::PKey::public_key_from_der(&spki)
+                    .context("SPKI parse")?;
+                let mut verifier = openssl::sign::Verifier::new(
+                    openssl::hash::MessageDigest::sha256(),
+                    &pubkey,
+                )
                 .context("verifier")?;
-        verifier.update(&message)?;
-        let ok = verifier.verify(&signature).context("verify")?;
-        if !ok {
-            bail!(
-                "signature did NOT verify under the returned SPKI -- \
-                 pkcs11-bridge mech mapping or SPKI assembly is wrong"
-            );
+                verifier.update(&message)?;
+                let ok = verifier.verify(&signature).context("verify")?;
+                if !ok {
+                    bail!(
+                        "signature did NOT verify under the returned SPKI -- \
+                         pkcs11-bridge mech mapping or SPKI assembly is wrong"
+                    );
+                }
+            }
+            KeyAlgorithm::Ed25519 => {
+                // SPKI wraps the 32-byte raw key in an AlgorithmIdentifier +
+                // BIT STRING; the last 32 bytes of DER are the raw key.
+                if spki.len() < 32 {
+                    bail!("SPKI too short for ed25519: {} bytes", spki.len());
+                }
+                let raw: [u8; 32] = spki[spki.len() - 32..]
+                    .try_into()
+                    .context("SPKI tail to 32-byte ed25519 key")?;
+                let vk = ed25519_dalek::VerifyingKey::from_bytes(&raw)
+                    .context("ed25519 verifying-key from raw")?;
+                let sig_bytes: [u8; 64] = signature
+                    .as_slice()
+                    .try_into()
+                    .context("64-byte ed25519 signature")?;
+                let sig = ed25519_dalek::Signature::from_bytes(&sig_bytes);
+                use ed25519_dalek::Verifier;
+                vk.verify(&message, &sig).context("ed25519 verify")?;
+            }
         }
         println!("\nOK -- pkcs11-bridge signed via SoftHSM in-sandbox; signature verifies natively.");
         Ok(())
