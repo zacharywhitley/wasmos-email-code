@@ -797,6 +797,26 @@ dependencies = [
 
 [[package]]
 name = "bindgen"
+version = "0.70.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f49d8fed880d473ea71efb9bf597651e77201bdd4893efe54c9e5d65ae04ce6f"
+dependencies = [
+ "bitflags 2.13.1",
+ "cexpr",
+ "clang-sys",
+ "itertools 0.10.5",
+ "log",
+ "prettyplease",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "rustc-hash 1.1.0",
+ "shlex 1.3.0",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "bindgen"
 version = "0.72.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "993776b509cfb49c750f11b8f07a46fa23e0a1386ffc01fb1e7d343efc387895"
@@ -1472,6 +1492,19 @@ name = "core-foundation-sys"
 version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
+
+[[package]]
+name = "corosensei"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d1ea1c2a2f898d2a6ff149587b8a04f41ee708d248c723f01ac2f0f01edc0b3"
+dependencies = [
+ "autocfg",
+ "cfg-if",
+ "libc",
+ "scopeguard",
+ "windows-sys 0.59.0",
+]
 
 [[package]]
 name = "cpp_demangle"
@@ -3086,8 +3119,8 @@ dependencies = [
  "reqwest 0.12.28",
  "tokio",
  "tungstenite",
- "wamr-rust-sdk",
- "wamr-sys",
+ "wamr-rust-sdk 0.1.0",
+ "wamr-sys 0.1.0",
  "wasmtime 48.0.1",
 ]
 
@@ -6267,7 +6300,15 @@ version = "0.1.0"
 source = "git+https://github.com/bytecodealliance/wamr-rust-sdk?tag=v1.0.0#d8e12198e9bc01d31c3454e1620e9dfde8d6f5f2"
 dependencies = [
  "esp-idf-sys",
- "wamr-sys",
+ "wamr-sys 0.1.0",
+]
+
+[[package]]
+name = "wamr-rust-sdk"
+version = "1.0.0"
+source = "git+https://github.com/bytecodealliance/wamr-rust-sdk?tag=v1.1.0#b03ec6030b3f0ee9a190e59804ed87b2445635f6"
+dependencies = [
+ "wamr-sys 1.0.0",
 ]
 
 [[package]]
@@ -6276,6 +6317,16 @@ version = "0.1.0"
 source = "git+https://github.com/bytecodealliance/wamr-rust-sdk?tag=v1.0.0#d8e12198e9bc01d31c3454e1620e9dfde8d6f5f2"
 dependencies = [
  "bindgen 0.69.5",
+ "cc",
+ "cmake",
+]
+
+[[package]]
+name = "wamr-sys"
+version = "1.0.0"
+source = "git+https://github.com/bytecodealliance/wamr-rust-sdk?tag=v1.1.0#b03ec6030b3f0ee9a190e59804ed87b2445635f6"
+dependencies = [
+ "bindgen 0.70.1",
  "cc",
  "cmake",
 ]
@@ -6753,6 +6804,8 @@ name = "wasmcm-cm-host-wamr"
 version = "0.0.1"
 dependencies = [
  "thiserror 2.0.20",
+ "wamr-rust-sdk 1.0.0",
+ "wamr-sys 1.0.0",
  "wasmcm-host-api",
  "wasmcm-runtime",
  "wasmcm-runtime-api",
@@ -6832,6 +6885,7 @@ dependencies = [
 name = "wasmcm-runtime"
 version = "0.0.1"
 dependencies = [
+ "corosensei",
  "spin 0.9.9",
  "thiserror 2.0.20",
  "wasmcm-adapter-gen",
@@ -7699,8 +7753,10 @@ dependencies = [
  "bytes",
  "tokio",
  "wasmcm-cm-host-wamr",
+ "wasmcm-runtime",
+ "wasmcm-runtime-api",
  "wasmos-runtime-api",
- "wasmos-runtime-wamr",
+ "wat 1.258.0",
 ]
 
 [[package]]

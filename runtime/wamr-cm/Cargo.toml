@@ -29,18 +29,24 @@ crate-type = ["rlib"]
 # whether wamrx-sys is installable.
 default = []
 
-# Sessions 3+: pull the wamrx-backed WamrPortableRuntime path.
+# Sessions 3+: pull the WamrPortableRuntime path (wamr-rust-sdk).
 # Off by default so `cargo check` on hosts without the WAMR C
-# toolchain stays clean (mirrors runtime/wamr's `wamr-sdk` pattern).
-# The feature transitively enables:
-#   - `wasmcm-cm-host-wamr` — the CM-host provider crate that owns
-#     `WamrPortableRuntime`
-#   - `wasmos-runtime-wamr` — the core-Wasm adapter (needed for
-#     downstream helpers and shared session-metadata patterns)
+# toolchain stays clean. On macOS Apple Silicon: source
+# `scripts/wamr-env.sh` first (sets LIBCLANG_PATH + strips wsvm
+# from PATH — see `scripts/wamr-env.sh` for the rationale).
+#
+# Transitively enables:
+#   - `wasmcm-cm-host-wamr/wamr` — real WAMR bodies in the CM host
+#     provider crate (pulls wamr-rust-sdk + wamr-sys from BA
+#     GitHub; requires cmake + a C toolchain for the WAMR C source
+#     tree it builds).
 wamr-cm-sdk = [
     "dep:wasmcm-cm-host-wamr",
-    "dep:wasmos-runtime-wamr",
-    "wasmos-runtime-wamr/wamr-sdk",
+    "wasmcm-cm-host-wamr/wamr",
+    "dep:wasmcm-runtime",
+    "dep:wasmcm-runtime-api",
+    "dep:tokio",
+    "dep:bytes",
 ]
 
 [dependencies]
@@ -49,11 +55,25 @@ async-trait = "0.1"
 
 # Session 3+ optional deps. Not pulled by the default (skeleton) build.
 wasmcm-cm-host-wamr = { path = "../../wasm-cm/hosts/wamr-cm", optional = true }
-wasmos-runtime-wamr = { path = "../wamr", optional = true }
+# Slice 3 (Session 3): the CM-in-guest layer that WamrPortableRuntime
+# wraps. Needed by-name for type references (ImportBag, ComponentValue)
+# at our Cargo.toml boundary since the recon's Path A composition
+# builds ImportBag values on our side.
+wasmcm-runtime = { path = "../../wasm-cm/crates/wasmcm-runtime", optional = true }
+wasmcm-runtime-api = { path = "../../wasm-cm/crates/wasmcm-runtime-api", optional = true }
+# Slice 3: worker-thread pattern needs oneshot channels + tokio
+# runtime handle capture. `macros` NOT in the default feature set —
+# consumers of this adapter live inside their own tokio runtimes and
+# don't need our macros.
+tokio = { workspace = true, features = ["sync", "rt"], optional = true }
+bytes = { workspace = true, optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt"] }
-bytes = "1"
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+bytes = { workspace = true }
+# Slice 3: the roundtrip test uses `wat` to assemble a tiny
+# import-free component fixture inline.
+wat = { workspace = true }
 
 [lints]
 workspace = true
