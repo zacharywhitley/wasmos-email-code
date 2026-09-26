@@ -55,6 +55,11 @@ wasmos-capability = { workspace = true, optional = true }
 # scaffold cargo-check path stays dep-light; enabled by the
 # `vtpm-software` feature below.
 vtpm-wasm = { path = "../../tpm-wasm/vtpm-wasm", optional = true }
+# Slice 4 of the userspace TPM integration
+# (docs/design/wasmos-node-userspace-tpm.md). Optional so the
+# scaffold cargo-check path stays dep-light; enabled by the
+# `hwtpm-userspace` feature below.
+hwtpm-host = { path = "../../tpm-wasm/hwtpm-host", optional = true }
 serde_json = { workspace = true }
 hex = { workspace = true }
 thiserror = { workspace = true }
@@ -100,6 +105,15 @@ nanos-tpm = [
 # backend when both features are on.
 vtpm-software = [
     "dep:vtpm-wasm",
+    "dep:wasmos-capability",
+]
+# Userspace TPM via the in-tree hwtpm-host crate + hwtpm-wasm
+# cdylib guest, targeting Linux `/dev/tpmrm0` (or any device the
+# DeviceHandler trait implements). Highest-precedence backend in
+# the boot selector — real hardware wins over Nanos syscall +
+# software fallback.
+hwtpm-userspace = [
+    "dep:hwtpm-host",
     "dep:wasmos-capability",
 ]
 

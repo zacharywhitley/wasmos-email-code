@@ -33,13 +33,21 @@ pub trait TpmBackend: Send {
     /// Empty vec = no capabilities to publish (either because the
     /// backend is unavailable or because the probe returned no
     /// rows despite reporting availability).
-    #[cfg(any(feature = "nanos-tpm", feature = "vtpm-software"))]
+    #[cfg(any(
+        feature = "nanos-tpm",
+        feature = "vtpm-software",
+        feature = "hwtpm-userspace"
+    ))]
     fn probe_rows(&self) -> Vec<wasmos_capability::Provider>;
 
     /// Condense to the boot-JSON summary shape. Called with the
     /// rows [`Self::probe_rows`] just produced so both entry
     /// points share a single probe pass on a real device.
-    #[cfg(any(feature = "nanos-tpm", feature = "vtpm-software"))]
+    #[cfg(any(
+        feature = "nanos-tpm",
+        feature = "vtpm-software",
+        feature = "hwtpm-userspace"
+    ))]
     fn summarize(&self, rows: &[wasmos_capability::Provider]) -> TpmSummary;
 
     /// Feature-off fallback when the caller can't materialize
@@ -283,6 +291,193 @@ impl TpmBackend for VtpmSoftwareBackend {
     }
 }
 
+// ─── Hwtpm userspace backend ─────────────────────────────────
+
+/// Wraps [`hwtpm_host::HwTpmEngine`]. Userspace TPM host that
+/// pass-throughs to a real hardware TPM device via
+/// [`hwtpm_host::LinuxTpmDevice`] (Linux `/dev/tpmrm0` by
+/// default). Available on Linux with the device present +
+/// accessible + the hwtpm-wasm cdylib artifact discoverable.
+#[cfg(feature = "hwtpm-userspace")]
+pub struct HwtpmUserspaceBackend {
+    device_path: std::path::PathBuf,
+    component_path: std::path::PathBuf,
+}
+
+#[cfg(feature = "hwtpm-userspace")]
+impl HwtpmUserspaceBackend {
+    /// Discover a device + hwtpm-wasm cdylib. Precedence for
+    /// each:
+    ///
+    /// - Device: `WASMOS_HWTPM_DEVICE` env var → `/dev/tpmrm0`.
+    /// - Component:
+    ///   1. `WASMOS_HWTPM_COMPONENT` env var (absolute).
+    ///   2. `$HOME/git/wasmos/tpm-wasm/hwtpm-wasm/target/wasm32-wasip2/release/hwtpm_wasm.wasm`.
+    ///   3. In-tree same path relative to a walk up from cwd.
+    ///   4. `/usr/lib/wasmos/hwtpm_wasm.wasm` (install location).
+    ///
+    /// Returns `None` if either can't be resolved.
+    pub fn discover() -> Option<Self> {
+        let device_path = std::path::PathBuf::from(
+            std::env::var("WASMOS_HWTPM_DEVICE")
+                .unwrap_or_else(|_| "/dev/tpmrm0".to_string()),
+        );
+        if !device_path.exists() {
+            return None;
+        }
+        let component_path = Self::discover_component()?;
+        Some(Self {
+            device_path,
+            component_path,
+        })
+    }
+
+    fn discover_component() -> Option<std::path::PathBuf> {
+        if let Ok(p) = std::env::var("WASMOS_HWTPM_COMPONENT") {
+            let p = std::path::PathBuf::from(p);
+            if p.exists() {
+                return Some(p);
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            let p = std::path::PathBuf::from(home).join(
+                "git/wasmos/tpm-wasm/hwtpm-wasm/target/wasm32-wasip2/release/hwtpm_wasm.wasm",
+            );
+            if p.exists() {
+                return Some(p);
+            }
+        }
+        let mut p = std::env::current_dir().ok()?;
+        loop {
+            let candidate = p
+                .join("tpm-wasm/hwtpm-wasm/target/wasm32-wasip2/release/hwtpm_wasm.wasm");
+            if candidate.exists() {
+                return Some(candidate);
+            }
+            if !p.pop() {
+                break;
+            }
+        }
+        let install = std::path::PathBuf::from("/usr/lib/wasmos/hwtpm_wasm.wasm");
+        if install.exists() {
+            Some(install)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(feature = "hwtpm-userspace")]
+impl TpmBackend for HwtpmUserspaceBackend {
+    fn engine(&self) -> &'static str {
+        "hwtpm-host"
+    }
+
+    fn available(&self) -> bool {
+        // Device file readable + HwTpmEngine loads + init opens
+        // the device + get-version returns non-zero. The init
+        // opens /dev/tpmrm0 through the mock/real device
+        // handler; if the caller lacks permission (typical for
+        // non-root on Linux) the open fails and we're not
+        // available.
+        if !self.device_path.exists() {
+            return false;
+        }
+        let device = Box::new(hwtpm_host::LinuxTpmDevice::new(&self.device_path));
+        let engine = hwtpm_host::HwTpmEngine::new_with_device(&self.component_path, device);
+        let Ok(mut engine) = engine else {
+            return false;
+        };
+        engine.init_tpm().ok().is_some()
+            && engine.get_version().map(|v| v != 0).unwrap_or(false)
+    }
+
+    fn probe_rows(&self) -> Vec<wasmos_capability::Provider> {
+        use wasmos_capability::{
+            CapabilityId, Provider, ProviderId, ProviderProvenance, ProviderTrust,
+            TrustProperty,
+        };
+        let device = Box::new(hwtpm_host::LinuxTpmDevice::new(&self.device_path));
+        let mut engine = match hwtpm_host::HwTpmEngine::new_with_device(
+            &self.component_path,
+            device,
+        ) {
+            Ok(e) => e,
+            Err(_) => return Vec::new(),
+        };
+        if engine.init_tpm().is_err() {
+            return Vec::new();
+        }
+        let version = engine.get_version().unwrap_or(0);
+        let _ = engine.terminate();
+        if version == 0 {
+            return Vec::new();
+        }
+        let provider_id = match ProviderId::new("hwtpm-linux") {
+            Ok(id) => id,
+            Err(_) => return Vec::new(),
+        };
+        // Hardware TPM subset: pass-through supports lifecycle +
+        // commands + TIS surface (no state/config exports per
+        // hardware-tpm world). We report sign / attestation /
+        // random as the primary crypto capabilities the hardware
+        // provides; a downstream consumer can enumerate finer
+        // detail via TPM_GetCapability.
+        let capability_names = ["crypto.sign", "crypto.attestation", "crypto.random"];
+        let caps: Vec<CapabilityId> = capability_names
+            .iter()
+            .filter_map(|c| CapabilityId::new(*c).ok())
+            .collect();
+        if caps.is_empty() {
+            return Vec::new();
+        }
+        let trust = ProviderTrust::only(TrustProperty::HardwareBacked)
+            .with(TrustProperty::NonExtractableKey)
+            .with(TrustProperty::Attestable)
+            .with(TrustProperty::Persistent);
+        let device_str = self.device_path.display().to_string();
+        let component_str = self.component_path.display().to_string();
+        let version_str = format!("0x{:08X}", version);
+        caps.iter()
+            .map(|primary| {
+                let mut p = Provider::new(
+                    provider_id.clone(),
+                    primary.clone(),
+                    ProviderProvenance::HardwareBacked,
+                )
+                .with_trust(trust)
+                .with_configuration("interface", "device-pass-through")
+                .with_configuration("manufacturer", "unknown")
+                .with_configuration("device", &device_str)
+                .with_configuration("component_path", &component_str)
+                .with_configuration("version", &version_str);
+                for extra in &caps {
+                    if extra != primary {
+                        p = p.with_provides(extra.clone());
+                    }
+                }
+                p
+            })
+            .collect()
+    }
+
+    fn summarize(&self, rows: &[wasmos_capability::Provider]) -> TpmSummary {
+        if rows.is_empty() {
+            return self.absent_summary();
+        }
+        let first = &rows[0];
+        TpmSummary {
+            present: true,
+            provider_count: rows.len(),
+            provider_id: Some(first.id.as_str().to_string()),
+            interface: first.configuration.get("interface").cloned(),
+            manufacturer: first.configuration.get("manufacturer").cloned(),
+            health: Some("ready".to_string()),
+            engine: Some(self.engine().to_string()),
+        }
+    }
+}
+
 // ─── Selector ───────────────────────────────────────────────
 
 /// Walk the backend precedence and return the first available.
@@ -299,7 +494,14 @@ impl TpmBackend for VtpmSoftwareBackend {
 /// Returns `None` when no backend is available OR when all TPM
 /// features are off (the scaffold `cargo check` path).
 pub fn select_backend() -> Option<Box<dyn TpmBackend>> {
-    // hwtpm-userspace slot lands in slice 4.
+    #[cfg(feature = "hwtpm-userspace")]
+    {
+        if let Some(b) = HwtpmUserspaceBackend::discover() {
+            if b.available() {
+                return Some(Box::new(b));
+            }
+        }
+    }
     #[cfg(feature = "nanos-tpm")]
     {
         let b = NanosSyscallBackend::new();
