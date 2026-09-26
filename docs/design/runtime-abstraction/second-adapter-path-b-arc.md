@@ -131,24 +131,49 @@ JavaScript through wasm-bindgen to reach vela-sdk's instantiate
 
 ## Slice order (draft)
 
-- **Slice 0 (this doc)** — plan + toolchain decision +
-  architectural questions catalog.
-- **Slice 1 — recon.** Read vela-sdk's instantiate path; map
-  wit-js-bindgen's runtime-guest role to what a Runtime trait
-  adapter would need; answer the 7 open questions above with
-  concrete decisions. Land companion `phase-6-11-wamr-adapter-
-  cm-recon.md`-shaped doc at `phase-XXX-browser-adapter-recon.md`.
-- **Slice 2 — skeleton crate.** New `runtime/browser/` peer to
-  `runtime/wasmtime/v48/` + `runtime/wamr-cm/`. Cargo.toml
-  under a `browser` feature (off by default). Every gated
-  method returns `CapabilityUnavailable` — same discipline as
-  Path A Slice 2.
-- **Slice 3 — first roundtrip.** Real bodies for
+**Slice 0 landed** — this doc.
+**Slice 1 landed** (`5c69b20f6`) — recon at
+`second-adapter-path-b-recon.md` answers all 7 open architectural
+questions.
+**Slice 2 landed** — `runtime/browser/` skeleton crate + workspace
+member entry, Runtime trait impl returning `CapabilityUnavailable`
+from every gated method, feature `browser-sdk` off-by-default,
+`Send + Sync` shim gated behind `#[cfg(all(target_arch = "wasm32",
+feature = "browser-sdk"))]` (recon Q3), 2 native lib tests pass.
+Session 3+ pending; blockers below.
+
+**Slice 3 blocker** (surfaced 2026-09-26 evening): landing the
+first real browser roundtrip requires (a) a wasm-pack test
+harness in the workspace (currently absent — nearest precedent
+`wasm-continuity-engine-browser` is host-side rlib only, no
+in-browser test suite), (b) a live
+`@tegmentum/wasmos-browser` npm setup with the runtime-guest
+binary served locally (vela-wasm has this via
+`vela-wasm/packages/sdk`'s `link:` dep but wasmos-runtime-browser
+would need a self-contained pnpm workspace or the existing
+vela pnpm-workspace-root's cooperation), (c) `web-sys 0.3.x >=
+version-with-FinalizationRegistry` — currently pinned to 0.3.28
+via transitive dep, no FinalizationRegistry binding. Slice 3
+lands when at least one of these is unblocked; until then,
+Slice 2's skeleton stands as the falsification foundation.
+
+## Slice order (Path A)
+
+- **Slice 0** — landed (plan + toolchain decision +
+  architectural questions catalog).
+- **Slice 1** — landed as `second-adapter-path-b-recon.md`
+  (`5c69b20f6`). Recon answers all 7 open architectural questions.
+- **Slice 2** — landed. `runtime/browser/` peer crate ships with
+  `Runtime` trait impl returning `CapabilityUnavailable` from
+  every gated method (same discipline as Path A Slice 2);
+  `browser-sdk` feature off-by-default; 2 native lib tests pass.
+  Workspace-member entry in root `Cargo.toml`.
+- **Slice 3 — first roundtrip** (PENDING browser test infra +
+  npm-linked `@tegmentum/wasmos-browser` + web-sys upgrade;
+  see "Slice 3 blocker" above). Real bodies for
   `compile_component` + `instantiate` + one export call in a
   browser test harness. Success = the same `slice3_import_free_
-  roundtrip` shape passes through the browser adapter. Toolchain
-  work in this slice: set up wasm-bindgen-test or Playwright
-  harness for CI.
+  roundtrip` shape passes through the browser adapter.
 - **Slice 4 — differential extension.** Add `browser` to
   `runtime/differential/tests/` — but the differential test
   itself may need to run headless-browser-hosted. Alternative:

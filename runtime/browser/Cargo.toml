@@ -1,0 +1,82 @@
+[package]
+name        = "wasmos-runtime-browser"
+version     = "0.1.0"
+edition     = "2024"
+rust-version = "1.85"
+description = "Browser adapter for wasmos-runtime-api. Composes @tegmentum/wasmos-browser (wit-js-bindgen runtime-guest driver) with the wasmcm-runtime-guest wasm module to satisfy the Runtime trait's CM half in a browser main-thread context. Session 1 skeleton returns CapabilityUnavailable from every gated method. See docs/design/runtime-abstraction/{second-adapter-path-b-arc,second-adapter-path-b-recon}.md."
+license     = "MIT OR Apache-2.0"
+repository  = "https://github.com/tegmentum/wasmos"
+homepage    = "https://github.com/tegmentum/wasmos"
+keywords    = ["wasm", "webassembly", "browser", "component-model"]
+categories  = ["wasm"]
+publish     = false
+
+# Second-adapter Path B arc Slice 2 skeleton
+# (docs/design/runtime-abstraction/second-adapter-path-b-arc.md +
+# second-adapter-path-b-recon.md). Peer to runtime/wasmtime/v48
+# and runtime/wamr-cm — not a variant of either. Composes
+# wasmcm-runtime-guest (as core-Wasm loaded by the browser) with
+# the @tegmentum/wasmos-browser JS driver via wit-js-bindgen.
+# The recon rules Rust-in-browser as the shape (Q1); JS
+# consumers reach the trait through wit-js-bindgen'd bindings.
+
+[lib]
+name       = "wasmos_runtime_browser"
+path       = "src/lib.rs"
+# rlib for host-workspace-check + eventual `cargo check --workspace`;
+# cdylib for the wasm-bindgen build. Two-target build follows the
+# `wasm-continuity/crates/wasm-continuity-engine-browser` precedent
+# for browser-Rust crates in the workspace.
+crate-type = ["rlib", "cdylib"]
+
+[features]
+# Session 1 default: no external runtime dep, every capability-gated
+# method returns CapabilityUnavailable. Workspace `cargo check` on
+# native hosts stays clean regardless of wasm-bindgen availability.
+default = []
+
+# Sessions 3+: pull the wasm-bindgen bindings to
+# @tegmentum/wasmos-browser. Off by default so `cargo check` on
+# native hosts stays clean (matches Path A's `wamr-cm-sdk`
+# pattern). Build with:
+#   cargo build --target wasm32-unknown-unknown --features browser-sdk
+#
+# NB: `web-sys`'s `FinalizationRegistry` binding (needed for the
+# JS-GC-driven resource-handle release path per recon Q4) is
+# NOT pulled here — the workspace has an older web-sys pinned
+# (0.3.28) via a transitive dep, which lacks
+# `FinalizationRegistry`. Session 3 wires this via a raw
+# `js-sys` extern binding instead + files a friction-ledger
+# entry noting the web-sys upgrade blocker.
+browser-sdk = [
+    "dep:wasm-bindgen",
+    "dep:wasm-bindgen-futures",
+    "dep:js-sys",
+]
+
+[dependencies]
+wasmos-runtime-api = { workspace = true }
+async-trait = "0.1"
+
+# Session 3+ optional deps. Only compile on wasm32 (the adapter's
+# only real target) so a native `cargo check --features browser-sdk`
+# on a non-wasm host doesn't try to link wasm-bindgen's browser
+# glue. Follows the wasm-continuity/crates/wasm-continuity-engine-
+# browser precedent for browser-Rust crates in the workspace.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { version = "0.2", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
+js-sys = { version = "0.3", optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+bytes = { workspace = true }
+
+# Slice 3+ browser-only tests. wasm-bindgen-test runs in-browser
+# via `wasm-pack test --headless --chrome`; Slice 4 wires the CI
+# harness.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
+wasm-bindgen-test = "0.3"
+
+[lints]
+workspace = true
