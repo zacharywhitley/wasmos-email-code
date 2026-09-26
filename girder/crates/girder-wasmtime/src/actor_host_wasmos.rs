@@ -471,7 +471,7 @@ async fn route_via(
 // (every actor flavor migrated to the wasmos-native path via
 // `build_actor_host_imports_composite` below). External consumers
 // who need the raw wasmtime Linker seam can still reach
-// `wasmos_runtime_wasmtime_v48::async_bridge::install_stateless_host_call`
+// `wasmos_runtime_select::async_bridge::install_stateless_host_call`
 // directly.
 
 /// ADR-0029 Phase 6.5.e Session D (2026-09-02) — HostImports

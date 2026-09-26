@@ -611,7 +611,7 @@ impl GirderEngine {
         };
         let wasmos_runtime: Arc<dyn wasmos_runtime_api::Runtime> = if preempt {
             Arc::new(
-                wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime::from_engine(
+                wasmos_runtime_select::SelectedRuntime::from_engine(
                     engine.clone(),
                     wasmos_config.with_consume_fuel(false),
                 )
@@ -621,7 +621,7 @@ impl GirderEngine {
             )
         } else {
             Arc::new(
-                wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime::new(wasmos_config).map_err(|e| {
+                wasmos_runtime_select::SelectedRuntime::new(wasmos_config).map_err(|e| {
                     wasmtime::Error::msg(format!("WasmtimeV48Runtime construction: {e}"))
                 })?,
             )

@@ -142,7 +142,7 @@ impl ControlCtlHost {
 // timer_slot)` — the external-Linker install path had no in-tree
 // caller. External consumers who need the raw wasmtime Linker seam
 // can still reach
-// `wasmos_runtime_wasmtime_v48::sync_bridge::install_stateless_host_call`
+// `wasmos_runtime_select::sync_bridge::install_stateless_host_call`
 // directly.
 
 /// Build a wasmos [`HostImports`] composite carrying the
