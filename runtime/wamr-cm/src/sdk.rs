@@ -928,12 +928,36 @@ pub(crate) struct WamrCmInstance {
     pub(crate) id: Id,
     pub(crate) name: String,
     pub(crate) worker: WorkerHandle,
+    /// Consumer-supplied per-instance state, per
+    /// `ExecutionContext::consumer_state`. Stored here so
+    /// `InstanceImpl::consumer_state_mut` can hand it back to
+    /// consumers who reach for it between call_export
+    /// invocations (parity with wasmtime v48's `HostState`-side
+    /// storage). Currently only surfaced through the outer
+    /// `Instance::consumer_state_mut` accessor — the worker-side
+    /// host-callback bridge does NOT thread it into
+    /// `HostCallContext::consumer_state` yet (that's the
+    /// wasmcm-runtime host-callback dispatch model's own
+    /// `HostCallbackDispatch` signature question; deferred until
+    /// a workload needs it inside a host callback specifically).
+    pub(crate) consumer_state:
+        Option<Box<dyn std::any::Any + Send + 'static>>,
 }
 
 #[async_trait]
 impl InstanceImpl for WamrCmInstance {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn consumer_state_mut(
+        &mut self,
+    ) -> Option<&mut (dyn std::any::Any + Send + 'static)> {
+        // Deref the Box so the returned reference targets the
+        // consumer's actual T (post-downcast in
+        // Instance::consumer_state_mut's typed wrapper), not the
+        // outer Box container.
+        self.consumer_state.as_mut().map(|b| &mut **b)
     }
 
     async fn call_wasi_command(&mut self) -> RuntimeResult<Result<(), ()>> {
@@ -1076,6 +1100,12 @@ pub(crate) async fn instantiate(
         .iter()
         .map(|(iface, handler)| (iface.to_string(), handler.clone()))
         .collect();
+    // Extract consumer_state now (mutable move out of context);
+    // stashed on the returned `WamrCmInstance` for
+    // `Instance::consumer_state_mut` access. See the field docs
+    // on `WamrCmInstance::consumer_state` for the current
+    // Instance-side surface vs the deferred host-callback thread.
+    let consumer_state = context.consumer_state;
     // Capture the tokio runtime handle NOW (caller side, still in
     // async context) so the worker's dispatch closures can enter
     // it later. If the caller isn't inside a tokio runtime, this
@@ -1123,6 +1153,7 @@ pub(crate) async fn instantiate(
         id,
         name: wc.name.clone(),
         worker: worker.clone(),
+        consumer_state,
     });
     Ok(Instance::from_impl(inner))
 }

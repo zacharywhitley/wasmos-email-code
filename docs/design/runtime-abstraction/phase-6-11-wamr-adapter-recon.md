@@ -49,12 +49,18 @@ vs new `WASMOS_SHARED_MEMORY_IMPORTS`) so the two
 guest-import-of-shared-memory conformance checks skip
 cleanly on WAMR.
 
-Session 6 (polish) is PENDING with no known work items —
-triggered by a specific consumer surfacing a gap. The MVP
-arc from the recon is otherwise complete: cross-runtime
-differential agrees on every check both adapters can
-honestly run (20 compared, 35 inapplicable-to-one-side,
-0 disagreements across 55 total conformance checks).
+**Session 6 (polish) CLOSED 2026-09-26** — no core-wamr-side
+work items surfaced. The MVP arc's differential parity holds
+(20 compared, 35 inapplicable-to-one-side, 0 disagreements
+across 55 total conformance checks). Consumer smokes attempted
+via wamr-cm (`runtime/wamr-cm/`) surfaced adapter-side gaps in
+wamr-cm's compose layer (type-only interface imports,
+WASI-less-ness) — filed against the wamr-cm code, not core
+wamr. Plus `WASMOS_WAMR_HEAP_SIZE` env-var was added to
+`wasm-cm/hosts/wamr-cm` so consumers who don't use WAMR's
+built-in malloc can eliminate the "+1 memory page during
+instantiate" observation documented in friction-ledger entry #6.
+Core wamr adapter has no outstanding polish items.
 
 Related:
 - `ADR-0029-runtime-abstraction-wasmtime-versioning.md` §7.1 —
@@ -468,11 +474,20 @@ adapter-independence bug the wasmtime-only inventory
 missed was surfaced by comparing against a genuinely
 different runtime.
 
-**Session 6: polish — PENDING.** Documentation +
+**Session 6: polish — CLOSED 2026-09-26.** Documentation +
 capability-annotation completeness sweeps for the WAMR
-adapter. Currently no known work items; would be
-triggered by a specific consumer of the WAMR adapter
-surfacing a gap.
+adapter. Closed after this session's consumer-swap smoke
+(vtpm-wasm on wamr-cm) surfaced gaps ONLY in the wamr-cm
+compose layer (type-only interface import handling in
+`runtime/wamr-cm/src/sdk.rs`, WASI-less-ness of the
+wamr-cm stack) — not in the core WAMR adapter itself. The
+one adjacent core-wamr-adapter change made this session
+was `WASMOS_WAMR_HEAP_SIZE` env-var support in
+`wasm-cm/hosts/wamr-cm/src/host_engine_impl.rs` to let
+consumers zero out the WAMR-embedded-malloc heap (which
+otherwise causes a +1 page allocation during instantiate
+per friction-ledger entry #6). Core-wamr adapter has
+no remaining polish items.
 
 Total: 4-6 focused sessions for a core-Wasm-only MVP.
 

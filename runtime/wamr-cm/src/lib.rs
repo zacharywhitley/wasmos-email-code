@@ -921,4 +921,78 @@ mod sdk_tests {
             "sync-facade roundtrip: greet() should return U32(42)"
         );
     }
+
+    /// Consumer-state carrier round-trip: `ExecutionContext::
+    /// consumer_state` stashed at instantiate time, recovered
+    /// via `Instance::consumer_state_mut::<T>()` between calls.
+    /// Mirrors the wasmtime v48 shape (`consumer_state_mut`
+    /// returns `&mut T` post-Any-downcast).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn consumer_state_carrier_roundtrips() {
+        let component_wat = r#"
+            (component
+              (core module $m
+                (func (export "greet-core") (result i32) i32.const 42)
+              )
+              (core instance $m_inst (instantiate $m))
+              (func (export "greet") (result u32)
+                (canon lift (core func $m_inst "greet-core"))
+              )
+            )
+        "#;
+        let component_bytes = wat::parse_str(component_wat).expect("wat");
+
+        struct ConsumerBookkeeping {
+            counter: u32,
+            label: String,
+        }
+
+        let rt = WamrCmRuntime::try_new().expect("init");
+        let compiled = rt
+            .compile_component(
+                ComponentSource::Bytes {
+                    bytes: bytes::Bytes::from(component_bytes),
+                    name: Some("consumer-state-hello".into()),
+                },
+                CompileOptions::default(),
+            )
+            .await
+            .expect("compile");
+        let ctx = ExecutionContext::new().with_consumer_state(
+            ConsumerBookkeeping {
+                counter: 7,
+                label: "before-call".into(),
+            },
+        );
+        let mut inst = rt
+            .instantiate(&compiled, ctx)
+            .await
+            .expect("instantiate");
+        // Recover the state pre-call.
+        {
+            let s = inst
+                .consumer_state_mut()
+                .expect("consumer_state present")
+                .downcast_mut::<ConsumerBookkeeping>()
+                .expect("downcast succeeds");
+            assert_eq!(s.counter, 7);
+            assert_eq!(s.label, "before-call");
+            s.counter += 100;
+            s.label = "after-mutation".into();
+        }
+        // Make a guest call (irrelevant to the state test but proves
+        // the instance is still functional after consumer_state
+        // borrow drops).
+        let _ = inst.call_export("greet", &[]).await.expect("call");
+        // Re-recover — mutation persisted across the call.
+        {
+            let s = inst
+                .consumer_state_mut()
+                .expect("consumer_state still present")
+                .downcast_mut::<ConsumerBookkeeping>()
+                .expect("downcast still succeeds");
+            assert_eq!(s.counter, 107);
+            assert_eq!(s.label, "after-mutation");
+        }
+    }
 }
