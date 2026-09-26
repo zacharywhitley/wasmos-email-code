@@ -52,6 +52,8 @@ use wasmos_runtime_api::RuntimeConfig;
 use wasmos_runtime_conformance::run_conformance_timed;
 #[cfg(feature = "wamr")]
 use wasmos_runtime_wamr::WamrRuntime;
+#[cfg(feature = "wamr-cm")]
+use wasmos_runtime_wamr_cm::WamrCmRuntime;
 use wasmos_runtime_wasmtime_edge::WasmtimeEdgeRuntime;
 use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
 
@@ -88,6 +90,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     time_edge_suite().await?;
     #[cfg(feature = "wamr")]
     time_wamr_suite().await?;
+    #[cfg(feature = "wamr-cm")]
+    time_wamr_cm_suite().await?;
     println!(" done");
     println!();
 
@@ -95,6 +99,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let edge_runs = measure_adapter("wasmtime edge", runs, time_edge_suite).await?;
     #[cfg(feature = "wamr")]
     let wamr_runs = measure_adapter("wamr", runs, time_wamr_suite).await?;
+    #[cfg(feature = "wamr-cm")]
+    let wamr_cm_runs = measure_adapter("wamr-cm", runs, time_wamr_cm_suite).await?;
 
     let v48_total: Vec<Duration> = v48_runs.iter().map(|r| r.total).collect();
     let edge_total: Vec<Duration> = edge_runs.iter().map(|r| r.total).collect();
@@ -111,6 +117,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let wamr_total: Vec<Duration> = wamr_runs.iter().map(|r| r.total).collect();
         print_cross_runtime_summary(&v48_total, &wamr_total);
         print_cross_runtime_module_summary(&v48_runs, &wamr_runs);
+    }
+    // Cross-runtime section (WAMR-CM): only when the feature is on.
+    // Roadmap-post-second-adapter §D2 Slice 1.
+    #[cfg(feature = "wamr-cm")]
+    {
+        let wamr_cm_total: Vec<Duration> = wamr_cm_runs.iter().map(|r| r.total).collect();
+        print_cross_runtime_summary_named("wamr-cm", &v48_total, &wamr_cm_total);
+        print_cross_runtime_module_summary_named("wamr-cm", &v48_runs, &wamr_cm_runs);
     }
     Ok(())
 }
@@ -194,6 +208,27 @@ async fn time_wamr_suite() -> Result<RunTiming, Box<dyn std::error::Error>> {
         report.failed_count(),
         0,
         "wamr conformance suite has failures — fix those first ({} failed / {} skipped)",
+        report.failed_count(),
+        report.skipped_count(),
+    );
+    Ok(RunTiming { total, modules })
+}
+
+/// Roadmap-post-second-adapter §D2 Slice 1 — WAMR-CM variant.
+/// Same assertion posture as the core-Wasm `wamr` variant: WAMR-CM
+/// is a partial-capability adapter (no core-Wasm, no shared memory,
+/// no preemption/fuel/deadline, no WASI-preview2 pre-A1a); many
+/// checks legitimately Skip. Requires zero FAILURES.
+#[cfg(feature = "wamr-cm")]
+async fn time_wamr_cm_suite() -> Result<RunTiming, Box<dyn std::error::Error>> {
+    let runtime = WamrCmRuntime::try_new()?;
+    let start = Instant::now();
+    let (report, modules) = run_conformance_timed(&runtime).await;
+    let total = start.elapsed();
+    assert_eq!(
+        report.failed_count(),
+        0,
+        "wamr-cm conformance suite has failures — fix those first ({} failed / {} skipped)",
         report.failed_count(),
         report.skipped_count(),
     );
@@ -466,4 +501,110 @@ fn print_cross_runtime_module_summary(v48: &[RunTiming], wamr: &[RunTiming]) {
     println!("!! marks substantive modules (>10ms v48 baseline) where WAMR");
     println!("   diverges >100% from wasmtime — usually expected (interpreter");
     println!("   vs JIT) but a huge outlier warrants a look.");
+}
+
+/// Roadmap §D2 Slice 1 — adapter-labeled cross-runtime summary.
+/// Same shape as `print_cross_runtime_summary` (WAMR-hardcoded) but
+/// accepts a name parameter so the same helper covers wamr-cm and
+/// any future adapter without a per-adapter duplicate. Refactoring
+/// the WAMR-specific helper to call this one is a follow-on; the
+/// existing helper is left untouched for surface stability.
+#[cfg(feature = "wamr-cm")]
+fn print_cross_runtime_summary_named(
+    adapter_label: &str,
+    v48: &[Duration],
+    other: &[Duration],
+) {
+    println!();
+    println!("=========================================================");
+    println!("Cross-runtime — wasmtime v48 vs {adapter_label}");
+    println!(
+        "{:<12}  {:>10}  {:>10}  {:>10}",
+        "adapter", "min", "mean", "max"
+    );
+    println!("{}", "-".repeat(57));
+    print_row("v48 (LTS)", v48);
+    print_row(adapter_label, other);
+    println!("{}", "-".repeat(57));
+    println!(
+        "NOTE: {adapter_label} is a partial-capability adapter — the conformance\n\
+         suite Skip-counts differ from wasmtime v48/edge (no core-Wasm on\n\
+         wamr-cm, no wasi:p2 pre-A1a, etc). Total-time comparison across\n\
+         adapters is therefore only directionally meaningful; the per-module\n\
+         table below only compares modules where {adapter_label} actually ran\n\
+         checks."
+    );
+    println!();
+}
+
+/// Per-module cross-runtime table, adapter-labeled. Roadmap §D2 Slice 1
+/// sibling of `print_cross_runtime_module_summary`.
+#[cfg(feature = "wamr-cm")]
+fn print_cross_runtime_module_summary_named(
+    adapter_label: &str,
+    v48: &[RunTiming],
+    other: &[RunTiming],
+) {
+    println!();
+    println!("=========================================================");
+    println!(
+        "Per-module means — {adapter_label} vs v48 (only modules {adapter_label} ran)"
+    );
+    println!(
+        "{:<28}  {:>10}  {:>10}  {:>10}",
+        "module", "v48 mean", format!("{adapter_label} mean"), "delta%"
+    );
+    println!("{}", "-".repeat(64));
+
+    let v48_means = aggregate_module_means(v48);
+    let other_means = aggregate_module_means(other);
+
+    let mut rows: Vec<(&'static str, Duration, Duration, f64, bool)> = other_means
+        .iter()
+        .filter_map(|(name, other_mean)| {
+            v48_means.get(name).map(|v48_mean| {
+                let delta_pct = if v48_mean.as_nanos() > 0 {
+                    ((other_mean.as_nanos() as f64 - v48_mean.as_nanos() as f64)
+                        / v48_mean.as_nanos() as f64)
+                        * 100.0
+                } else {
+                    0.0
+                };
+                let trivial = *other_mean < Duration::from_millis(1);
+                (*name, *v48_mean, *other_mean, delta_pct, trivial)
+            })
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        b.3.abs()
+            .partial_cmp(&a.3.abs())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    for (name, v48_m, other_m, delta_pct, trivial) in rows {
+        let sign = if delta_pct >= 0.0 { "+" } else { "" };
+        let marker = if trivial {
+            "~ "
+        } else if delta_pct.abs() > 100.0 && v48_m > Duration::from_millis(10) {
+            "!!"
+        } else {
+            "  "
+        };
+        println!(
+            "{marker} {:<25}  {:>10}  {:>10}  {:>9}",
+            name,
+            format_duration(v48_m),
+            format_duration(other_m),
+            format!("{sign}{:.1}%", delta_pct),
+        );
+    }
+    println!();
+    println!(
+        "~  marks modules where {adapter_label} ran but every check skipped —"
+    );
+    println!("   the timing is just per-check-skip overhead, not real work.");
+    println!(
+        "!! marks substantive modules (>10ms v48 baseline) where {adapter_label}"
+    );
+    println!("   diverges >100% from wasmtime — usually expected but worth a look.");
 }

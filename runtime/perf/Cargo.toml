@@ -20,6 +20,17 @@ path = "src/main.rs"
 # clang — same rationale as the equivalent `wamr` feature on the
 # differential crate.
 wamr = ["dep:wasmos-runtime-wamr", "wasmos-runtime-wamr/wamr-sdk"]
+# Roadmap-post-second-adapter §D2 Slice 1 — wamr-cm variant. Times
+# the conformance suite through the CM-capable WAMR adapter
+# (wasmos-runtime-wamr-cm with wamr-cm-sdk on) and prints a
+# wasmtime-vs-wamr-cm cross-runtime delta section. Off by default
+# for the same C-toolchain reason as `wamr`. Cross-runtime deltas
+# reported per-module because wamr-cm's capability posture differs
+# from wasmtime v48/edge — some checks legitimately skip.
+wamr-cm = [
+    "dep:wasmos-runtime-wamr-cm",
+    "wasmos-runtime-wamr-cm/wamr-cm-sdk",
+]
 
 [dependencies]
 wasmos-runtime-api          = { workspace = true }
@@ -28,6 +39,8 @@ wasmos-runtime-wasmtime-v48 = { workspace = true }
 wasmos-runtime-wasmtime-edge = { workspace = true }
 # Optional cross-runtime dep behind the `wamr` feature — see above.
 wasmos-runtime-wamr         = { workspace = true, optional = true }
+# Roadmap §D2 Slice 1 — CM-capable WAMR variant.
+wasmos-runtime-wamr-cm      = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
 
 [lints]
