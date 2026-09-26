@@ -16,8 +16,8 @@ pub use engine::VtpmEngine;
 pub use error::VtpmError;
 pub use host::{IoHandler, StorageHandler};
 
-// Re-export WIT-generated types that appear in the public API.
-pub use bindings::tegmentum::tpm::types::{
+// Re-export WIT-mirroring types that appear in the public API.
+pub use bindings::{
     BlobType, BufferSizeInfo, InfoFlags, StateType, StateValidationFlags, TpmError, TpmProperty,
     TpmVersion,
 };

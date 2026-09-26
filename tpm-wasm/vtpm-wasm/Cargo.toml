@@ -5,5 +5,9 @@ edition = "2021"
 description = "In-process virtual TPM 2.0 host via libtpms WASM component"
 
 [dependencies]
-wasmtime = "46.0.1"
-wasmtime-wasi = "46.0.1"
+# ADR-0029 Slice 3a — wasmos-native runtime contract; no direct
+# wasmtime dep. Runtime injection at bin-level is the caller's
+# concern; vtpm-wasm's public API takes bytes/path and constructs
+# a private SyncRuntime internally to preserve sync ergonomics.
+wasmos-runtime-api          = { path = "../../runtime/api" }
+wasmos-runtime-wasmtime-v48 = { path = "../../runtime/wasmtime/v48", features = ["sync-facade"] }
