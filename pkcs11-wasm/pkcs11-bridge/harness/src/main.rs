@@ -1,7 +1,7 @@
 //! Phase 4.6 verification: drive `tegmentum:key-backend.key.sign`
 //! through the full Layer-3 stack (pkcs11-bridge + pkcs11-provider +
 //! softhsm2.component) and verify the returned signature against the
-//! returned SPKI using openssl-rs.
+//! returned SPKI using openssl-rs or ed25519-dalek.
 //!
 //! Usage:
 //!
@@ -9,48 +9,40 @@
 //!
 //! Or directly:
 //!
-//!   cargo run --release -- \
-//!     /tmp/full-pkcs11-stack.wasm \
-//!     harness/softhsm2-wasi.conf \
-//!     pkcs11:slot-id=0\;object=demo\;pin-value=1234
+//!   TOKENS_DIR=/tmp/pkcs11-shared-tokens cargo run --release -- \
+//!     /tmp/pkcs11-bridge-stack.wasm \
+//!     softhsm2-wasi.conf \
+//!     pkcs11:slot-id=0\;slot-any=true\;object=attest\;pin-value=1234
 //!
-//! Expects SoftHSM has been initialized via
-//! `~/git/softhsm-wasm/scripts/softhsm-setup.sh` (which creates the
-//! token directory + writes the demo key).
+//! Prep: a SoftHSM token with a private key at `object=<LABEL>` — the
+//! easiest bootstrap is softhsm-wasm's keystore-pkcs11 harness with
+//! `TOKENS_DIR` set to the same directory this harness reads.
 //!
-//! ADR-0029 Slice 2b migrated: no direct wasmtime dep. Runtime
-//! injection via `wasmos_runtime_wasmtime_v48::SyncRuntime` (sync-facade
-//! feature); guest calls via `SyncInstance::call_export` returning
-//! `Vec<Value>` that this harness lifts manually.
+//! ADR-0029 Slice 2b migrated (2026-09-25); typed_export refactor
+//! (Priority 3) layered on top so the harness bodies match Slice 3's
+//! shape — WitVariant/WitRecord/WitEnum Rust mirrors for
+//! KeyAlgorithm/SignatureMechanism/BackendError/DigestAlgorithm +
+//! records, plus `impl_typed_host_for_wit_bridge!` opts. Guest
+//! export dispatch is `SyncInstance::call_typed_export<Args, Ret>`
+//! throughout.
 
 use anyhow::{anyhow, bail, Context, Result};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use wasmos_runtime_api::{
-    host_iface, ComponentSource, ExecutionContext, HostCallContext, HostImports, HostResourceType,
-    Preopen, Resource, RuntimeConfig, RuntimeResult, Value, WasiEnvironment,
+    host_iface, impl_typed_host_for_wit_bridge, Bytes, ComponentSource, ExecutionContext,
+    HostCallContext, HostImports, HostResourceType, Resource, RuntimeConfig, RuntimeResult, Value,
+    WasiEnvironment, WitEnum, WitRecord, WitVariant,
 };
 use wasmos_runtime_wasmtime_v48::SyncRuntime;
 
 // ─── HostPin stub (satisfies `pkcs11:util/util` import) ──────────
-//
-// The composed pkcs11-bridge component imports `pkcs11:util/util`
-// because the underlying pkcs11-wit types reference `pin-provider`.
-// The harness always uses inline PINs from the URI, so
-// `request-secret` / `clear` / `[drop]` are never actually invoked
-// at runtime — but the interface MUST be registered or instantiate
-// fails.
 
-/// Resource marker for `pkcs11:util/util.pin-provider`. Never
-/// constructed at runtime — the WIT has no constructor — but the
-/// type has to exist so the `Resource<HostPinResource>` argument
-/// on the trait methods below has a concrete parameter.
 #[derive(Debug, HostResourceType)]
 #[wit_resource(interface = "pkcs11:util/util", name = "pin-provider")]
 pub struct HostPinResource;
 
-/// Host-side implementation. Unit struct because no state is kept.
 pub struct HostPinHost;
 
 impl HostPinHost {
@@ -91,97 +83,115 @@ impl HostPinHost {
     }
 }
 
+// ─── WIT-mirroring types for tegmentum:key-backend@0.1.0 ─────────
+
+/// `digest-algorithm` — WitEnum handles the kebab-case case names.
+/// Note: `raw` in WIT means "pre-hashed by the caller".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, WitEnum)]
+pub enum DigestAlgorithm {
+    Sha1,
+    Sha224,
+    Sha256,
+    Sha384,
+    Sha512,
+    #[allow(dead_code)]
+    Sha3S256,
+    #[allow(dead_code)]
+    Sha3S384,
+    #[allow(dead_code)]
+    Sha3S512,
+    #[allow(dead_code)]
+    Raw,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
+pub struct RsaInfo {
+    pub modulus_bits: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
+pub struct EcInfo {
+    pub curve: String,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq, WitRecord)]
+pub struct RsaPssParams {
+    pub digest: DigestAlgorithm,
+    pub mgf1_digest: DigestAlgorithm,
+    pub salt_len: u32,
+}
+
+/// `key-algorithm` — single-tuple case shape per fc-broker-attenuation-host
+/// gotcha (WitVariant rejects multi-field tuple cases).
+#[derive(Debug, Clone, PartialEq, Eq, WitVariant)]
+pub enum KeyAlgorithm {
+    Rsa(RsaInfo),
+    Ec(EcInfo),
+    Ed25519,
+    Ed448,
+    #[allow(dead_code)]
+    X25519,
+    #[allow(dead_code)]
+    X448,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, WitVariant)]
+pub enum SignatureMechanism {
+    RsaPkcs1(DigestAlgorithm),
+    #[allow(dead_code)]
+    RsaPss(RsaPssParams),
+    Ecdsa(DigestAlgorithm),
+    Eddsa,
+    #[allow(dead_code)]
+    RsaRaw,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, WitVariant)]
+pub enum BackendError {
+    KeyNotFound(String),
+    AlgorithmMismatch(String),
+    MechanismNotSupported(String),
+    AuthenticationFailed(String),
+    TransportError(String),
+    Internal(String),
+}
+
+impl std::fmt::Display for BackendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (case, msg) = match self {
+            BackendError::KeyNotFound(m) => ("key-not-found", m),
+            BackendError::AlgorithmMismatch(m) => ("algorithm-mismatch", m),
+            BackendError::MechanismNotSupported(m) => ("mechanism-not-supported", m),
+            BackendError::AuthenticationFailed(m) => ("authentication-failed", m),
+            BackendError::TransportError(m) => ("transport-error", m),
+            BackendError::Internal(m) => ("internal", m),
+        };
+        write!(f, "backend-error::{case}({msg})")
+    }
+}
+
+impl_typed_host_for_wit_bridge!(RsaInfo);
+impl_typed_host_for_wit_bridge!(EcInfo);
+impl_typed_host_for_wit_bridge!(RsaPssParams);
+impl_typed_host_for_wit_bridge!(DigestAlgorithm);
+impl_typed_host_for_wit_bridge!(KeyAlgorithm);
+impl_typed_host_for_wit_bridge!(SignatureMechanism);
+impl_typed_host_for_wit_bridge!(BackendError);
+
 // ─── Guest-export interface identity ─────────────────────────────
 
 const KEY_BACKEND_IFACE: &str = "tegmentum:key-backend/key-backend@0.1.0";
 
-// ─── Value tree helpers ──────────────────────────────────────────
-
-/// Lift `list<u8>` returned from the guest, whether the adapter
-/// canonicalised it to `Value::Bytes` or handed back the underlying
-/// `Value::List(Vec<Value::U8>)` shape.
-fn lift_bytes(v: &Value) -> Result<Vec<u8>> {
-    match v {
-        Value::Bytes(b) => Ok(b.to_vec()),
-        Value::List(xs) => xs
-            .iter()
-            .map(|x| match x {
-                Value::U8(b) => Ok(*b),
-                other => Err(anyhow!("expected u8 in list, got {}", other.kind())),
-            })
-            .collect(),
-        other => Err(anyhow!("expected list<u8>, got {}", other.kind())),
-    }
-}
-
-/// Lift `result<list<u8>, backend-error>` — the shape returned by
-/// `key.public-key-info` and `key.sign`.
-fn lift_result_bytes_or_backend_error(v: &Value, ctx: &str) -> Result<Vec<u8>> {
-    let Value::Result(r) = v else {
-        bail!("{ctx}: expected result, got {}", v.kind());
-    };
-    match r {
-        Ok(Some(inner)) => lift_bytes(inner).with_context(|| format!("{ctx}: lift Ok payload")),
-        Ok(None) => bail!("{ctx}: expected Ok(list<u8>), got Ok(_)"),
-        Err(Some(inner)) => {
-            let Value::Variant {
-                discriminant,
-                payload,
-            } = inner.as_ref()
-            else {
-                bail!("{ctx}: expected variant in Err, got {}", inner.kind());
-            };
-            let msg = match payload.as_deref() {
-                Some(Value::String(s)) => s.clone(),
-                Some(other) => format!("<non-string payload: {}>", other.kind()),
-                None => "<no payload>".to_string(),
-            };
-            bail!("{ctx}: backend-error::{discriminant}({msg})");
-        }
-        Err(None) => bail!("{ctx}: expected Err(backend-error), got Err(_)"),
-    }
-}
-
-/// Lift the `key-algorithm` variant to a short label the harness
-/// uses to decide which signature mechanism to try.
-fn lift_key_algorithm(v: &Value) -> Result<KeyAlgorithm> {
-    let Value::Variant { discriminant, .. } = v else {
-        bail!("expected variant for key-algorithm, got {}", v.kind());
-    };
-    match discriminant.as_str() {
-        "rsa" => Ok(KeyAlgorithm::Rsa),
-        "ec" => Ok(KeyAlgorithm::Ec),
-        "ed25519" => Ok(KeyAlgorithm::Ed25519),
-        "ed448" | "x25519" | "x448" => {
-            bail!("unsupported algorithm for this harness: {discriminant}")
-        }
-        other => bail!("unknown key-algorithm case: {other}"),
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-enum KeyAlgorithm {
-    Rsa,
-    Ec,
-    Ed25519,
-}
-
-/// Build the `signature-mechanism` variant for a given base algorithm.
-/// RSA/EC use SHA-256; Ed25519 uses pure EdDSA (no digest arg).
-fn build_mech(algo: KeyAlgorithm) -> Value {
+/// Build the `signature-mechanism` for a given key algorithm's
+/// natural signing mechanism (SHA-256 for RSA/ECDSA, pure EdDSA
+/// for Ed25519/Ed448).
+fn build_mech(algo: &KeyAlgorithm) -> Option<SignatureMechanism> {
     match algo {
-        KeyAlgorithm::Rsa => Value::Variant {
-            discriminant: "rsa-pkcs1".to_string(),
-            payload: Some(Box::new(Value::Enum("sha256".to_string()))),
-        },
-        KeyAlgorithm::Ec => Value::Variant {
-            discriminant: "ecdsa".to_string(),
-            payload: Some(Box::new(Value::Enum("sha256".to_string()))),
-        },
-        KeyAlgorithm::Ed25519 => Value::Variant {
-            discriminant: "eddsa".to_string(),
-            payload: None,
-        },
+        KeyAlgorithm::Rsa(_) => Some(SignatureMechanism::RsaPkcs1(DigestAlgorithm::Sha256)),
+        KeyAlgorithm::Ec(_) => Some(SignatureMechanism::Ecdsa(DigestAlgorithm::Sha256)),
+        KeyAlgorithm::Ed25519 | KeyAlgorithm::Ed448 => Some(SignatureMechanism::Eddsa),
+        KeyAlgorithm::X25519 | KeyAlgorithm::X448 => None,
     }
 }
 
@@ -201,8 +211,6 @@ fn main() -> Result<()> {
         .next()
         .unwrap_or_else(|| "pkcs11:slot-id=0;object=demo-rsa;pin-value=1234".to_string());
 
-    // Set up the WASI directory layout softhsm2 expects: /config/
-    // (read-only conf) and /data/tokens/ (read-write token storage).
     // TOKENS_DIR env var lets the caller point at a persistent tokens
     // dir shared with a bootstrap process (e.g. softhsm-wasm's
     // keystore-pkcs11 harness). Default is a per-PID temp dir.
@@ -235,11 +243,10 @@ fn main() -> Result<()> {
         )
         .map_err(|e| anyhow!("compile: {e}"))?;
 
-    // WASI env with preopens matching the original harness.
     let (env, stderr_buf) = WasiEnvironment::sandboxed()
         .with_env("SOFTHSM2_CONF", "/config/softhsm2-wasi.conf")
-        .with_preopen(Preopen::read_only(&cfg_dir, "/config"))
-        .with_preopen(Preopen::read_write(&data_dir, "/data"))
+        .with_preopen(wasmos_runtime_api::Preopen::read_only(&cfg_dir, "/config"))
+        .with_preopen(wasmos_runtime_api::Preopen::read_write(&data_dir, "/data"))
         .with_stderr_capture();
 
     let imports = HostPinHost.install_on(HostImports::new());
@@ -255,61 +262,59 @@ fn main() -> Result<()> {
 
     let mut run_smoke = || -> Result<()> {
         println!("[1] key.new({uri:?})");
-        let mut results = instance
-            .call_export(
+        // Constructor returns a resource handle; keep it as an opaque
+        // Value since typed resource-return dispatch for guest-
+        // exported resources isn't in the wasmos-runtime-api typed
+        // surface today. Args pass through as (String,).
+        let handle: Value = instance
+            .call_typed_export::<_, Value>(
                 &format!("{KEY_BACKEND_IFACE}#[constructor]key"),
-                &[Value::String(uri.clone())],
+                (uri.clone(),),
             )
             .map_err(|e| anyhow!("key.new: {e}"))?;
-        let key_handle = results
-            .pop()
-            .ok_or_else(|| anyhow!("key.new: expected 1 return, got 0"))?;
-        if !matches!(key_handle, Value::Resource { .. }) {
-            bail!("key.new: expected resource, got {}", key_handle.kind());
+        if !matches!(handle, Value::Resource { .. }) {
+            bail!("key.new: expected resource, got {}", handle.kind());
         }
 
         println!("[2] key.algorithm()");
-        let results = instance
-            .call_export(
+        let algo: KeyAlgorithm = instance
+            .call_typed_export::<_, KeyAlgorithm>(
                 &format!("{KEY_BACKEND_IFACE}#[method]key.algorithm"),
-                &[key_handle.clone()],
+                (handle.clone(),),
             )
             .map_err(|e| anyhow!("key.algorithm: {e}"))?;
-        let algo_value = results
-            .first()
-            .ok_or_else(|| anyhow!("key.algorithm: expected 1 return, got 0"))?;
-        let algo = lift_key_algorithm(algo_value)?;
         println!("    algorithm = {algo:?}");
 
         println!("[3] key.public-key-info()");
-        let results = instance
-            .call_export(
+        let spki_bytes: Result<Bytes, BackendError> = instance
+            .call_typed_export(
                 &format!("{KEY_BACKEND_IFACE}#[method]key.public-key-info"),
-                &[key_handle.clone()],
+                (handle.clone(),),
             )
             .map_err(|e| anyhow!("key.public-key-info: {e}"))?;
-        let spki = lift_result_bytes_or_backend_error(&results[0], "key.public-key-info")?;
+        let spki: Vec<u8> = spki_bytes
+            .map(|b| b.to_vec())
+            .map_err(|e| anyhow!("key.public-key-info: {e}"))?;
         println!("    SPKI = {} bytes", spki.len());
 
-        println!("[4] key.sign(message, {algo:?}-appropriate mechanism)");
+        let mech = build_mech(&algo)
+            .ok_or_else(|| anyhow!("unsupported algorithm for this harness: {algo:?}"))?;
+        println!("[4] key.sign(message, {mech:?})");
         let message = b"phase-4 pkcs11-bridge end-to-end smoke".to_vec();
-        let mech = build_mech(algo);
-        let results = instance
-            .call_export(
+        let sig_bytes: Result<Bytes, BackendError> = instance
+            .call_typed_export(
                 &format!("{KEY_BACKEND_IFACE}#[method]key.sign"),
-                &[
-                    key_handle.clone(),
-                    Value::Bytes(message.clone().into()),
-                    mech,
-                ],
+                (handle.clone(), message.clone(), mech),
             )
             .map_err(|e| anyhow!("key.sign: {e}"))?;
-        let signature = lift_result_bytes_or_backend_error(&results[0], "key.sign")?;
+        let signature: Vec<u8> = sig_bytes
+            .map(|b| b.to_vec())
+            .map_err(|e| anyhow!("key.sign: {e}"))?;
         println!("    signature = {} bytes", signature.len());
 
         println!("[5] verify against the returned SPKI");
         match algo {
-            KeyAlgorithm::Rsa | KeyAlgorithm::Ec => {
+            KeyAlgorithm::Rsa(_) | KeyAlgorithm::Ec(_) => {
                 let pubkey = openssl::pkey::PKey::public_key_from_der(&spki)
                     .context("SPKI parse")?;
                 let mut verifier = openssl::sign::Verifier::new(
@@ -327,8 +332,6 @@ fn main() -> Result<()> {
                 }
             }
             KeyAlgorithm::Ed25519 => {
-                // SPKI wraps the 32-byte raw key in an AlgorithmIdentifier +
-                // BIT STRING; the last 32 bytes of DER are the raw key.
                 if spki.len() < 32 {
                     bail!("SPKI too short for ed25519: {} bytes", spki.len());
                 }
@@ -345,8 +348,13 @@ fn main() -> Result<()> {
                 use ed25519_dalek::Verifier;
                 vk.verify(&message, &sig).context("ed25519 verify")?;
             }
+            KeyAlgorithm::Ed448 | KeyAlgorithm::X25519 | KeyAlgorithm::X448 => {
+                bail!("verification for {algo:?} not implemented in harness");
+            }
         }
-        println!("\nOK -- pkcs11-bridge signed via SoftHSM in-sandbox; signature verifies natively.");
+        println!(
+            "\nOK -- pkcs11-bridge signed via SoftHSM in-sandbox; signature verifies natively."
+        );
         Ok(())
     };
 
