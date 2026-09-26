@@ -426,17 +426,31 @@ categories added only when an entry genuinely does not fit.
   slot. Also publishes `ENGINE_TLS` around
   `Instance::new_with_args` so trampoline-fires during
   instantiation can reach the engine.
-  Slice 2 (still open): the trampoline now fires but
-  `wasm_runtime_call_wasm` on the source instance returns
-  `!ok` with an empty exception, likely because WAMR treats a
-  cross-instance re-entry through a *different* `exec_env`
-  during another instance's mid-instantiation as invalid.
-  Real fix is deeper: either re-use the caller's `exec_env`
-  across instance boundaries (needs wamrx primitive) or run the
-  source module's initialisation eagerly before the callee's
-  `wasm_runtime_instantiate` so the source is fully live when
-  the trampoline first fires. Non-trivial; keep Slice 2 open
-  under this ledger entry.
+  Slice 2 (still open — deeper than initially thought): the
+  trampoline now fires but `wasm_runtime_call_wasm` on the
+  source instance returns `!ok` with an empty exception.
+  Investigation surfaced a fundamental design gap: direct
+  cross-module `wasm_runtime_call_wasm` PRESERVES scalar arg
+  values verbatim but the classic composed-component shape
+  (cargo-component's wasi-preview1 adapter feeding libtpms)
+  passes MEMORY POINTERS between modules — pointers valid only
+  in the caller's linear memory, garbage in the callee's. Where
+  wasmtime's `Linker::alias` or a wac-composed static link can
+  fuse two modules into a shared memory space, the raw WAMR
+  embedder API has no equivalent. Real closure requires either
+  (a) routing back through wasmcm-runtime's canon.lift/lower
+  machinery to translate memory across the boundary, or (b)
+  driving the pointer-passing imports through wasmcm-runtime's
+  synthesised host trampolines end-to-end (avoiding the
+  cross-module CoreFunc path for pointer-carrying signatures).
+  Both require substantial upstream wasmcm-runtime cooperation;
+  keep Slice 2 open under this ledger entry as its own
+  investigation arc.
+  Note: Slice 1's plumbing (variant + trampoline routing +
+  ENGINE_TLS) remains correct and sufficient for scalar-only
+  cross-module CoreFunc bindings; the plumbing itself doesn't
+  need to be undone. Slice 2 addresses the memory-crossing
+  extension.
   which passes `heap_size = 64 * 1024` (exactly 1 wasm page) to
   `wasm_runtime_instantiate`. WAMR allocates that heap INSIDE
   the app's linear memory; when the guest's declared initial

@@ -147,14 +147,23 @@ Slice 1 splits into two sub-slices:
 - **Slice 0 (this doc).** Recon + slice list.
 
 - **Slice 1a — wasmcm-runtime public host-resource surface.**
-  See the "Slice 1 revised" section above. Adds
-  `HostResourceMinter` (or an equivalent public shape) so the
-  wamr-cm dispatch closure can capture an Arc-clone-friendly
-  handle onto the enclosing RuntimeInstance's resource table +
-  type_idx_to_id map. Includes public (interface, resource) →
-  TypeIdx lookup so wamr-cm's WamrCmHostCallCtx can service the
-  `HostCallCtxImpl` trait's `(interface, resource_name)` shape
-  without holding a &mut RuntimeInstance.
+  **LANDED 2026-09-26**: `HostResourceMinter` public type in
+  `wasm-cm/crates/wasmcm-runtime/src/instance_state.rs` +
+  `RuntimeInstance::host_resource_minter()` accessor.
+  Arc-clone-friendly (both fields — the SharedResourceRegistry
+  and the type_idx_to_id map — are `Arc`s). Methods:
+  `new_own(TypeIdx, u64) -> Result<ResourceHandle>` and
+  `rep(TypeIdx, ResourceHandle) -> Result<u64>`. 4 integration
+  tests: minter/instance rep-agreement, minter round-trip,
+  outlives-source-instance (Arc-liveness), unknown-TypeIdx
+  rejection.
+  **Deferred to a Slice 1a follow-on:** public
+  `(interface, resource_name) → TypeIdx` lookup. wamr-cm can
+  build this map at instantiate-time by walking
+  `wc.imported_instance_names` + method-list; the wasmcm-runtime
+  side doesn't need to grow a walker helper YET. Add when a
+  workload finds the wamr-cm map's ownership discipline
+  awkward.
 
 - **Slice 1b — wamr-cm carries HostResourceMinter through the
   SDK.** `Cmd::Instantiate` receives the minter alongside the

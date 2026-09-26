@@ -217,6 +217,18 @@ impl InstanceResources {
             .ok_or(RuntimeError::UnknownResourceType { type_idx })
     }
 
+    /// Roadmap-post-second-adapter §A1b resource-plumbing arc Slice
+    /// 1a: build an [`HostResourceMinter`] carrying Arc-clones of the
+    /// shared registry + type_idx_to_id map. Used by
+    /// [`crate::RuntimeInstance::host_resource_minter`] — see there
+    /// for the shape rationale.
+    pub(crate) fn to_minter(&self) -> HostResourceMinter {
+        HostResourceMinter {
+            registry: Arc::clone(&self.registry),
+            type_idx_to_id: Arc::clone(&self.type_idx_to_id),
+        }
+    }
+
     /// §16.9.1: does the resource with this [`ResourceId`] use the
     /// wit-bindgen 0.44+ "handle-on-wire" dialect? See
     /// [`Self::types_with_rep_import`] for the two-dialect story.
@@ -228,5 +240,125 @@ impl InstanceResources {
     /// instance's component).
     pub(crate) fn is_handle_on_wire_dialect(&self, id: ResourceId) -> bool {
         self.types_with_rep_import.contains(&id)
+    }
+}
+
+/// Roadmap-post-second-adapter §A1b resource-plumbing arc Slice 1a
+/// (2026-09-26) — Arc-clone-friendly handle that lets an out-of-
+/// crate host-callback ctx mint and query resource handles bound to
+/// an enclosing [`crate::RuntimeInstance`], *without* holding a
+/// `&mut RuntimeInstance`.
+///
+/// # Motivation
+///
+/// wamr-cm's `HostCallCtxImpl::new_host_resource` / `resource_rep`
+/// implementation runs inside a `HostCallbackDispatch` closure — a
+/// `Arc<dyn Fn(u32, &[ComponentValue]) -> Result<Vec<...>>, RuntimeError>`
+/// with no reach back into `RuntimeInstance`. Wasmtime's equivalent
+/// (`HostCallCtxAdapter` at `runtime/wasmtime/v48/src/host_imports.rs`)
+/// reaches its store-side resource machinery through a live
+/// `wasmtime::StoreContextMut<'a, T>` handed to every host-fn body.
+/// wamrx offers no such handle; the dispatch closure is on its own.
+///
+/// This type is the wasmcm-runtime-side answer: a `Clone`-cheap
+/// handle carrying `Arc`-clones of the shared registry + this
+/// instance's per-instance `TypeIdx` → `ResourceId` map. wamr-cm
+/// captures a clone at [`crate::RuntimeInstance::host_resource_minter`]
+/// time and threads it through the dispatch closure. The closure
+/// hands the minter to the ctx; the ctx calls
+/// [`Self::new_own`] / [`Self::rep`] as its trait methods.
+///
+/// # Ownership + concurrency
+///
+/// Both fields are `Arc`s over shared / instance-scoped tables. The
+/// clone is O(2 pointer bumps). Method bodies acquire the registry's
+/// short-lived lock — the same discipline every canon-resource
+/// trampoline uses. `Send + Sync` under `Arc<nospin::Mutex<...>>`.
+///
+/// # What's NOT here
+///
+/// - `(interface, resource_name) → TypeIdx` lookup. Consumers
+///   pre-resolve the TypeIdx via the component IR walk (see
+///   [`crate::RuntimeInstance::resource_type_idx`] once that lands)
+///   before entering the closure. Keeps the minter's per-call cost
+///   at "lookup TypeIdx in a small BTreeMap + acquire one lock" and
+///   the IR walk (which happens once per interface, offline) out of
+///   the hot path.
+///
+/// - Ownership-checked drop. Drop is a `&mut RuntimeInstance`
+///   operation (fires dtor via `&mut impl HostEngine`) and doesn't
+///   fit a Clone-friendly Arc-based facade. Consumers that need to
+///   drop a host-minted resource go through
+///   `RuntimeInstance::drop_resource` on the host side, not the
+///   minter.
+#[derive(Clone)]
+pub struct HostResourceMinter {
+    registry: SharedResourceRegistry,
+    type_idx_to_id: Arc<BTreeMap<u32, ResourceId>>,
+}
+
+impl HostResourceMinter {
+    /// Mint a fresh owning [`ResourceHandle`] for the resource type
+    /// named by `type_idx`, carrying the caller-supplied `rep_value`.
+    ///
+    /// The handle's [`wasmcm_resources::InstanceOwner`] stamp comes
+    /// from the underlying [`crate::table_types::ResourceTable`]'s
+    /// own owner (set at table-creation time by the runtime), NOT
+    /// from anything the minter carries — matches the crate-internal
+    /// `InstanceResources::new_own` semantics verbatim.
+    ///
+    /// # Errors
+    ///
+    /// - [`RuntimeError::UnknownResourceType`] if `type_idx` doesn't
+    ///   resolve to a `ResourceId` in this instance's TypeIdx map.
+    /// - [`RuntimeError::UnknownResourceId`] if the resolved id has
+    ///   no backing table (would indicate a runtime bug).
+    /// - Any error [`wasmcm_resources::ResourceTable::new_own`]
+    ///   surfaces (currently just table-slot exhaustion at u32::MAX
+    ///   — practically unreachable).
+    pub fn new_own(
+        &self,
+        type_idx: TypeIdx,
+        rep_value: u64,
+    ) -> Result<ResourceHandle, RuntimeError> {
+        let id = self.resource_id(type_idx)?;
+        let mut reg = self.registry.lock();
+        reg.new_own(id, rep_value)
+    }
+
+    /// Look up the rep value the handle currently maps to in the
+    /// resource table backing `type_idx`. Mirror of
+    /// [`crate::RuntimeInstance::resource_rep`] but callable from
+    /// an Arc-clone context.
+    ///
+    /// # Errors
+    ///
+    /// Same shape as [`Self::new_own`]; stale / forged handles
+    /// return [`RuntimeError::Resource`].
+    pub fn rep(
+        &self,
+        type_idx: TypeIdx,
+        handle: ResourceHandle,
+    ) -> Result<u64, RuntimeError> {
+        let id = self.resource_id(type_idx)?;
+        let reg = self.registry.lock();
+        reg.rep(id, handle)
+    }
+
+    /// Same lookup as [`InstanceResources::resource_id`] but on a
+    /// clone-owned type_idx_to_id snapshot.
+    fn resource_id(&self, type_idx: TypeIdx) -> Result<ResourceId, RuntimeError> {
+        self.type_idx_to_id
+            .get(&type_idx.0)
+            .copied()
+            .ok_or(RuntimeError::UnknownResourceType { type_idx })
+    }
+}
+
+impl core::fmt::Debug for HostResourceMinter {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("HostResourceMinter")
+            .field("type_idx_to_id_len", &self.type_idx_to_id.len())
+            .finish()
     }
 }

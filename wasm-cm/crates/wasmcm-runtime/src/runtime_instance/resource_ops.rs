@@ -275,4 +275,30 @@ impl RuntimeInstance {
         let reg = self.resources.registry.lock();
         reg.rep(id, handle)
     }
+
+    /// Roadmap-post-second-adapter §A1b resource-plumbing arc Slice
+    /// 1a (2026-09-26) — hand back an Arc-clone-friendly
+    /// [`crate::HostResourceMinter`] onto this instance's resource
+    /// state, so an out-of-crate host-callback context (wamr-cm's
+    /// `WamrCmHostCallCtx`, primarily) can mint and query resource
+    /// handles from a dispatch closure that has no reach back into
+    /// this `&mut self`.
+    ///
+    /// Cheap: two `Arc::clone`s over the shared registry + this
+    /// instance's `TypeIdx` → `ResourceId` map.
+    ///
+    /// Callers hold the returned minter for the lifetime of the
+    /// dispatch closure that captured it. When THIS `RuntimeInstance`
+    /// drops, the shared registry's Arc refcount holds it alive
+    /// until every outstanding minter clone also drops — a benign
+    /// leak (an entry-less registry) rather than a use-after-free.
+    ///
+    /// # See also
+    ///
+    /// [`crate::HostResourceMinter`] for the type-level docs +
+    /// method surface.
+    #[must_use]
+    pub fn host_resource_minter(&self) -> crate::HostResourceMinter {
+        self.resources.to_minter()
+    }
 }
