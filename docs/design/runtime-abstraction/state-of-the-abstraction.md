@@ -13,22 +13,30 @@ afternoon landing:
    verification. Second-adapter falsification (§25) split into
    its own arc.
 
-6. **Second-adapter arc landed Slices 0-5 + Slice 6 docs**
-   (`866fac4d5`..`669fb1324`). **§25 Test E falsified**:
-   `runtime/wamr-cm/tests` `slice3_import_free_roundtrip`
-   (feature-on) executes a real component-model call through
-   `wamrx` + `wasmcm-runtime` + `WamrPortableRuntime` and
-   returns `U32(42)` — first CM call through a non-wasmtime
-   engine in the wasmos tree. Selector integration (Slice 5)
-   adds `wamr-cm` as a third `SelectedRuntime` variant.
-   Differential test (Slice 4) surfaced 6 real wamr-cm
-   divergences vs wasmtime v48 — filed in the friction ledger
-   (`docs/design/database-api/friction-ledger.md`), test
-   `#[ignore]`'d until those close. Consumer-level cross-adapter
-   smoke (e.g. vtpm-wasm on wamr-cm) deferred until those 6
-   plus the HostImports plumbing land. Toolchain fix:
-   `scripts/wamr-env.sh` unwedges wamrx-sys + WAMR cmake on
-   Apple Silicon.
+6. **Second-adapter arc COMPLETE**
+   (`866fac4d5`..`e923e9ba0`). **§25 Test E falsified
+   quantitatively**: `runtime/wamr-cm/tests`
+   `slice3_import_free_roundtrip` executes a real component-model
+   call through `wamrx` + `wasmcm-runtime` +
+   `WamrPortableRuntime` returning `U32(42)`; differential test
+   at `runtime/differential/tests/v48_vs_wamr_cm.rs` passes
+   un-ignored across every check both adapters honestly run
+   (58 agreements, 0 disagreements). Selector integration
+   (Slice 5) adds `wamr-cm` as a third `SelectedRuntime`
+   variant. **All 6 Slice-4 divergences closed** (`9e9d88fc0`
+   error mapping + wasmparser import walk, `1ac676714`
+   WASI-taxonomy conformance-side, `e923e9ba0` memory.grow
+   initial-size question — turned out wasmcm-runtime allocates
+   +1 page during instantiation for canonical-ABI scratch,
+   both allocation shapes are spec-legal, check relaxed to
+   accept both). Toolchain fix: `scripts/wamr-env.sh` unwedges
+   wamrx-sys + WAMR cmake on Apple Silicon.
+
+   Consumer-level cross-adapter smoke (e.g. vtpm-wasm on
+   wamr-cm) still deferred pending HostImports plumbing +
+   sync-facade support in wamr-cm — both intentional Slice-3
+   scope decisions, filed as follow-on candidates rather than
+   under this arc.
 
 Below: 2026-09-26 (afternoon) snapshot.
 
