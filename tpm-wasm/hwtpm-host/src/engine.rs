@@ -16,8 +16,8 @@
 use std::path::Path;
 
 use wasmos_runtime_api::{
-    impl_typed_host_for_wit_bridge, ComponentSource, ExecutionContext, HostImports, RuntimeConfig,
-    WasiEnvironment,
+    impl_typed_host_for_wit_bridge, Bytes, ComponentSource, ExecutionContext, HostImports,
+    RuntimeConfig, WasiEnvironment,
 };
 use wasmos_runtime_wasmtime_v48::{SyncInstance, SyncRuntime};
 
@@ -126,10 +126,12 @@ impl HwTpmEngine {
 
     pub fn decode_blob(&mut self, data: &str, blob_type: BlobType) -> Result<Vec<u8>, HwTpmError> {
         let name = self.export(LIFECYCLE_IFACE, "decode-blob");
-        let r: Result<Vec<u8>, u32> = self
+        // `list<u8>` returns canonicalise to Value::Bytes; lift as Bytes
+        // then materialize as Vec<u8> at the caller boundary.
+        let r: Result<Bytes, u32> = self
             .instance
             .call_typed_export(&name, (data.to_string(), blob_type))?;
-        r.map_err(HwTpmError::Tpm)
+        r.map(|b| b.to_vec()).map_err(HwTpmError::Tpm)
     }
 
     // ─── commands ──────────────────────────────────────────────
@@ -137,8 +139,8 @@ impl HwTpmEngine {
     /// Submit a raw TPM command; the guest forwards it to the DeviceHandler.
     pub fn process(&mut self, command: &[u8]) -> Result<Vec<u8>, HwTpmError> {
         let name = self.export(COMMANDS_IFACE, "process");
-        let r: Result<Vec<u8>, u32> = self.instance.call_typed_export(&name, (command.to_vec(),))?;
-        r.map_err(HwTpmError::Tpm)
+        let r: Result<Bytes, u32> = self.instance.call_typed_export(&name, (command.to_vec(),))?;
+        r.map(|b| b.to_vec()).map_err(HwTpmError::Tpm)
     }
 
     pub fn cancel_command(&mut self) -> Result<(), HwTpmError> {

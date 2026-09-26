@@ -17,8 +17,8 @@
 use std::path::Path;
 
 use wasmos_runtime_api::{
-    impl_typed_host_for_wit_bridge, ComponentSource, ExecutionContext, HostImports, RuntimeConfig,
-    WasiEnvironment,
+    impl_typed_host_for_wit_bridge, Bytes, ComponentSource, ExecutionContext, HostImports,
+    RuntimeConfig, WasiEnvironment,
 };
 use wasmos_runtime_wasmtime_v48::{SyncInstance, SyncRuntime};
 
@@ -126,10 +126,12 @@ impl VtpmEngine {
     /// Decode a base64-encoded state blob to raw binary.
     pub fn decode_blob(&mut self, data: &str, blob_type: BlobType) -> Result<Vec<u8>, VtpmError> {
         let name = self.export(LIFECYCLE_IFACE, "decode-blob");
-        let r: Result<Vec<u8>, u32> = self
+        // `list<u8>` returns canonicalise to Value::Bytes; lift as Bytes
+        // and materialize as Vec<u8> at the caller boundary.
+        let r: Result<Bytes, u32> = self
             .instance
             .call_typed_export(&name, (data.to_string(), blob_type))?;
-        r.map_err(VtpmError::Tpm)
+        r.map(|b| b.to_vec()).map_err(VtpmError::Tpm)
     }
 
     // ─── commands ──────────────────────────────────────────────
@@ -137,8 +139,8 @@ impl VtpmEngine {
     /// Submit a raw TPM command and receive the response.
     pub fn process(&mut self, command: &[u8]) -> Result<Vec<u8>, VtpmError> {
         let name = self.export(COMMANDS_IFACE, "process");
-        let r: Result<Vec<u8>, u32> = self.instance.call_typed_export(&name, (command.to_vec(),))?;
-        r.map_err(VtpmError::Tpm)
+        let r: Result<Bytes, u32> = self.instance.call_typed_export(&name, (command.to_vec(),))?;
+        r.map(|b| b.to_vec()).map_err(VtpmError::Tpm)
     }
 
     /// Request cancellation of the currently executing command.
@@ -153,8 +155,8 @@ impl VtpmEngine {
     /// Retrieve a TPM state blob.
     pub fn get_state(&mut self, st: StateType) -> Result<Vec<u8>, VtpmError> {
         let name = self.export(STATE_IFACE, "get-state");
-        let r: Result<Vec<u8>, u32> = self.instance.call_typed_export(&name, (st,))?;
-        r.map_err(VtpmError::Tpm)
+        let r: Result<Bytes, u32> = self.instance.call_typed_export(&name, (st,))?;
+        r.map(|b| b.to_vec()).map_err(VtpmError::Tpm)
     }
 
     /// Load a state blob before init.
@@ -180,8 +182,8 @@ impl VtpmEngine {
     /// Store all volatile state in a single blob for migration.
     pub fn volatile_all_store(&mut self) -> Result<Vec<u8>, VtpmError> {
         let name = self.export(STATE_IFACE, "volatile-all-store");
-        let r: Result<Vec<u8>, u32> = self.instance.call_typed_export(&name, ())?;
-        r.map_err(VtpmError::Tpm)
+        let r: Result<Bytes, u32> = self.instance.call_typed_export(&name, ())?;
+        r.map(|b| b.to_vec()).map_err(VtpmError::Tpm)
     }
 
     // ─── config ────────────────────────────────────────────────
