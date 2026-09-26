@@ -297,6 +297,71 @@ categories added only when an entry genuinely does not fit.
   Second-adapter arc Slice 4 differential test un-ignored.
 - **Root cause (traced 2026-09-26 evening #2):** the +1 page
   comes from `wasm-cm/hosts/wamr-cm/src/host_engine_impl.rs:435`,
+
+### wamr-cm rejects type-only interface imports — CLOSED
+
+- **Category:** Other (import-validation shape gap)
+- **Consumer:** vtpm-wasm smoke on wamr-cm (2026-09-26)
+- **Migration slice:** engine-independence-arc-follow-up item #1
+  (cross-adapter consumer smoke)
+- **Location:** `runtime/wamr-cm/src/sdk.rs`
+  `build_wasmcm_import_map` + `Cmd::Instantiate` routing.
+- **Concept exposed:** wasmcm-runtime's `instantiate_with_imports`
+  requires an entry (function-callback OR type-source) for every
+  declared import; wasmcm-runtime's `validate_ref_imports` auto-
+  skips only `ExternType::Type(_)` — instance-typed imports with
+  zero function exports still require an entry.
+- **Operation attempted:** instantiate a component (libtpms's
+  `tpm-ephemeral.component.wasm`) that imports
+  `tegmentum:tpm/types@0.1.0`, a WIT interface exporting only
+  types + enums + flags, no functions.
+- **Fix:** wamr-cm's `build_wasmcm_import_map` now synthesises
+  a stub `HostCallback { num_funcs: 0, dispatch: unreachable! }`
+  for every type-only import (empty method vector).
+  Additionally, `Cmd::Instantiate` routing now uses
+  `instantiate_with_imports` whenever the component has ANY
+  declared imports (previously it fell through to the empty-bag
+  provider-trait path when host_imports was empty, missing the
+  stub-synth step).
+- **Status:** CLOSED. wamr-cm now accepts type-only imports
+  wasmtime auto-satisfies.
+
+### wamr-cm doesn't ship WASI — vtpm-wasm smoke incompatible
+
+- **Category:** Other (missing capability, honest architectural gap)
+- **Consumer:** vtpm-wasm smoke on wamr-cm
+- **Location:** wamr-cm's capability declaration (no
+  `wasi:p2` in `WamrCmRuntime::skeleton_metadata`).
+- **Concept exposed:** wasmtime-lts auto-wires WASI for
+  guests importing it; wamr-cm ships zero WASI wiring.
+- **Operation attempted:** run vtpm-wasm's smoke against
+  libtpms's component (which imports `wasi:cli/environment@0.2.6`
+  and others) through wamr-cm.
+- **Result:** `MissingImport(wasi:cli/environment@0.2.6)` at
+  instantiate time. Per ADR-0034 (`docs/adr/ADR-0034-adapter-
+  capability-taxonomy.md`) the architecturally-correct signal is
+  `CapabilityUnavailable(wasi:p2)` at construction time — but
+  vtpm-wasm doesn't gate on capabilities and just tries. Same
+  information, different phase.
+- **Consequence:** vtpm-wasm cannot smoke on wamr-cm at this
+  milestone. Not a wamr-cm bug — a genuine capability gap.
+  Consumers that DON'T import WASI (or a subset wamr-cm covers)
+  swap cleanly via the `adapter-wamr-cm` feature added to
+  vtpm-wasm's Cargo.toml.
+- **Candidate abstraction:** either (a) add WASI wiring to
+  wamr-cm as its own arc (large — WASI 0.2 alone spans preview2
+  filesystem/sockets/http/cli); (b) pick WASI-less workloads to
+  demonstrate the feature-swap pattern; (c) build a
+  wamr-cm-wasi shim that translates WASI imports to WAMR's own
+  libc-like host imports.
+- **Frequency:** 1 (but likely to recur — most real wasmos
+  workloads use WASI).
+- **Date filed:** 2026-09-26 evening.
+- **Status:** DOCUMENTED as an architectural gap. The
+  vtpm-wasm feature-flag scaffolding
+  (`tpm-wasm/vtpm-wasm/Cargo.toml`
+  `adapter-wasmtime-lts` / `adapter-wamr-cm`) lands so a future
+  wamr-cm-WASI arc's completion instantly enables the swap.
   which passes `heap_size = 64 * 1024` (exactly 1 wasm page) to
   `wasm_runtime_instantiate`. WAMR allocates that heap INSIDE
   the app's linear memory; when the guest's declared initial

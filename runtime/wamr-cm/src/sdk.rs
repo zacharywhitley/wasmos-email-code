@@ -374,11 +374,31 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
                 tokio_handle,
                 resp,
             } => {
-                let out: Result<Id, SdkError> = if host_imports.is_empty() {
-                    // Empty-imports path: unchanged — route through
-                    // the provider trait via WamrPortableRuntime's
-                    // ComponentRuntime::instantiate with an empty
-                    // bag. Preserves the Slice-3 fixture shape.
+                // Route through the provider-trait empty-bag path
+                // ONLY when the component has NO imports at all —
+                // preserves the Slice-3 fixture shape (no walker parse
+                // needed, no stub-callback marshaling).
+                //
+                // As soon as the component declares ANY imports
+                // (function-carrying OR type-only), route through
+                // `instantiate_with_imports` so the stub-HostCallback
+                // path in `build_wasmcm_import_map` handles type-only
+                // interfaces. Surfaced 2026-09-26 by the vtpm-wasm
+                // smoke: `tpm-ephemeral.component.wasm` imports
+                // `tegmentum:tpm/types@0.1.0` (type-only); previously
+                // routed through the empty-bag path even with empty
+                // host_imports, which wasmcm-runtime's
+                // `validate_ref_imports` rejected because it only
+                // auto-skips `ExternType::Type(_)`, not
+                // `ExternType::Instance(_)` with zero function exports.
+                let has_component_imports = component_import_methods
+                    .get(&component_id)
+                    .is_some_and(|m| !m.is_empty());
+                let out: Result<Id, SdkError> = if host_imports.is_empty()
+                    && !has_component_imports
+                {
+                    // Empty-imports path — component has no imports
+                    // AND caller supplied none.
                     match components.get(&component_id) {
                         Some(component) => {
                             let empty = ImportBag::new();
@@ -627,14 +647,35 @@ fn build_wasmcm_import_map(
         .map(|(k, v)| (k.as_str(), v))
         .collect();
     for iface in import_methods.keys() {
-        if !host_by_name.contains_key(iface.as_str()) {
-            return Err(SdkError::UnsatisfiedImport(iface.clone()));
+        if host_by_name.contains_key(iface.as_str()) {
+            continue;
         }
+        // Type-only interfaces (WIT interfaces exporting only types,
+        // no functions) don't need a caller-supplied handler — the
+        // component uses the types structurally but never CALLS the
+        // interface. wamr-cm's `walk_imported_interface_methods`
+        // returns an empty Vec for these; a stub HostCallback with
+        // `num_funcs = 0` is built below to satisfy wasmcm-runtime's
+        // import_validation.rs:82 gate (which rejects any
+        // instance-typed import without an entry — it only auto-skips
+        // `ExternType::Type(_)`, not `ExternType::Instance(_)` even
+        // when the instance has zero function exports).
+        //
+        // Surfaced 2026-09-26 by the vtpm-wasm smoke on wamr-cm:
+        // libtpms's `tpm-ephemeral.component.wasm` imports
+        // `tegmentum:tpm/types@0.1.0` (a type-only interface) which
+        // wasmtime auto-satisfies and wamr-cm previously rejected.
+        if import_methods.get(iface).is_none_or(Vec::is_empty) {
+            continue;
+        }
+        return Err(SdkError::UnsatisfiedImport(iface.clone()));
     }
 
     let mut map: std::collections::BTreeMap<String, WrImportedInstance<'static>> =
         std::collections::BTreeMap::new();
 
+    // First pass: register real callbacks for interfaces the caller
+    // supplied a HostCall for.
     for (idx, (iface_name, host_call)) in host_imports.iter().enumerate() {
         let Some(method_names) = import_methods.get(iface_name).cloned() else {
             continue;
@@ -653,6 +694,44 @@ fn build_wasmcm_import_map(
             WrImportedInstance::HostCallback {
                 provider_id,
                 num_funcs,
+                dispatch,
+                memory: None,
+            },
+        );
+    }
+
+    // Second pass: register stub HostCallbacks for type-only
+    // interfaces (zero function exports) so wasmcm-runtime's
+    // import-validation gate accepts them. See the loop above for
+    // the wasmtime-parity rationale. The stub's dispatch unreachable!s
+    // — if it ever fires, the component called into a type-only
+    // interface which is a wasmcm-runtime-side bug.
+    let stub_base_idx = host_imports.len();
+    for (offset, (iface_name, methods)) in import_methods.iter().enumerate() {
+        if !methods.is_empty() {
+            continue; // handled by the first pass
+        }
+        if map.contains_key(iface_name) {
+            continue; // already registered
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let provider_id = WrHostProviderId((stub_base_idx + offset) as u32);
+        let iface_for_msg = iface_name.clone();
+        let dispatch: WrHostCallbackDispatch = Arc::new(
+            move |func_idx, _args| {
+                unreachable!(
+                    "wamr-cm stub HostCallback for type-only interface \
+                     {iface_for_msg:?} fired at func_idx {func_idx} — \
+                     wasmcm-runtime should never dispatch into a \
+                     zero-function-export interface"
+                )
+            },
+        );
+        map.insert(
+            iface_name.clone(),
+            WrImportedInstance::HostCallback {
+                provider_id,
+                num_funcs: 0,
                 dispatch,
                 memory: None,
             },

@@ -4,6 +4,23 @@ version = "0.1.0"
 edition = "2021"
 description = "In-process virtual TPM 2.0 host via libtpms WASM component"
 
+[features]
+# Default consumer adapter. Consumers pass `--no-default-features
+# --features adapter-wamr-cm` (or any other adapter feature) to
+# swap engines at build time. This is exactly the ADR-0029
+# sanctioned facade pattern working as designed: consumer source
+# doesn't change; the adapter choice is a Cargo feature toggle.
+default            = ["adapter-wasmtime-lts"]
+adapter-wasmtime-lts = ["wasmos-runtime-select/wasmtime-lts"]
+# Second-adapter arc's Path A closure enabled this: wamr-cm ships
+# both HostImports plumbing and sync-facade support as of
+# 2026-09-26. `cargo run --example smoke --no-default-features
+# --features adapter-wamr-cm` runs vtpm-wasm through wamrx +
+# wasmcm-runtime instead of wasmtime — source unchanged.
+# Requires WAMR toolchain: `source scripts/wamr-env.sh` on Apple
+# Silicon.
+adapter-wamr-cm    = ["wasmos-runtime-select/wamr-cm"]
+
 [dependencies]
 # ADR-0029 Slice 3a — wasmos-native runtime contract; no direct
 # wasmtime dep. Runtime injection at bin-level is the caller's
@@ -13,11 +30,14 @@ wasmos-runtime-api          = { path = "../../runtime/api" }
 # ADR-0029 sanctioned facade — vtpm-wasm names
 # `wasmos-runtime-select` and programs against its
 # `SelectedSyncRuntime` / `SelectedSyncInstance` type aliases; the
-# adapter (wasmtime LTS by default) is a build-time feature
+# adapter (wasmtime-lts by default) is a build-time feature
 # decision on the selector, invisible to this crate's source.
 # `sync-facade` enables the SyncRuntime / SyncInstance re-exports
 # our public API constructs internally to preserve sync ergonomics.
-wasmos-runtime-select       = { path = "../../runtime/selector", features = ["sync-facade"] }
+# `default-features = false` because the adapter choice lives on
+# THIS crate's features (see [features] above); the selector's
+# `wasmtime-lts` default would fight the wamr-cm choice.
+wasmos-runtime-select       = { path = "../../runtime/selector", default-features = false, features = ["sync-facade"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }
