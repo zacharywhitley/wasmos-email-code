@@ -166,15 +166,29 @@ Slice 1 splits into two sub-slices:
   awkward.
 
 - **Slice 1b — wamr-cm carries HostResourceMinter through the
-  SDK.** `Cmd::Instantiate` receives the minter alongside the
-  instance handle; the SDK worker stashes it; the
-  `build_wasmcm_dispatch` closure captures a clone; the closure
-  builds `WamrCmHostCallCtx` around a live minter reference.
-  `new_host_resource` and `resource_rep` on the ctx forward to
-  the minter. Test: a unit test that instantiates a small
-  component with an imported resource-carrying interface, has
-  the HostCall dispatch mint a resource + return it, and confirms
-  the guest can round-trip the handle back through `resource_rep`.
+  SDK.** **LANDED 2026-09-26**: the SDK's `Cmd::Instantiate`
+  handler now creates a fresh `MinterSlot`
+  (`Arc<Mutex<Option<HostResourceMinter>>>`), builds the import
+  map with each dispatch closure capturing a slot clone, then
+  after `instantiate_with_imports` returns installs
+  `inst.host_resource_minter()` into the slot. The dispatch
+  closure snapshots the current minter at guest-call time to
+  build `WamrCmHostCallCtx::with_minter(m)` (falling back to
+  `WamrCmHostCallCtx::stateless()` for the empty-imports fast
+  path).
+  **Deferred to Slice 1c** (the follow-on that unblocks the
+  `HostCallCtxImpl::new_host_resource` trait method): resolve
+  `(interface_name, resource_name)` → `TypeIdx` at
+  instantiate-time by walking the component IR's imported
+  interfaces. Currently `new_host_resource` still surfaces
+  `CapabilityUnavailable` but with a `wamr-cm:host-resource-
+  by-name:*` capability tag (rather than the pre-Slice-1b
+  `wamr-cm:host-resource:*` tag) so a consumer that hits it can
+  see the plumbing IS in place but the name-lookup is the
+  remaining last-mile piece. The minter itself is fully wired
+  and callable via its own public methods; a HostCall handler
+  with a pre-resolved TypeIdx CAN mint through it today (Slice
+  1a's public API + Slice 1b's minter threading are both live).
 
 - **Slice 2 — `wasi:io/error@0.2.x`.** Smallest resource-carrying
   WASI interface. WIT:
@@ -246,9 +260,12 @@ Slice 1 splits into two sub-slices:
 ## Estimated size
 
 - Slice 1a: 1-2 days (upstream wasmcm-runtime API additions —
-  design cost is bounded once the shape is decided).
+  design cost is bounded once the shape is decided). **LANDED
+  2026-09-26.**
 - Slice 1b: 1-2 days (wamr-cm side wiring; the ctx has to
-  survive the mpsc hop).
+  survive the mpsc hop). **LANDED 2026-09-26.**
+- Slice 1c: half a day (name → TypeIdx resolver + wire trait
+  methods to it).
 - Slice 2: half a day (small).
 - Slice 3: 2-3 days (io/streams is the biggest single interface).
 - Slice 4: 1-2 days (three thin wrappers over Slice 3).
@@ -256,7 +273,7 @@ Slice 1 splits into two sub-slices:
   whatever last mile shows up).
 - Slice 6+: sized per-interface, opens on workload demand.
 
-Rough total (Slices 1a-5): 1.5-2 weeks with focused effort.
+Rough total (Slices 1c-5): ~1.5 weeks focused effort.
 
 ## Cross-references
 

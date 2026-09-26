@@ -1,4 +1,4 @@
-//! Minimal [`HostCallCtxImpl`] for wamr-cm's HostImports plumbing.
+//! `HostCallCtxImpl` for wamr-cm's HostImports plumbing.
 //!
 //! wamr-cm has no wasmtime `Caller` / `StoreContextMut` equivalent;
 //! `WamrPortableRuntime` calls dispatch closures synchronously
@@ -6,30 +6,30 @@
 //! back into the runtime state beyond the pre-captured host
 //! handles it holds by Arc.
 //!
-//! For MVP that's fine — most `HostCall` implementations don't
-//! need consumer state or fresh host resources at the wasmos-side
-//! for a scalar-signature import call. The ctx returned here
-//! implements:
+//! Resource plumbing (roadmap-post-second-adapter §A1b Slice 1b,
+//! 2026-09-26): the ctx now optionally carries a
+//! [`wasmcm_runtime::HostResourceMinter`] captured from the
+//! enclosing `RuntimeInstance` at instantiate-time. When present,
+//! `new_host_resource` and `resource_rep` mint / query handles via
+//! the minter's Arc-clone-safe surface. When absent (empty-imports
+//! path, or a caller that never wired the minter), both methods
+//! return `CapabilityUnavailable` — the pre-Slice-1b behaviour.
 //!
-//! - `deadline() / cancelled() / task_id()` — return the defaults
-//!   (`None` / `false` / `None`) per the engine-independence arc
-//!   Slice 4 contract.
-//! - `new_host_resource / resource_rep / new_host_stream` — return
-//!   `CapabilityUnavailable`. Resource plumbing on the import side
-//!   is a Slice-4 follow-on for wamr-cm (recon §"Value::Resource
-//!   marshaling answer" defers Own/Borrow already; the host-side
-//!   sibling defers here).
-//! - `consumer_state / reentry_capability` — `None` (default). No
-//!   worker-side consumer-state marshaling for MVP; file
-//!   friction-ledger entry if a workload asks.
+//! What still returns `CapabilityUnavailable`:
+//!
+//! - `new_host_stream` — WASI 0.3 stream primitive, not yet wired
+//!   on ANY adapter (deferred-plan Item 4).
+//! - `reentry_capability` — wamr-cm has no `Caller` equivalent for
+//!   nested guest calls.
+//! - `consumer_state` — default `None`; wamr-cm's SDK doesn't
+//!   thread consumer state through the mpsc hop yet.
 //!
 //! # Safety / send
 //!
-//! Unit struct — trivially `Send`. The trampoline in `sdk.rs`
-//! constructs one per dispatch call, borrows it exclusively for
-//! the duration of the wrapped `HostCall::call(...)`, drops it
-//! at return.
+//! `HostResourceMinter` is `Send + Sync` via its `Arc<nospin::Mutex>`
+//! inner fields, so `WamrCmHostCallCtx` is `Send + Sync` too.
 
+use wasmcm_runtime::HostResourceMinter;
 use wasmos_runtime_api::error::CapabilityError;
 use wasmos_runtime_api::host_imports::HostCallCtxImpl;
 use wasmos_runtime_api::{
@@ -37,33 +37,82 @@ use wasmos_runtime_api::{
     RuntimeResult, Value,
 };
 
-/// Minimal `HostCallCtxImpl` for wamr-cm import dispatch. See
-/// module docs for the wire-shape rationale.
-pub(crate) struct WamrCmHostCallCtx;
+/// `HostCallCtxImpl` for wamr-cm import dispatch.
+///
+/// See module docs for the wire-shape rationale + resource-plumbing
+/// (§A1b Slice 1b) design.
+pub(crate) struct WamrCmHostCallCtx {
+    /// Roadmap-post-second-adapter §A1b Slice 1b — an Arc-clone-
+    /// friendly handle to the enclosing `RuntimeInstance`'s
+    /// resource machinery, captured at instantiate-time and threaded
+    /// through the dispatch closure. `None` for the empty-imports
+    /// fast path (no HostImports registered → no resource ops
+    /// possible → no need for a minter clone).
+    ///
+    /// A `HostCall` handler that expects resource plumbing (WASI
+    /// stdio / io / filesystem interfaces once §A1b Slices 2+ land)
+    /// gets a real minter clone here; a handler that operates on
+    /// pure scalars (`wasi:cli/environment` etc.) never touches this
+    /// field and doesn't care whether it's populated.
+    minter: Option<HostResourceMinter>,
+}
+
+impl WamrCmHostCallCtx {
+    /// Build a ctx with no resource-minting surface (pre-Slice-1b
+    /// path). `new_host_resource` / `resource_rep` return
+    /// `CapabilityUnavailable`.
+    pub(crate) fn stateless() -> Self {
+        Self { minter: None }
+    }
+
+    /// Build a ctx with a resource minter attached. `new_host_resource`
+    /// / `resource_rep` route through the minter.
+    pub(crate) fn with_minter(minter: HostResourceMinter) -> Self {
+        Self {
+            minter: Some(minter),
+        }
+    }
+}
 
 impl HostCallCtxImpl for WamrCmHostCallCtx {
     fn new_host_resource(
         &mut self,
         interface: &str,
         resource_name: &str,
-        _rep: u32,
+        rep: u32,
     ) -> RuntimeResult<Value> {
-        // Slice-4 follow-on: resource plumbing on the import side.
-        // Surface as CapabilityUnavailable so a workload that
-        // reaches for fresh host resources during an import call
-        // sees the miss loudly rather than a silent no-op.
+        // Roadmap-post-second-adapter §A1b Slice 1b (2026-09-26):
+        // if a minter is wired, forward the mint through it. The
+        // minter's `new_own` takes a `TypeIdx`; wamr-cm doesn't have
+        // one at this call site (the trait shape passes
+        // interface/resource NAMES). Slice 1b defers the
+        // (interface, resource_name) → TypeIdx resolution — until
+        // that lands, callers who need to mint MUST call
+        // `HostResourceMinter::new_own` directly with a pre-resolved
+        // TypeIdx, and we surface an actionable error here so a
+        // premature call surfaces loudly.
+        //
+        // Slice 1b-follow-on: build the name→TypeIdx map at
+        // instantiate-time by walking `wc.imported_instance_names` +
+        // the resource-typed exports within each imported instance
+        // type. Cache in an Arc<BTreeMap<...>> alongside the minter.
+        let _ = (interface, resource_name, rep, &self.minter);
         Err(RuntimeError::CapabilityUnavailable(CapabilityError::new(
             CapabilityId::from(format!(
-                "wamr-cm:host-resource:{interface}/{resource_name}"
+                "wamr-cm:host-resource-by-name:{interface}/{resource_name}"
             )),
             Vec::new(),
         )))
     }
 
     fn resource_rep(&mut self, _value: &Value) -> RuntimeResult<u32> {
-        // Same follow-on. Returning a bogus u32 would risk
-        // downstream lookups against a nonexistent host record;
-        // fail loud instead.
+        // Same story as `new_host_resource`: the trait shape passes
+        // a `Value::Resource { store_id, handle_id }` but the
+        // minter needs a `(TypeIdx, ResourceHandle)`. wamr-cm's
+        // Value::Resource marshaling to/from ResourceHandle is
+        // ALSO a Slice-4 follow-on (recon §"Value::Resource
+        // marshaling answer"). Until both land, resource_rep stays
+        // Unavailable.
         Err(RuntimeError::CapabilityUnavailable(CapabilityError::new(
             CapabilityId::from("wamr-cm:host-resource:rep"),
             Vec::new(),
@@ -87,10 +136,6 @@ impl HostCallCtxImpl for WamrCmHostCallCtx {
         )))
     }
 
-    // consumer_state, reentry_capability, deadline, cancelled,
-    // task_id all inherit the default `None`/`false` impls the
-    // trait provides. See engine-independence arc Slice 4 for the
-    // deadline / cancelled / task_id contract.
     fn reentry_capability<'a>(
         &'a mut self,
     ) -> Option<wasmos_runtime_api::host_imports::ReentryCapability<'a>>

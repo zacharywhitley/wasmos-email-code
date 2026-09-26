@@ -465,10 +465,18 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
                     let methods_opt = component_import_methods.get(&component_id);
                     match (ir_opt, methods_opt) {
                         (Some(ir), Some(methods)) => {
+                            // Roadmap-post-second-adapter §A1b Slice
+                            // 1b: fresh minter slot per instance.
+                            // Populated after `instantiate_with_imports`
+                            // returns (see below).
+                            let minter_slot: MinterSlot = Arc::new(
+                                std::sync::Mutex::new(None),
+                            );
                             match build_wasmcm_import_map(
                                 &host_imports,
                                 methods,
                                 tokio_handle,
+                                minter_slot.clone(),
                             ) {
                                 Ok(imports_map) => {
                                     // Reach through to the inner
@@ -479,6 +487,16 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
                                     inner
                                         .instantiate_with_imports(ir, imports_map)
                                         .map(|inst| {
+                                            // Slice 1b: minter is
+                                            // now knowable — install
+                                            // into the slot so
+                                            // dispatch closures see
+                                            // it at first
+                                            // guest-call time.
+                                            *minter_slot
+                                                .lock()
+                                                .expect("minter_slot lock (install)")
+                                                = Some(inst.host_resource_minter());
                                             // Wrap the raw
                                             // RuntimeInstance in the
                                             // provider's
@@ -749,10 +767,23 @@ pub(crate) fn translate_wasi_env(env: &WasiEnvironment) -> WasiCtx {
 /// `HostProviderId` newtypes in favour of the internal
 /// `wasmcm_runtime::{HostCallbackDispatch, HostProviderId,
 /// ImportedInstance}` shapes.
+/// Roadmap-post-second-adapter §A1b Slice 1b — the shared slot that
+/// carries the enclosing `RuntimeInstance`'s
+/// [`wasmcm_runtime::HostResourceMinter`] through the dispatch
+/// closures. The Cmd::Instantiate handler creates a fresh slot per
+/// instance, hands a clone to each dispatch closure, then installs
+/// the minter into the slot after `instantiate_with_imports`
+/// returns (the RuntimeInstance whose minter goes in the slot doesn't
+/// exist yet at closure-construction time — the slot bridges the
+/// chicken-and-egg).
+pub(crate) type MinterSlot =
+    Arc<std::sync::Mutex<Option<wasmcm_runtime::HostResourceMinter>>>;
+
 fn build_wasmcm_import_map(
     host_imports: &[(String, Arc<dyn HostCall>)],
     import_methods: &std::collections::BTreeMap<String, Vec<String>>,
     tokio_handle: tokio::runtime::Handle,
+    minter_slot: MinterSlot,
 ) -> Result<std::collections::BTreeMap<String, WrImportedInstance<'static>>, SdkError> {
     let host_by_name: std::collections::BTreeMap<&str, &Arc<dyn HostCall>> = host_imports
         .iter()
@@ -801,6 +832,7 @@ fn build_wasmcm_import_map(
             method_names,
             host_call.clone(),
             tokio_handle.clone(),
+            minter_slot.clone(),
         );
         map.insert(
             iface_name.clone(),
@@ -834,6 +866,7 @@ fn build_wasmcm_dispatch(
     method_names: Vec<String>,
     host_call: Arc<dyn HostCall>,
     tokio_handle: tokio::runtime::Handle,
+    minter_slot: MinterSlot,
 ) -> WrHostCallbackDispatch {
     // The closure signature uses wasmcm_canonical::ComponentValue
     // (that's the type wasmcm_runtime::HostCallbackDispatch expects
@@ -870,6 +903,14 @@ fn build_wasmcm_dispatch(
                 wasmos_args.push(wasmos_val);
             }
 
+            // Roadmap-post-second-adapter §A1b Slice 1b (2026-09-26):
+            // snapshot the current minter (if any) at call time.
+            // The SDK's Cmd::Instantiate handler installs the minter
+            // into this slot AFTER `instantiate_with_imports` returns
+            // — closures fire only after that, so the slot is always
+            // populated at guest-call time.
+            let minter_snapshot = minter_slot.lock().unwrap().clone();
+
             // block_on the async HostCall::call — sync-in-async-out
             // hop the recon §"HostImports plumbing answer" prescribes.
             let host_call_ref = host_call.clone();
@@ -877,7 +918,10 @@ fn build_wasmcm_dispatch(
             let method_for_call = method.clone();
             let handle_ref = tokio_handle.clone();
             let call_result: RuntimeResult<Vec<Value>> = handle_ref.block_on(async move {
-                let mut ctx_impl = WamrCmHostCallCtx;
+                let mut ctx_impl = match minter_snapshot {
+                    Some(m) => WamrCmHostCallCtx::with_minter(m),
+                    None => WamrCmHostCallCtx::stateless(),
+                };
                 let mut ctx = HostCallContext::new(&mut ctx_impl);
                 host_call_ref
                     .call(&mut ctx, &method_for_call, wasmos_args)
