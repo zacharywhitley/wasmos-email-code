@@ -107,46 +107,45 @@ long-term but bites off too much in one arc; land it as its own
 follow-on after A validates the trait boundary works for a second
 adapter at all.
 
-## Toolchain gate (surfaced 2026-09-26 evening after Slice 2)
+## Toolchain gate (surfaced then closed, 2026-09-26 evening)
 
-`wamrx-sys` (WAMR's Rust C-bindings) currently fails to build
-on aarch64-apple-darwin — bindgen's `left == right` size
-assertion trips at `bindgen-0.72.1/lib.rs:917:13` for a
-platform-integer-size mismatch (`"arm64-apple-darwin"
-"aarch64-apple-darwin"` mismatch: `left: 4, right: 8`). The
-existing `runtime/wamr/` adapter's Sessions 2-5 (LANDED
-2026-08-30) hit no such issue at their landing time — either
-wamrx-sys or its bindgen dep has since regressed on Apple
-Silicon.
+**Original blocker (surfaced after Slice 2):** `wamrx-sys` failed
+to build on aarch64-apple-darwin. Bindgen's `left == right` size
+assertion tripped at `bindgen-0.72.1/lib.rs:917:13` with
+`"arm64-apple-darwin" "aarch64-apple-darwin"`, `left: 4, right:
+8`.
 
-**Consequence for this arc.** Slices 3-6 all require actually
-running through `WamrPortableRuntime` + wamrx (per the recon's
-architecture); none of that path is compile-verifiable on the
-2026-09-26 arm64-apple-darwin dev host. Landing untested wiring
-would defeat the falsification purpose of the arc (§25 Test E
-is "positive falsification via a second working adapter", not
-"code that would work if it compiled").
+**Root cause (found on investigation):** two orthogonal
+misconfigurations, both this-host-specific:
 
-**Resolution paths, ranked:**
+1. Bindgen's default libclang path pointed at a version that
+   returned wrong pointer size for `arm64-apple-darwin`. Fixed
+   by `LIBCLANG_PATH=/opt/homebrew/opt/llvm/lib` (Homebrew LLVM
+   22.1.8 — correct native arm64 libclang).
+2. This project's `wsvm` (WASI-SDK version manager) puts a
+   WASI-SDK clang wrapper at
+   `$HOME/.tegmentum/wsvm/34/bin/clang` first on PATH. When
+   bindgen (through libclang) autodetected system header paths,
+   it picked up wasi-sysroot's `<wasi/version.h>` and failed
+   with "only supported on WASI platforms". Fixed by stripping
+   `$HOME/.tegmentum/wsvm/*/bin` from PATH for the WAMR build.
 
-1. Wait for wamrx-sys upstream to fix aarch64-apple-darwin
-   bindgen. Reopen this arc on a session where
-   `cargo check -p wasmos-runtime-wamr --features wamr-sdk`
-   succeeds.
-2. Pick a session on x86_64-linux (where wamrx-sys builds per
-   `runtime/wamr/` Sessions 2-5 evidence) and land Slices 3-6
-   there.
-3. Switch Path B (browser/jco) — different toolchain, no wamrx
-   dep — but that's a larger change per the plan-doc's cost
-   analysis; only if wamrx-sys stays broken indefinitely.
+**Fix landed:** `scripts/wamr-env.sh` sets LIBCLANG_PATH + strips
+the wsvm PATH prefix. `runtime/wamr/`'s Sessions 2-5 (LANDED
+2026-08-30) probably worked because they were built before wsvm
+was installed on this workstation; the wsvm PATH prefix is the
+regression, not upstream wamrx-sys / bindgen.
 
-**Slices 3-6 do NOT land under this arc until Path A can
-runtime-verify at least Slice 3 (first roundtrip).** Marking
-them BLOCKED-BY-TOOLCHAIN rather than untested-code-landed.
-Slice 2 (skeleton) stands as legitimate progress independent of
-the toolchain gate: the crate compiles cleanly with the default
-(feature-off) build, and its trait shape + capability
-declarations satisfy the ADAPTER_GUIDE contract.
+**Reproduction:**
+
+```
+source scripts/wamr-env.sh
+cargo check -p wasmos-runtime-wamr --features wamr-sdk       # green
+cargo check -p wasmos-runtime-wamr-cm --features wamr-cm-sdk # green (after Slice 3)
+```
+
+Slices 3-6 can now proceed on this host. The blocker is
+closed.
 
 ## Slice order (Path A)
 
