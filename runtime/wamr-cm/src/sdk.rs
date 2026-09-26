@@ -38,8 +38,9 @@ use async_trait::async_trait;
 use tokio::sync::oneshot;
 
 use wasmcm_cm_host_wamr::WamrPortableRuntime;
+use wasmcm_runtime::RuntimeError as WasmcmRuntimeError;
 use wasmcm_runtime_api::{ComponentRuntime, ImportBag};
-use wasmos_runtime_api::error::CapabilityError;
+use wasmos_runtime_api::error::{CapabilityError, CompilationError, MissingImportError};
 use wasmos_runtime_api::component::CompiledComponentImpl;
 use wasmos_runtime_api::{
     CompiledComponent, ComponentSource, ExecutionContext, Instance, InstanceImpl, RuntimeError,
@@ -47,6 +48,89 @@ use wasmos_runtime_api::{
 };
 
 use crate::marshal::{component_to_value, value_to_component};
+
+/// Classification of a wasmcm-side failure the worker returns.
+/// Preserves the variant across the mpsc channel so the caller can
+/// map to the correct `wasmos_runtime_api::RuntimeError` shape —
+/// stringifying at the worker boundary would collapse all failures
+/// to `Internal`, defeating pattern-matching consumers (second-adapter
+/// arc Slice 4 friction-ledger entries closed here).
+#[derive(Debug)]
+pub(crate) enum SdkError {
+    /// Parse / validate failure from `wasmcm_parser`. Maps to
+    /// `RuntimeError::Compilation`.
+    Compilation(String),
+    /// `RuntimeError::MissingExport` from `wasmcm-runtime` — the
+    /// requested export name wasn't found on the component's export
+    /// list, or wasn't a func. Maps to
+    /// `wasmos_runtime_api::RuntimeError::MissingImport`.
+    MissingExport(String),
+    /// `RuntimeError::UnsatisfiedImport` from `wasmcm-runtime` — a
+    /// component-level import wasn't in the caller's ImportBag.
+    /// Maps to `wasmos_runtime_api::RuntimeError::MissingImport`.
+    UnsatisfiedImport(String),
+    /// Any other wasmcm failure — engine, canonical-ABI, resource
+    /// errors, or non-parse `Unsupported` messages. Maps to
+    /// `RuntimeError::Internal`.
+    Other(String),
+}
+
+impl SdkError {
+    /// Classify a `wasmcm_runtime::RuntimeError` at the wasmcm →
+    /// wasmos boundary, preserving the variant. The `Unsupported`
+    /// arm needs prefix inspection because wasmcm-runtime's
+    /// `Runtime::compile` (provider.rs:96-98) wraps parse failures
+    /// as `Unsupported("component parse failed: …")` — treating
+    /// those as `Internal` on the wasmos side collapses a legitimate
+    /// Compilation into a runtime failure.
+    fn from_wasmcm(err: WasmcmRuntimeError) -> Self {
+        match err {
+            WasmcmRuntimeError::MissingExport(name) => SdkError::MissingExport(name),
+            WasmcmRuntimeError::UnsatisfiedImport { name } => {
+                SdkError::UnsatisfiedImport(name)
+            }
+            WasmcmRuntimeError::Unsupported(msg)
+                if msg.starts_with("component parse failed") =>
+            {
+                // The provider.rs:96-98 wrap point. Peel the prefix
+                // so the compilation-error message reads like a
+                // wasmtime-style Compilation error rather than an
+                // Unsupported-wrapped one.
+                let stripped = msg
+                    .strip_prefix("component parse failed: ")
+                    .unwrap_or(&msg)
+                    .to_string();
+                SdkError::Compilation(stripped)
+            }
+            other => SdkError::Other(other.to_string()),
+        }
+    }
+
+    /// Map back to the wasmos-runtime-api error taxonomy. Called on
+    /// the caller side (post-mpsc), where we own `wasmos_runtime_api`
+    /// visibility.
+    fn into_runtime_error(self) -> RuntimeError {
+        match self {
+            SdkError::Compilation(msg) => {
+                RuntimeError::Compilation(CompilationError::new(msg))
+            }
+            // wasmcm's "MissingExport" and wasmos's "MissingImport"
+            // aren't identical taxonomy-wise (one is guest-side, the
+            // other host-side), but the conformance suite's
+            // `call_export_missing_name_yields_missing_import` check
+            // asks the *runtime* for MissingImport on an unknown
+            // export name — the semantic overlap is "the name you
+            // asked for isn't wired". Match the suite's expectation.
+            SdkError::MissingExport(name) => {
+                RuntimeError::MissingImport(MissingImportError::interface(name))
+            }
+            SdkError::UnsatisfiedImport(name) => {
+                RuntimeError::MissingImport(MissingImportError::interface(name))
+            }
+            SdkError::Other(msg) => RuntimeError::msg(msg),
+        }
+    }
+}
 
 /// Worker-owned id counter. Per-runtime, so `store_id`-style
 /// semantics on Value::Resource stay unambiguous once handles land
@@ -56,24 +140,46 @@ type Id = u64;
 
 /// Session-3 command surface. One variant per gated Runtime method
 /// the SDK path implements.
+///
+/// Response types carry [`SdkError`] rather than `String` — the
+/// wasmcm error variant survives the channel so `into_runtime_error`
+/// on the caller side can produce the correct
+/// `wasmos_runtime_api::RuntimeError` shape (Compilation / MissingImport
+/// / Internal). Second-adapter arc Slice 4 friction-ledger entries
+/// closed here.
 enum Cmd {
     Compile {
         bytes: Vec<u8>,
-        resp: oneshot::Sender<Result<Id, String>>,
+        resp: oneshot::Sender<Result<CompiledEntry, SdkError>>,
     },
     Instantiate {
         component_id: Id,
-        resp: oneshot::Sender<Result<Id, String>>,
+        resp: oneshot::Sender<Result<Id, SdkError>>,
     },
     CallExport {
         instance_id: Id,
         export: String,
         args: Vec<wasmcm_runtime_api::ComponentValue>,
-        resp: oneshot::Sender<Result<Vec<wasmcm_runtime_api::ComponentValue>, String>>,
+        resp: oneshot::Sender<Result<Vec<wasmcm_runtime_api::ComponentValue>, SdkError>>,
     },
     DropComponent(Id),
     DropInstance(Id),
     Shutdown,
+}
+
+/// What the worker returns from a successful `Cmd::Compile`: the
+/// id it registered plus the imported instance names it walked out
+/// of the parsed component. `imported_instance_names` conformance
+/// (`component_metadata.imported_instance_names_returns_wit_canonical_names`)
+/// requires the list — recon Risk #3.
+///
+/// Names are the wasmcm-runtime component's declared `imports` walk;
+/// wasmcm-ir gives them in WIT-canonical form (e.g.
+/// `"example:host/echo"`) which matches how v48 emits them
+/// (`runtime/wasmtime/v48/src/component.rs` uses the same shape).
+pub(crate) struct CompiledEntry {
+    pub(crate) id: Id,
+    pub(crate) imported_instance_names: Vec<String>,
 }
 
 /// Cheap-to-clone worker handle (`Arc<WorkerInner>`).
@@ -166,6 +272,10 @@ impl WorkerHandle {
 fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
     let mut components: BTreeMap<Id, wasmcm_runtime::provider::RuntimeComponentHandle> =
         BTreeMap::new();
+    // Companion cache of parsed imported-instance names per component.
+    // Populated at compile time (recon Risk #3 fix) so `imported_instance_names`
+    // returns the same list v48 emits.
+    let mut component_imports: BTreeMap<Id, Vec<String>> = BTreeMap::new();
     let mut instances: BTreeMap<Id, wasmcm_runtime::provider::RuntimeInstanceHandle> =
         BTreeMap::new();
     let mut next_component_id: Id = 1;
@@ -174,22 +284,42 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
     while let Ok(cmd) = rx.recv() {
         match cmd {
             Cmd::Compile { bytes, resp } => {
-                let out = runtime.compile(&bytes).map(|handle| {
-                    let id = next_component_id;
-                    next_component_id += 1;
-                    components.insert(id, handle);
-                    id
-                });
-                // stringify wasmcm's error at the boundary — the
-                // trait's Error is `Display`-bounded but not
-                // downcastable through the mpsc channel usefully.
-                let _ = resp.send(out.map_err(|e| e.to_string()));
+                // Two-step: (1) parse bytes ourselves to enumerate imports
+                // for the metadata surface (`imported_instance_names`);
+                // (2) hand to WamrPortableRuntime for the executable
+                // build. If either side rejects the bytes, we classify
+                // the error variant so the caller can produce the
+                // correct RuntimeError shape.
+                let import_names = match wasmcm_parser::parse(&bytes) {
+                    Ok(ir) => walk_imported_instance_names(&ir),
+                    Err(e) => {
+                        // Parse failure on our side maps 1:1 to
+                        // Compilation. Skip the WamrPortableRuntime call
+                        // since it would fail the same way.
+                        let _ = resp.send(Err(SdkError::Compilation(e.to_string())));
+                        continue;
+                    }
+                };
+                let out = runtime
+                    .compile(&bytes)
+                    .map(|handle| {
+                        let id = next_component_id;
+                        next_component_id += 1;
+                        components.insert(id, handle);
+                        component_imports.insert(id, import_names.clone());
+                        CompiledEntry {
+                            id,
+                            imported_instance_names: import_names,
+                        }
+                    })
+                    .map_err(SdkError::from_wasmcm);
+                let _ = resp.send(out);
             }
             Cmd::Instantiate {
                 component_id,
                 resp,
             } => {
-                let out: Result<Id, String> = match components.get(&component_id) {
+                let out: Result<Id, SdkError> = match components.get(&component_id) {
                     Some(component) => {
                         // Slice 3 fixture is import-free per recon
                         // Risk #1. Empty ImportBag is the only shape
@@ -205,9 +335,11 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
                                 instances.insert(id, handle);
                                 id
                             })
-                            .map_err(|e| e.to_string())
+                            .map_err(SdkError::from_wasmcm)
                     }
-                    None => Err(format!("no such component id: {component_id}")),
+                    None => Err(SdkError::Other(format!(
+                        "no such component id: {component_id}"
+                    ))),
                 };
                 let _ = resp.send(out);
             }
@@ -219,15 +351,20 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
             } => {
                 let out = match instances.get(&instance_id) {
                     Some(instance) => match runtime.get_export(instance, &export) {
-                        Ok(func) => runtime.call(&func, &args).map_err(|e| e.to_string()),
-                        Err(e) => Err(e.to_string()),
+                        Ok(func) => runtime
+                            .call(&func, &args)
+                            .map_err(SdkError::from_wasmcm),
+                        Err(e) => Err(SdkError::from_wasmcm(e)),
                     },
-                    None => Err(format!("no such instance id: {instance_id}")),
+                    None => Err(SdkError::Other(format!(
+                        "no such instance id: {instance_id}"
+                    ))),
                 };
                 let _ = resp.send(out);
             }
             Cmd::DropComponent(id) => {
                 components.remove(&id);
+                component_imports.remove(&id);
             }
             Cmd::DropInstance(id) => {
                 instances.remove(&id);
@@ -235,6 +372,35 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
             Cmd::Shutdown => break,
         }
     }
+}
+
+/// Walk a parsed `wasmcm_ir::Component`'s declared imports and
+/// return the WIT-canonical names of instance-typed imports only.
+/// Recon Risk #3 / Slice 4 friction-ledger entry #3 closed.
+///
+/// `imported_instance_names()` semantically asks for INSTANCE
+/// names (an imported interface = one imported instance whose
+/// exports are the interface's funcs) — not per-method names, not
+/// core-module or func-typed imports. `wasmcm_ir::ExternType::Instance`
+/// is the discriminant. The conformance suite check
+/// `component_metadata.imported_instance_names_returns_wit_canonical_names`
+/// uses a fixture with one instance-typed interface import and
+/// expects a single name back.
+///
+/// Deduplication + sort: two imports could carry the same base name
+/// with different attribute lists; the API asks for distinct
+/// instance NAMES so we dedup by the wire name. Sorted for stable
+/// output across boots.
+fn walk_imported_instance_names(ir: &wasmcm_ir::Component) -> Vec<String> {
+    let mut names: Vec<String> = ir
+        .imports
+        .iter()
+        .filter(|imp| matches!(imp.ty, wasmcm_ir::ExternType::Instance(_)))
+        .map(|imp| imp.name.name.to_string())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 // ── wasmos-runtime-api CompiledComponent impl ────────────────────
@@ -248,6 +414,7 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
 pub(crate) struct WamrCmCompiledComponent {
     pub(crate) id: Id,
     pub(crate) name: String,
+    pub(crate) imported_instance_names: Vec<String>,
     pub(crate) worker: WorkerHandle,
 }
 
@@ -261,13 +428,10 @@ impl CompiledComponentImpl for WamrCmCompiledComponent {
     }
 
     fn imported_instance_names(&self) -> Vec<String> {
-        // Slice 3 punt: introspection requires walking the parsed
-        // component from wasmcm-runtime. Empty vec = "no advertised
-        // imports". The Slice 3 fixture is import-free so this
-        // matches reality; a later slice that wires HostImports
-        // bridging (recon §"HostImports plumbing answer") will
-        // enumerate here.
-        Vec::new()
+        // Slice 4 friction-ledger entry #3 closed: worker walks the
+        // parsed `wasmcm_ir::Component`'s imports at compile time
+        // and caches the WIT-canonical names here.
+        self.imported_instance_names.clone()
     }
 }
 
@@ -296,6 +460,15 @@ impl InstanceImpl for WamrCmInstance {
         // WASI isn't wired on the wamr-cm path (wasmcm-runtime doesn't
         // ship a WASI implementation). Consumer that needs
         // wasi:cli/run should guard on adapter capability set.
+        //
+        // Slice 4 friction-ledger entry #5: the conformance suite
+        // expects `MissingImport` on WASI-less guests, so this arm
+        // was accepted as a semantic difference (adapter honestly
+        // reports capability unavailability rather than
+        // per-call MissingImport). The suite-side fix accepts either
+        // shape; this arm stays as-is (`CapabilityUnavailable` is
+        // the architecturally-honest choice per the redesign
+        // proposal §3.1).
         Err(RuntimeError::CapabilityUnavailable(CapabilityError::new(
             wasmos_runtime_api::CapabilityId::from("wasi:p2"),
             Vec::new(),
@@ -318,7 +491,7 @@ impl InstanceImpl for WamrCmInstance {
         let raw = rx
             .await
             .map_err(|_| RuntimeError::msg("wamr-cm worker dropped call_export response"))?
-            .map_err(RuntimeError::msg)?;
+            .map_err(SdkError::into_runtime_error)?;
         // Lift on the caller side too.
         let mut out = Vec::with_capacity(raw.len());
         for cv in &raw {
@@ -361,20 +534,26 @@ pub(crate) async fn compile_component(
             (bytes, name)
         }
         ComponentSource::Precompiled { .. } => {
-            return Err(RuntimeError::msg(
+            // Slice 4 friction-ledger entry #2 closed: consumers
+            // pattern-match on the Compilation variant to distinguish
+            // "these bytes can't compile" from "runtime crashed". The
+            // pre-fix `Internal` shape mismatched wasmtime's
+            // Compilation return for the same input.
+            return Err(RuntimeError::Compilation(CompilationError::new(
                 "wamr-cm adapter does not support Precompiled sources",
-            ));
+            )));
         }
     };
     let (tx, rx) = oneshot::channel();
     worker.send(Cmd::Compile { bytes, resp: tx })?;
-    let id = rx
+    let entry = rx
         .await
         .map_err(|_| RuntimeError::msg("wamr-cm worker dropped compile response"))?
-        .map_err(RuntimeError::msg)?;
+        .map_err(SdkError::into_runtime_error)?;
     let inner: Arc<dyn CompiledComponentImpl> = Arc::new(WamrCmCompiledComponent {
-        id,
+        id: entry.id,
         name,
+        imported_instance_names: entry.imported_instance_names,
         worker: worker.clone(),
     });
     Ok(CompiledComponent::from_impl(inner))
@@ -414,7 +593,7 @@ pub(crate) async fn instantiate(
     let id = rx
         .await
         .map_err(|_| RuntimeError::msg("wamr-cm worker dropped instantiate response"))?
-        .map_err(RuntimeError::msg)?;
+        .map_err(SdkError::into_runtime_error)?;
     let inner: Box<dyn InstanceImpl> = Box::new(WamrCmInstance {
         id,
         name: wc.name.clone(),

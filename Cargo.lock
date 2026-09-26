@@ -7755,6 +7755,8 @@ dependencies = [
  "bytes",
  "tokio",
  "wasmcm-cm-host-wamr",
+ "wasmcm-ir",
+ "wasmcm-parser",
  "wasmcm-runtime",
  "wasmcm-runtime-api",
  "wasmos-runtime-api",

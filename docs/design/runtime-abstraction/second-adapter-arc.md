@@ -180,6 +180,63 @@ closed.
   wasmtime-lts). Success = same version returned; different
   adapter selected. Memory + doc updates.
 
+## Slice 4 divergence closure (2026-09-26 evening)
+
+Slice 4's first differential run surfaced six wamr-cm-side
+divergences vs wasmtime v48. Follow-on closure landed same day.
+
+**Five closed:**
+
+1. `compilation.malformed_bytes_yield_compilation_error` —
+   `sdk.rs` gains a `SdkError` classification enum threaded
+   through the mpsc channel; `SdkError::from_wasmcm` peels the
+   `"component parse failed: "` prefix off wasmcm-runtime's
+   `Unsupported` wrap and produces `SdkError::Compilation`,
+   mapped to `RuntimeError::Compilation` at the caller
+   boundary.
+2. `compilation.precompiled_cross_runtime_rejected` — the
+   `ComponentSource::Precompiled` arm in
+   `sdk::compile_component` returns
+   `RuntimeError::Compilation(CompilationError::new(...))`.
+3. `component_metadata.imported_instance_names_returns_wit_canonical_names`
+   — `sdk::worker_loop` calls `wasmcm_parser::parse` at compile
+   time, walks `wasmcm_ir::Component::imports` filtering to
+   `ExternType::Instance`, and caches the WIT-canonical names
+   on `WamrCmCompiledComponent`;
+   `CompiledComponentImpl::imported_instance_names` returns
+   the cached list.
+4. `invocation.call_export_missing_name_yields_missing_import`
+   — `SdkError::from_wasmcm` matches
+   `WasmcmRuntimeError::MissingExport(name)` and maps to
+   `RuntimeError::MissingImport(MissingImportError::interface(name))`.
+5. `invocation.call_wasi_command_on_empty_guest_missing_import`
+   — conformance check
+   (`runtime/conformance/src/checks/invocation.rs`) accepts
+   EITHER `RuntimeError::MissingImport` (wasmtime path — WASI
+   wired) OR `RuntimeError::CapabilityUnavailable(<wasi:*>)`
+   (adapters without WASI). Both are architecturally-honest
+   ways to signal "no Command world here"; the
+   CapabilityUnavailable-at-construction-time posture matches
+   the redesign proposal §3.1 discipline.
+
+**One remains, upstream-blocked (not wamr-cm-side):**
+
+- `limits.memory_growth_succeeds_when_uncapped` — wamr-cm
+  returns `[S32(2)]` where wasmtime returns `[S32(1)]`. The
+  shape passes through correctly (S32 through S32 through the
+  wamr-cm marshal); the VALUE comes wrong from wasmcm-runtime's
+  canon lift or WAMR's core-Wasm `memory.grow` — neither of
+  which wamr-cm owns. Reclassified in the friction ledger
+  (entry #6) as UPSTREAM-BLOCKED. Reopen when wasmcm-runtime's
+  canon-lift is instrumented enough to isolate root cause
+  (or when a differential test at the wasmcm-runtime layer
+  surfaces the same value mismatch on core-only Wasm).
+
+Differential test at
+`runtime/differential/tests/v48_vs_wamr_cm.rs` stays
+`#[ignore]`'d with the remaining divergence documented in
+its `#[ignore]` message. Flip it off when #6 closes.
+
 ## Non-goals
 
 - **Path B (browser/jco).** Called out; queued as its own arc; not

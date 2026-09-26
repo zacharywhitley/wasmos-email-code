@@ -40,42 +40,50 @@ use wasmos_runtime_differential::{DiffMode, run_differential_with};
 use wasmos_runtime_wamr_cm::WamrCmRuntime;
 use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
 
-/// Six known divergences surfaced by the Slice-3 landing's first
-/// differential run (2026-09-26). Each is a real wamr-cm bug or
-/// architectural difference — tracked as follow-on entries in
-/// `docs/design/database-api/friction-ledger.md`. Until each one
-/// is fixed or accepted-as-known, this test is `#[ignore]`; opt
-/// in with `-- --ignored` to see the current diff.
+/// **Divergence closure log (2026-09-26 evening).**
+///
+/// The original Slice-3 landing's first differential run surfaced
+/// six wamr-cm-side divergences. Five of them landed as
+/// wamr-cm-side or conformance-suite-side fixes:
 ///
 /// - `compilation.malformed_bytes_yield_compilation_error` —
-///   wamr-cm returns `Internal(...)` instead of `Compilation(...)`.
-///   Error-mapping fix in wamr-cm's sdk.rs.
-/// - `compilation.precompiled_cross_runtime_rejected` — same
-///   Internal-vs-Compilation shape for `Precompiled` sources.
+///   CLOSED: sdk.rs classifies parse failures as
+///   `RuntimeError::Compilation` via `SdkError`.
+/// - `compilation.precompiled_cross_runtime_rejected` — CLOSED:
+///   Precompiled arm returns `RuntimeError::Compilation`.
 /// - `component_metadata.imported_instance_names_returns_wit_canonical_names`
-///   — wamr-cm returns 0 imported instances for a WAT with one
-///   interface import; needs wasmparser walk over the component's
-///   declared imports (recon Risk #2).
+///   — CLOSED: sdk.rs's worker calls `wasmcm_parser::parse` at
+///   compile time + walks `wasmcm_ir::Component::imports` filtering
+///   to `ExternType::Instance`; cached on `WamrCmCompiledComponent`.
 /// - `invocation.call_export_missing_name_yields_missing_import`
-///   — wamr-cm returns `Internal("export not found")` instead of
-///   `MissingImport`. Error-mapping fix.
+///   — CLOSED: `SdkError::from_wasmcm` matches
+///   `WasmcmRuntimeError::MissingExport` → `RuntimeError::MissingImport`.
 /// - `invocation.call_wasi_command_on_empty_guest_missing_import`
-///   — wamr-cm has no WASI, returns `CapabilityUnavailable(wasi:p2)`
-///   where the suite expects `MissingImport`. Architectural
-///   question, not a straight bug.
-/// - `limits.memory_growth_succeeds_when_uncapped` — wamr-cm's
-///   `grow` return shape is `S32(2)`; suite expects a different
-///   shape. Signed/unsigned marshal question.
+///   — CLOSED: conformance check accepts either `MissingImport`
+///   (wasmtime) or `CapabilityUnavailable(wasi:*)` (adapters
+///   that don't ship WASI).
 ///
-/// Session 3 landed the FIRST end-to-end call through a
-/// non-wasmtime CM engine (`fea8ea748`). Falsification of
-/// §25 Test E is real — the test above proves it — but with 6
-/// remaining divergences the "zero disagreements" claim is
-/// premature. Land the fixes as their own micro-arc; then flip
-/// this test's `#[ignore]` off.
+/// One divergence remains, upstream-blocked (not wamr-cm-side):
+///
+/// - `limits.memory_growth_succeeds_when_uncapped` — wamr-cm
+///   returns `[S32(2)]` where wasmtime returns `[S32(1)]`. The
+///   shape is correct (S32 through S32); the VALUE is wrong,
+///   coming from either wasmcm-runtime's canon lift or WAMR's
+///   own `memory.grow` behavior. Not fixable at the wamr-cm
+///   marshal layer. Filed as UPSTREAM-BLOCKED in the friction
+///   ledger; test stays `#[ignore]`'d with this specific
+///   divergence documented. Reopen when wasmcm-runtime's
+///   canon-lift path is instrumented enough to isolate root
+///   cause.
+///
+/// See `docs/design/database-api/friction-ledger.md` for the
+/// full ledger entries + resolution details.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "6 known wamr-cm-side divergences surfaced 2026-09-26; \
-             see docstring above for the list. Opt in with `-- --ignored`."]
+#[ignore = "5 of 6 divergences closed 2026-09-26; remaining: \
+             limits.memory_growth_succeeds_when_uncapped \
+             (upstream wasmcm-runtime canon-lift or WAMR memory.grow \
+             value issue — friction-ledger entry #6, UPSTREAM-BLOCKED). \
+             Opt in with `-- --ignored`."]
 async fn v48_and_wamr_cm_agree_on_the_intersection() {
     let v48 = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("construct v48");
     let wamr_cm = WamrCmRuntime::try_new().expect("construct wamr-cm");

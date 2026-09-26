@@ -45,6 +45,8 @@ wamr-cm-sdk = [
     "wasmcm-cm-host-wamr/wamr",
     "dep:wasmcm-runtime",
     "dep:wasmcm-runtime-api",
+    "dep:wasmcm-parser",
+    "dep:wasmcm-ir",
     "dep:tokio",
     "dep:bytes",
 ]
@@ -61,6 +63,11 @@ wasmcm-cm-host-wamr = { path = "../../wasm-cm/hosts/wamr-cm", optional = true }
 # builds ImportBag values on our side.
 wasmcm-runtime = { path = "../../wasm-cm/crates/wasmcm-runtime", optional = true }
 wasmcm-runtime-api = { path = "../../wasm-cm/crates/wasmcm-runtime-api", optional = true }
+# Slice 4 friction-ledger entry #3 closed: worker walks a parsed
+# `wasmcm_ir::Component` at compile time to enumerate imported
+# instance names for `CompiledComponentImpl::imported_instance_names`.
+wasmcm-parser = { path = "../../wasm-cm/crates/wasmcm-parser", optional = true }
+wasmcm-ir = { path = "../../wasm-cm/crates/wasmcm-ir", optional = true }
 # Slice 3: worker-thread pattern needs oneshot channels + tokio
 # runtime handle capture. `macros` NOT in the default feature set —
 # consumers of this adapter live inside their own tokio runtimes and

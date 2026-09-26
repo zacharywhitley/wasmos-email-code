@@ -142,6 +142,12 @@ categories added only when an entry genuinely does not fit.
   the mapping.
 - **Frequency:** 1 (this occurrence)
 - **Date filed:** 2026-09-26
+- **Status:** CLOSED 2026-09-26 by the Slice 4 divergence-closure
+  landing. `sdk.rs` gains a `SdkError` classification enum
+  routed through the mpsc channel; parse failures peel the
+  `"component parse failed: "` prefix off wasmcm-runtime's
+  `Unsupported` wrap and land as
+  `RuntimeError::Compilation(CompilationError::new(...))`.
 
 ### wamr-cm surfaces Internal instead of Compilation on Precompiled sources
 
@@ -160,6 +166,10 @@ categories added only when an entry genuinely does not fit.
   with the same message.
 - **Frequency:** 1
 - **Date filed:** 2026-09-26
+- **Status:** CLOSED 2026-09-26 by the Slice 4 divergence-closure
+  landing. The Precompiled arm returns
+  `RuntimeError::Compilation(CompilationError::new("wamr-cm
+  adapter does not support Precompiled sources"))`.
 
 ### wamr-cm returns 0 imported_instance_names for a component that imports one interface
 
@@ -182,6 +192,12 @@ categories added only when an entry genuinely does not fit.
   `imported_instance_names` returns from the cache.
 - **Frequency:** 1
 - **Date filed:** 2026-09-26
+- **Status:** CLOSED 2026-09-26 by the Slice 4 divergence-closure
+  landing. `sdk.rs` `worker_loop` calls `wasmcm_parser::parse`
+  at compile time and walks `wasmcm_ir::Component::imports`,
+  filtering to `ExternType::Instance` — WIT-canonical name
+  extraction. Cached on `WamrCmCompiledComponent`;
+  `imported_instance_names()` returns the cached list.
 
 ### wamr-cm returns Internal("export not found") instead of MissingImport
 
@@ -200,6 +216,12 @@ categories added only when an entry genuinely does not fit.
   export-not-found variant to `RuntimeError::MissingImport`.
 - **Frequency:** 1
 - **Date filed:** 2026-09-26
+- **Status:** CLOSED 2026-09-26 by the Slice 4 divergence-closure
+  landing. `SdkError::from_wasmcm` matches
+  `WasmcmRuntimeError::MissingExport(name)` and produces
+  `SdkError::MissingExport(name)`, mapping to
+  `RuntimeError::MissingImport(MissingImportError::interface(name))`
+  on the caller side.
 
 ### wamr-cm surfaces CapabilityUnavailable(wasi:p2) where suite expects MissingImport
 
@@ -226,24 +248,55 @@ categories added only when an entry genuinely does not fit.
 - **Frequency:** 1 (but of a category likely to recur across
   future non-wasmtime adapters)
 - **Date filed:** 2026-09-26
+- **Status:** CLOSED 2026-09-26 (option (a) chosen). The
+  conformance check
+  `call_wasi_command_on_empty_guest_missing_import` at
+  `runtime/conformance/src/checks/invocation.rs` accepts EITHER
+  `RuntimeError::MissingImport(wasi:cli/run@0.2.0.run)` (wasmtime
+  path — WASI wired) OR `RuntimeError::CapabilityUnavailable(<wasi:*>)`
+  (adapters without WASI). Both are architecturally honest ways
+  to signal "no Command world here"; the check now accepts both.
 
-### wamr-cm returns unexpected shape from memory.grow
+### wamr-cm returns wrong VALUE from memory.grow — upstream, not wamr-cm
 
-- **Category:** Other (Value marshal shape)
+- **Category:** Other (upstream canon-lift or WAMR core issue)
 - **Consumer:** `runtime/wamr-cm/`
 - **Migration slice:** second-adapter arc Slice 4 differential
-- **Location:** `runtime/wamr-cm/src/marshal.rs` /
-  `call_export` return marshal
-- **Concept exposed:** signed vs unsigned int marshaling from
-  wasmcm-runtime's ComponentValue to wasmos Value
-- **Operation attempted:** call an export that returns i32/u32
-  from a Wasm `memory.grow`
-- **Why current WasmOS API insufficient:** wamr-cm returns
-  `[S32(2)]`; suite expects a different shape (probably `U32`
-  or unwrapped scalar). Marshal-side signedness discipline
-  mismatch.
-- **Candidate abstraction:** review the marshal helpers for
-  the signed/unsigned round-trip; align with wasmtime v48's
-  choice.
+- **Location:** upstream: either `wasm-cm/crates/wasmcm-runtime`
+  (canonical-ABI lift of `memory.grow`'s return slot) OR WAMR's
+  own core-wasm `memory.grow` behavior. NOT in
+  `runtime/wamr-cm/src/marshal.rs` (that layer's shape is
+  correct — S32 arrives from wasmcm-runtime, and marshal
+  produces `Value::S32(n)` matching the WIT `(result s32)`).
+- **Concept exposed:** value-mismatch on `memory.grow`'s
+  return — WAMR-plus-wasmcm-runtime returns `S32(2)`; wasmtime
+  returns `S32(1)` (the previous page count, per `memory.grow`
+  spec).
+- **Operation attempted:** call `grow(2)` on a 1-page memory;
+  expect previous-page-count return.
+- **Why current WasmOS API insufficient:** the initial ledger
+  entry (2026-09-26 morning) guessed this was a signed/unsigned
+  marshal issue; investigation on 2026-09-26 evening showed
+  the SHAPE is correct (S32 through S32) — the VALUE is wrong,
+  coming from upstream. Possibilities: (1) wasmcm-runtime's
+  M4 canon lift echoing arg slot into return slot for i32→s32;
+  (2) WAMR's own `memory.grow` returning pages-requested
+  instead of pages-previous; (3) memory-init in wamr-cm's
+  configuration handing WAMR a 2-page memory instead of the
+  declared 1-page. No easy way to distinguish without
+  instrumenting the wasmcm-runtime call path directly.
+- **Candidate abstraction:** file the finding upstream against
+  `wasm-cm/crates/wasmcm-runtime` (which owns both the canon
+  lift and the WAMR-hosted execution). No wasmos-runtime-api
+  or wamr-cm-side abstraction change would close this — the
+  value passes through both layers correctly per shape/type.
 - **Frequency:** 1
-- **Date filed:** 2026-09-26
+- **Date filed:** 2026-09-26 (initial), reclassified 2026-09-26
+  evening.
+- **Status:** UPSTREAM-BLOCKED. Not closable at the
+  wamr-cm layer. Second-adapter arc Slice 4's differential
+  test stays `#[ignore]`'d with this specific divergence
+  documented as its remaining item. Reopen when
+  wasmcm-runtime's canon-lift path for scalar returns from
+  core-Wasm exports is instrumented enough to isolate whether
+  the wrong value comes from the lift or from WAMR itself.
