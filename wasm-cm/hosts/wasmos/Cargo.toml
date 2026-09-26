@@ -32,7 +32,11 @@ async-trait = "0.1"
 [dev-dependencies]
 # Real wasmtime adapter for the end-to-end integration tests. Same
 # path-dep rationale as wasmos-runtime-api above.
-wasmos-runtime-wasmtime-v48 = { path = "../../../runtime/wasmtime/v48" }
+# Feature `wasmos-facade-authorized`: wasmos-internal test harness
+# with legitimate direct-adapter access (pre-selector integration
+# tests); the ADR-0029 §6.5 facade gate is opted into explicitly.
+# Follow-on: migrate to `wasmos-runtime-select` where possible.
+wasmos-runtime-wasmtime-v48 = { path = "../../../runtime/wasmtime/v48", features = ["wasmos-facade-authorized"] }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 wat = "1"
 

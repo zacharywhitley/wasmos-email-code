@@ -139,6 +139,18 @@ serde_json = { workspace = true }
 [features]
 default = []
 
+# Internal-adapter authorisation gate. This crate is an INTERNAL
+# wasmos adapter (ADR-0029 §6.5); direct external depends are
+# rejected at compile time via the crate-root `compile_error!`
+# unless this feature is enabled. `wasmos-runtime-select` (the
+# sanctioned facade) enables it via feature passthrough.
+# `wasmos-runtime-differential` also enables it for adapter A/B
+# comparison — the one legitimate direct-adapter use case
+# internal to wasmos. Any other consumer enabling this feature
+# should carry a Cargo.toml comment explaining why the facade
+# doesn't apply.
+wasmos-facade-authorized = []
+
 # `sync-facade` — opt-in `SyncRuntime` + `SyncInstance` wrappers
 # that let mid-migration consumers drive the wasmos-native
 # `Runtime::instantiate` + `Instance::call_export` paths from

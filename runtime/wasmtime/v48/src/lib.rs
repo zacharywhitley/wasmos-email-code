@@ -39,6 +39,51 @@
 // pattern (see wasmos-init, wasmos-chronos allowlist entries).
 #![allow(unsafe_code)]
 
+// ------------------------------------------------------------------
+// Internal-adapter gate (ADR-0029 §6.5 abstraction contract).
+//
+// `wasmos-runtime-wasmtime-v48` is an INTERNAL wasmos adapter crate.
+// The entire point of the wasmos-runtime layer is that consumer
+// source contains ZERO adapter-crate names — the adapter is a
+// build-time feature choice of `wasmos-runtime-select` (or a
+// legitimate wasmos-internal consumer like the differential-test
+// harness).
+//
+// This crate refuses to compile unless the caller sets the
+// `wasmos-facade-authorized` feature. `wasmos-runtime-select`
+// (and other sanctioned consumers) enable it via feature
+// passthrough. Direct external depends fail with the message
+// below.
+//
+// Cargo's feature unification: a workspace that already pulls
+// `wasmos-runtime-select` AND additionally depends on this
+// adapter crate directly will see the feature enabled by select,
+// so the direct dep silently compiles. That is a known
+// enforcement gap that Cargo's design imposes; the target case
+// this gate catches is a pure-adapter direct-depend with no
+// facade in the graph.
+// ------------------------------------------------------------------
+// Maintainer workflow: for a direct check/test of this adapter
+// (`cargo check|test -p wasmos-runtime-wasmtime-v48`), pass
+// `--features wasmos-facade-authorized`. That flag is the same
+// authorisation that `wasmos-runtime-select`'s feature-passthrough
+// grants automatically for the sanctioned consumer path.
+#[cfg(not(feature = "wasmos-facade-authorized"))]
+compile_error!(
+    "wasmos-runtime-wasmtime-v48 is an INTERNAL wasmos adapter crate — the \
+     wasmos-runtime abstraction (ADR-0029 §6.5) requires consumer source to \
+     contain ZERO adapter-crate names. \n\n\
+     If you are building a consumer: depend on `wasmos-runtime-select` \
+     (features = [\"sync-facade\"]) and program against the \
+     `SelectedRuntime`/`SelectedSyncRuntime` type aliases + \
+     `wasmos-runtime-api` types re-exported from select. See ADR-0029 §6.5 \
+     and `runtime/selector/README.md`.\n\n\
+     If you are a wasmos-internal consumer that legitimately needs direct \
+     adapter access (differential testing, sibling-adapter re-exports): \
+     enable the `wasmos-facade-authorized` feature explicitly in your \
+     Cargo.toml with a comment explaining why the facade is not applicable."
+);
+
 pub mod async_bridge;
 pub mod async_bridge_resource;
 pub mod compiled;

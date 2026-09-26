@@ -34,14 +34,23 @@ crate-type = ["rlib"]
 default = ["wasmtime-lts"]
 
 # Wasmtime 48.x LTS adapter — the default production channel per
-# ADR-0029 §10.1.
-wasmtime-lts = ["dep:wasmos-runtime-wasmtime-v48"]
+# ADR-0029 §10.1. Enables the adapter's `wasmos-facade-authorized`
+# feature so the crate-root compile_error! stays disarmed only
+# for this sanctioned facade path.
+wasmtime-lts = [
+    "dep:wasmos-runtime-wasmtime-v48",
+    "wasmos-runtime-wasmtime-v48?/wasmos-facade-authorized",
+]
 
 # Wasmtime edge adapter — tracks the latest validated wasmtime
 # major (ADR-0029 §10.2). Today (2026-08-27) points at the same
 # wasmtime 48.0.x as the LTS channel because wasmtime 49 has not
-# shipped; bumps first when 49+ lands.
-wasmtime-edge = ["dep:wasmos-runtime-wasmtime-edge"]
+# shipped; bumps first when 49+ lands. Same authorisation
+# passthrough as `wasmtime-lts`.
+wasmtime-edge = [
+    "dep:wasmos-runtime-wasmtime-edge",
+    "wasmos-runtime-wasmtime-edge?/wasmos-facade-authorized",
+]
 
 # Sync-facade wrappers. Opt-in for consumers whose entire surface is
 # sync (e.g. `Lookup` traits, axum handlers, CLI dispatch) — routes

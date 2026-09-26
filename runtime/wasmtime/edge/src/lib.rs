@@ -40,6 +40,24 @@
 // by an (adapter, runtime, version) triple-check.
 #![allow(unsafe_code)]
 
+// Internal-adapter gate — mirrors the v48 adapter (ADR-0029
+// §6.5). Consumer source must not name this crate directly;
+// depend on `wasmos-runtime-select` instead.
+#[cfg(not(feature = "wasmos-facade-authorized"))]
+compile_error!(
+    "wasmos-runtime-wasmtime-edge is an INTERNAL wasmos adapter crate — the \
+     wasmos-runtime abstraction (ADR-0029 §6.5) requires consumer source to \
+     contain ZERO adapter-crate names. \n\n\
+     If you are building a consumer: depend on `wasmos-runtime-select` \
+     (features = [\"wasmtime-edge\"]) and program against `SelectedRuntime` \
+     + `wasmos-runtime-api` types re-exported from select. See ADR-0029 \
+     §6.5 and `runtime/selector/README.md`.\n\n\
+     If you are a wasmos-internal consumer that legitimately needs direct \
+     adapter access (differential testing, sibling-adapter re-exports): \
+     enable the `wasmos-facade-authorized` feature explicitly in your \
+     Cargo.toml with a comment explaining why the facade is not applicable."
+);
+
 mod compiled;
 mod core_import_ctx;
 mod error;

@@ -67,6 +67,16 @@ bytes = { workspace = true }
 tokio = { workspace = true, features = ["fs"] }
 async-trait = "0.1"
 
+[features]
+default = []
+
+# Internal-adapter authorisation gate. Mirrors the v48 adapter's
+# gate (ADR-0029 §6.5) — this crate is an INTERNAL wasmos adapter
+# and rejects direct external depends via `compile_error!` at the
+# crate root unless this feature is enabled.
+# `wasmos-runtime-select` enables it via feature passthrough.
+wasmos-facade-authorized = []
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
 wat = { workspace = true }
