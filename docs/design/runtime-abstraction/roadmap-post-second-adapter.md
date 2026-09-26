@@ -346,8 +346,8 @@ WASI-free workload).
 | Engine-independence | COMPLETE | `e2a4e121d..505c5c1df` |
 | Second-adapter Path A | COMPLETE | `866fac4d5..fc27707a8` |
 | Second-adapter Path B | Slice 0/1/2 landed | `1c4c62ed3`, `5c69b20f6`, `fc27707a8` |
-| WASI in wamr-cm (A1a) | OPEN — Slices 0/1/2 landed | See `wasi-on-wamr-cm-arc.md`; Slice 3 preview1-adapter fixture pending |
-| WASI in wamr-cm (A1b) | Documented in A1a plan doc | Own arc opens after A1a Slice 3 |
+| WASI in wamr-cm (A1a) | OPEN — Slices 0/1/2 landed | See `wasi-on-wamr-cm-arc.md`; end-to-end real-guest fixture requires A1b, which is now landing in parallel |
+| WASI in wamr-cm (A1b) | OPEN — Slices 1/2/3 landed | 6 preview2 interfaces shipped (cli/{environment,exit}, clocks/{wall,monotonic}, random/{secure,insecure}) + `default_wasi_imports` bundle; remaining preview2 interfaces (cli/std{in,out,err}, filesystem/*, sockets/*, http/*, io/*) need resource-handle plumbing |
 | Wasmcm-runtime import fix (A2) | COMPLETE | See `wasmcm-runtime-import-fix-arc.md` |
 | Consumer adapter flags (A3) | COMPLETE | See `adapter-flag-rollout-arc.md` |
 | ADR-0034 conformance audit (D1) | COMPLETE | See `adr-0034-conformance-audit-arc.md` |
