@@ -34,7 +34,7 @@ use wasmos_runtime_api::{
     Bytes, ComponentSource, ExecutionContext, HostImports, Preopen, RuntimeConfig, Value,
     WasiEnvironment,
 };
-use wasmos_runtime_wasmtime_v48::SyncRuntime;
+use wasmos_runtime_select::SelectedSyncRuntime as SyncRuntime;
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
@@ -57,7 +57,7 @@ fn main() -> Result<()> {
         .map_err(|e| anyhow!("reading {}: {e}", component_path.display()))?;
 
     let runtime = SyncRuntime::new(RuntimeConfig::default())
-        .map_err(|e| anyhow!("initialising wasmos-runtime-wasmtime-v48: {e}"))?;
+        .map_err(|e| anyhow!("initialising SelectedSyncRuntime: {e}"))?;
     let component = runtime
         .compile_component(
             ComponentSource::Bytes {

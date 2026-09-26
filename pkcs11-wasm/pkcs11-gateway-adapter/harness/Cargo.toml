@@ -4,16 +4,17 @@
 name    = "pkcs11-gateway-adapter-harness"
 version = "0.1.0"
 edition = "2021"
-description = "Native harness that validates the pkcs11-gateway-adapter component parses cleanly (via `Runtime::compile_component`). Runtime injection is `wasmos-runtime-wasmtime-v48`; the adapter's full end-to-end tunnel is exercised through jco + the polyfill in the browser bundle (task #269). ADR-0029 migrated."
+description = "Native harness that validates the pkcs11-gateway-adapter component parses cleanly (via `Runtime::compile_component`). Runtime injection is `wasmos-runtime-select`'s `SelectedRuntime` alias; the adapter's full end-to-end tunnel is exercised through jco + the polyfill in the browser bundle (task #269). ADR-0029 migrated."
 
 [dependencies]
 anyhow = "1"
 tokio  = { version = "1", features = ["rt", "macros"] }
 # ADR-0029 Slice 2a — wasmos-native runtime contract. The
-# adapter-selection (v48-sync) is a bin-level concern; the
+# adapter-selection is a build-time feature on the selector; the
 # library-side pkcs11-gateway-adapter cdylib never touches wasmtime.
 wasmos-runtime-api           = { path = "../../../runtime/api" }
-# ADR-0029 §6.5 gate: direct adapter consumers must enable
-# `wasmos-facade-authorized`. Follow-on candidate: migrate to
-# `wasmos-runtime-select`.
-wasmos-runtime-wasmtime-v48  = { path = "../../../runtime/wasmtime/v48", features = ["wasmos-facade-authorized"] }
+# ADR-0029 sanctioned facade — names `wasmos-runtime-select` and
+# programs against its `SelectedRuntime` async alias for the
+# parse-only `compile_component` check. No `sync-facade` needed —
+# harness is async top-level.
+wasmos-runtime-select        = { path = "../../../runtime/selector" }

@@ -23,7 +23,7 @@ use anyhow::{anyhow, Result};
 use std::path::PathBuf;
 
 use wasmos_runtime_api::{ComponentSource, Runtime, RuntimeConfig};
-use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
+use wasmos_runtime_select::SelectedRuntime;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
@@ -42,8 +42,8 @@ async fn main() -> Result<()> {
     let bytes = std::fs::read(&comp_path)
         .map_err(|e| anyhow!("reading {}: {e}", comp_path.display()))?;
 
-    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default())
-        .map_err(|e| anyhow!("initialising wasmos-runtime-wasmtime-v48: {e}"))?;
+    let runtime = SelectedRuntime::new(RuntimeConfig::default())
+        .map_err(|e| anyhow!("initialising SelectedRuntime: {e}"))?;
 
     let _component = runtime
         .compile_component(

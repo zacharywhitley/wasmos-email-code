@@ -4,24 +4,25 @@
 name    = "pkcs11-bridge-harness"
 version = "0.1.0"
 edition = "2021"
-description = "Native harness that drives tegmentum:key-backend through pkcs11-bridge + pkcs11-provider + softhsm2.component (a composed wasm component). Verifies the returned signature against the returned SPKI using openssl-rs. ADR-0029 migrated: no direct wasmtime dep; runtime injection via wasmos-runtime-wasmtime-v48 (sync-facade)."
+description = "Native harness that drives tegmentum:key-backend through pkcs11-bridge + pkcs11-provider + softhsm2.component (a composed wasm component). Verifies the returned signature against the returned SPKI using openssl-rs. ADR-0029 migrated: no direct wasmtime dep; runtime injection via wasmos-runtime-select's SelectedSyncRuntime alias (sync-facade)."
 
 [dependencies]
 anyhow          = "1"
 openssl         = "0.10"
 ed25519-dalek   = "2"
 # ADR-0029 Slice 2b — wasmos-native runtime contract. The
-# adapter-selection (v48-sync) is a bin-level concern; the library
-# side pkcs11-bridge cdylib never touches wasmtime. `sync-facade`
-# feature enables SyncRuntime for the bin (src/main.rs); the async
-# smoke example uses the raw async Runtime trait without the
-# facade — same adapter, no gate on the feature.
+# adapter-selection is a build-time feature on the selector; the
+# library side pkcs11-bridge cdylib never touches wasmtime.
+# `sync-facade` feature enables SelectedSyncRuntime for the bin
+# (src/main.rs); the async smoke example uses the raw async
+# SelectedRuntime without the facade — same adapter, no gate on
+# the feature.
 wasmos-runtime-api          = { path = "../../../runtime/api" }
-# ADR-0029 §6.5 gate: direct adapter consumers must enable
-# `wasmos-facade-authorized`. This harness is a wasmos-internal
-# smoke-test consumer. Follow-on candidate: migrate to
-# `wasmos-runtime-select`.
-wasmos-runtime-wasmtime-v48 = { path = "../../../runtime/wasmtime/v48", features = ["sync-facade", "wasmos-facade-authorized"] }
+# ADR-0029 sanctioned facade — names `wasmos-runtime-select` and
+# programs against its `SelectedSyncRuntime` / `SelectedRuntime`
+# aliases. Replaces the direct v48 dep + `wasmos-facade-authorized`
+# gate that this harness used prior to the migration.
+wasmos-runtime-select       = { path = "../../../runtime/selector", features = ["sync-facade"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }

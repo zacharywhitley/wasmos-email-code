@@ -784,7 +784,7 @@ version = "0.1.0"
 dependencies = [
  "tokio",
  "wasmos-runtime-api",
- "wasmos-runtime-wasmtime-v48",
+ "wasmos-runtime-select",
 ]
 
 [[package]]
@@ -1806,7 +1806,7 @@ version = "0.1.0"
 dependencies = [
  "tokio",
  "wasmos-runtime-api",
- "wasmos-runtime-wasmtime-v48",
+ "wasmos-runtime-select",
 ]
 
 [[package]]
@@ -1953,6 +1953,14 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "wasmos-runtime-select"
+version = "0.1.0"
+dependencies = [
+ "wasmos-runtime-api",
+ "wasmos-runtime-wasmtime-v48",
 ]
 
 [[package]]

@@ -1,7 +1,7 @@
 //! Async variant of the pkcs11-bridge harness smoke — same guest
 //! exports (key.new/algorithm/public-key-info/sign) + same
 //! signature verification, but against the async `Runtime` trait
-//! (`WasmtimeV48Runtime` directly) instead of the `SyncRuntime`
+//! (`SelectedRuntime` directly) instead of the `SyncRuntime`
 //! sync-facade the bin normally uses. Also validates the async
 //! path for a resource-typed host_iface import — the shared
 //! `HostPinHost` (a sync `#[host_iface(sync)]` impl) runs
@@ -29,7 +29,7 @@ use wasmos_runtime_api::{
     Bytes, ComponentSource, ExecutionContext, HostImports, Preopen, Runtime, RuntimeConfig, Value,
     WasiEnvironment,
 };
-use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
+use wasmos_runtime_select::SelectedRuntime;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
@@ -52,8 +52,8 @@ async fn main() -> Result<()> {
     let component_bytes = std::fs::read(&component_path)
         .map_err(|e| anyhow!("reading {}: {e}", component_path.display()))?;
 
-    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default())
-        .map_err(|e| anyhow!("initialising wasmos-runtime-wasmtime-v48: {e}"))?;
+    let runtime = SelectedRuntime::new(RuntimeConfig::default())
+        .map_err(|e| anyhow!("initialising SelectedRuntime: {e}"))?;
     let component = runtime
         .compile_component(
             ComponentSource::Bytes {

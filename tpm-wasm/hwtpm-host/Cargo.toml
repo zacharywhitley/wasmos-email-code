@@ -12,11 +12,11 @@ license = "Apache-2.0"
 # `tegmentum:tpm/device` interface is satisfied by the Slice 1
 # DeviceHost via `#[host_iface(sync)]` + HostImports.
 wasmos-runtime-api          = { path = "../../runtime/api" }
-# ADR-0029 §6.5 gate: direct adapter consumers must enable
-# `wasmos-facade-authorized`. hwtpm-host is a wasmos-internal
-# consumer. Follow-on candidate: migrate to
-# `wasmos-runtime-select`'s SelectedSyncRuntime alias.
-wasmos-runtime-wasmtime-v48 = { path = "../../runtime/wasmtime/v48", features = ["sync-facade", "wasmos-facade-authorized"] }
+# ADR-0029 sanctioned facade — names `wasmos-runtime-select` and
+# programs against its `SelectedSyncRuntime` / `SelectedSyncInstance`
+# aliases. The adapter (wasmtime LTS by default) is a build-time
+# feature decision on the selector, invisible to this crate's source.
+wasmos-runtime-select       = { path = "../../runtime/selector", features = ["sync-facade"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }

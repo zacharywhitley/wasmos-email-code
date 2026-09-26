@@ -2,7 +2,7 @@
 //! `tegmentum:tpm/ephemeral-tpm` world.
 //!
 //! Runtime injection via
-//! `wasmos_runtime_wasmtime_v48::SyncRuntime` (sync-facade feature);
+//! `wasmos_runtime_select::SelectedSyncRuntime` (sync-facade feature);
 //! guest exports dispatched via
 //! `SyncInstance::call_typed_export<Args, Ret>` — typed lifting
 //! through `WitEnum`/`WitFlags`/`WitRecord`-derived mirrors
@@ -20,7 +20,9 @@ use wasmos_runtime_api::{
     impl_typed_host_for_wit_bridge, Bytes, ComponentSource, ExecutionContext, HostImports,
     RuntimeConfig, WasiEnvironment,
 };
-use wasmos_runtime_wasmtime_v48::{SyncInstance, SyncRuntime};
+use wasmos_runtime_select::{
+    SelectedSyncInstance as SyncInstance, SelectedSyncRuntime as SyncRuntime,
+};
 
 use crate::bindings::{
     BlobType, BufferSizeInfo, InfoFlags, StateType, StateValidationFlags, TpmProperty, TpmVersion,

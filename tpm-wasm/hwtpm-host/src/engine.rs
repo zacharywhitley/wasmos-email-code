@@ -2,7 +2,7 @@
 //! `tegmentum:tpm/hardware-tpm` world.
 //!
 //! Runtime injection via
-//! `wasmos_runtime_wasmtime_v48::SyncRuntime` (sync-facade feature);
+//! `wasmos_runtime_select::SelectedSyncRuntime` (sync-facade feature);
 //! the imported `tegmentum:tpm/device` interface is satisfied by
 //! [`crate::DeviceHost`] via `install_on(HostImports)`.
 //!
@@ -19,7 +19,9 @@ use wasmos_runtime_api::{
     impl_typed_host_for_wit_bridge, Bytes, ComponentSource, ExecutionContext, HostImports,
     RuntimeConfig, WasiEnvironment,
 };
-use wasmos_runtime_wasmtime_v48::{SyncInstance, SyncRuntime};
+use wasmos_runtime_select::{
+    SelectedSyncInstance as SyncInstance, SelectedSyncRuntime as SyncRuntime,
+};
 
 use crate::bindings::{BlobType, TpmVersion};
 use crate::device::{DeviceHandler, LinuxTpmDevice};

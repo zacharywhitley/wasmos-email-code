@@ -1,7 +1,7 @@
 //! Async variant of the vtpm-wasm smoke — same guest exports, but
-//! against the async `Runtime` trait (`WasmtimeV48Runtime` directly)
-//! instead of the `SyncRuntime` sync-facade the library normally
-//! uses.
+//! against the async `Runtime` trait (`SelectedRuntime` from
+//! wasmos-runtime-select) instead of the `SyncRuntime` sync-facade
+//! the library normally uses.
 //!
 //! Validates the async wasmos-runtime-api path end-to-end against a
 //! real libtpms component — complements the sync smoke in
@@ -16,7 +16,7 @@ use wasmos_runtime_api::{
     impl_typed_host_for_wit_bridge, ComponentSource, ExecutionContext, HostImports, Runtime,
     RuntimeConfig, WasiEnvironment, WitEnum,
 };
-use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
+use wasmos_runtime_select::SelectedRuntime;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, WitEnum)]
 #[allow(dead_code)]
@@ -49,7 +49,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bytes = std::fs::read(&comp_path)?;
 
     println!("[1] load {}", comp_path.display());
-    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default())
+    let runtime = SelectedRuntime::new(RuntimeConfig::default())
         .map_err(|e| format!("runtime init: {e}"))?;
     let component = runtime
         .compile_component(
