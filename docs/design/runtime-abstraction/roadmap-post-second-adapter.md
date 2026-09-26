@@ -343,7 +343,7 @@ WASI-free workload).
 | Second-adapter Path B | Slice 0/1/2 landed | `1c4c62ed3`, `5c69b20f6`, `fc27707a8` |
 | WASI in wamr-cm (A1) | THIS ROADMAP OPENS | — |
 | Wasmcm-runtime import fix (A2) | COMPLETE | See `wasmcm-runtime-import-fix-arc.md` |
-| Consumer adapter flags (A3) | THIS ROADMAP OPENS | — |
+| Consumer adapter flags (A3) | COMPLETE | See `adapter-flag-rollout-arc.md` |
 | ADR-0034 conformance audit (D1) | COMPLETE | See `adr-0034-conformance-audit-arc.md` |
 | Preemption / fuel / deadline (C1) | THIS ROADMAP OPENS | — |
 | Perf bench (D2) | THIS ROADMAP OPENS | — |

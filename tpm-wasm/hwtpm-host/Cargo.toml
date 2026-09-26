@@ -5,6 +5,22 @@ edition = "2021"
 description = "In-process host for the tegmentum:tpm/hardware-tpm WASM component; passes TPM commands to a physical TPM via a pluggable device handler (Linux /dev/tpmrm0 by default)"
 license = "Apache-2.0"
 
+[features]
+# Roadmap-post-second-adapter §A3 — feature-flag adapter swap. Same
+# shape as vtpm-wasm's `14537f9e0`: consumer source is unchanged; the
+# adapter choice is a Cargo feature decision. Post-A1a (WASI in
+# wamr-cm) the swap becomes a one-line consumer-side toggle.
+default = ["adapter-wasmtime-lts"]
+adapter-wasmtime-lts = ["wasmos-runtime-select/wasmtime-lts"]
+# Requires WAMR toolchain (`source scripts/wamr-env.sh` on Apple
+# Silicon). hwtpm-host imports `wasi:cli/environment` and other
+# `wasi:*` interfaces (through libtpms's WIT world); until §A1a
+# (WASI in wamr-cm) lands, this feature will surface
+# `MissingImport` / `CapabilityUnavailable(wasi:p2)` at
+# instantiate time. Scaffolding lands early so the swap flips
+# to green the moment A1a closes.
+adapter-wamr-cm = ["wasmos-runtime-select/wamr-cm"]
+
 [dependencies]
 # ADR-0029 Slice 3b — wasmos-native runtime contract; no direct
 # wasmtime dep. hwtpm-host constructs a private SyncRuntime
@@ -14,9 +30,11 @@ license = "Apache-2.0"
 wasmos-runtime-api          = { path = "../../runtime/api" }
 # ADR-0029 sanctioned facade — names `wasmos-runtime-select` and
 # programs against its `SelectedSyncRuntime` / `SelectedSyncInstance`
-# aliases. The adapter (wasmtime LTS by default) is a build-time
-# feature decision on the selector, invisible to this crate's source.
-wasmos-runtime-select       = { path = "../../runtime/selector", features = ["sync-facade"] }
+# aliases. `default-features = false` because the adapter choice
+# lives on THIS crate's features (see [features] above); the
+# selector's `wasmtime-lts` default would fight the wamr-cm
+# choice.
+wasmos-runtime-select       = { path = "../../runtime/selector", default-features = false, features = ["sync-facade"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }

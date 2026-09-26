@@ -6,6 +6,23 @@ version = "0.1.0"
 edition = "2021"
 description = "Native harness that validates the pkcs11-gateway-adapter component parses cleanly (via `Runtime::compile_component`). Runtime injection is `wasmos-runtime-select`'s `SelectedRuntime` alias; the adapter's full end-to-end tunnel is exercised through jco + the polyfill in the browser bundle (task #269). ADR-0029 migrated."
 
+[features]
+# Roadmap-post-second-adapter §A3 — feature-flag adapter swap. Same
+# shape as vtpm-wasm's `14537f9e0`: harness source is unchanged;
+# the adapter choice is a Cargo feature decision. Because this
+# harness exercises ONLY `compile_component` (parse-only, no
+# instantiate, no imports), it is WASI-free — the wamr-cm swap
+# should smoke green immediately, no A1a dependency. First
+# candidate for positive consumer-level cross-adapter
+# falsification per the roadmap's §A3 "Side finding."
+default = ["adapter-wasmtime-lts"]
+adapter-wasmtime-lts = ["wasmos-runtime-select/wasmtime-lts"]
+# Requires WAMR toolchain (`source scripts/wamr-env.sh` on Apple
+# Silicon). Parse-only path — no WASI dependency — so this should
+# already work end-to-end via `cargo test -p pkcs11-gateway-adapter-harness
+# --no-default-features --features adapter-wamr-cm`.
+adapter-wamr-cm = ["wasmos-runtime-select/wamr-cm"]
+
 [dependencies]
 anyhow = "1"
 tokio  = { version = "1", features = ["rt", "macros"] }
@@ -15,6 +32,9 @@ tokio  = { version = "1", features = ["rt", "macros"] }
 wasmos-runtime-api           = { path = "../../../runtime/api" }
 # ADR-0029 sanctioned facade — names `wasmos-runtime-select` and
 # programs against its `SelectedRuntime` async alias for the
-# parse-only `compile_component` check. No `sync-facade` needed —
-# harness is async top-level.
-wasmos-runtime-select        = { path = "../../../runtime/selector" }
+# parse-only `compile_component` check. `default-features = false`
+# because the adapter choice lives on THIS crate's features (see
+# [features] above); the selector's `wasmtime-lts` default would
+# fight the wamr-cm choice. No `sync-facade` needed — harness is
+# async top-level.
+wasmos-runtime-select        = { path = "../../../runtime/selector", default-features = false }

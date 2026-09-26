@@ -372,3 +372,56 @@ categories added only when an entry genuinely does not fit.
   consumers that use WAMR's built-in malloc — kept as-is.
   Code comment added at the callsite pointing back at this
   ledger entry.
+
+### SelectedRuntime::new shape diverges across adapters
+
+- **Category:** Cross-adapter API-surface consistency (surfaced by
+  the A3 scaffolding rollout).
+- **Consumer:** `pkcs11-wasm/pkcs11-gateway-adapter/harness`
+  (main.rs:45); scaffolded by roadmap-post-second-adapter §A3 as
+  the first WASI-free candidate for positive cross-adapter
+  falsification.
+- **Location:**
+  - `runtime/wasmtime/v48/src/runtime.rs:125` —
+    `WasmtimeV48Runtime::new(RuntimeConfig) -> RuntimeResult<Self>`
+  - `runtime/wamr-cm/src/lib.rs:144` —
+    `WamrCmRuntime::new() -> Self` (no arg, no Result); fallible
+    variant is a separate `::try_new()`.
+- **Concept exposed:** consumer calls
+  `SelectedRuntime::new(RuntimeConfig::default()).map_err(...)?`.
+  Under `wasmtime-lts` that compiles clean (Result-returning,
+  config-accepting). Under `adapter-wamr-cm` it fails with
+  E0061 "expected 0 arguments, got 1" and E0599 "no method
+  named `map_err`" — the adapter's `new` has a different shape.
+- **Operation attempted:** construct a runtime through the
+  sanctioned facade with a portable, adapter-agnostic
+  incantation.
+- **Why current WasmOS API insufficient:** `SelectedRuntime` is a
+  type alias — inherits the adapter's inherent-impl constructor
+  shape verbatim. There is no `Runtime::create(config: RuntimeConfig)`
+  factory on the trait itself, so callers necessarily reach for
+  the adapter's inherent `new` and adapt-specific signatures leak
+  through.
+- **Candidate abstraction:** one of —
+  - **(a)** add a `Runtime::create(config: RuntimeConfig) ->
+    RuntimeResult<Self>` factory to `wasmos-runtime-api::Runtime`
+    and make every adapter implement it identically. Preferred.
+  - **(b)** normalize the inherent `::new` on every adapter to
+    the shape `(RuntimeConfig) -> RuntimeResult<Self>` even
+    where the adapter doesn't need config or can't fail. Less
+    invasive but doesn't discipline future adapters.
+  - **(c)** ship a `wasmos-runtime-select::new_runtime(config)`
+    helper the consumer calls instead of `SelectedRuntime::new`
+    directly. Simplest; only touches the selector.
+- **Frequency:** 1 today (pkcs11-gateway-adapter/harness), but
+  systematic — every consumer that ever names `SelectedRuntime::new`
+  hits it, and A3's scaffolding rollout to 4 crates just made 3
+  more potential surfaces available.
+- **Date filed:** 2026-09-26 evening (roadmap A3 execution).
+- **Status:** DOCUMENTED. A3's scaffolding lands as-is because
+  its scope is Cargo-feature toggles, not source-portability
+  fixes. The gateway-adapter harness's wamr-cm swap will start
+  compiling as soon as this friction closes; other 3 crates in
+  A3 already compile clean under both features (they construct
+  through `SelectedSyncRuntime::new` which currently happens to
+  align across adapters).

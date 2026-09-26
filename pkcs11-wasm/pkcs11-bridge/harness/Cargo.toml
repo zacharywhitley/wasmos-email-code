@@ -6,6 +6,21 @@ version = "0.1.0"
 edition = "2021"
 description = "Native harness that drives tegmentum:key-backend through pkcs11-bridge + pkcs11-provider + softhsm2.component (a composed wasm component). Verifies the returned signature against the returned SPKI using openssl-rs. ADR-0029 migrated: no direct wasmtime dep; runtime injection via wasmos-runtime-select's SelectedSyncRuntime alias (sync-facade)."
 
+[features]
+# Roadmap-post-second-adapter §A3 — feature-flag adapter swap. Same
+# shape as vtpm-wasm's `14537f9e0`: harness source is unchanged;
+# the adapter choice is a Cargo feature decision. Post-A1a (WASI
+# in wamr-cm) the swap becomes a one-line consumer-side toggle.
+default = ["adapter-wasmtime-lts"]
+adapter-wasmtime-lts = ["wasmos-runtime-select/wasmtime-lts"]
+# Requires WAMR toolchain (`source scripts/wamr-env.sh` on Apple
+# Silicon). softhsm2.component's WIT world imports `wasi:*`; until
+# §A1a (WASI in wamr-cm) lands, this feature will surface
+# `MissingImport` / `CapabilityUnavailable(wasi:p2)` at
+# instantiate time. Scaffolding lands early so the swap flips
+# to green the moment A1a closes.
+adapter-wamr-cm = ["wasmos-runtime-select/wamr-cm"]
+
 [dependencies]
 anyhow          = "1"
 openssl         = "0.10"
@@ -20,9 +35,11 @@ ed25519-dalek   = "2"
 wasmos-runtime-api          = { path = "../../../runtime/api" }
 # ADR-0029 sanctioned facade — names `wasmos-runtime-select` and
 # programs against its `SelectedSyncRuntime` / `SelectedRuntime`
-# aliases. Replaces the direct v48 dep + `wasmos-facade-authorized`
-# gate that this harness used prior to the migration.
-wasmos-runtime-select       = { path = "../../../runtime/selector", features = ["sync-facade"] }
+# aliases. `default-features = false` because the adapter choice
+# lives on THIS crate's features (see [features] above); the
+# selector's `wasmtime-lts` default would fight the wamr-cm
+# choice.
+wasmos-runtime-select       = { path = "../../../runtime/selector", default-features = false, features = ["sync-facade"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }

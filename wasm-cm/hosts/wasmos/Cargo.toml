@@ -13,6 +13,22 @@ description = "ADR-014 wasmos-backed provider — ComponentRuntime impl delegati
 # plumbing. Sessions 2-4 land the CM host-imports translation, differential
 # oracle, and CI integration.
 
+[features]
+# Roadmap-post-second-adapter §A3 — feature-flag adapter swap for
+# the integration-test path. Library source unchanged; the adapter
+# choice for tests is a Cargo feature decision. WASI-free path —
+# this provider crate is itself the wasm-cm/wasmos glue; tests
+# exercise `compile_component` + `instantiate_module` on locally-
+# built wat, without WASI imports — so the wamr-cm swap should
+# smoke green immediately (roadmap §A3 "Side finding":
+# wasm-cm/hosts/wasmos is a candidate for positive consumer-level
+# cross-adapter falsification before §A1a lands).
+default = ["adapter-wasmtime-lts"]
+adapter-wasmtime-lts = ["wasmos-runtime-select/wasmtime-lts"]
+# Requires WAMR toolchain (`source scripts/wamr-env.sh` on Apple
+# Silicon).
+adapter-wamr-cm = ["wasmos-runtime-select/wamr-cm"]
+
 [dependencies]
 wasmcm-runtime-api = { workspace = true }
 # ADR-0029 wasmos-runtime-api — the runtime-independent execution
@@ -28,15 +44,13 @@ thiserror = { workspace = true }
 # `HostCall` trait; `#[async_trait]` gives the sugar for the
 # `async fn call(&self, ...)` method the trait requires.
 async-trait = "0.1"
+# Roadmap §A3 — optional selector dep, activated by the
+# `adapter-*` feature toggle. Only the integration-test entry
+# points instantiate through it; library code depends on
+# `wasmos-runtime-api` directly.
+wasmos-runtime-select = { path = "../../../runtime/selector", default-features = false, optional = true }
 
 [dev-dependencies]
-# Real wasmtime adapter for the end-to-end integration tests. Same
-# path-dep rationale as wasmos-runtime-api above.
-# Feature `wasmos-facade-authorized`: wasmos-internal test harness
-# with legitimate direct-adapter access (pre-selector integration
-# tests); the ADR-0029 §6.5 facade gate is opted into explicitly.
-# Follow-on: migrate to `wasmos-runtime-select` where possible.
-wasmos-runtime-select = { path = "../../../runtime/selector" }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 wat = "1"
 

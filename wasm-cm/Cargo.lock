@@ -2993,7 +2993,24 @@ name = "wasmos-runtime-select"
 version = "0.1.0"
 dependencies = [
  "wasmos-runtime-api",
+ "wasmos-runtime-wamr-cm",
  "wasmos-runtime-wasmtime-v48",
+]
+
+[[package]]
+name = "wasmos-runtime-wamr-cm"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "tokio",
+ "wasmcm-canonical",
+ "wasmcm-cm-host-wamr",
+ "wasmcm-ir",
+ "wasmcm-parser",
+ "wasmcm-runtime",
+ "wasmcm-runtime-api",
+ "wasmos-runtime-api",
 ]
 
 [[package]]
