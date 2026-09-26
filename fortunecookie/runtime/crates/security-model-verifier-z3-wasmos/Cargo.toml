@@ -45,7 +45,7 @@ tempfile = { version = "3", optional = true }
 # test. Kept behind a required-features guard on the specific
 # test target so `cargo test` at workspace root doesn't drag in
 # the adapter unless the caller asks.
-wasmos-runtime-wasmtime-v48 = { path = "../../../../runtime/wasmtime/v48" }
+wasmos-runtime-select = { path = "../../../../runtime/selector" }
 tokio = { version = "1", default-features = false, features = ["rt", "macros"] }
 
 [[test]]

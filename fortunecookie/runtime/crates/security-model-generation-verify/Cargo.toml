@@ -27,7 +27,7 @@ thiserror.workspace = true
 # workspace test suite unchanged.
 security-model-verifier-z3-wasmos = { path = "../security-model-verifier-z3-wasmos", optional = true }
 wasmos-runtime-api                = { path = "../../../../runtime/api", optional = true }
-wasmos-runtime-wasmtime-v48       = { path = "../../../../runtime/wasmtime/v48", optional = true }
+wasmos-runtime-select             = { path = "../../../../runtime/selector", optional = true }
 
 [dev-dependencies]
 tokio      = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
@@ -41,6 +41,6 @@ serde_json.workspace = true
 live-z3 = [
     "dep:security-model-verifier-z3-wasmos",
     "dep:wasmos-runtime-api",
-    "dep:wasmos-runtime-wasmtime-v48",
+    "dep:wasmos-runtime-select",
     "security-model-verifier-z3-wasmos/live-z3",
 ]

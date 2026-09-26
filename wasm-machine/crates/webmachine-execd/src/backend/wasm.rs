@@ -52,7 +52,7 @@ use wasmos_runtime_api::{
     ExecutionContext, Preopen, Runtime, RuntimeConfig, RuntimeError, RuntimeResult,
     WasiEnvironment, WasiStdioSink, WasiStdioStream,
 };
-use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
+use wasmos_runtime_select::SelectedRuntime;
 
 use webmachine_types::execution::{ExecutionRequest, StopReason};
 use webmachine_types::machine::{DiskAttachment, DiskMode};
@@ -164,7 +164,7 @@ impl WasmBackend {
             )),
             ..Default::default()
         };
-        let runtime = WasmtimeV48Runtime::new(rt_config)
+        let runtime = SelectedRuntime::new(rt_config)
             .map_err(|e| anyhow::anyhow!("build wasmos runtime: {e}"))?;
         Ok(Self {
             runtime: Arc::new(runtime),

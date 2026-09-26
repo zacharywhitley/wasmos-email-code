@@ -42,7 +42,7 @@ use security_model_predicate_wasmos::{
     SignaturePolicy, WasmosRegistry, WasmosRegistryBuilder,
 };
 use wasmos_runtime_api::{Runtime, RuntimeConfig};
-use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
+use wasmos_runtime_select::SelectedRuntime;
 
 /// Where cargo-component drops the built fixture. `--release` is
 /// the flavour we build in — debug builds double the wasm size
@@ -76,7 +76,7 @@ fn load_fixture(id: &str) -> Option<(Vec<u8>, PredicateSpec)> {
 }
 
 fn build_registry() -> Arc<WasmosRegistry> {
-    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default())
+    let runtime = SelectedRuntime::new(RuntimeConfig::default())
         .expect("build wasmtime v48 runtime");
     let runtime: Arc<dyn Runtime> = Arc::new(runtime);
     Arc::new(

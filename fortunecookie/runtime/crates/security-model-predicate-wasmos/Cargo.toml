@@ -33,7 +33,7 @@ live-predicate = []
 
 [dev-dependencies]
 tokio = { version = "1", default-features = false, features = ["macros", "rt"] }
-wasmos-runtime-wasmtime-v48 = { path = "../../../../runtime/wasmtime/v48" }
+wasmos-runtime-select = { path = "../../../../runtime/selector" }
 
 [[test]]
 name = "live_predicate"

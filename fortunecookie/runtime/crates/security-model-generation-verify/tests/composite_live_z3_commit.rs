@@ -49,7 +49,7 @@ use security_model_verifier_z3_wasmos::{
     DEFAULT_Z3_TIMEOUT, WasmosZ3Config, WasmosZ3Runner, composite_check_with_z3,
 };
 use wasmos_runtime_api::{Runtime, RuntimeConfig};
-use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
+use wasmos_runtime_select::SelectedRuntime;
 
 // ─── Fixtures ─────────────────────────────────────────────────
 
@@ -114,7 +114,7 @@ async fn build_runner() -> Option<WasmosZ3Runner> {
         );
         return None;
     }
-    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default())
+    let runtime = SelectedRuntime::new(RuntimeConfig::default())
         .expect("build wasmtime v48 runtime");
     let runtime: Arc<dyn Runtime> = Arc::new(runtime);
     Some(WasmosZ3Runner::new(runtime, cfg))

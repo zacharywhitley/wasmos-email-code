@@ -37,7 +37,7 @@ sysinfo = { version = "0.32", default-features = false, features = ["system"] }
 # 3 levels below wasmos root, so `../../../runtime/api` reaches into
 # wasmos.
 wasmos-runtime-api          = { path = "../../../runtime/api" }
-wasmos-runtime-wasmtime-v48 = { path = "../../../runtime/wasmtime/v48" }
+wasmos-runtime-select = { path = "../../../runtime/selector" }
 bytes = "1"
 
 [dev-dependencies]

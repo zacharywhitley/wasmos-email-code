@@ -52,7 +52,7 @@ use wasm_continuity_preemption_wasmos::{
 };
 
 use wasmos_runtime_api::{ComponentSource, ExecutionContext, Runtime, RuntimeConfig, Value};
-use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
+use wasmos_runtime_select::SelectedRuntime;
 
 /// A component that imports the wasm-continuity yield-hook and
 /// exports `count(iters: u32) -> u32` — same shape as the wasmos
@@ -139,8 +139,8 @@ impl SubstrateYieldHandler for FreezeAtCall {
 
 async fn compile_yield_instance(
     with_slot: bool,
-) -> (WasmtimeV48Runtime, wasmos_runtime_api::Instance) {
-    let rt = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("construct v48");
+) -> (SelectedRuntime, wasmos_runtime_api::Instance) {
+    let rt = SelectedRuntime::new(RuntimeConfig::default()).expect("construct v48");
     let wasm = wat::parse_str(&yield_component_wat()).expect("wat");
     let compiled = rt
         .compile_component(
@@ -318,7 +318,7 @@ fn trap_component_wat() -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn non_preemption_trap_terminates_with_trap_cause() {
-    let rt = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("construct v48");
+    let rt = SelectedRuntime::new(RuntimeConfig::default()).expect("construct v48");
     let wasm = wat::parse_str(&trap_component_wat()).expect("wat");
     let compiled = rt
         .compile_component(
@@ -392,7 +392,7 @@ async fn install_without_preemption_slot_surfaces_capability_unavailable() {
     // without the slot. So use a slot-less component instead: the
     // wasmos v48 adapter's own preemption-off test-component
     // shape (no yield import).
-    let rt = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("construct v48");
+    let rt = SelectedRuntime::new(RuntimeConfig::default()).expect("construct v48");
     let no_import = r#"
         (component
           (core module $m

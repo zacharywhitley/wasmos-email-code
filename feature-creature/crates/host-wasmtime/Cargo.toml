@@ -19,7 +19,7 @@ path = "src/main.rs"
 # host-imports). Bumping wasmos's own wasmtime pin propagates here for
 # free — this crate never names a wasmtime version at all.
 wasmos-runtime-api          = { path = "../../../runtime/api" }
-wasmos-runtime-wasmtime-v48 = { path = "../../../runtime/wasmtime/v48" }
+wasmos-runtime-select = { path = "../../../runtime/selector" }
 tokio                       = { version = "1", features = ["macros", "rt"] }
 async-trait                 = "0.1"
 bytes                       = "1"

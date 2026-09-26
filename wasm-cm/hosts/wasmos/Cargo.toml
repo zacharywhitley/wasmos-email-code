@@ -36,7 +36,7 @@ async-trait = "0.1"
 # with legitimate direct-adapter access (pre-selector integration
 # tests); the ADR-0029 §6.5 facade gate is opted into explicitly.
 # Follow-on: migrate to `wasmos-runtime-select` where possible.
-wasmos-runtime-wasmtime-v48 = { path = "../../../runtime/wasmtime/v48", features = ["wasmos-facade-authorized"] }
+wasmos-runtime-select = { path = "../../../runtime/selector" }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 wat = "1"
 

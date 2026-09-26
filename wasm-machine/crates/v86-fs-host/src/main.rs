@@ -42,7 +42,7 @@ use bytes::Bytes;
 use wasmos_runtime_api::{
     CompileOptions, ComponentSource, ExecutionContext, Preopen, Runtime, WasiEnvironment,
 };
-use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
+use wasmos_runtime_select::SelectedRuntime;
 
 // ─── CLI parsing ──────────────────────────────────────────────────
 
@@ -176,7 +176,7 @@ async fn main() -> Result<()> {
     let bytes =
         std::fs::read(&wasm_path).with_context(|| format!("reading {}", wasm_path.display()))?;
 
-    let runtime = WasmtimeV48Runtime::new(Default::default())
+    let runtime = SelectedRuntime::new(Default::default())
         .map_err(|e| anyhow::anyhow!("building wasmos runtime: {e}"))?;
     let runtime: Arc<dyn Runtime> = Arc::new(runtime);
 

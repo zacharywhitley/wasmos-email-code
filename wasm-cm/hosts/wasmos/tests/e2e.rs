@@ -32,7 +32,7 @@ use wasmcm_runtime_api::{
 };
 
 use wasmos_runtime_api::{Runtime, RuntimeConfig};
-use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
+use wasmos_runtime_select::SelectedRuntime;
 
 /// Simple component: exports `answer() -> u32` that returns 42.
 /// Small enough to hand-write in WAT; big enough to exercise
@@ -50,7 +50,7 @@ fn answer_component_wat() -> &'static str {
 }
 
 fn make_provider() -> WasmosComponentRuntime {
-    let rt = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("construct v48 runtime");
+    let rt = SelectedRuntime::new(RuntimeConfig::default()).expect("construct v48 runtime");
     // Box as Arc<dyn Runtime> then hand to the provider.
     let rt_arc: Arc<dyn Runtime> = Arc::new(rt);
     WasmosComponentRuntime::new(rt_arc).expect("construct provider")

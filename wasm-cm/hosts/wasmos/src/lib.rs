@@ -390,7 +390,7 @@ impl WasmosComponentRuntime {
     /// This is a shortcut for the common flow:
     ///
     /// ```ignore
-    /// let rt = WasmtimeV48Runtime::new(RuntimeConfig::default())?;
+    /// let rt = SelectedRuntime::new(RuntimeConfig::default())?;
     /// let provider = WasmosComponentRuntime::from_runtime(rt)?;
     /// ```
     ///
@@ -398,7 +398,7 @@ impl WasmosComponentRuntime {
     ///
     /// ```ignore
     /// let rt: Arc<dyn Runtime> = Arc::new(
-    ///     WasmtimeV48Runtime::new(RuntimeConfig::default())?
+    ///     SelectedRuntime::new(RuntimeConfig::default())?
     /// );
     /// let provider = WasmosComponentRuntime::new(rt)?;
     /// ```

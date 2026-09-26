@@ -28,7 +28,7 @@ use wasmos_runtime_api::{
     ExecutionContext, HostCall, HostCallContext, HostImports, Runtime, RuntimeConfig,
     RuntimeResult, Value,
 };
-use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
+use wasmos_runtime_select::SelectedRuntime;
 
 #[derive(Deserialize)]
 struct Registry {
@@ -116,12 +116,12 @@ async fn run() -> Result<()> {
 /// picks the reference wasmtime adapter (v48); which proposals are
 /// enabled is a function of the adapter's defaults plus whatever
 /// portable knobs `RuntimeConfig` exposes.
-fn build_runtime() -> Result<Arc<WasmtimeV48Runtime>> {
+fn build_runtime() -> Result<Arc<SelectedRuntime>> {
     let config = RuntimeConfig::default()
         .with_wasm_exceptions(true)
         .with_wasm_memory64(true)
         .with_wasm_multi_memory(true);
-    let runtime = WasmtimeV48Runtime::new(config)
+    let runtime = SelectedRuntime::new(config)
         .map_err(|e| anyhow!("construct wasmos wasmtime runtime: {e}"))?;
     Ok(Arc::new(runtime))
 }
@@ -130,7 +130,7 @@ fn build_runtime() -> Result<Arc<WasmtimeV48Runtime>> {
 /// guest memory and asks the runtime whether the enclosed bytes
 /// compile as a core module.
 struct ValidateCoreImport {
-    runtime: Arc<WasmtimeV48Runtime>,
+    runtime: Arc<SelectedRuntime>,
 }
 
 #[async_trait]
@@ -175,7 +175,7 @@ impl CoreImportFn for ValidateCoreImport {
 /// Same intent as the core-module sibling: given a `list<u8>` of
 /// candidate module bytes, ask the runtime whether it compiles.
 struct ValidateHost {
-    runtime: Arc<WasmtimeV48Runtime>,
+    runtime: Arc<SelectedRuntime>,
 }
 
 #[async_trait]
@@ -211,7 +211,7 @@ impl HostCall for ValidateHost {
 }
 
 async fn detect_via_core_module(
-    runtime: &Arc<WasmtimeV48Runtime>,
+    runtime: &Arc<SelectedRuntime>,
     detector_path: &std::path::Path,
     registry_len: usize,
 ) -> Result<Vec<u8>> {
@@ -280,7 +280,7 @@ async fn detect_via_core_module(
 /// it embeds the WIT metadata into a component in-memory via
 /// `wit-component`).
 async fn detect_via_component(
-    runtime: &Arc<WasmtimeV48Runtime>,
+    runtime: &Arc<SelectedRuntime>,
     detector_path: &std::path::Path,
 ) -> Result<Vec<u8>> {
     let raw =
@@ -347,7 +347,7 @@ fn ensure_component(bytes: Vec<u8>) -> Result<Vec<u8>> {
 /// cross-check them against `features.toml`. Prints per-check diagnostics to
 /// stderr; returns `true` iff every check passed.
 async fn detect_and_self_check(
-    runtime: &Arc<WasmtimeV48Runtime>,
+    runtime: &Arc<SelectedRuntime>,
     detector_path: &std::path::Path,
     features: &[Feature],
 ) -> Result<bool> {
@@ -673,7 +673,7 @@ fn emit_pretty(features: &[Feature], bitmap: &[u8]) {
 }
 
 fn emit_json(
-    runtime: &Arc<WasmtimeV48Runtime>,
+    runtime: &Arc<SelectedRuntime>,
     features: &[Feature],
     bitmap: &[u8],
 ) -> Result<()> {

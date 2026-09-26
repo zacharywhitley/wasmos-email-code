@@ -42,7 +42,7 @@ anyhow = "1"
 [dev-dependencies]
 # Real wasmtime adapter for the end-to-end integration test.
 # Same path-dep rationale as the runtime-api dep above.
-wasmos-runtime-wasmtime-v48 = { path = "../../../runtime/wasmtime/v48" }
+wasmos-runtime-select = { path = "../../../runtime/selector" }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 tempfile = "3"
 wat = "1"
