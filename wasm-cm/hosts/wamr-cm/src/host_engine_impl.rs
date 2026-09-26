@@ -423,10 +423,24 @@ impl HostEngine for WamrEngine {
         let (fresh_module, inst_result) = {
             let tables = self.tables.borrow();
             let module = tables.modules.get(m)?;
-            let fresh = wamr_rust_sdk::module::Module::from_buf(rt, &module.bytes, "core-module")
-                .map_err(|e| {
-                uninstantiable_err(format!("re-load for import linking: {e:?}"))
-            })?;
+            let mut fresh =
+                wamr_rust_sdk::module::Module::from_buf(rt, &module.bytes, "core-module")
+                    .map_err(|e| {
+                        uninstantiable_err(format!("re-load for import linking: {e:?}"))
+                    })?;
+            // Roadmap-post-second-adapter §A1a Slice 2 — apply the
+            // caller-supplied WASI ctx (if any) via wamrx's built-in
+            // libc-wasi preview1 support. The wasmos-runtime-wamr-cm
+            // worker stages the ctx via `WamrEngine::set_pending_wasi_ctx`
+            // immediately before entering the wasmcm-runtime instantiate
+            // path; this consumes the slot before `Instance::new_with_args`
+            // so WAMR's own `wasm_snapshot_preview1` wiring resolves the
+            // guest's WASI imports at LOAD time. Modules with no WASI
+            // imports (or callers who did not stage a ctx) skip this
+            // branch entirely and see no behaviour change.
+            if let Some(wasi_ctx) = self.take_pending_wasi_ctx() {
+                fresh.set_wasi_context(wasi_ctx);
+            }
             // v1.0.0 `Instance::new_with_args(runtime, module, stack, heap)`
             //
             // `heap_size` allocates WAMR's built-in heap for

@@ -37,7 +37,7 @@ use std::thread;
 use async_trait::async_trait;
 use tokio::sync::oneshot;
 
-use wasmcm_cm_host_wamr::WamrPortableRuntime;
+use wasmcm_cm_host_wamr::{WamrPortableRuntime, WasiCtx, WasiCtxBuilder};
 use wasmcm_runtime::RuntimeError as WasmcmRuntimeError;
 // wasmcm-runtime-api types — used for compile/get_export/call.
 use wasmcm_runtime_api::{ComponentRuntime, ImportBag};
@@ -398,22 +398,19 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
                 // the plumbing works even before the wamrx wiring
                 // lands. `WASMOS_WAMR_WASI_TRACE=1` opts into the
                 // trace.
-                if wasi_env.is_some()
-                    && std::env::var("WASMOS_WAMR_WASI_TRACE").ok().as_deref() == Some("1")
-                {
-                    let env = wasi_env.as_ref().expect("checked");
-                    eprintln!(
-                        "wamr-cm: instantiate received WasiEnvironment \
-                         (args={}, env={}, preopens={}, allow_network={}) \
-                         — Slice 1 wiring; wamrx set_wasi_context call \
-                         lands in Slice 2",
-                        env.args.len(),
-                        env.env.len(),
-                        env.preopens.len(),
-                        env.allow_network,
-                    );
+                // Roadmap-post-second-adapter §A1a Slice 2 — stage
+                // the WASI ctx (if any) onto the WamrEngine's pending
+                // slot immediately before dispatching through
+                // wasmcm-runtime → HostEngine::instantiate. The next
+                // HostEngine::instantiate call reads the slot with
+                // `take_pending_wasi_ctx` and applies via
+                // `Module::set_wasi_context`. If wasi_env is None
+                // the slot stays empty and the fresh module receives
+                // no WASI wiring (unchanged pre-Slice-2 behaviour).
+                if let Some(env_ref) = wasi_env.as_ref() {
+                    let ctx = translate_wasi_env(env_ref);
+                    runtime.portable_runtime_mut().engine_mut().set_pending_wasi_ctx(ctx);
                 }
-                let _ = wasi_env; // Slice 2 will consume this.
                 // Route through the provider-trait empty-bag path
                 // ONLY when the component has NO imports at all —
                 // preserves the Slice-3 fixture shape (no walker parse
@@ -666,6 +663,81 @@ pub(crate) enum InstanceEntry {
 /// intent explicit.
 fn wrap_runtime_instance(inst: wasmcm_runtime::RuntimeInstance) -> InstanceEntry {
     InstanceEntry::Raw(inst)
+}
+
+/// Roadmap-post-second-adapter §A1a Slice 2 — translate a wasmos
+/// `WasiEnvironment` into a wamrx `WasiCtx` suitable for
+/// `Module::set_wasi_context`.
+///
+/// **Preview1 only.** WAMR's built-in libc-wasi wires
+/// `wasi_snapshot_preview1` imports. Preview2 guests (the common
+/// wit-bindgen 0.3x+ shape) need a preview1↔preview2 shim on top
+/// (Slice 3 / bytecodealliance/wasi-adapter) — the translation
+/// here is orthogonal to that. Fields with no wamrx equivalent
+/// are silently dropped; a `WASMOS_WAMR_WASI_TRACE=1` diagnostic
+/// records what got mapped.
+///
+/// Mapping:
+/// - `WasiEnvironment.args` → `WasiCtxBuilder::set_arguments`
+/// - `WasiEnvironment.env` (Vec<(K, V)>) →
+///   `WasiCtxBuilder::set_env_vars` (Vec of `KEY=VALUE`)
+/// - `WasiEnvironment.preopens` → `WasiCtxBuilder::set_pre_open_path`
+///   (host_path=real, guest_path=mapped)
+/// - `WasiEnvironment.allow_network` (currently) → left off; wamrx
+///   `set_allowed_address` + `set_allowed_dns` take explicit
+///   allowlists, not a boolean. Adding a wide-open "*" would
+///   diverge from the wasmtime adapter which honors the boolean
+///   via wasmtime-wasi's own defaults. Preview1 doesn't have a
+///   sockets surface anyway, so this is inert at Slice 2.
+/// - `capture_stdout` / `capture_stderr` / `stdio_sink` — no wamrx
+///   preview1 hook; silently dropped. Filed as a follow-on gap
+///   in the friction ledger if the wamr-cm-vs-wasmtime smoke
+///   diverges on captured output.
+/// - `inherit_stdin/stdout/stderr` — WAMR's preview1 inherits
+///   host stdio by default; toggling to closed streams requires
+///   additional wamrx wiring not exercised at Slice 2.
+pub(crate) fn translate_wasi_env(env: &WasiEnvironment) -> WasiCtx {
+    let mut builder = WasiCtxBuilder::new();
+    if !env.args.is_empty() {
+        let args: Vec<&str> = env.args.iter().map(String::as_str).collect();
+        builder = builder.set_arguments(args);
+    }
+    if !env.env.is_empty() {
+        // WasiCtxBuilder expects flat `KEY=VALUE` strings.
+        let pairs: Vec<String> = env
+            .env
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        let pair_refs: Vec<&str> = pairs.iter().map(String::as_str).collect();
+        builder = builder.set_env_vars(pair_refs);
+    }
+    if !env.preopens.is_empty() {
+        let hosts: Vec<String> = env
+            .preopens
+            .iter()
+            .map(|p| p.host_path.to_string_lossy().into_owned())
+            .collect();
+        let guests: Vec<String> = env
+            .preopens
+            .iter()
+            .map(|p| p.guest_path.clone())
+            .collect();
+        let host_refs: Vec<&str> = hosts.iter().map(String::as_str).collect();
+        let guest_refs: Vec<&str> = guests.iter().map(String::as_str).collect();
+        builder = builder.set_pre_open_path(host_refs, guest_refs);
+    }
+    if std::env::var("WASMOS_WAMR_WASI_TRACE").ok().as_deref() == Some("1") {
+        eprintln!(
+            "wamr-cm: translate_wasi_env → WasiCtx (args={}, env={}, \
+             preopens={}, allow_network={} [dropped-Slice2])",
+            env.args.len(),
+            env.env.len(),
+            env.preopens.len(),
+            env.allow_network,
+        );
+    }
+    builder.build()
 }
 
 /// Translate wasmos-side host_imports + method-name tables into

@@ -54,6 +54,15 @@ mod trampoline;
 
 pub use portable_runtime::WamrPortableRuntime;
 
+// Roadmap-post-second-adapter §A1a Slice 2 — re-export the wamr
+// WasiCtx / WasiCtxBuilder shape so downstream adapters
+// (wasmos-runtime-wamr-cm) can translate their neutral
+// `WasiEnvironment` into a WAMR-native ctx without naming
+// `wamr_rust_sdk` directly. Keeps the "wasmcm-cm-host-wamr is the
+// single WAMR-facing boundary" contract that ADR-014 §3 sketches.
+#[cfg(feature = "wamr")]
+pub use wamr_rust_sdk::wasi_context::{WasiCtx, WasiCtxBuilder};
+
 /// Re-export the module so lookups against `crate::proxy_inject::*`
 /// (e.g. the `NULL_FUNCREF_SENTINEL` constant used in
 /// `HostEngine::table_grow` / `table_set` routing) still resolve.
@@ -128,6 +137,26 @@ impl Tables {
 /// second cell is needed for a "store" analogue.
 pub struct WamrEngine {
     tables: RefCell<Tables>,
+    /// Pending WASI ctx for the NEXT `instantiate` call. Set-then-taken.
+    ///
+    /// wasmos-runtime-wamr-cm's worker (roadmap-post-second-adapter §A1a
+    /// Slice 2) translates the caller's `WasiEnvironment` into a
+    /// [`wamr_rust_sdk::wasi_context::WasiCtx`] via
+    /// [`Self::set_pending_wasi_ctx`] immediately before dispatching
+    /// through wasmcm-runtime → `HostEngine::instantiate`. That
+    /// dispatch reads the pending slot with
+    /// [`Self::take_pending_wasi_ctx`] and, when Some, applies it to
+    /// the fresh WAMR `Module` via `Module::set_wasi_context` before
+    /// `Instance::new_with_args`. WAMR's built-in libc-wasi
+    /// (preview1 only) then wires the guest's `wasi_snapshot_preview1`
+    /// imports.
+    ///
+    /// Because a single wamr-cm worker processes one `Cmd::Instantiate`
+    /// at a time (mpsc-serialized), the "next instantiate consumes the
+    /// slot" contract is race-free without locking beyond the
+    /// interior `RefCell`.
+    #[cfg(feature = "wamr")]
+    pending_wasi_ctx: RefCell<Option<wamr_rust_sdk::wasi_context::WasiCtx>>,
     /// Dispatcher pool for the ADR-013 Blocker-2 native-symbol path.
     /// Held even under `--no-default-features` so consumers can inspect
     /// pool capacity without pulling in the WAMR C sources.
@@ -218,6 +247,8 @@ impl WamrEngine {
     pub fn new() -> Self {
         let engine = Self {
             tables: RefCell::new(Tables::new()),
+            #[cfg(feature = "wamr")]
+            pending_wasi_ctx: RefCell::new(None),
             dispatcher_pool: DispatcherPool::new(),
             dispatcher_registry: new_dispatcher_registry(),
             callback_table: CallbackTable::new(),
@@ -227,6 +258,39 @@ impl WamrEngine {
         };
         engine.init_callback_pool();
         engine
+    }
+
+    /// Stage a [`WasiCtx`](wamr_rust_sdk::wasi_context::WasiCtx) for the
+    /// NEXT `instantiate` call.
+    ///
+    /// Roadmap-post-second-adapter §A1a Slice 2: caller-side (the
+    /// wasmos-runtime-wamr-cm worker) translates a
+    /// `wasmos_runtime_api::WasiEnvironment` into a wamrx `WasiCtx`
+    /// and calls this before dispatching through the ComponentRuntime
+    /// / wasmcm-runtime instantiate path. The next
+    /// `HostEngine::instantiate` invocation consumes the slot with
+    /// [`Self::take_pending_wasi_ctx`] and applies it to the fresh
+    /// WAMR `Module` before `Instance::new_with_args`. Any subsequent
+    /// `instantiate` without a fresh call to this method uses no WASI
+    /// wiring (returns to WAMR default behaviour).
+    ///
+    /// The mpsc-serialized worker discipline in wasmos-runtime-wamr-cm
+    /// keeps this slot race-free without further locking.
+    #[cfg(feature = "wamr")]
+    pub fn set_pending_wasi_ctx(&self, ctx: wamr_rust_sdk::wasi_context::WasiCtx) {
+        *self.pending_wasi_ctx.borrow_mut() = Some(ctx);
+    }
+
+    /// Take + clear the staged WASI ctx (if any). Called by
+    /// `HostEngine::instantiate` under `--features wamr`. `None` means
+    /// the caller did not stage a ctx — the fresh module receives no
+    /// WASI wiring, and the guest's `wasi_snapshot_preview1` imports
+    /// (if any) surface as unresolved at load time.
+    #[cfg(feature = "wamr")]
+    pub fn take_pending_wasi_ctx(
+        &self,
+    ) -> Option<wamr_rust_sdk::wasi_context::WasiCtx> {
+        self.pending_wasi_ctx.borrow_mut().take()
     }
 
     /// One-shot init hook for the ADR-013 Blocker-2 callback pool.
