@@ -2204,6 +2204,64 @@ Nice-to-have (not blocking, no consumer asking):
   shim) would validate the abstraction at a very different
   runtime surface. Speculative — no recon yet.
 
+### Cross-adapter performance snapshot (roadmap §D2 Slice 3)
+
+`runtime/perf/` runs three focused workloads on every adapter
+that supports core-Wasm, on top of the conformance-suite pass
+timing. Numbers below are means from a local Apple Silicon
+release build (`WASMOS_PERF_RUNS=5`, 2026-09-26); the actual
+numbers are machine-dependent — treat the DIRECTIONAL ratios
+as the load-bearing information.
+
+| Workload | v48 (LTS) | edge | wamr | Ratio wamr/v48 |
+|---|---|---|---|---|
+| compute (5M i32.add loop) | ~4.5ms | ~4.5ms | ~45ms | ~10x |
+| marshal (10K host→guest calls) | ~3.6ms | ~3.6ms | ~55ms | ~15x |
+| startup (10 instantiate+call+drop) | ~0.07ms | ~0.07ms | ~0.9ms | ~13x |
+
+Reading the table:
+
+- **Compute-heavy** — v48 (cranelift) and edge (cranelift) are
+  effectively tied; both JIT the hot loop to native. WAMR's
+  interpreter runs the same loop ~10x slower — this is the
+  interpret-vs-JIT dispatch cost on pure arithmetic, no memory
+  or host boundary crossings.
+- **Marshal-heavy** — same ~10-15x gap. Per-call cost on WAMR is
+  dominated by the C-level `wasm_runtime_call_wasm_a` setup, not
+  the trivial i32.add body. Consumers with tight host↔guest
+  chatter pay outsized cost on WAMR.
+- **Startup-cost** — ~13x gap on instance-lifecycle work. The
+  wasmtime adapters amortise LinkerBuilder / linker wiring; WAMR
+  parses + wires each instance fresh. For workloads that reuse
+  one instance across many calls, this cost is a one-time hit
+  (WAMR still wins on binary size + boot-latency in situations
+  where instance-count = 1).
+
+**wamr-cm** appears in the perf table as `n/a` on all three core-
+Wasm workloads: it's Component-Model only. A CM-shaped mirror of
+these workloads is a follow-on to §D2 — waits on a small set of
+CM fixtures the perf harness can drive directly (not through the
+conformance suite).
+
+**How to run:**
+
+```bash
+# LTS + edge only (fast, no C toolchain):
+cargo run --release -p wasmos-runtime-perf
+
+# + WAMR core-Wasm (needs scripts/wamr-env.sh sourced):
+source scripts/wamr-env.sh
+cargo run --release -p wasmos-runtime-perf --features wamr
+
+# + WAMR-CM (same toolchain gate; wamr-cm shows n/a today):
+cargo run --release -p wasmos-runtime-perf --features wamr-cm
+```
+
+The output includes a "Winners (smallest mean per workload)"
+line naming the best adapter for each shape and the runner-up's
+%-delta — the same guidance a consumer-adapter-choice section
+in a downstream README would land on.
+
 ## Publishing
 
 Six publish-candidate crates are prep-complete for crates.io

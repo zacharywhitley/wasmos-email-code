@@ -57,6 +57,10 @@ use wasmos_runtime_wamr_cm::WamrCmRuntime;
 use wasmos_runtime_wasmtime_edge::WasmtimeEdgeRuntime;
 use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
 
+mod workloads;
+
+use workloads::{time_all_workloads, WorkloadKind, WorkloadTimings};
+
 /// How many times to run the suite per adapter. 5 is enough for a
 /// stable mean without making the CLI feel slow; override via env
 /// (`WASMOS_PERF_RUNS=20`) for finer-grained numbers.
@@ -126,6 +130,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         print_cross_runtime_summary_named("wamr-cm", &v48_total, &wamr_cm_total);
         print_cross_runtime_module_summary_named("wamr-cm", &v48_runs, &wamr_cm_runs);
     }
+
+    // Roadmap-post-second-adapter §D2 Slice 2 — workload section.
+    // The suite runs above measure correctness-shaped work; these
+    // narrow workloads isolate one perf profile per row so the
+    // interpret-vs-JIT and per-call-marshalling cost surfaces
+    // separately from the mixed-cost suite total.
+    println!();
+    let mut workload_runs: Vec<(&str, WorkloadTimings)> = Vec::new();
+    workload_runs.push(("wasmtime v48 (LTS)", measure_workloads_v48(runs).await?));
+    workload_runs.push(("wasmtime edge", measure_workloads_edge(runs).await?));
+    #[cfg(feature = "wamr")]
+    workload_runs.push(("wamr", measure_workloads_wamr(runs).await?));
+    #[cfg(feature = "wamr-cm")]
+    workload_runs.push(("wamr-cm", measure_workloads_wamr_cm(runs).await?));
+    print_workload_summary(&workload_runs);
     Ok(())
 }
 
@@ -170,9 +189,13 @@ async fn time_v48_suite() -> Result<RunTiming, Box<dyn std::error::Error>> {
     let (report, modules) = run_conformance_timed(&runtime).await;
     let total = start.elapsed();
     // Fail fast if the suite itself regresses — a perf number for a
-    // broken suite is meaningless.
-    assert!(
-        report.all_passed(),
+    // broken suite is meaningless. Correctness gate is FAILURES only;
+    // an occasional Skip (e.g. a capability the suite advertises for
+    // future work) is expected and doesn't invalidate timing —
+    // the conformance/differential crates enforce the pass rate.
+    assert_eq!(
+        report.failed_count(),
+        0,
         "v48 conformance suite has failures — fix those first ({} failed / {} skipped)",
         report.failed_count(),
         report.skipped_count(),
@@ -185,8 +208,9 @@ async fn time_edge_suite() -> Result<RunTiming, Box<dyn std::error::Error>> {
     let start = Instant::now();
     let (report, modules) = run_conformance_timed(&runtime).await;
     let total = start.elapsed();
-    assert!(
-        report.all_passed(),
+    assert_eq!(
+        report.failed_count(),
+        0,
         "edge conformance suite has failures — fix those first ({} failed / {} skipped)",
         report.failed_count(),
         report.skipped_count(),
@@ -607,4 +631,180 @@ fn print_cross_runtime_module_summary_named(
         "!! marks substantive modules (>10ms v48 baseline) where {adapter_label}"
     );
     println!("   diverges >100% from wasmtime — usually expected but worth a look.");
+}
+
+// ---------------------------------------------------------------------------
+// Roadmap-post-second-adapter §D2 Slice 2 — workload timings
+// ---------------------------------------------------------------------------
+
+/// Run all three workloads on wasmtime v48 `runs` times, average
+/// the per-workload wall-clocks, and return the aggregated timings.
+///
+/// Aggregation shape: `WorkloadTimings` here carries the mean per
+/// workload rather than a single-run measurement. Slice 3 (report)
+/// only reads the mean anyway; keeping raw samples around costs
+/// memory and buys nothing.
+async fn measure_workloads_v48(
+    runs: usize,
+) -> Result<WorkloadTimings, Box<dyn std::error::Error>> {
+    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default())?;
+    aggregate_workload_runs(runs, &runtime).await
+}
+
+async fn measure_workloads_edge(
+    runs: usize,
+) -> Result<WorkloadTimings, Box<dyn std::error::Error>> {
+    let runtime = WasmtimeEdgeRuntime::new(RuntimeConfig::default())?;
+    aggregate_workload_runs(runs, &runtime).await
+}
+
+#[cfg(feature = "wamr")]
+async fn measure_workloads_wamr(
+    runs: usize,
+) -> Result<WorkloadTimings, Box<dyn std::error::Error>> {
+    let runtime = WamrRuntime::try_new()?;
+    aggregate_workload_runs(runs, &runtime).await
+}
+
+#[cfg(feature = "wamr-cm")]
+async fn measure_workloads_wamr_cm(
+    runs: usize,
+) -> Result<WorkloadTimings, Box<dyn std::error::Error>> {
+    let runtime = WamrCmRuntime::try_new()?;
+    aggregate_workload_runs(runs, &runtime).await
+}
+
+/// Common inner: run each workload `runs` times, average, tolerate
+/// `CapabilityUnavailable` (records as `None` in the aggregate).
+async fn aggregate_workload_runs<R: wasmos_runtime_api::Runtime>(
+    runs: usize,
+    runtime: &R,
+) -> Result<WorkloadTimings, Box<dyn std::error::Error>> {
+    let mut compute_samples: Vec<Duration> = Vec::with_capacity(runs);
+    let mut marshal_samples: Vec<Duration> = Vec::with_capacity(runs);
+    let mut startup_samples: Vec<Duration> = Vec::with_capacity(runs);
+    let mut any_compute_supported = false;
+    let mut any_marshal_supported = false;
+    let mut any_startup_supported = false;
+    for _ in 0..runs {
+        let t = time_all_workloads(runtime).await?;
+        if let Some(c) = t.compute {
+            compute_samples.push(c.total);
+            any_compute_supported = true;
+        }
+        if let Some(m) = t.marshal {
+            marshal_samples.push(m.total);
+            any_marshal_supported = true;
+        }
+        if let Some(s) = t.startup {
+            startup_samples.push(s.total);
+            any_startup_supported = true;
+        }
+    }
+    Ok(WorkloadTimings {
+        compute: any_compute_supported.then(|| workloads::WorkloadTiming {
+            total: mean(&compute_samples),
+        }),
+        marshal: any_marshal_supported.then(|| workloads::WorkloadTiming {
+            total: mean(&marshal_samples),
+        }),
+        startup: any_startup_supported.then(|| workloads::WorkloadTiming {
+            total: mean(&startup_samples),
+        }),
+    })
+}
+
+/// Print the workload cross-adapter table (Slice 2 output).
+///
+/// One row per workload, one column per adapter. `n/a` in a cell
+/// when the adapter returned `CapabilityUnavailable` for that
+/// workload (typical for wamr-cm since it doesn't do core-Wasm).
+/// A separate legend line under the table names what each
+/// workload measures so a reader unfamiliar with the harness
+/// doesn't have to open the source.
+fn print_workload_summary(rows: &[(&str, WorkloadTimings)]) {
+    println!("=========================================================");
+    println!(
+        "Workload timings (means across {} runs)",
+        std::env::var("WASMOS_PERF_RUNS")
+            .unwrap_or_else(|_| "5".to_string())
+    );
+    // Header: workload label + adapter columns
+    print!("{:<12}", "workload");
+    for (adapter, _) in rows {
+        print!("  {:>13}", adapter);
+    }
+    println!();
+    println!("{}", "-".repeat(12 + rows.len() * 15));
+    for kind in WorkloadKind::ALL.iter().copied() {
+        print!("{:<12}", kind.label());
+        for (_, timings) in rows {
+            match kind.pick(timings) {
+                Some(t) => print!("  {:>13}", format_duration(t.total)),
+                None => print!("  {:>13}", "n/a"),
+            }
+        }
+        println!();
+    }
+    println!();
+    println!("Legend:");
+    for kind in WorkloadKind::ALL.iter().copied() {
+        println!("  {:<9} — {}", kind.label(), kind.description());
+    }
+    println!();
+    println!(
+        "`n/a` in a cell = the adapter returned CapabilityUnavailable\n\
+         for that workload (e.g. wamr-cm on core-Wasm workloads —\n\
+         wamr-cm is Component-Model only)."
+    );
+    println!();
+    print_workload_winners(rows);
+}
+
+/// Roadmap-post-second-adapter §D2 Slice 3 — print the winning
+/// adapter per workload as a one-liner beneath the table. Winner
+/// = smallest mean among adapters that ran the workload. Cells
+/// with `None` are excluded.
+///
+/// The output also names the runner-up's delta% vs the winner so
+/// a reader sees "how much" the winning choice is worth,
+/// not just "who wins".
+fn print_workload_winners(rows: &[(&str, WorkloadTimings)]) {
+    println!("Winners (smallest mean per workload):");
+    for kind in WorkloadKind::ALL.iter().copied() {
+        let mut candidates: Vec<(&str, Duration)> = rows
+            .iter()
+            .filter_map(|(name, t)| kind.pick(t).map(|w| (*name, w.total)))
+            .collect();
+        if candidates.is_empty() {
+            println!("  {:<9} — no adapter ran this workload", kind.label());
+            continue;
+        }
+        candidates.sort_by_key(|&(_, d)| d);
+        let (winner_name, winner_time) = candidates[0];
+        let extra = if candidates.len() > 1 {
+            let (runner_name, runner_time) = candidates[1];
+            let delta_pct = if winner_time.as_nanos() > 0 {
+                ((runner_time.as_nanos() as f64 - winner_time.as_nanos() as f64)
+                    / winner_time.as_nanos() as f64)
+                    * 100.0
+            } else {
+                0.0
+            };
+            format!(
+                " ({} is {:+.1}% slower)",
+                runner_name, delta_pct
+            )
+        } else {
+            String::new()
+        };
+        println!(
+            "  {:<9} — {} at {}{}",
+            kind.label(),
+            winner_name,
+            format_duration(winner_time),
+            extra,
+        );
+    }
+    println!();
 }

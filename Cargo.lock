@@ -7772,6 +7772,7 @@ dependencies = [
  "wasmos-runtime-wamr-cm",
  "wasmos-runtime-wasmtime-edge",
  "wasmos-runtime-wasmtime-v48",
+ "wat 1.258.0",
 ]
 
 [[package]]

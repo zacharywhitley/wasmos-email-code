@@ -42,6 +42,10 @@ wasmos-runtime-wamr         = { workspace = true, optional = true }
 # Roadmap §D2 Slice 1 — CM-capable WAMR variant.
 wasmos-runtime-wamr-cm      = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+# Roadmap §D2 Slice 2 — WAT parsing for the dedicated workload
+# fixtures in src/workloads.rs. Same workspace-pinned version the
+# conformance crate uses so the perf-side fixtures stay in step.
+wat = { workspace = true }
 
 [lints]
 workspace = true

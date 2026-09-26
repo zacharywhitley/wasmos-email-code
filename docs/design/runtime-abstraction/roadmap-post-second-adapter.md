@@ -355,4 +355,4 @@ WASI-free workload).
 | Preemption / fuel / deadline (C1) | DEFERRED — workload-triggered | Per roadmap §Tier C explicit deferral |
 | consumer_state HostImports (C2) | DEFERRED — workload-triggered | Per roadmap §Tier C explicit deferral |
 | Cross-instance sync reentry (C3) | DEFERRED — workload-triggered | Per roadmap §Tier C explicit deferral |
-| Perf bench (D2) | OPEN — Slices 0/1 landed | See `non-wasmtime-perf-bench-arc.md`; Slices 2-3 pending |
+| Perf bench (D2) | OPEN — Slices 0/1/2/3 landed | See `non-wasmtime-perf-bench-arc.md`; workload module + winners summary + state-of-abstraction perf section landed 2026-09-26. CM-shaped workload mirror is a follow-on. |
