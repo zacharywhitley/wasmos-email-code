@@ -43,7 +43,7 @@
 
 pub mod config;
 pub mod platform;
-#[cfg(feature = "nanos-tpm")]
+#[cfg(feature = "_tpm-any")]
 pub mod providers;
 pub mod run;
 pub mod tpm;

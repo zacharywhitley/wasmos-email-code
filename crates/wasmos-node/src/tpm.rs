@@ -164,11 +164,11 @@ impl TpmSummary {
 /// [`TpmSyscallError::NotSupported`]: wasmos_platform_nanos::TpmSyscallError::NotSupported
 #[must_use]
 pub fn probe_tpm() -> Option<TpmSummary> {
-    #[cfg(feature = "nanos-tpm")]
+    #[cfg(feature = "_tpm-any")]
     {
         probe_tpm_rows_and_summary().map(|(_, summary)| summary)
     }
-    #[cfg(not(feature = "nanos-tpm"))]
+    #[cfg(not(feature = "_tpm-any"))]
     {
         // No TPM features → no probe path selected. When at
         // least one backend feature is on but none available,
@@ -220,25 +220,23 @@ pub fn probe_tpm() -> Option<TpmSummary> {
 /// (or in addition to) the local registry.
 ///
 /// [`NanosSecurityProbe::probe`]: wasmos_platform_nanos::NanosSecurityProbe::probe
-#[cfg(feature = "nanos-tpm")]
+#[cfg(feature = "_tpm-any")]
 #[must_use]
 pub fn probe_tpm_rows_and_summary() -> Option<(Vec<wasmos_capability::Provider>, TpmSummary)> {
     use crate::tpm_backend::{select_backend, TpmBackend};
-    // Fall back to the Nanos-only path when no backend selector
-    // returns something — either a slice-3/4 userspace backend is
-    // enabled but unavailable, or nanos-tpm is the only feature on
-    // and reports empty rows.
+    // Feature-on but nothing selectable: every enabled backend
+    // short-circuited to `available() == false`. Return the
+    // absent summary shape (engine = None) with zero rows so the
+    // boot JSON stays `tpm.present == false` and the operator
+    // can distinguish "no backend feature compiled" (no `tpm`
+    // field at all — earlier `#[cfg(not(_tpm-any))]` branch)
+    // from "backends compiled but none available at runtime".
     if let Some(backend) = select_backend() {
         let rows = backend.probe_rows();
         let summary = backend.summarize(&rows);
         return Some((rows, summary));
     }
-    // No backend available; return the absent shape but stamped
-    // with `nanos-crb` engine (the only feature-on backend in this
-    // build).
-    let mut summary = TpmSummary::absent();
-    summary.engine = Some("nanos-crb".to_string());
-    Some((Vec::new(), summary))
+    Some((Vec::new(), TpmSummary::absent()))
 }
 
 /// Fold the summary into a `serde_json::Value` suitable for embedding
@@ -265,7 +263,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg(not(feature = "nanos-tpm"))]
+    #[cfg(not(feature = "_tpm-any"))]
     fn probe_returns_none_when_feature_off() {
         // The scaffold cargo-check path should NOT pull
         // `wasmos-platform-nanos` — the fn returns None and the JSON
@@ -274,6 +272,12 @@ mod tests {
     }
 
     #[test]
+    // Deliberately gated on `nanos-tpm` alone (not `_tpm-any`).
+    // The assertion here — "syscall wrappers short-circuit and
+    // the summary is absent" — is Nanos-specific; the
+    // vtpm-software / hwtpm-userspace backends can succeed on
+    // this host (they don't depend on Nanos syscalls), so
+    // asserting "absent" under those features would be wrong.
     #[cfg(feature = "nanos-tpm")]
     fn probe_returns_absent_summary_on_non_nanos_hosts() {
         // Every current dev host / CI runner is not Nanos, so the

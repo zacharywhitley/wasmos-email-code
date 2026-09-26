@@ -33,21 +33,13 @@ pub trait TpmBackend: Send {
     /// Empty vec = no capabilities to publish (either because the
     /// backend is unavailable or because the probe returned no
     /// rows despite reporting availability).
-    #[cfg(any(
-        feature = "nanos-tpm",
-        feature = "vtpm-software",
-        feature = "hwtpm-userspace"
-    ))]
+    #[cfg(feature = "_tpm-any")]
     fn probe_rows(&self) -> Vec<wasmos_capability::Provider>;
 
     /// Condense to the boot-JSON summary shape. Called with the
     /// rows [`Self::probe_rows`] just produced so both entry
     /// points share a single probe pass on a real device.
-    #[cfg(any(
-        feature = "nanos-tpm",
-        feature = "vtpm-software",
-        feature = "hwtpm-userspace"
-    ))]
+    #[cfg(feature = "_tpm-any")]
     fn summarize(&self, rows: &[wasmos_capability::Provider]) -> TpmSummary;
 
     /// Feature-off fallback when the caller can't materialize

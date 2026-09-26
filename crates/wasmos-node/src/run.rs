@@ -7,17 +7,17 @@ use wasmos_delivery_boot::{run_boot, BootSummary, HttpManifestFetcher, ManifestF
 
 use crate::config::NodeConfig;
 use crate::platform::{self, INTENDED_RUNTIME, INTENDED_RUNTIME_VERSION};
-#[cfg(feature = "nanos-tpm")]
+#[cfg(feature = "_tpm-any")]
 use crate::providers::{build_provider_registry, registry_to_json};
-#[cfg(feature = "nanos-tpm")]
+#[cfg(feature = "_tpm-any")]
 use crate::tpm::probe_tpm_rows_and_summary;
 // `probe_tpm` is the summary-only entry point kept for backwards-compat
-// callers that don't need the raw rows. Under the `nanos-tpm` feature
-// `render_json` uses the combined `probe_tpm_rows_and_summary` above
-// (single probe → both halves), so `probe_tpm` is only reached on the
-// feature-off path (where it unconditionally returns `None`, mirroring
-// the pre-Task-#21 shape).
-#[cfg(not(feature = "nanos-tpm"))]
+// callers that don't need the raw rows. With any TPM backend feature
+// on, `render_json` uses the combined `probe_tpm_rows_and_summary`
+// above (single probe → both halves), so `probe_tpm` is only reached
+// on the feature-off path (where it unconditionally returns `None`,
+// mirroring the pre-Task-#21 shape).
+#[cfg(not(feature = "_tpm-any"))]
 use crate::tpm::probe_tpm;
 use crate::tpm::summary_to_json;
 
@@ -58,17 +58,19 @@ pub fn boot_from_env() -> Result<String, String> {
 /// operator watching the console can confirm the engine selection
 /// without shelling into the guest.
 ///
-/// When the `nanos-tpm` feature is enabled a `tpm` field is included,
-/// populated by [`probe_tpm_rows_and_summary`] — see
-/// [`crate::tpm::TpmSummary`] for the shape. Additionally, when the
-/// probe emits at least one provider row (i.e. `tpm.present == true`),
-/// a `providers` field lands beside `tpm` carrying the console-side
-/// equivalent of `SELECT provider_id, capability FROM
-/// "wasmos.providers.discovered"` — see [`crate::providers`] for the
-/// shape and Task #21's `wasmos-daemon` sibling for the runtime-side
-/// SQL-projection pattern this mirrors. When the feature is off, both
-/// fields are omitted entirely so a scaffold `cargo check` build
-/// produces the same JSON shape it always has.
+/// When any TPM backend feature is enabled (`nanos-tpm`,
+/// `vtpm-software`, or `hwtpm-userspace`) a `tpm` field is
+/// included, populated by [`probe_tpm_rows_and_summary`] — see
+/// [`crate::tpm::TpmSummary`] for the shape. Additionally, when
+/// the probe emits at least one provider row (i.e.
+/// `tpm.present == true`), a `providers` field lands beside `tpm`
+/// carrying the console-side equivalent of `SELECT provider_id,
+/// capability FROM "wasmos.providers.discovered"` — see
+/// [`crate::providers`] for the shape and Task #21's
+/// `wasmos-daemon` sibling for the runtime-side SQL-projection
+/// pattern this mirrors. When all TPM backend features are off,
+/// both fields are omitted entirely so a scaffold `cargo check`
+/// build produces the same JSON shape it always has.
 ///
 /// The `providers` field is gated on `tpm.present == true` (not just
 /// on the feature) — an "absent" probe returns zero rows, and emitting
@@ -104,7 +106,7 @@ pub fn render_json(summary: &BootSummary) -> String {
     // feeds the `tpm` field. Probing once (vs a `probe_tpm` +
     // `probe_tpm_rows_and_summary` pair) matters on real Nanos hosts
     // where each probe hits the CRB syscall wrappers.
-    #[cfg(feature = "nanos-tpm")]
+    #[cfg(feature = "_tpm-any")]
     if let Some((rows, tpm)) = probe_tpm_rows_and_summary() {
         // Unwrap on as_object_mut is safe — the `json!({..})` literal
         // above is always a JSON object.
@@ -127,7 +129,7 @@ pub fn render_json(summary: &BootSummary) -> String {
     // that only want the summary half) returns `None`, so neither field
     // lands. The scaffold `cargo check` build sees the same top-level
     // JSON shape as before this task.
-    #[cfg(not(feature = "nanos-tpm"))]
+    #[cfg(not(feature = "_tpm-any"))]
     if let Some(tpm) = probe_tpm() {
         value
             .as_object_mut()
@@ -266,7 +268,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(feature = "nanos-tpm"))]
+    #[cfg(not(feature = "_tpm-any"))]
     fn render_json_omits_tpm_field_when_feature_off() {
         // Scaffold path — no `wasmos-platform-nanos` dep pulled in,
         // and the JSON summary MUST NOT gain a `tpm` field. Downstream
@@ -284,6 +286,9 @@ mod tests {
     }
 
     #[test]
+    // Gated on `nanos-tpm` alone (see the sibling comment in
+    // crate::tpm::tests::probe_returns_absent_summary_on_non_nanos_hosts).
+    // The absent-shape assertion is Nanos-specific.
     #[cfg(feature = "nanos-tpm")]
     fn render_json_includes_absent_tpm_shape_on_non_nanos_hosts() {
         // Feature-on path — the JSON summary gains a `tpm` field. The
@@ -313,7 +318,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(feature = "nanos-tpm"))]
+    #[cfg(not(feature = "_tpm-any"))]
     fn render_json_omits_providers_field_when_feature_off() {
         // Task #21 sibling — the `providers` field lands in lockstep
         // with `tpm`. Feature-off means neither field is emitted. The
@@ -332,6 +337,11 @@ mod tests {
     }
 
     #[test]
+    // Gated on `nanos-tpm` alone — asserts that on a non-Nanos
+    // host the Nanos backend emits zero rows and the JSON drops
+    // the `providers` field. The userspace backends can succeed
+    // on this host and emit real rows, so gating on `_tpm-any`
+    // would flap the test.
     #[cfg(feature = "nanos-tpm")]
     fn render_json_omits_providers_field_when_probe_finds_no_rows() {
         // Feature-on but non-Nanos host (every dev / CI runner today) —

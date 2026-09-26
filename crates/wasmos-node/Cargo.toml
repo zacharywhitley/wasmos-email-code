@@ -75,6 +75,12 @@ tempfile = { workspace = true }
 
 [features]
 default = []
+# Internal umbrella feature — set automatically by any TPM backend
+# feature below. Shared JSON / probe code (crate::tpm's
+# `probe_tpm_rows_and_summary`, crate::run's `tpm` + `providers`
+# JSON fields, crate::providers) gates on this instead of listing
+# each backend feature everywhere. Never set directly.
+_tpm-any = []
 # When enabled, the node builds against the WasmtimeRuntimeProvider
 # variant of wasmos-runtime-provider. Off by default because
 # wasmtime's default feature set is a large dep — turning this on
@@ -90,6 +96,7 @@ wasmtime-engine = ["wasmos-runtime-provider/wasmtime"]
 # does not get pulled unnecessarily; on for every `just build-node`
 # release build so operators watching the console see the row.
 nanos-tpm = [
+    "_tpm-any",
     "dep:wasmos-platform-nanos",
     "wasmos-platform-nanos/nanos-syscall",
     # Task #21 sibling — the discovered TPM rows land in a local
@@ -104,6 +111,7 @@ nanos-tpm = [
 # emit provider rows into the local registry alongside the Nanos
 # backend when both features are on.
 vtpm-software = [
+    "_tpm-any",
     "dep:vtpm-wasm",
     "dep:wasmos-capability",
 ]
@@ -113,6 +121,7 @@ vtpm-software = [
 # the boot selector — real hardware wins over Nanos syscall +
 # software fallback.
 hwtpm-userspace = [
+    "_tpm-any",
     "dep:hwtpm-host",
     "dep:wasmos-capability",
 ]
