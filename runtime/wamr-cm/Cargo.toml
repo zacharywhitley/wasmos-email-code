@@ -50,6 +50,9 @@ wamr-cm-sdk = [
     "dep:wasmcm-ir",
     "dep:tokio",
     "dep:bytes",
+    # Roadmap §A1b Slice 1 — wasi_native module needs OS RNG for
+    # wasi:random's get-random-bytes / get-random-u64.
+    "dep:getrandom",
 ]
 
 # `sync-facade` — opt-in `SyncRuntime` + `SyncInstance` wrappers
@@ -97,6 +100,8 @@ wasmcm-ir = { path = "../../wasm-cm/crates/wasmcm-ir", optional = true }
 # don't need our macros.
 tokio = { workspace = true, features = ["sync", "rt"], optional = true }
 bytes = { workspace = true, optional = true }
+# Roadmap §A1b Slice 1 — wasi_native module needs OS RNG.
+getrandom = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }

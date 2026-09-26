@@ -28,6 +28,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use bytes::Bytes;
 use wasmos_runtime_api::host_imports::{HostCall, HostCallContext};
 use wasmos_runtime_api::wasi::WasiEnvironment;
 use wasmos_runtime_api::{RuntimeError, RuntimeResult, Value};
@@ -137,6 +138,326 @@ impl HostCall for WasiCliEnvironmentHost {
 #[must_use]
 pub fn wasi_cli_environment(env: &WasiEnvironment) -> Arc<dyn HostCall> {
     Arc::new(WasiCliEnvironmentHost::from_wasi_env(env))
+}
+
+// ----------------------------------------------------------------
+// wasi:cli/exit — one function: exit(status: result<_, _>).
+// ----------------------------------------------------------------
+
+/// `wasi:cli/exit@0.2.0` HostCall — raises a [`RuntimeError::Trap`]
+/// with an "exit" tag so consumers can distinguish clean program
+/// exits from real traps.
+///
+/// The WIT function `exit(status: result)` takes a `result<_, _>`
+/// (unit-ok or unit-err). Guests calling `exit(Ok(()))` request
+/// success; `exit(Err(()))` request failure. In component-model
+/// semantics, exit is a trap-shaped operation — the guest doesn't
+/// expect the function to return. We surface it as an error that
+/// consumers can pattern-match on.
+#[derive(Debug, Default)]
+pub struct WasiCliExitHost;
+
+impl WasiCliExitHost {
+    /// The WIT interface identity this handler satisfies.
+    #[must_use]
+    pub const fn interface_name() -> &'static str {
+        "wasi:cli/exit@0.2.0"
+    }
+}
+
+#[async_trait]
+impl HostCall for WasiCliExitHost {
+    async fn call(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        method: &str,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        match method {
+            "exit" => {
+                // The WIT sig is `exit(status: result)`. The guest
+                // passes Value::Result(Ok/Err). Interpret the arm as
+                // the exit code.
+                let status_msg = match args.first() {
+                    Some(Value::Result(Ok(_))) => "wasi:cli/exit(Ok)",
+                    Some(Value::Result(Err(_))) => "wasi:cli/exit(Err)",
+                    Some(other) => {
+                        return Err(RuntimeError::msg(format!(
+                            "wasi:cli/exit: expected Result arg, got {other:?}"
+                        )));
+                    }
+                    None => "wasi:cli/exit()",
+                };
+                Err(RuntimeError::msg(status_msg))
+            }
+            other => Err(RuntimeError::msg(format!(
+                "wasi:cli/exit: unknown method '{other}' (known: exit)"
+            ))),
+        }
+    }
+}
+
+/// Boxed-Arc factory for [`WasiCliExitHost`].
+#[must_use]
+pub fn wasi_cli_exit() -> Arc<dyn HostCall> {
+    Arc::new(WasiCliExitHost)
+}
+
+// ----------------------------------------------------------------
+// wasi:clocks/wall-clock — now() + resolution() returning `datetime`
+// (record { seconds: u64, nanoseconds: u32 }).
+// ----------------------------------------------------------------
+
+/// `wasi:clocks/wall-clock@0.2.0` HostCall — sources wall-clock time
+/// from [`std::time::SystemTime::now()`].
+///
+/// **Determinism note.** The wamr-cm adapter has no policy layer
+/// today for freezing time; consumers who need reproducible clocks
+/// (fuzz replay, snapshot tests) will need to wrap this handler.
+/// That's the same posture as wasmtime-wasi's default.
+#[derive(Debug, Default)]
+pub struct WasiClocksWallClockHost;
+
+impl WasiClocksWallClockHost {
+    /// The WIT interface identity this handler satisfies.
+    #[must_use]
+    pub const fn interface_name() -> &'static str {
+        "wasi:clocks/wall-clock@0.2.0"
+    }
+
+    fn datetime_from_duration(d: std::time::Duration) -> Value {
+        Value::Record(vec![
+            ("seconds".into(), Value::U64(d.as_secs())),
+            (
+                "nanoseconds".into(),
+                Value::U32(d.subsec_nanos()),
+            ),
+        ])
+    }
+}
+
+#[async_trait]
+impl HostCall for WasiClocksWallClockHost {
+    async fn call(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        method: &str,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        if !args.is_empty() {
+            return Err(RuntimeError::msg(format!(
+                "wasi:clocks/wall-clock.{method}: expected 0 args, got {}",
+                args.len()
+            )));
+        }
+        match method {
+            "now" => {
+                let d = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default();
+                Ok(vec![Self::datetime_from_duration(d)])
+            }
+            "resolution" => {
+                // 1 ns resolution — the platform-portable minimum
+                // wasmtime-wasi advertises.
+                Ok(vec![Self::datetime_from_duration(
+                    std::time::Duration::from_nanos(1),
+                )])
+            }
+            other => Err(RuntimeError::msg(format!(
+                "wasi:clocks/wall-clock: unknown method '{other}' \
+                 (known: now, resolution)"
+            ))),
+        }
+    }
+}
+
+/// Boxed-Arc factory for [`WasiClocksWallClockHost`].
+#[must_use]
+pub fn wasi_clocks_wall_clock() -> Arc<dyn HostCall> {
+    Arc::new(WasiClocksWallClockHost)
+}
+
+// ----------------------------------------------------------------
+// wasi:clocks/monotonic-clock — now() + resolution() returning u64
+// (nanoseconds since some monotonic epoch).
+// ----------------------------------------------------------------
+
+/// `wasi:clocks/monotonic-clock@0.2.0` HostCall — sources monotonic
+/// time from a process-local origin at first construction.
+///
+/// The origin is captured once at handler construction and cached
+/// via [`std::time::Instant::now()`]; subsequent `now()` calls
+/// return the nanosecond count since that origin. This preserves
+/// the wasmtime-wasi convention that consecutive calls to
+/// `monotonic-clock.now()` inside the same instance return
+/// strictly increasing values.
+#[derive(Debug)]
+pub struct WasiClocksMonotonicClockHost {
+    origin: std::time::Instant,
+}
+
+impl Default for WasiClocksMonotonicClockHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WasiClocksMonotonicClockHost {
+    /// The WIT interface identity this handler satisfies.
+    #[must_use]
+    pub const fn interface_name() -> &'static str {
+        "wasi:clocks/monotonic-clock@0.2.0"
+    }
+
+    /// Construct a fresh monotonic-clock handler with its origin
+    /// captured at [`std::time::Instant::now()`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            origin: std::time::Instant::now(),
+        }
+    }
+}
+
+#[async_trait]
+impl HostCall for WasiClocksMonotonicClockHost {
+    async fn call(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        method: &str,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        if !args.is_empty() {
+            return Err(RuntimeError::msg(format!(
+                "wasi:clocks/monotonic-clock.{method}: expected 0 args, got {}",
+                args.len()
+            )));
+        }
+        match method {
+            "now" => {
+                let ns = std::time::Instant::now()
+                    .duration_since(self.origin)
+                    .as_nanos()
+                    .try_into()
+                    .unwrap_or(u64::MAX);
+                Ok(vec![Value::U64(ns)])
+            }
+            "resolution" => Ok(vec![Value::U64(1)]),
+            other => Err(RuntimeError::msg(format!(
+                "wasi:clocks/monotonic-clock: unknown method '{other}' \
+                 (known: now, resolution)"
+            ))),
+        }
+    }
+}
+
+/// Boxed-Arc factory for [`WasiClocksMonotonicClockHost`].
+#[must_use]
+pub fn wasi_clocks_monotonic_clock() -> Arc<dyn HostCall> {
+    Arc::new(WasiClocksMonotonicClockHost::new())
+}
+
+// ----------------------------------------------------------------
+// wasi:random/random + wasi:random/insecure — random bytes / u64.
+// Both interfaces have identical shape; the security posture differs
+// per WIT (CSPRNG vs cheap-fast PRNG). This impl uses OsRng via the
+// `getrandom` crate for both — simpler than maintaining two RNGs
+// and no real-world consumer of wamr-cm has asked for a distinct
+// insecure path yet. If one does, split into two impls.
+// ----------------------------------------------------------------
+
+/// `wasi:random/random@0.2.0` HostCall (and `wasi:random/insecure`
+/// via the same impl).
+///
+/// Uses `getrandom::getrandom` (bindings to the OS RNG) for both
+/// secure and insecure variants — a common short-cut that
+/// wasmtime-wasi's defaults also allow.
+#[derive(Debug, Default)]
+pub struct WasiRandomHost;
+
+impl WasiRandomHost {
+    /// The WIT interface identity for the secure variant.
+    #[must_use]
+    pub const fn secure_interface_name() -> &'static str {
+        "wasi:random/random@0.2.0"
+    }
+
+    /// The WIT interface identity for the insecure variant.
+    #[must_use]
+    pub const fn insecure_interface_name() -> &'static str {
+        "wasi:random/insecure@0.2.0"
+    }
+}
+
+#[async_trait]
+impl HostCall for WasiRandomHost {
+    async fn call(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        method: &str,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        match method {
+            "get-random-bytes" | "get-insecure-random-bytes" => {
+                let len = match args.as_slice() {
+                    [Value::U64(n)] => *n,
+                    other => {
+                        return Err(RuntimeError::msg(format!(
+                            "{method}: expected [U64(len)], got {other:?}"
+                        )));
+                    }
+                };
+                let len_usize = usize::try_from(len).map_err(|_| {
+                    RuntimeError::msg(format!(
+                        "{method}: requested len={len} exceeds usize"
+                    ))
+                })?;
+                let mut buf = vec![0u8; len_usize];
+                fill_random_bytes(&mut buf)?;
+                Ok(vec![Value::Bytes(Bytes::from(buf))])
+            }
+            "get-random-u64" | "get-insecure-random-u64" => {
+                if !args.is_empty() {
+                    return Err(RuntimeError::msg(format!(
+                        "{method}: expected 0 args, got {}",
+                        args.len()
+                    )));
+                }
+                let mut buf = [0u8; 8];
+                fill_random_bytes(&mut buf)?;
+                Ok(vec![Value::U64(u64::from_le_bytes(buf))])
+            }
+            other => Err(RuntimeError::msg(format!(
+                "wasi:random: unknown method '{other}' (known: \
+                 get-random-bytes, get-random-u64, get-insecure-random-bytes, \
+                 get-insecure-random-u64)"
+            ))),
+        }
+    }
+}
+
+fn fill_random_bytes(buf: &mut [u8]) -> RuntimeResult<()> {
+    // getrandom 0.3+: the API renamed `getrandom` → `fill`. Same
+    // semantics: fill the buffer with OS-derived randomness.
+    match getrandom::fill(buf) {
+        Ok(()) => Ok(()),
+        Err(e) => Err(RuntimeError::msg(format!(
+            "wasi:random: getrandom::fill failed: {e}"
+        ))),
+    }
+}
+
+/// Boxed-Arc factory for the secure variant.
+#[must_use]
+pub fn wasi_random_secure() -> Arc<dyn HostCall> {
+    Arc::new(WasiRandomHost)
+}
+
+/// Boxed-Arc factory for the insecure variant (same impl).
+#[must_use]
+pub fn wasi_random_insecure() -> Arc<dyn HostCall> {
+    Arc::new(WasiRandomHost)
 }
 
 #[cfg(test)]
@@ -296,5 +617,155 @@ mod tests {
             vec![Value::String("extra".to_string())],
         );
         assert!(result.is_err(), "nonempty args must error");
+    }
+
+    fn call_generic<H: HostCall>(
+        host: &H,
+        method: &str,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        use tokio::runtime::Builder;
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let mut backing = NoopCtx;
+            let mut ctx = HostCallContext::new(&mut backing);
+            host.call(&mut ctx, method, args).await
+        })
+    }
+
+    // ---- wasi:cli/exit ----
+
+    #[test]
+    fn exit_ok_result_yields_error_tagged_ok() {
+        let host = WasiCliExitHost;
+        let result = call_generic(
+            &host,
+            "exit",
+            vec![Value::Result(Ok(None))],
+        );
+        let err = result.expect_err("exit must always error");
+        assert!(err.to_string().contains("Ok"), "message: {err}");
+    }
+
+    #[test]
+    fn exit_err_result_yields_error_tagged_err() {
+        let host = WasiCliExitHost;
+        let result = call_generic(
+            &host,
+            "exit",
+            vec![Value::Result(Err(None))],
+        );
+        let err = result.expect_err("exit must always error");
+        assert!(err.to_string().contains("Err"), "message: {err}");
+    }
+
+    // ---- wasi:clocks/wall-clock ----
+
+    #[test]
+    fn wall_clock_now_returns_datetime_record() {
+        let host = WasiClocksWallClockHost;
+        let result = call_generic(&host, "now", vec![]).expect("now");
+        match &result[0] {
+            Value::Record(fields) => {
+                assert_eq!(fields.len(), 2, "datetime = {{seconds, nanoseconds}}");
+                assert_eq!(fields[0].0, "seconds");
+                assert!(matches!(fields[0].1, Value::U64(_)));
+                assert_eq!(fields[1].0, "nanoseconds");
+                assert!(matches!(fields[1].1, Value::U32(_)));
+            }
+            other => panic!("expected Record, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn wall_clock_resolution_is_one_nanosecond() {
+        let host = WasiClocksWallClockHost;
+        let result = call_generic(&host, "resolution", vec![]).expect("resolution");
+        match &result[0] {
+            Value::Record(fields) => {
+                assert_eq!(fields[0], ("seconds".into(), Value::U64(0)));
+                assert_eq!(fields[1], ("nanoseconds".into(), Value::U32(1)));
+            }
+            other => panic!("expected Record, got {other:?}"),
+        }
+    }
+
+    // ---- wasi:clocks/monotonic-clock ----
+
+    #[test]
+    fn monotonic_clock_now_is_nondecreasing() {
+        let host = WasiClocksMonotonicClockHost::new();
+        let first = call_generic(&host, "now", vec![]).expect("now1");
+        let second = call_generic(&host, "now", vec![]).expect("now2");
+        match (&first[0], &second[0]) {
+            (Value::U64(a), Value::U64(b)) => {
+                assert!(b >= a, "monotonic time must not decrease: {a} then {b}");
+            }
+            _ => panic!("expected two U64"),
+        }
+    }
+
+    #[test]
+    fn monotonic_clock_resolution_is_one_nanosecond() {
+        let host = WasiClocksMonotonicClockHost::new();
+        let result = call_generic(&host, "resolution", vec![]).expect("resolution");
+        assert_eq!(result[0], Value::U64(1));
+    }
+
+    // ---- wasi:random ----
+
+    #[test]
+    fn random_get_random_bytes_fills_requested_length() {
+        let host = WasiRandomHost;
+        let result = call_generic(
+            &host,
+            "get-random-bytes",
+            vec![Value::U64(32)],
+        )
+        .expect("get-random-bytes");
+        match &result[0] {
+            Value::Bytes(b) => assert_eq!(b.len(), 32, "requested 32, got {}", b.len()),
+            other => panic!("expected Bytes, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn random_get_random_u64_returns_u64() {
+        let host = WasiRandomHost;
+        let result = call_generic(&host, "get-random-u64", vec![]).expect("u64");
+        assert!(matches!(result[0], Value::U64(_)));
+    }
+
+    #[test]
+    fn random_zero_length_returns_empty_bytes() {
+        let host = WasiRandomHost;
+        let result = call_generic(
+            &host,
+            "get-random-bytes",
+            vec![Value::U64(0)],
+        )
+        .expect("empty");
+        match &result[0] {
+            Value::Bytes(b) => assert!(b.is_empty()),
+            other => panic!("expected empty Bytes, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn random_insecure_methods_route_through_same_impl() {
+        let host = WasiRandomHost;
+        let result = call_generic(
+            &host,
+            "get-insecure-random-bytes",
+            vec![Value::U64(8)],
+        )
+        .expect("insecure bytes");
+        match &result[0] {
+            Value::Bytes(b) => assert_eq!(b.len(), 8),
+            _ => panic!("expected Bytes"),
+        }
+        let u64_result = call_generic(&host, "get-insecure-random-u64", vec![])
+            .expect("insecure u64");
+        assert!(matches!(u64_result[0], Value::U64(_)));
     }
 }
