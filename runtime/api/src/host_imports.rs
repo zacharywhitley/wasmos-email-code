@@ -165,6 +165,55 @@ pub trait HostCallCtxImpl {
         None
     }
 
+    /// Engine-independence arc Slice 4 — return the enclosing
+    /// call's deadline, if any is set. Default `None` = no
+    /// deadline plumbed.
+    ///
+    /// Adapters override to expose the deadline the caller passed
+    /// via [`crate::ExecutionLimits::execution_deadline`], adjusted
+    /// for wall-clock elapsed since the call started. Consumers
+    /// reach it via [`HostCallContext::deadline`] to make
+    /// deadline-aware decisions (short-circuit slow lookups,
+    /// return partial results, etc.) without observing the
+    /// adapter's specific timer/store type.
+    fn deadline(&self) -> Option<std::time::Instant> {
+        None
+    }
+
+    /// Engine-independence arc Slice 4 — cooperative cancellation
+    /// check. Default `false`. Adapters override to return `true`
+    /// when the enclosing call has been asked to stop
+    /// (e.g. epoch-callback yielded with a cancel decision, or
+    /// the consumer set a cancel flag on their state).
+    ///
+    /// Consumers reach it via [`HostCallContext::cancelled`] to
+    /// bail out cooperatively — return early with a partial /
+    /// empty result rather than continuing work the guest no
+    /// longer wants.
+    ///
+    /// # Cancellation model
+    ///
+    /// Intentionally minimal — a sync `bool` check, no future,
+    /// no CancellationToken. Adapters that want richer signalling
+    /// (Notify, Waker) build on top; the trait keeps the
+    /// engine-independent contract narrow enough that a
+    /// non-tokio adapter (WAMR, browser) can satisfy it.
+    fn cancelled(&self) -> bool {
+        false
+    }
+
+    /// Engine-independence arc Slice 4 — task identifier for
+    /// tracing / correlation. Default `None`.
+    ///
+    /// Adapters override to expose a stable u64 the caller can
+    /// join across log lines (typically derived from the
+    /// underlying async task or thread id). Consumers reach it
+    /// via [`HostCallContext::task_id`] to stamp their own trace
+    /// records.
+    fn task_id(&self) -> Option<u64> {
+        None
+    }
+
     /// Construct a host-produced value stream — a
     /// `stream<T>` handle the guest reads from. Values arrive via
     /// the supplied `producer` iterator; each yielded `Value` is
@@ -506,6 +555,39 @@ impl<'a> HostCallContext<'a> {
     /// ```
     pub fn consumer_state<T: 'static>(&mut self) -> Option<&mut T> {
         self.inner.consumer_state()?.downcast_mut::<T>()
+    }
+
+    /// Engine-independence arc Slice 4 — deadline for the
+    /// enclosing call, if any. See
+    /// [`HostCallCtxImpl::deadline`] for the adapter-side contract
+    /// and cancellation-model rationale. Consumers make
+    /// deadline-aware decisions (short-circuit slow lookups,
+    /// return partial results) without observing the adapter's
+    /// specific timer/store type.
+    ///
+    /// Every use of this method is a candidate friction-ledger
+    /// entry when the shape turns out insufficient (e.g. deadline
+    /// changes need to be observable). See
+    /// `docs/design/database-api/friction-ledger.md`.
+    pub fn deadline(&self) -> Option<std::time::Instant> {
+        self.inner.deadline()
+    }
+
+    /// Engine-independence arc Slice 4 — cooperative cancellation
+    /// check. See [`HostCallCtxImpl::cancelled`] for the
+    /// adapter-side contract. Returns `true` when the enclosing
+    /// call has been asked to stop; handler should bail out
+    /// early with a partial / empty result rather than continuing
+    /// work the guest no longer wants.
+    pub fn cancelled(&self) -> bool {
+        self.inner.cancelled()
+    }
+
+    /// Engine-independence arc Slice 4 — task identifier for
+    /// tracing / correlation. See [`HostCallCtxImpl::task_id`].
+    /// Stable u64 that can be joined across log lines.
+    pub fn task_id(&self) -> Option<u64> {
+        self.inner.task_id()
     }
 
     /// ADR-0029 Phase 6.22 — obtain a [`ReentryCapability`] bound to
