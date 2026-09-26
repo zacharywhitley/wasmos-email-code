@@ -161,12 +161,26 @@ impl_typed_host_for_wit_bridge!(BackendError);
 
 pub const KEY_BACKEND_IFACE: &str = "tegmentum:key-backend/key-backend@0.1.0";
 
-/// Build the `signature-mechanism` for a key algorithm's natural
+/// Build the `signature-mechanism` for a key algorithm's default
 /// signing mechanism (SHA-256 for RSA/ECDSA, pure EdDSA for
 /// Ed25519/Ed448).
+///
+/// The `SIG_MECH` env var overrides the RSA default:
+/// - `rsa-pkcs1` (default) → `SignatureMechanism::RsaPkcs1(Sha256)`
+/// - `rsa-pss`             → `SignatureMechanism::RsaPss(RsaPssParams { Sha256, Sha256, salt_len=32 })`
+///
+/// Non-RSA algorithms ignore `SIG_MECH`; the natural mechanism is
+/// used.
 pub fn build_mech(algo: &KeyAlgorithm) -> Option<SignatureMechanism> {
     match algo {
-        KeyAlgorithm::Rsa(_) => Some(SignatureMechanism::RsaPkcs1(DigestAlgorithm::Sha256)),
+        KeyAlgorithm::Rsa(_) => Some(match std::env::var("SIG_MECH").as_deref() {
+            Ok("rsa-pss") => SignatureMechanism::RsaPss(RsaPssParams {
+                digest: DigestAlgorithm::Sha256,
+                mgf1_digest: DigestAlgorithm::Sha256,
+                salt_len: 32,
+            }),
+            _ => SignatureMechanism::RsaPkcs1(DigestAlgorithm::Sha256),
+        }),
         KeyAlgorithm::Ec(_) => Some(SignatureMechanism::Ecdsa(DigestAlgorithm::Sha256)),
         KeyAlgorithm::Ed25519 | KeyAlgorithm::Ed448 => Some(SignatureMechanism::Eddsa),
         KeyAlgorithm::X25519 | KeyAlgorithm::X448 => None,
@@ -190,6 +204,21 @@ pub fn verify_signature(
             let mut verifier =
                 openssl::sign::Verifier::new(openssl::hash::MessageDigest::sha256(), &pubkey)
                     .context("verifier")?;
+            // If we signed with RSA-PSS, tell the verifier to use PSS
+            // padding (default is PKCS#1 v1.5 for RSA keys).
+            if matches!(algo, KeyAlgorithm::Rsa(_))
+                && std::env::var("SIG_MECH").as_deref() == Ok("rsa-pss")
+            {
+                verifier
+                    .set_rsa_padding(openssl::rsa::Padding::PKCS1_PSS)
+                    .context("set_rsa_padding PSS")?;
+                verifier
+                    .set_rsa_mgf1_md(openssl::hash::MessageDigest::sha256())
+                    .context("set_rsa_mgf1_md")?;
+                verifier
+                    .set_rsa_pss_saltlen(openssl::sign::RsaPssSaltlen::custom(32))
+                    .context("set_rsa_pss_saltlen")?;
+            }
             verifier.update(message)?;
             let ok = verifier.verify(signature).context("verify")?;
             if !ok {
