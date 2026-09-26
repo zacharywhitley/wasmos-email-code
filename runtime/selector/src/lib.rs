@@ -149,3 +149,38 @@ pub type SelectedSyncInstance = wasmos_runtime_wasmtime_v48::SyncInstance;
 #[cfg(all(feature = "sync-facade", feature = "wasmtime-lts"))]
 pub type SelectedSyncCrossInstanceHandle =
     wasmos_runtime_wasmtime_v48::SyncCrossInstanceHandle;
+
+// ------------------------------------------------------------------
+// Bridge-module re-exports — the ADR-0029 §6.5 selector-migration
+// arc's Slice 1 addition (docs/design/runtime-abstraction/
+// selector-migration-arc.md). Consumers of the sync/async host-call
+// bridge helpers reach for these via `wasmos_runtime_select::` so
+// they never name the adapter crate. Same shape/semantics as the
+// adapter's modules — the selector is a proper superset of the
+// adapter's public surface, matching what "sanctioned facade"
+// implies.
+//
+// A future WAMR/browser adapter would either expose modules under
+// these same names (preserving portability) or fire the same
+// missing-item compile error the SyncCrossInstanceHandle type
+// alias would. Behaviour is dictated by the adapter, not by these
+// re-exports.
+// ------------------------------------------------------------------
+
+/// Sync host-call installation helpers — mirror of the adapter's
+/// `sync_bridge` module. Consumers install `SyncHostCall`s onto a
+/// `HostImports` composite via
+/// `sync_bridge::install_stateless_host_call` etc.
+#[cfg(feature = "wasmtime-lts")]
+pub use wasmos_runtime_wasmtime_v48::sync_bridge;
+
+/// Async host-call installation helpers — mirror of the adapter's
+/// `async_bridge` module.
+#[cfg(feature = "wasmtime-lts")]
+pub use wasmos_runtime_wasmtime_v48::async_bridge;
+
+/// Core-module host-import installation helpers — for core-module
+/// (non-component) hosts that install `CoreImportFn`s onto a
+/// `CoreImports` composite.
+#[cfg(feature = "wasmtime-lts")]
+pub use wasmos_runtime_wasmtime_v48::core_import_bridge;
