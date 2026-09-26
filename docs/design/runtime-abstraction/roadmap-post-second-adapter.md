@@ -341,9 +341,13 @@ WASI-free workload).
 | Engine-independence | COMPLETE | `e2a4e121d..505c5c1df` |
 | Second-adapter Path A | COMPLETE | `866fac4d5..fc27707a8` |
 | Second-adapter Path B | Slice 0/1/2 landed | `1c4c62ed3`, `5c69b20f6`, `fc27707a8` |
-| WASI in wamr-cm (A1) | THIS ROADMAP OPENS | — |
+| WASI in wamr-cm (A1a) | OPEN — Slice 1 landed | See `wasi-on-wamr-cm-arc.md`; Slice 2+ pending |
+| WASI in wamr-cm (A1b) | Documented in A1a plan doc | Own arc opens after A1a Slice 3 |
 | Wasmcm-runtime import fix (A2) | COMPLETE | See `wasmcm-runtime-import-fix-arc.md` |
 | Consumer adapter flags (A3) | COMPLETE | See `adapter-flag-rollout-arc.md` |
 | ADR-0034 conformance audit (D1) | COMPLETE | See `adr-0034-conformance-audit-arc.md` |
-| Preemption / fuel / deadline (C1) | THIS ROADMAP OPENS | — |
-| Perf bench (D2) | THIS ROADMAP OPENS | — |
+| Path B browser adapter (B1/B2) | Slice 0/1/2 landed pre-roadmap | Slice 3+ blocked on infra per `second-adapter-path-b-arc.md` |
+| Preemption / fuel / deadline (C1) | DEFERRED — workload-triggered | Per roadmap §Tier C explicit deferral |
+| consumer_state HostImports (C2) | DEFERRED — workload-triggered | Per roadmap §Tier C explicit deferral |
+| Cross-instance sync reentry (C3) | DEFERRED — workload-triggered | Per roadmap §Tier C explicit deferral |
+| Perf bench (D2) | OPEN — Slice 0 plan doc | See `non-wasmtime-perf-bench-arc.md`; waits on A1a |
