@@ -511,6 +511,119 @@ pub fn default_wasi_imports(env: &WasiEnvironment) -> HostImports {
         )
 }
 
+/// Strip the trailing `@x.y.z` version suffix from a WIT interface
+/// name.
+///
+/// Returns `("wasi:cli/environment", Some("0.2.6"))` for
+/// `"wasi:cli/environment@0.2.6"`, or `(name, None)` for a name
+/// without an `@` suffix.
+///
+/// The suffix is the WIT canonical version tag (e.g. `@0.2.6`); the
+/// base is what we match against known WASI interfaces regardless of
+/// the specific preview2 point release.
+fn split_wit_version(iface: &str) -> (&str, Option<&str>) {
+    match iface.rfind('@') {
+        Some(idx) => (&iface[..idx], Some(&iface[idx + 1..])),
+        None => (iface, None),
+    }
+}
+
+/// Look up a wasmos-native default [`HostCall`] handler for a WASI
+/// preview2 interface, version-agnostic.
+///
+/// Roadmap-post-second-adapter §A1a Slice 3: matches by the base
+/// `wasi:namespace/name` prefix so a handler registered for
+/// `wasi:cli/environment@0.2.0` also services a guest that imports
+/// `wasi:cli/environment@0.2.6`. The WIT surface of a WASI preview2
+/// interface stays additive across `0.2.x` point releases — same
+/// functions, same shapes — so one impl services them all.
+///
+/// Returns `None` for a non-WASI interface, or for a WASI interface
+/// wamr-cm doesn't yet ship a native handler for (stdio, filesystem,
+/// sockets, http, io — those need resource-handle plumbing and land
+/// slice-by-slice under §A1b).
+///
+/// Used by wamr-cm's [`crate::sdk::instantiate`] to auto-inject WASI
+/// defaults when a consumer passes an [`WasiEnvironment`] via
+/// `ExecutionContext::with_wasi` but does not manually register the
+/// preview2 interfaces themselves. Matches wasmtime-wasi's
+/// `add_to_linker_async` posture.
+#[must_use]
+pub fn default_wasi_import_for(
+    iface: &str,
+    env: &WasiEnvironment,
+) -> Option<Arc<dyn HostCall>> {
+    let (base, _version) = split_wit_version(iface);
+    match base {
+        "wasi:cli/environment" => Some(wasi_cli_environment(env)),
+        "wasi:cli/exit" => Some(wasi_cli_exit()),
+        "wasi:clocks/wall-clock" => Some(wasi_clocks_wall_clock()),
+        "wasi:clocks/monotonic-clock" => Some(wasi_clocks_monotonic_clock()),
+        "wasi:random/random" => Some(wasi_random_secure()),
+        "wasi:random/insecure" => Some(wasi_random_insecure()),
+        _ => None,
+    }
+}
+
+/// Roadmap-post-second-adapter §A1a Slice 3 — return a stub
+/// [`HostCall`] that traps on invocation with a "not yet implemented"
+/// message tagged by interface name.
+///
+/// Used to satisfy the instantiation-time import wall for WASI
+/// interfaces this crate does not yet host natively (stdio,
+/// filesystem, sockets, http, io — the resource-handle-plumbing
+/// tranche). A guest that imports one of these interfaces WITHOUT
+/// calling any of its functions during the smoke path can still
+/// instantiate. If the guest actually invokes a stub method, the
+/// trap surfaces the gap loudly rather than a silent no-op.
+///
+/// Combined with [`default_wasi_import_for`], the caller can register
+/// a real handler where one exists and a stub otherwise. The two-tier
+/// scheme lets the vtpm-wasm smoke instantiate today (its
+/// wasi-preview1 adapter never calls e.g. `wasi:cli/stderr#get-stderr`
+/// during the exercised export path) while keeping the invocation
+/// wall in place for interfaces we haven't real-implemented yet.
+#[must_use]
+pub fn wasi_stub_for(iface: &str) -> Arc<dyn HostCall> {
+    Arc::new(WasiStubHost {
+        interface: iface.to_string(),
+    })
+}
+
+/// Trap-on-invocation stub — see [`wasi_stub_for`].
+#[derive(Debug)]
+struct WasiStubHost {
+    interface: String,
+}
+
+#[async_trait]
+impl HostCall for WasiStubHost {
+    async fn call(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        method: &str,
+        _args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        Err(RuntimeError::msg(format!(
+            "wamr-cm: WASI interface {}#{method} is not yet implemented \
+             natively; roadmap-post-second-adapter §A1b lands the \
+             resource-handle plumbing slice-by-slice. File a friction-\
+             ledger entry if your workload needs it.",
+            self.interface,
+        )))
+    }
+}
+
+/// Version-agnostic predicate: true iff `iface` names a WASI
+/// interface (its base is `wasi:*`). Used by the auto-injection path
+/// in `sdk::instantiate` to decide whether an unregistered import is
+/// eligible for a stub fallback.
+#[must_use]
+pub fn is_wasi_interface(iface: &str) -> bool {
+    let (base, _) = split_wit_version(iface);
+    base.starts_with("wasi:")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -819,6 +932,87 @@ mod tests {
         // Slice 3 will add a public accessor for interface names;
         // for now the smoke is: construction is infallible.
         let _ = imports; // consume the value to prove no panic.
+    }
+
+    // ---- default_wasi_import_for (Slice 3 version-agnostic lookup) ----
+
+    #[test]
+    fn default_wasi_import_for_matches_known_bases_at_any_version() {
+        let env = WasiEnvironment::sandboxed();
+        // Slice-1 canonical version.
+        assert!(default_wasi_import_for("wasi:cli/environment@0.2.0", &env).is_some());
+        // Point-release ahead — same base, later `@x.y.z`.
+        assert!(default_wasi_import_for("wasi:cli/environment@0.2.6", &env).is_some());
+        // No version suffix at all (defensive; the WIT canonical
+        // form always includes one but adapters shouldn't crash on
+        // a bare interface name).
+        assert!(default_wasi_import_for("wasi:cli/environment", &env).is_some());
+        // Other Slice-1/2 bases.
+        assert!(default_wasi_import_for("wasi:cli/exit@0.2.6", &env).is_some());
+        assert!(default_wasi_import_for("wasi:clocks/wall-clock@0.2.6", &env).is_some());
+        assert!(
+            default_wasi_import_for("wasi:clocks/monotonic-clock@0.2.6", &env).is_some()
+        );
+        assert!(default_wasi_import_for("wasi:random/random@0.2.6", &env).is_some());
+        assert!(default_wasi_import_for("wasi:random/insecure@0.2.6", &env).is_some());
+    }
+
+    #[test]
+    fn default_wasi_import_for_returns_none_for_unimplemented_wasi() {
+        let env = WasiEnvironment::sandboxed();
+        // Not yet natively implemented — resource-handle plumbing.
+        assert!(default_wasi_import_for("wasi:cli/stderr@0.2.6", &env).is_none());
+        assert!(default_wasi_import_for("wasi:io/streams@0.2.6", &env).is_none());
+        assert!(default_wasi_import_for("wasi:filesystem/types@0.2.6", &env).is_none());
+    }
+
+    #[test]
+    fn default_wasi_import_for_returns_none_for_non_wasi() {
+        let env = WasiEnvironment::sandboxed();
+        assert!(default_wasi_import_for("tegmentum:tpm/lifecycle@0.1.0", &env).is_none());
+        assert!(default_wasi_import_for("some-other:iface@1.0.0", &env).is_none());
+    }
+
+    #[test]
+    fn is_wasi_interface_matches_any_wasi_namespace() {
+        assert!(is_wasi_interface("wasi:cli/stderr@0.2.6"));
+        assert!(is_wasi_interface("wasi:io/streams@0.2.6"));
+        assert!(is_wasi_interface("wasi:filesystem/types"));
+        assert!(!is_wasi_interface("tegmentum:tpm/lifecycle@0.1.0"));
+        assert!(!is_wasi_interface("wasm:core"));
+        assert!(!is_wasi_interface(""));
+    }
+
+    #[test]
+    fn wasi_stub_traps_on_any_method_invocation() {
+        let stub = wasi_stub_for("wasi:cli/stderr@0.2.6");
+        // The stub's `call` is `async`; hop through the same helper
+        // the earlier tests use.
+        use tokio::runtime::Builder;
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        let result = rt.block_on(async {
+            let mut backing = NoopCtx;
+            let mut ctx = HostCallContext::new(&mut backing);
+            stub.call(&mut ctx, "get-stderr", vec![]).await
+        });
+        let err = result.expect_err("stub must trap");
+        let msg = err.to_string();
+        assert!(msg.contains("wasi:cli/stderr@0.2.6"), "message: {msg}");
+        assert!(msg.contains("get-stderr"), "message: {msg}");
+    }
+
+    #[test]
+    fn split_wit_version_extracts_suffix_when_present() {
+        assert_eq!(
+            split_wit_version("wasi:cli/environment@0.2.6"),
+            ("wasi:cli/environment", Some("0.2.6"))
+        );
+        assert_eq!(
+            split_wit_version("wasi:cli/environment"),
+            ("wasi:cli/environment", None)
+        );
+        // Namespaced iface without version.
+        assert_eq!(split_wit_version("foo:bar/baz"), ("foo:bar/baz", None));
     }
 
     #[test]

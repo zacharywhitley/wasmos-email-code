@@ -1180,7 +1180,7 @@ pub(crate) async fn instantiate(
     // that survives the mpsc hop. Vec is convenient because we
     // don't require map-lookup on the worker side — the worker
     // iterates for provider-id assignment + method-list matching.
-    let host_imports: Vec<(String, Arc<dyn HostCall>)> = context
+    let mut host_imports: Vec<(String, Arc<dyn HostCall>)> = context
         .host_imports
         .iter()
         .map(|(iface, handler)| (iface.to_string(), handler.clone()))
@@ -1198,6 +1198,46 @@ pub(crate) async fn instantiate(
     // as the pre-Slice-1 behaviour where `context.wasi` was silently
     // dropped.
     let wasi_env = context.wasi.clone();
+    // Roadmap-post-second-adapter §A1a Slice 3: when the caller
+    // provides a WasiEnvironment via `.with_wasi(...)`, auto-inject
+    // wasmos-native preview2 WASI HostCallbacks for any WASI
+    // interface the guest imports that the caller has NOT already
+    // registered. Mirrors wasmtime-wasi's `add_to_linker_async`
+    // posture: preview1 core imports come from wamrx's own
+    // `set_wasi_context` (already wired in Slice 2), preview2
+    // component imports come from this adapter's `wasi_native`
+    // handlers. Matching is version-agnostic so a handler defined
+    // at `@0.2.0` also services a `@0.2.6` guest — the WIT surface
+    // stays additive across preview2 point releases.
+    if let Some(ref env_ref) = wasi_env {
+        let already_registered: std::collections::HashSet<String> = host_imports
+            .iter()
+            .map(|(iface, _)| iface.clone())
+            .collect();
+        for guest_iface in &wc.imported_instance_names {
+            if already_registered.contains(guest_iface) {
+                continue;
+            }
+            // Real native handler wins where we have one.
+            if let Some(handler) =
+                crate::wasi_native::default_wasi_import_for(guest_iface, env_ref)
+            {
+                host_imports.push((guest_iface.clone(), handler));
+                continue;
+            }
+            // Trap-on-invocation stub for every OTHER wasi:* interface
+            // the guest imports. Lets the guest instantiate today; if
+            // the guest actually calls a stubbed method the trap
+            // surfaces the gap loudly (see `wasi_stub_for`). Non-WASI
+            // interfaces are the caller's responsibility — no stub.
+            if crate::wasi_native::is_wasi_interface(guest_iface) {
+                host_imports.push((
+                    guest_iface.clone(),
+                    crate::wasi_native::wasi_stub_for(guest_iface),
+                ));
+            }
+        }
+    }
     // Capture the tokio runtime handle NOW (caller side, still in
     // async context) so the worker's dispatch closures can enter
     // it later. If the caller isn't inside a tokio runtime, this

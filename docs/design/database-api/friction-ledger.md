@@ -357,11 +357,68 @@ categories added only when an entry genuinely does not fit.
 - **Frequency:** 1 (but likely to recur — most real wasmos
   workloads use WASI).
 - **Date filed:** 2026-09-26 evening.
-- **Status:** DOCUMENTED as an architectural gap. The
-  vtpm-wasm feature-flag scaffolding
-  (`tpm-wasm/vtpm-wasm/Cargo.toml`
-  `adapter-wasmtime-lts` / `adapter-wamr-cm`) lands so a future
-  wamr-cm-WASI arc's completion instantly enables the swap.
+- **Status:** PARTIALLY CLOSED (2026-09-26, roadmap-post-second-
+  adapter §A1a Slice 3 + §A1b). A1b Slices 1-3 shipped
+  wasmos-native handlers for 6 preview2 WASI interfaces
+  (`wasi:cli/environment`, `wasi:cli/exit`, `wasi:clocks/wall-
+  clock`, `wasi:clocks/monotonic-clock`, `wasi:random/random`,
+  `wasi:random/insecure`) plus a `default_wasi_imports` bundle.
+  A1a Slice 3 added version-agnostic auto-injection: when
+  `ExecutionContext::with_wasi(...)` is set, `sdk::instantiate`
+  walks the guest's `imported_instance_names` and auto-registers
+  real handlers (where one exists, at any `@0.2.x` version) plus
+  trap-on-invocation stubs for every other `wasi:*` interface.
+  The MissingImport wall is closed for vtpm-wasm; the smoke now
+  reaches instantiation and surfaces the SEPARATE
+  wamr-cm-host cross-module CoreFunc gap (see next entry).
+  Full closure blocked on §A1b remaining preview2 tranche —
+  `wasi:cli/stdin`, `stdout`, `stderr`, `wasi:io/*`,
+  `wasi:filesystem/*` — which each need resource-handle plumbing.
+
+### wamr-cm-host doesn't wire cross-module CoreFunc imports
+
+- **Category:** Adapter capability gap in wamr-cm-host layer,
+  independent of the wasi-on-wamr-cm arc.
+- **Consumer:** vtpm-wasm smoke on wamr-cm (surfaced 2026-09-26
+  after roadmap A1a Slice 3 closed the MissingImport wall).
+- **Location:** `wasm-cm/hosts/wamr-cm/src/host_engine_impl.rs`
+  around line 327, the `WamrFunctionRef::Sdk` arm inside
+  `HostEngine::instantiate`.
+- **Concept exposed:** classic component-model composition: one
+  core module's export is another core module's import. Real
+  cargo-component-produced components pre-compose the
+  wasi-preview1 adapter, so libtpms's `wasi_snapshot_preview1.*`
+  imports get bound to the adapter module's already-instantiated
+  exports via `ExternBinding::CoreFunc(fh)` where `fh` points to
+  a `WamrFunctionRef::Sdk`. wasmcm-runtime hands wamr-cm-host
+  the composed import list; wamr-cm-host rejects with
+  `UnsupportedFeature`.
+- **Operation attempted:** `runtime.instantiate(component, ctx)`
+  on a pre-composed preview2 component whose internal wiring
+  binds core imports to core exports.
+- **Result:**
+  `Internal("engine: unsupported feature: instantiate:
+  ExternBinding::CoreFunc references a WAMR-side exported
+  function (WamrFunctionRef::Sdk); passing an already-instantiated
+  func as an import is not wired. Use create_host_func for
+  host-supplied closures.")`
+- **Consequence:** vtpm-wasm smoke on wamr-cm cannot reach the
+  first export call. Blocks A1a Slice 3's end-to-end goal
+  independent of any WASI work.
+- **Candidate abstraction:** wamr-cm-host mints a native thunk
+  per Sdk-backed CoreFunc import that trampolines into
+  `wasm_runtime_call_wasm_a` on the source instance. Analogous
+  to wasmtime's `Instance::linker` composition semantics but at
+  the raw WAMR embedder level. Non-trivial — the thunk must
+  translate between the two call frames' cell layouts. Own arc,
+  probably 2-3 slices.
+- **Frequency:** 1 today; will recur for every cargo-component-
+  produced component running through wamr-cm.
+- **Date filed:** 2026-09-26 evening (post-A1a Slice 3 landing).
+- **Status:** DOCUMENTED. Blocks A1a Slice 3 end-to-end
+  completion. Not a WASI problem — the WASI-on-wamr-cm work is
+  now infrastructure-complete for what the wamr-cm-host layer
+  can accept.
   which passes `heap_size = 64 * 1024` (exactly 1 wasm page) to
   `wasm_runtime_instantiate`. WAMR allocates that heap INSIDE
   the app's linear memory; when the guest's declared initial
