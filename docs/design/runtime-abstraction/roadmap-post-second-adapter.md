@@ -346,7 +346,7 @@ WASI-free workload).
 | Engine-independence | COMPLETE | `e2a4e121d..505c5c1df` |
 | Second-adapter Path A | COMPLETE | `866fac4d5..fc27707a8` |
 | Second-adapter Path B | Slice 0/1/2 landed | `1c4c62ed3`, `5c69b20f6`, `fc27707a8` |
-| WASI in wamr-cm (A1a) | OPEN — Slices 0/1/2 landed | See `wasi-on-wamr-cm-arc.md`; end-to-end real-guest fixture requires A1b, which is now landing in parallel |
+| WASI in wamr-cm (A1a) | OPEN — Slices 0/1/2 landed + Slice 3 auto-injection + version-agnostic dispatch + trap-stubs | See `wasi-on-wamr-cm-arc.md`; MissingImport wall closed for vtpm-wasm; end-to-end blocked on the wamr-cm-host cross-module `CoreFunc/Sdk` gap (new friction-ledger entry) which is orthogonal to WASI |
 | WASI in wamr-cm (A1b) | OPEN — Slices 1/2/3 landed | 6 preview2 interfaces shipped (cli/{environment,exit}, clocks/{wall,monotonic}, random/{secure,insecure}) + `default_wasi_imports` bundle; remaining preview2 interfaces (cli/std{in,out,err}, filesystem/*, sockets/*, http/*, io/*) need resource-handle plumbing |
 | Wasmcm-runtime import fix (A2) | COMPLETE | See `wasmcm-runtime-import-fix-arc.md` |
 | Consumer adapter flags (A3) | COMPLETE | See `adapter-flag-rollout-arc.md` |

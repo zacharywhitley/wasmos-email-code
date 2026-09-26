@@ -164,6 +164,24 @@ interface implementation).
   vtpm-wasm smoke test. Debug what fails, close the last gaps.
   Update friction-ledger "wamr-cm doesn't ship WASI" entry
   status.
+  - **Sub-slice 3a (LANDED 2026-09-26, commit `476a87643`):**
+    version-agnostic WASI dispatch (`default_wasi_import_for`
+    matches base names across `@0.2.x` point releases) +
+    auto-injection in `sdk::instantiate` when `wasi_env.is_some()`
+    + trap-on-invocation stubs (`wasi_stub_for`) for `wasi:*`
+    interfaces without a native handler yet. Vtpm-wasm smoke now
+    clears the MissingImport wall and advances to the
+    `wamr-cm-host` cross-module `CoreFunc/Sdk` gap
+    (see friction-ledger entry
+    "wamr-cm-host doesn't wire cross-module CoreFunc imports").
+    That gap is orthogonal to WASI and blocks 3b.
+  - **Sub-slice 3b (BLOCKED on the CoreFunc/Sdk gap):**
+    end-to-end vtpm-wasm smoke green through wamr-cm. Requires
+    wamr-cm-host to wire `ExternBinding::CoreFunc(fh)` bindings
+    whose `fh` points to a `WamrFunctionRef::Sdk` (a module's
+    export used as another module's import) — a wamrx thunking
+    layer around `wasm_runtime_call_wasm_a`. Own arc when it
+    opens.
 - **Slice 4 — A1b arc opens.** Native HostCallback dispatch
   for each preview2 interface, one at a time, in the order the
   real consumer workloads demand.
