@@ -13,8 +13,8 @@ afternoon landing:
    verification. Second-adapter falsification (§25) split into
    its own arc.
 
-6. **Second-adapter arc COMPLETE**
-   (`866fac4d5`..`e923e9ba0`). **§25 Test E falsified
+6. **Second-adapter arc COMPLETE + wamr-cm consumer-ready**
+   (`866fac4d5`..`ff2fe2cdf`). **§25 Test E falsified
    quantitatively**: `runtime/wamr-cm/tests`
    `slice3_import_free_roundtrip` executes a real component-model
    call through `wamrx` + `wasmcm-runtime` +
@@ -26,17 +26,45 @@ afternoon landing:
    variant. **All 6 Slice-4 divergences closed** (`9e9d88fc0`
    error mapping + wasmparser import walk, `1ac676714`
    WASI-taxonomy conformance-side, `e923e9ba0` memory.grow
-   initial-size question — turned out wasmcm-runtime allocates
-   +1 page during instantiation for canonical-ABI scratch,
-   both allocation shapes are spec-legal, check relaxed to
-   accept both). Toolchain fix: `scripts/wamr-env.sh` unwedges
-   wamrx-sys + WAMR cmake on Apple Silicon.
+   initial-size question — root-cause traced to
+   `wasm-cm/hosts/wamr-cm`'s embedder `heap_size = 64 * 1024`
+   default (`7c36ed14d`); both allocation shapes are
+   spec-legal, check relaxed to accept both). Toolchain fix:
+   `scripts/wamr-env.sh` unwedges wamrx-sys + WAMR cmake on
+   Apple Silicon.
+
+   **HostImports plumbing** (`aae346e63`, second-adapter arc
+   post-closure) — the Slice-3-deferred item lands. Guest
+   components with imports now execute end-to-end through
+   wamr-cm; marshal covers primitives + string + list + record
+   + tuple + option + result + enum + flags + variant. Test:
+   `run(3) → U32(103)` through an `example:host/echo/bump`
+   handler. Recon Risk #1 worked around by calling
+   `Runtime::instantiate_with_imports` directly.
+
+   **Sync-facade for wamr-cm** (`ff2fe2cdf`) — `SyncRuntime` +
+   `SyncInstance` mirror v48's block-on shape.
+   `wasmos-runtime-select`'s `sync-facade` feature now works
+   with `wamr-cm` too — `SelectedSyncRuntime` swap to wamr-cm
+   is now viable for any sync consumer. Compile_error
+   alternation widened; new `sync_facade_roundtrip` test
+   proves plain-sync caller works.
+
+   **ADR-0034 capability-taxonomy** (`b9189379a`) — codifies
+   the convention adapters SHOULD declare unshipped
+   capabilities absent + return `CapabilityUnavailable`;
+   consumers accept both variants where either legitimately
+   answers. Precedent + resolution for friction-ledger entry #5.
 
    Consumer-level cross-adapter smoke (e.g. vtpm-wasm on
-   wamr-cm) still deferred pending HostImports plumbing +
-   sync-facade support in wamr-cm — both intentional Slice-3
-   scope decisions, filed as follow-on candidates rather than
-   under this arc.
+   wamr-cm) now enabled by the HostImports + sync-facade
+   landings.
+
+7. **Second-adapter Path B arc OPEN** (plan doc `1c4c62ed3`).
+   Browser adapter via `wit-js-bindgen` (wasmos-native
+   successor to jco) + vela-wasm SDK. Slice 0 plan doc landed
+   with 7 open architectural questions catalogued. Multi-week
+   execution deferred.
 
 Below: 2026-09-26 (afternoon) snapshot.
 
