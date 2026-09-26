@@ -116,6 +116,21 @@ fn boot_smoke_survives_missing_tpm() -> Result<()> {
         Some("absent"),
         "expected tpm.health == \"absent\" when no CRB device attached; summary was {summary}"
     );
+    // Slice-5 fix (`b8063ece9`) — when `select_backend()` finds no
+    // available backend, the fallback returns `TpmSummary::absent()`
+    // whose `engine: None` serialises as JSON `null`. The pre-Slice-5
+    // shape lied by stamping `engine = "nanos-crb"` regardless of
+    // which backends were compiled in. Test both assertions:
+    //   1. engine field IS present (not missing keys)
+    //   2. engine field IS null (not a fabricated backend name)
+    let engine = tpm
+        .get("engine")
+        .ok_or_else(|| anyhow!("tpm.engine field missing; summary was {summary}"))?;
+    assert!(
+        engine.is_null(),
+        "expected tpm.engine == null when no CRB device attached (Slice-5 \
+         fallback contract); got {engine:?}; summary was {summary}"
+    );
     // Task-#21 sibling closure — the `providers` field is gated on
     // `tpm.present == true`. With no CRB device the probe emits zero
     // rows, so wasmos-node's `render_json` omits the field entirely
@@ -732,6 +747,12 @@ fn assert_boot_summary_tpm_present(summary: &serde_json::Value) -> Result<()> {
     expect_str(&["tpm", "interface"], "crb")?;
     expect_num(&["tpm", "provider_count"], 5)?;
     expect_str(&["tpm", "provider_id"], "citadel-tpm2-nanos-crb")?;
+    // Slice-1 field added to TpmSummary — pins that the boot-time
+    // backend selector (`crate::tpm_backend::select_backend`) picked
+    // the Nanos syscall backend, not the vtpm-software or
+    // hwtpm-userspace fallbacks. A drift here would silently mean a
+    // real Nanos host boot picked the wrong backend at runtime.
+    expect_str(&["tpm", "engine"], "nanos-crb")?;
 
     // manufacturer is vendor-tag-dependent — swtpm's default is "IBM"
     // today, but the assertion is only that discovery succeeded (i.e.

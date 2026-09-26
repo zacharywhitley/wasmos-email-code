@@ -189,8 +189,42 @@ green (no features) and preserves the existing test shape.
   boot summary path — expects `engine: Some("vtpm-software")` +
   `present: true` + `provider_count > 0`.
 
+## Status (2026-09-26)
+
+**COMPLETE.** All 5 slices landed + 2 follow-on refinements.
+
+| Slice | Commit | Notes |
+|---|---|---|
+| 0 (this doc) | `be634ffa8` | Design + task tracker |
+| 1 (trait + Nanos backend) | `9ceba5dae` | `TpmBackend` trait + `NanosSyscallBackend` + `TpmSummary.engine` field |
+| 3 (VtpmSoftware) | `bc61fcd7a` | `VtpmSoftwareBackend` via vtpm-wasm + libtpms; discovery walks env / `$HOME/git/libtpms-wasm/dist/` / cwd. Trust: `SoftwareBacked + ExtractableKey + Ephemeral` |
+| 4 (HwtpmUserspace) | `ef8698e7f` | `HwtpmUserspaceBackend` via hwtpm-host + `LinuxTpmDevice` + hwtpm-wasm cdylib. Trust: `HardwareBacked + NonExtractableKey + Attestable + Persistent` |
+| 5 (wiring) | `b8063ece9` | Internal `_tpm-any` umbrella feature (all three backend features imply it) so shared JSON / probe code gates on "any TPM backend" instead of listing each disjunction. Fixed a fallback-path lie (was tagging `engine=nanos-crb` regardless of features; now `None` when absent). |
+
+Note: Slice 2 was skipped in numbering — Slice 1's commit rolled the `TpmSummary` extension into the same landing.
+
+### Post-arc refinements
+
+| Commit | What |
+|---|---|
+| `bb9aafd3e` | `wasmos-platform-nanos`: cast at `libc::syscall` boundary (Linux `c_long` vs Darwin `c_int`) + gate real dispatch to `target_os = "linux"`. `wasmos-node --features nanos-tpm` now compiles + tests on macOS dev hosts. |
+| `db15dfee0` | `WASMOS_TPM_PREFER` honored — values `hwtpm`/`nanos`/`vtpm` try that backend first (fall through on miss); `none` short-circuits to `None` (forces absent-summary path for tests). Env-mutating tests take a shared `crate::test_env::ENV_LOCK` mutex for parallel safety. |
+| `331c1338d` | 4 wasmos-internal harnesses (`vtpm-wasm`, `hwtpm-host`, `pkcs11-bridge/harness`, `pkcs11-gateway-adapter/harness`) migrated from direct `wasmos-runtime-wasmtime-v48` deps onto `wasmos-runtime-select`'s `SelectedRuntime` / `SelectedSyncRuntime` / `SelectedSyncInstance` type aliases. Confirms the ADR-0029 §6.5 gate (`d62768277`) does its job. |
+
+### Feature × host matrix
+
+Full lib test matrix green: default (19), `nanos-tpm` (24), `vtpm-software` (22), `hwtpm-userspace` (22), all three (24).
+
+| Feature | Compiles on macOS | Compiles on Linux | Real hardware needed |
+|---|---|---|---|
+| default (no TPM) | yes | yes | no |
+| `nanos-tpm` | yes (dispatches to NotSupported stub) | yes (real syscall dispatch) | on Nanos only |
+| `vtpm-software` | yes | yes | no (needs built libtpms component in the discovery path) |
+| `hwtpm-userspace` | yes (discovery returns None: no `/dev/tpmrm0`) | yes | `/dev/tpmrm0` + hwtpm-wasm cdylib |
+
 ## Cross-references
 
 - Consolidated TPM crates: [tpm-wasm-consolidation.md](tpm-wasm-consolidation.md)
 - ADR-0029 migration: [runtime-abstraction/tpm-pkcs11-adr-0029-audit.md](runtime-abstraction/tpm-pkcs11-adr-0029-audit.md)
 - Nested-vendor pattern (libtpms build): [nested-native-vendor-pattern.md](nested-native-vendor-pattern.md)
+- Boot-integration coverage: `tests/nanos-boot-integration/tests/boot_smoke.rs` (asserts `tpm.engine == "nanos-crb"` on the golden path + `tpm.engine == null` on the no-TPM path)
