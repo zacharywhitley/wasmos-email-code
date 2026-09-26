@@ -467,4 +467,268 @@ mod sdk_tests {
             }
         }
     }
+
+    /// Divergence-#6 diagnostic (Slice 4 friction-ledger entry #6):
+    /// determine whether wamr-cm's `memory.grow` divergence is a
+    /// general arg-passing/return bug or a `memory.grow`-specific
+    /// upstream issue.
+    ///
+    /// Fixture: `double(param i32) -> i32` returning `param * 2`.
+    /// If the return path works generally, we'll see U32(6) from
+    /// `double(3)`. If not, we'll see something else (echoed arg,
+    /// zero, etc.) which classifies #6 as a general marshal bug
+    /// instead of memory.grow-specific.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn diag_param_dependent_return_works_in_general() {
+        let component_wat = r#"
+            (component
+              (core module $m
+                (func (export "double-core") (param i32) (result i32)
+                  local.get 0
+                  i32.const 2
+                  i32.mul))
+              (core instance $m_inst (instantiate $m))
+              (func (export "double") (param "n" u32) (result u32)
+                (canon lift (core func $m_inst "double-core")))
+            )
+        "#;
+        let component_bytes =
+            wat::parse_str(component_wat).expect("wat parses");
+        let rt = WamrCmRuntime::try_new().expect("wamr-cm init");
+        let compiled = rt
+            .compile_component(
+                ComponentSource::Bytes {
+                    bytes: bytes::Bytes::from(component_bytes),
+                    name: Some("diag-double".to_string()),
+                },
+                CompileOptions::default(),
+            )
+            .await
+            .expect("compile");
+        let mut inst = rt
+            .instantiate(&compiled, ExecutionContext::new())
+            .await
+            .expect("instantiate");
+        let out = inst
+            .call_export("double", &[wasmos_runtime_api::Value::U32(3)])
+            .await
+            .expect("call_export succeeds");
+        // The precise Value variant that comes back is what tells us
+        // whether the return path is doubling correctly, echoing, or
+        // producing garbage. Print + assert on the numeric value only.
+        eprintln!("wamr-cm diag: double(3) returned {out:?}");
+        assert_eq!(out.len(), 1, "expected 1 result value, got {out:?}");
+        let n = match &out[0] {
+            wasmos_runtime_api::Value::U32(n) => *n as i64,
+            wasmos_runtime_api::Value::S32(n) => *n as i64,
+            other => panic!("unexpected result variant: {other:?}"),
+        };
+        assert_eq!(
+            n, 6,
+            "double(3) should return 6; got {n}. If 3, echo bug. If 0, garbage. \
+             If 6, the general marshal/return path works and #6 is truly memory.grow-specific."
+        );
+    }
+
+    /// Divergence-#6 follow-up: same shape as the memory.grow
+    /// fixture — param u32, result s32 — but with a plain multiply
+    /// body instead of memory.grow. Isolates whether the divergence
+    /// is (a) the s32 result canon lift, or (b) memory.grow itself.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn diag_u32_to_s32_lift_works() {
+        let component_wat = r#"
+            (component
+              (core module $m
+                (func (export "double-core") (param i32) (result i32)
+                  local.get 0
+                  i32.const 2
+                  i32.mul))
+              (core instance $m_inst (instantiate $m))
+              (func (export "double") (param "n" u32) (result s32)
+                (canon lift (core func $m_inst "double-core")))
+            )
+        "#;
+        let component_bytes =
+            wat::parse_str(component_wat).expect("wat parses");
+        let rt = WamrCmRuntime::try_new().expect("wamr-cm init");
+        let compiled = rt
+            .compile_component(
+                ComponentSource::Bytes {
+                    bytes: bytes::Bytes::from(component_bytes),
+                    name: Some("diag-u32-s32".to_string()),
+                },
+                CompileOptions::default(),
+            )
+            .await
+            .expect("compile");
+        let mut inst = rt
+            .instantiate(&compiled, ExecutionContext::new())
+            .await
+            .expect("instantiate");
+        let out = inst
+            .call_export("double", &[wasmos_runtime_api::Value::U32(3)])
+            .await
+            .expect("call_export succeeds");
+        eprintln!("wamr-cm diag: double_u32_to_s32(3) returned {out:?}");
+        assert_eq!(out.len(), 1);
+        let n = match &out[0] {
+            wasmos_runtime_api::Value::S32(n) => *n as i64,
+            other => panic!("expected S32 result, got {other:?}"),
+        };
+        assert_eq!(
+            n, 6,
+            "double(3): S32 lift path returned {n} — if 3, s32 canon lift echoes; \
+             if 6, it works and #6 is memory.grow-specific"
+        );
+    }
+
+    /// Divergence-#6 follow-up: does a component with memory declared
+    /// (but NOT calling memory.grow) return correctly?
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn diag_memory_declared_but_not_grown() {
+        let component_wat = r#"
+            (component
+              (core module $m
+                (memory (export "mem") 1)
+                (func (export "double-core") (param i32) (result i32)
+                  local.get 0
+                  i32.const 2
+                  i32.mul))
+              (core instance $m_inst (instantiate $m))
+              (func (export "double") (param "n" u32) (result s32)
+                (canon lift (core func $m_inst "double-core")))
+            )
+        "#;
+        let component_bytes = wat::parse_str(component_wat).expect("wat");
+        let rt = WamrCmRuntime::try_new().expect("wamr-cm init");
+        let compiled = rt
+            .compile_component(
+                ComponentSource::Bytes {
+                    bytes: bytes::Bytes::from(component_bytes),
+                    name: Some("diag-mem-nogrow".to_string()),
+                },
+                CompileOptions::default(),
+            )
+            .await
+            .expect("compile");
+        let mut inst = rt
+            .instantiate(&compiled, ExecutionContext::new())
+            .await
+            .expect("instantiate");
+        let out = inst
+            .call_export("double", &[wasmos_runtime_api::Value::U32(3)])
+            .await
+            .expect("call");
+        eprintln!("wamr-cm diag: memory-declared double(3) = {out:?}");
+        let n = match &out[0] {
+            wasmos_runtime_api::Value::S32(n) => *n,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(n, 6, "should be 6 with memory declared");
+    }
+
+    /// Divergence-#6 follow-up: same fixture as the failing
+    /// conformance check (memory + grow), but call with arg=0 instead
+    /// of 2. If it returns 1 (previous size), memory.grow works and
+    /// there's an arg-specific pathology. If it returns 0, memory.grow
+    /// echoes the arg.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn diag_memory_grow_with_zero_arg() {
+        let component_wat = r#"
+            (component
+              (core module $m
+                (memory (export "mem") 1)
+                (func (export "grow") (param i32) (result i32)
+                  local.get 0
+                  memory.grow))
+              (core instance $m_inst (instantiate $m))
+              (func (export "grow") (param "pages" u32) (result s32)
+                (canon lift (core func $m_inst "grow")))
+            )
+        "#;
+        let component_bytes = wat::parse_str(component_wat).expect("wat");
+        let rt = WamrCmRuntime::try_new().expect("wamr-cm init");
+        let compiled = rt
+            .compile_component(
+                ComponentSource::Bytes {
+                    bytes: bytes::Bytes::from(component_bytes),
+                    name: Some("diag-grow-zero".to_string()),
+                },
+                CompileOptions::default(),
+            )
+            .await
+            .expect("compile");
+        let mut inst = rt
+            .instantiate(&compiled, ExecutionContext::new())
+            .await
+            .expect("instantiate");
+        let out_zero = inst
+            .call_export("grow", &[wasmos_runtime_api::Value::U32(0)])
+            .await
+            .expect("call zero");
+        eprintln!("wamr-cm diag: grow(0) = {out_zero:?}");
+        let out_two = inst
+            .call_export("grow", &[wasmos_runtime_api::Value::U32(2)])
+            .await
+            .expect("call two");
+        eprintln!("wamr-cm diag: grow(2) = {out_two:?}");
+        let out_seven = inst
+            .call_export("grow", &[wasmos_runtime_api::Value::U32(7)])
+            .await
+            .expect("call seven");
+        eprintln!("wamr-cm diag: grow(7) = {out_seven:?}");
+        // The three calls form a diagnostic sequence:
+        //   grow(0): returns previous size (should be 1 after first
+        //     call in the earlier check, or 1 fresh here).
+        //   grow(2): returns previous size (should be 1 fresh, or
+        //     larger if the previous call grew successfully).
+        //   grow(7): same pattern.
+        // If we see 0, 2, 7 respectively, it's an echo bug.
+        // If we see 1, then previous-size + 2 = 3, then 3, ..., it's
+        // legit and the conformance check's expectation is off.
+    }
+
+    /// Divergence-#6 follow-up: does the initial-memory declaration
+    /// take effect? A component declaring 3 initial pages that calls
+    /// `memory.grow(0)` should return 3 (previous size).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn diag_initial_memory_is_honored() {
+        let component_wat = r#"
+            (component
+              (core module $m
+                (memory (export "mem") 3)
+                (func (export "grow") (param i32) (result i32)
+                  local.get 0
+                  memory.grow))
+              (core instance $m_inst (instantiate $m))
+              (func (export "grow") (param "pages" u32) (result s32)
+                (canon lift (core func $m_inst "grow")))
+            )
+        "#;
+        let component_bytes = wat::parse_str(component_wat).expect("wat");
+        let rt = WamrCmRuntime::try_new().expect("wamr-cm init");
+        let compiled = rt
+            .compile_component(
+                ComponentSource::Bytes {
+                    bytes: bytes::Bytes::from(component_bytes),
+                    name: Some("diag-init-3".to_string()),
+                },
+                CompileOptions::default(),
+            )
+            .await
+            .expect("compile");
+        let mut inst = rt
+            .instantiate(&compiled, ExecutionContext::new())
+            .await
+            .expect("instantiate");
+        let out = inst
+            .call_export("grow", &[wasmos_runtime_api::Value::U32(0)])
+            .await
+            .expect("call");
+        eprintln!("wamr-cm diag: initial-3 grow(0) = {out:?}");
+        // If we get S32(3), declaration honored (issue is only that
+        // the conformance fixture's initial=1 gets bumped by
+        // canon-ABI scratch to 2). If we get S32(4), canon-ABI adds
+        // 1 page regardless of declaration.
+    }
 }

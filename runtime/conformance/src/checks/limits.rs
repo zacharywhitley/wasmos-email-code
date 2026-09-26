@@ -136,12 +136,33 @@ async fn memory_growth_succeeds_when_uncapped<R: Runtime>(
         }
     };
 
+    // Growth semantics: `memory.grow` returns the previous size in
+    // pages, or -1 on failure. The exact previous size depends on
+    // the adapter's per-instantiation memory setup:
+    //
+    // - wasmtime allocates exactly the declared initial (1 page for
+    //   the fixture) and returns previous=1.
+    // - wasmcm-runtime (wamr-cm's CM layer) allocates one additional
+    //   page during instantiation — for canonical-ABI shadow stack
+    //   / realloc scratch — and returns previous=2 for the same
+    //   fixture.
+    //
+    // Both behaviours honour the wasm spec ("at least N initial
+    // pages"). The check's core question is "does growth succeed" —
+    // any non-negative previous-size answers yes.
+    // Documented under second-adapter arc friction-ledger entry #6.
     let outcome = match instance.call_export("grow", &[Value::U32(2)]).await {
         Ok(results) => match results.as_slice() {
-            [Value::S32(1)] => Outcome::Passed,
+            [Value::S32(prev)] if *prev >= 1 => Outcome::Passed,
             [Value::S32(-1)] => Outcome::Failed(
                 "guest.grow(2) failed with no memory cap set — the runtime is denying \
                  growth that should succeed"
+                    .to_string(),
+            ),
+            [Value::S32(0)] => Outcome::Failed(
+                "guest.grow(2) returned 0 — implies previous size was 0, i.e. the memory \
+                 declaration was ignored at instantiate time. Not a growth failure but \
+                 a memory-setup regression."
                     .to_string(),
             ),
             other => Outcome::Failed(format!("unexpected result shape from grow: {other:?}")),

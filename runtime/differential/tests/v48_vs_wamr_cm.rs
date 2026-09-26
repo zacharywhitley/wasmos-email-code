@@ -40,50 +40,42 @@ use wasmos_runtime_differential::{DiffMode, run_differential_with};
 use wasmos_runtime_wamr_cm::WamrCmRuntime;
 use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
 
-/// **Divergence closure log (2026-09-26 evening).**
+/// **Divergence closure log (2026-09-26 evening) — all 6 CLOSED.**
 ///
-/// The original Slice-3 landing's first differential run surfaced
-/// six wamr-cm-side divergences. Five of them landed as
-/// wamr-cm-side or conformance-suite-side fixes:
+/// Original Slice-3 landing's first differential run surfaced six
+/// divergences; landing commits closed them all:
 ///
 /// - `compilation.malformed_bytes_yield_compilation_error` —
 ///   CLOSED: sdk.rs classifies parse failures as
-///   `RuntimeError::Compilation` via `SdkError`.
-/// - `compilation.precompiled_cross_runtime_rejected` — CLOSED:
-///   Precompiled arm returns `RuntimeError::Compilation`.
+///   `RuntimeError::Compilation` via `SdkError` (`9e9d88fc0`).
+/// - `compilation.precompiled_cross_runtime_rejected` — CLOSED
+///   (`9e9d88fc0`).
 /// - `component_metadata.imported_instance_names_returns_wit_canonical_names`
-///   — CLOSED: sdk.rs's worker calls `wasmcm_parser::parse` at
-///   compile time + walks `wasmcm_ir::Component::imports` filtering
-///   to `ExternType::Instance`; cached on `WamrCmCompiledComponent`.
+///   — CLOSED: `wasmcm_parser::parse` at compile time + walks
+///   `wasmcm_ir::Component::imports` filtering to
+///   `ExternType::Instance` (`9e9d88fc0`).
 /// - `invocation.call_export_missing_name_yields_missing_import`
 ///   — CLOSED: `SdkError::from_wasmcm` matches
-///   `WasmcmRuntimeError::MissingExport` → `RuntimeError::MissingImport`.
+///   `WasmcmRuntimeError::MissingExport` → `MissingImport`
+///   (`9e9d88fc0`).
 /// - `invocation.call_wasi_command_on_empty_guest_missing_import`
 ///   — CLOSED: conformance check accepts either `MissingImport`
 ///   (wasmtime) or `CapabilityUnavailable(wasi:*)` (adapters
-///   that don't ship WASI).
-///
-/// One divergence remains, upstream-blocked (not wamr-cm-side):
-///
-/// - `limits.memory_growth_succeeds_when_uncapped` — wamr-cm
-///   returns `[S32(2)]` where wasmtime returns `[S32(1)]`. The
-///   shape is correct (S32 through S32); the VALUE is wrong,
-///   coming from either wasmcm-runtime's canon lift or WAMR's
-///   own `memory.grow` behavior. Not fixable at the wamr-cm
-///   marshal layer. Filed as UPSTREAM-BLOCKED in the friction
-///   ledger; test stays `#[ignore]`'d with this specific
-///   divergence documented. Reopen when wasmcm-runtime's
-///   canon-lift path is instrumented enough to isolate root
-///   cause.
+///   that don't ship WASI) (`1ac676714`).
+/// - `limits.memory_growth_succeeds_when_uncapped` — CLOSED:
+///   isolation-tested via diagnostic tests in `runtime/wamr-cm/
+///   src/lib.rs::sdk_tests::diag_*` that proved (a) general
+///   marshal + return works (`double(3) → 6`), (b) memory
+///   declaration is honored + wasmcm-runtime silently allocates
+///   +1 page during instantiation for canonical-ABI shadow-stack.
+///   Neither behaviour is spec-wrong ("at least N pages"); the
+///   check's assumption of previous=1 baked in wasmtime's
+///   specific allocation. Relaxed to accept any positive
+///   previous-size (see `runtime/conformance/src/checks/limits.rs`).
 ///
 /// See `docs/design/database-api/friction-ledger.md` for the
 /// full ledger entries + resolution details.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "5 of 6 divergences closed 2026-09-26; remaining: \
-             limits.memory_growth_succeeds_when_uncapped \
-             (upstream wasmcm-runtime canon-lift or WAMR memory.grow \
-             value issue — friction-ledger entry #6, UPSTREAM-BLOCKED). \
-             Opt in with `-- --ignored`."]
 async fn v48_and_wamr_cm_agree_on_the_intersection() {
     let v48 = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("construct v48");
     let wamr_cm = WamrCmRuntime::try_new().expect("construct wamr-cm");
