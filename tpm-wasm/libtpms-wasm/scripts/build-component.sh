@@ -2,8 +2,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-WASI_SDK="${WASI_SDK_PATH:-${ROOT}/vendor/wasi-sdk-33}"
-[[ -d "${WASI_SDK}" ]] || WASI_SDK="/opt/wasi-sdk-33"
+WASI_SDK="${WASI_SDK_PATH:-${ROOT}/vendor/wasi-sdk-34}"
+[[ -d "${WASI_SDK}" ]] || WASI_SDK="/opt/wasi-sdk-34"
 DIST="${ROOT}/dist"
 LIB="${ROOT}/build/install/lib"
 INC="${ROOT}/build/install/include"

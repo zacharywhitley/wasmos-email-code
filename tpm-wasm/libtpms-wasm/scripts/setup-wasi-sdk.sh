@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="32"
+VERSION="34"
 INSTALL_DIR="${ROOT}/vendor/wasi-sdk-${VERSION}"
 
 if [[ -x "${INSTALL_DIR}/bin/clang" ]]; then
@@ -43,4 +43,4 @@ echo ""
 echo "To use, either:"
 echo "  export WASI_SDK_PATH=${INSTALL_DIR}"
 echo "or:"
-echo "  make build  # scripts auto-detect vendor/wasi-sdk-33"
+echo "  make build  # scripts auto-detect vendor/wasi-sdk-${VERSION}"

@@ -1,7 +1,10 @@
 [workspace]
 resolver = "2"
 members = ["x509-path"]
+exclude = ["x509-path-component"]
 
 # The wasm component wrapper (x509-path-component) is built separately with the
 # wasm toolchain; it is intentionally not a default workspace member so a plain
-# `cargo test` on the native core needs no wasm target.
+# `cargo test` on the native core needs no wasm target. Excluding it here (not
+# just omitting from members) prevents cargo's ancestor-workspace autodiscovery
+# from picking up its Cargo.toml when building the wasm cdylib standalone.
