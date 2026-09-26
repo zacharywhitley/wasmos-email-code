@@ -17,7 +17,12 @@ use wasmos_runtime_api::{RuntimeError, RuntimeResult};
 /// Used at every `Component::from_binary`, `Component::from_file`,
 /// `Component::deserialize` call site — the whole compilation surface.
 pub(crate) fn compilation(err: wasmtime::Error, anchor: Option<String>) -> RuntimeError {
-    let mut e = CompilationError::new(err.to_string());
+    // Preserve the anyhow error chain — the top-level wasmtime
+    // message alone ("failed to parse WebAssembly module") is
+    // generic; the Caused-by chain names the actual parser
+    // rejection (invalid leading byte, canon-names offset,
+    // component-model version tag, …). `{:#}` renders the chain.
+    let mut e = CompilationError::new(format!("{err:#}"));
     if let Some(a) = anchor {
         e = e.with_anchor(a);
     }
