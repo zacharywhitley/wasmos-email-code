@@ -415,10 +415,28 @@ categories added only when an entry genuinely does not fit.
 - **Frequency:** 1 today; will recur for every cargo-component-
   produced component running through wamr-cm.
 - **Date filed:** 2026-09-26 evening (post-A1a Slice 3 landing).
-- **Status:** DOCUMENTED. Blocks A1a Slice 3 end-to-end
-  completion. Not a WASI problem — the WASI-on-wamr-cm work is
-  now infrastructure-complete for what the wamr-cm-host layer
-  can accept.
+- **Status:** PARTIALLY CLOSED. Slice 1 (2026-09-26 evening):
+  landed `CallbackEntry::CrossModuleTrampoline` variant, wired
+  the shared native-symbol trampoline to route it via
+  `WamrEngine::call_cross_module_source`, and swapped the
+  original `UnsupportedFeature` return in
+  `HostEngine::instantiate` for a native-symbol install that
+  reads the source Sdk row's `FuncType` via
+  `ffi::reflection::function_type` and reserves a fresh callback
+  slot. Also publishes `ENGINE_TLS` around
+  `Instance::new_with_args` so trampoline-fires during
+  instantiation can reach the engine.
+  Slice 2 (still open): the trampoline now fires but
+  `wasm_runtime_call_wasm` on the source instance returns
+  `!ok` with an empty exception, likely because WAMR treats a
+  cross-instance re-entry through a *different* `exec_env`
+  during another instance's mid-instantiation as invalid.
+  Real fix is deeper: either re-use the caller's `exec_env`
+  across instance boundaries (needs wamrx primitive) or run the
+  source module's initialisation eagerly before the callee's
+  `wasm_runtime_instantiate` so the source is fully live when
+  the trampoline first fires. Non-trivial; keep Slice 2 open
+  under this ledger entry.
   which passes `heap_size = 64 * 1024` (exactly 1 wasm page) to
   `wasm_runtime_instantiate`. WAMR allocates that heap INSIDE
   the app's linear memory; when the guest's declared initial

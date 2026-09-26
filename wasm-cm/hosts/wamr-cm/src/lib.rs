@@ -39,6 +39,7 @@ use wasmcm_host_api::engine::HostFuncCallback;
 use wasmcm_host_api::{
     Error, ExternalType, FuncHandle, FuncKind, FuncType, GlobalKind, GlobalType, HandleTable,
     InstanceKind, MemoryKind, MemoryType, ModuleKind, TableKind, TableType, TrapCode, ValType,
+    Value,
 };
 
 #[cfg(feature = "wamr")]
@@ -381,6 +382,51 @@ impl WamrEngine {
             .borrow()
             .get(&callback_id)
             .cloned()
+    }
+
+    /// Roadmap-post-second-adapter (2026-09-26) — invoke the source
+    /// core func of a
+    /// [`crate::dispatcher::CallbackEntry::CrossModuleTrampoline`]
+    /// binding on behalf of the wamr-cm trampoline.
+    ///
+    /// The classical component-model composition case: one core
+    /// module's export becomes another core module's import via
+    /// [`wasmcm_host_api::ExternBinding::CoreFunc(fh)`] where `fh`
+    /// resolves to a [`crate::WamrFunctionRef::Sdk`] row. wamr-cm-
+    /// host doesn't ship a mid-instantiate cross-instance linker; we
+    /// bridge the two by registering a native-symbol trampoline that
+    /// re-enters WAMR's `wasm_runtime_call_wasm` on the source
+    /// instance at guest-call time.
+    ///
+    /// This method is called from [`crate::trampoline::wamr_dispatch_trampoline`]
+    /// after args are decoded; it forwards through the standard
+    /// [`wasmcm_host_api::HostEngine::call`] path — which itself
+    /// pubishes `ENGINE_TLS` + drives `wasm_runtime_call_wasm` on the
+    /// stashed `WamrFunctionRef::Sdk` row's `func_inst` + parent
+    /// instance handle.
+    ///
+    /// # Errors
+    ///
+    /// - Any error the underlying `HostEngine::call` returns (bad
+    ///   handle, wamrx execution trap, arg encoding failure).
+    /// - `Error::UnsupportedFeature` if `source_handle` does not
+    ///   resolve to an Sdk row (shouldn't happen if
+    ///   `HostEngine::instantiate` did the install correctly).
+    ///
+    /// # Not for direct consumer use
+    ///
+    /// This method is the trampoline's private route through the
+    /// engine — the surface is `pub` because [`crate::trampoline`]
+    /// lives in a sibling module and needs a callable path, not
+    /// because consumers should reach it. A hypothetical consumer
+    /// with a source `FuncHandle` should just call
+    /// [`wasmcm_host_api::HostEngine::call`] directly.
+    pub fn call_cross_module_source(
+        &self,
+        source_handle: wasmcm_host_api::FuncHandle,
+        args: &[Value],
+    ) -> Result<Vec<Value>, Error> {
+        <Self as HostEngine>::call(self, source_handle, args)
     }
 
     /// Compile `bytes` after injecting the ADR-016 proxy exports for

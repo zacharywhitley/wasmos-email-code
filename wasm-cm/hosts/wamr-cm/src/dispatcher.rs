@@ -256,6 +256,40 @@ pub enum CallbackEntry {
         /// [`crate::WamrEngine::dispatcher_callback`].
         callback_id: u64,
     },
+    /// Cross-module trampoline (2026-09-26 — resolves the roadmap
+    /// `wamr-cm-host doesn't wire cross-module CoreFunc imports`
+    /// friction-ledger entry). The classical component-model
+    /// composition case: one core module's export is another core
+    /// module's import — surfaced by wasmcm-runtime as
+    /// [`wasmcm_host_api::ExternBinding::CoreFunc(fh)`] where `fh`
+    /// resolves to a
+    /// [`crate::WamrFunctionRef::Sdk`] row in the engine's funcs
+    /// table.
+    ///
+    /// The trampoline body invokes
+    /// [`wasmcm_host_api::HostEngine::call`] on the source
+    /// [`wasmcm_host_api::FuncHandle`], forwarding args and the
+    /// return value across the two WAMR module boundaries. Unlike
+    /// [`Self::Narrow`] / [`Self::Ext`] / [`Self::Async`], the body
+    /// is NOT a user-supplied closure — it's a pre-baked wamr-cm-
+    /// host bridge whose only variable is the source func handle.
+    ///
+    /// [`CallbackTable::dispatch`] refuses this variant with a clear
+    /// diagnostic; the trampoline body detects it BEFORE dispatch
+    /// and routes through the wamr-cm-host cross-module bridge.
+    CrossModuleTrampoline {
+        /// The source func's declared core-Wasm type. Cached at
+        /// [`crate::WamrEngine::instantiate`] time by reading
+        /// `wamr_sys::wasm_func_get_{param,result}_types` on the
+        /// source `wasm_function_inst_t`.
+        ty: FuncType,
+        /// The source func's handle — resolves to a
+        /// [`crate::WamrFunctionRef::Sdk`] row in the engine's funcs
+        /// table. Looked up at trampoline-dispatch time to fetch the
+        /// raw `wasm_function_inst_t` + parent instance for
+        /// `wasm_runtime_call_wasm`.
+        source_handle: wasmcm_host_api::FuncHandle,
+    },
 }
 
 impl CallbackEntry {
@@ -266,7 +300,8 @@ impl CallbackEntry {
             Self::Narrow { ty, .. }
             | Self::Ext { ty, .. }
             | Self::Async { ty, .. }
-            | Self::DispatcherId { ty, .. } => ty,
+            | Self::DispatcherId { ty, .. }
+            | Self::CrossModuleTrampoline { ty, .. } => ty,
         }
     }
 
@@ -278,6 +313,19 @@ impl CallbackEntry {
     pub fn dispatcher_id(&self) -> Option<u64> {
         match self {
             Self::DispatcherId { callback_id, .. } => Some(*callback_id),
+            _ => None,
+        }
+    }
+
+    /// If this is a `CrossModuleTrampoline` variant, return the source
+    /// func handle. The trampoline uses this to detect + route the
+    /// cross-module-import path before falling through to
+    /// [`CallbackTable::dispatch`]. Symmetric with
+    /// [`Self::dispatcher_id`].
+    #[must_use]
+    pub fn cross_module_source(&self) -> Option<wasmcm_host_api::FuncHandle> {
+        match self {
+            Self::CrossModuleTrampoline { source_handle, .. } => Some(*source_handle),
             _ => None,
         }
     }
@@ -302,6 +350,11 @@ impl core::fmt::Debug for CallbackEntry {
                 .debug_struct("CallbackEntry::DispatcherId")
                 .field("ty", ty)
                 .field("callback_id", callback_id)
+                .finish(),
+            Self::CrossModuleTrampoline { ty, source_handle } => f
+                .debug_struct("CallbackEntry::CrossModuleTrampoline")
+                .field("ty", ty)
+                .field("source_handle", source_handle)
                 .finish(),
         }
     }
@@ -427,6 +480,24 @@ impl CallbackTable {
                      directly — the WAMR trampoline routes it through \
                      WamrEngine::dispatcher_callback before calling dispatch.  \
                      Direct `HostEngine::call` on a dispatcher-bound FuncHandle is not wired."
+                )))
+            }
+            CallbackEntry::CrossModuleTrampoline { source_handle, .. } => {
+                // Symmetric with DispatcherId: the WAMR trampoline
+                // body detects this variant before calling `dispatch`
+                // and routes through
+                // `WamrEngine::call_cross_module_source` (which
+                // invokes `wasm_runtime_call_wasm` on the source
+                // instance directly). Reaching this arm here means a
+                // non-trampoline caller tried to `HostEngine::call`
+                // the bridge FuncHandle itself — which would be
+                // ill-defined because the bridge only has meaning
+                // when driven by the guest-side callee's import.
+                Err(wasmcm_host_api::Error::UnsupportedFeature(format!(
+                    "CallbackTable::dispatch cannot invoke CrossModuleTrampoline(source_handle = \
+                     {source_handle:?}) directly — the WAMR trampoline routes it through \
+                     WamrEngine::call_cross_module_source before calling dispatch. If you want \
+                     to invoke the source func directly, call `HostEngine::call(source_handle, ...)`."
                 )))
             }
         }

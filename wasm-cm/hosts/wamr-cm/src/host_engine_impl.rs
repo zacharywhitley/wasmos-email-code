@@ -317,22 +317,99 @@ impl HostEngine for WamrEngine {
                 let ExternBinding::CoreFunc(fh) = &imp.binding else {
                     continue;
                 };
-                // The FuncHandle came from `create_host_func` on THIS
-                // engine — its opaque handle → funcs-table row is a
-                // WamrFunctionRef::Callback{slot}.  Look it up.
-                let slot = {
+                // The FuncHandle usually came from `create_host_func`
+                // on THIS engine (funcs-table row = Callback{slot}).
+                // A second, wider case (2026-09-26 cross-module fix):
+                // the FuncHandle names another WAMR module's export —
+                // an Sdk row minted by `instance_export_func`.
+                // wasmcm-runtime routes both through
+                // `ExternBinding::CoreFunc` and expects wamr-cm-host
+                // to link both. For the Sdk case we mint a fresh
+                // callback-table slot carrying a
+                // `CrossModuleTrampoline` entry so the shared native-
+                // symbol trampoline can re-enter
+                // `wasm_runtime_call_wasm` on the source instance at
+                // guest-call time. See friction-ledger entry
+                // "wamr-cm-host doesn't wire cross-module CoreFunc
+                // imports".
+                let (slot, install_source): (usize, Option<wasmcm_host_api::FuncHandle>) = {
                     let tables = self.tables.borrow();
                     match tables.funcs.get(*fh)? {
-                        WamrFunctionRef::Callback { slot } => *slot as usize,
+                        WamrFunctionRef::Callback { slot } => (*slot as usize, None),
+                        #[cfg(feature = "wamr")]
                         WamrFunctionRef::Sdk { .. } => {
-                            return Err(unsupported(
-                                "instantiate: ExternBinding::CoreFunc references a WAMR-side \
-                                 exported function (WamrFunctionRef::Sdk); passing an already-\
-                                 instantiated func as an import is not wired.  Use \
-                                 create_host_func for host-supplied closures.",
-                            ));
+                            // Return the source handle; slot is allocated
+                            // after we drop `tables` (borrow discipline).
+                            (usize::MAX, Some(*fh))
                         }
                     }
+                };
+                // If this is the cross-module case, allocate a fresh
+                // pool slot + install a CrossModuleTrampoline callback
+                // entry pointing at the source handle. The trampoline
+                // body detects this variant and routes through
+                // `call_cross_module_source`.
+                #[cfg(feature = "wamr")]
+                let slot = if let Some(source_handle) = install_source {
+                    // Determine the source func's core-Wasm type — we
+                    // need it for the native-symbol sig string. Look
+                    // up parent_instance + func_inst on the Sdk row,
+                    // then query `wamr_sys::wasm_func_get_*` via the
+                    // ffi helper.
+                    let (parent_instance, func_inst) = {
+                        let tables = self.tables.borrow();
+                        match tables.funcs.get(source_handle)? {
+                            WamrFunctionRef::Sdk {
+                                parent_instance,
+                                func_inst,
+                                ..
+                            } => (*parent_instance, *func_inst),
+                            _ => {
+                                return Err(unsupported(
+                                    "instantiate: cross-module CoreFunc source no \
+                                     longer resolves as Sdk (race?)",
+                                ));
+                            }
+                        }
+                    };
+                    let instance_ptr = {
+                        let tables = self.tables.borrow();
+                        let inst_ref = tables.instances.get(parent_instance)?;
+                        inst_ref.inner.get_inner_instance()
+                    };
+                    let (params, results) =
+                        ffi::reflection::function_type(func_inst, instance_ptr)
+                            .map_err(ffi_to_engine_err)?;
+                    let ty = FuncType {
+                        params: params
+                            .into_iter()
+                            .map(crate::trampoline::valkind_to_valtype)
+                            .collect(),
+                        results: results
+                            .into_iter()
+                            .map(crate::trampoline::valkind_to_valtype)
+                            .collect(),
+                    };
+                    // Reserve a pool slot + install the entry. We use
+                    // callback_id = 0 as a synthetic marker; the
+                    // trampoline detects CrossModuleTrampoline via
+                    // `cross_module_source()`, not via callback_id.
+                    let fresh_slot = self.dispatcher_pool.reserve(0).map_err(|e| {
+                        Error::UnsupportedFeature(format!(
+                            "wasmcm-cm-host-wamr: CrossModuleTrampoline slot reserve \
+                             failed: {e}"
+                        ))
+                    })?;
+                    self.callback_table.install(
+                        fresh_slot,
+                        crate::dispatcher::CallbackEntry::CrossModuleTrampoline {
+                            ty,
+                            source_handle,
+                        },
+                    )?;
+                    fresh_slot
+                } else {
+                    slot
                 };
                 // Fetch the callback's declared FuncType so we can
                 // derive the WAMR sig string.
@@ -464,12 +541,25 @@ impl HostEngine for WamrEngine {
                 .ok()
                 .and_then(|v| v.parse::<u32>().ok())
                 .unwrap_or(64 * 1024);
+            // Cross-module CoreFunc/Sdk fix (2026-09-26): if any of
+            // the imports we just registered as native symbols is
+            // wired as a `CrossModuleTrampoline`, WAMR's
+            // instantiation itself can fire the trampoline (during
+            // `_start`-style initialisation of the callee module).
+            // The trampoline needs `ENGINE_TLS` to point at THIS
+            // engine so it can reach `call_cross_module_source`.
+            // Publish it around `Instance::new_with_args` with the
+            // same save-and-restore discipline `HostEngine::call`
+            // uses for nested calls.
+            let prev_engine =
+                crate::trampoline::ENGINE_TLS.with(|e| e.replace(self as *const WamrEngine));
             let inst = wamr_rust_sdk::instance::Instance::new_with_args(
                 rt,
                 &fresh,
                 /* stack_size */ 64 * 1024,
                 heap_size,
             );
+            crate::trampoline::ENGINE_TLS.with(|e| e.set(prev_engine));
             (fresh, inst)
         };
         // Keep the fresh module alive by replacing the stored module.

@@ -155,6 +155,14 @@ pub(crate) extern "C" fn wamr_dispatch_trampoline(
     // has no access to the outer engine's registry and would refuse.
     // See ADR-013 Blocker 2's dispatcher-callback pattern for why the
     // indirection lives on the engine, not the callback table.
+    //
+    // Symmetric CrossModuleTrampoline arm (2026-09-26 — resolves the
+    // roadmap-post-second-adapter friction-ledger entry
+    // "wamr-cm-host doesn't wire cross-module CoreFunc imports"):
+    // when one core module's export is bound as another's import via
+    // `ExternBinding::CoreFunc(fh)` where fh resolves to
+    // `WamrFunctionRef::Sdk`, the trampoline routes here to invoke
+    // `wasm_runtime_call_wasm` on the source func_inst.
     let result = if let Some(callback_id) = entry.dispatcher_id() {
         match engine.dispatcher_callback(callback_id) {
             Some(cb) => cb(&host_args),
@@ -165,6 +173,8 @@ pub(crate) extern "C" fn wamr_dispatch_trampoline(
                  `instantiate`."
             ))),
         }
+    } else if let Some(source_handle) = entry.cross_module_source() {
+        engine.call_cross_module_source(source_handle, &host_args)
     } else {
         engine
             .callback_table
