@@ -128,6 +128,14 @@ async fn call_export_returns_expected_result<R: Runtime>(
 /// `call_export("nonexistent", …)` surfaces `MissingImport` cleanly
 /// — not a wasmtime error, not a panic. Same taxonomy the
 /// wasi-command-missing check exercises, at the dynamic-invoke path.
+///
+/// Per ADR-0034 (adapter capability-taxonomy): adapters that ship
+/// `instantiate_add`-shape but do not wire `call_export` at all may
+/// legitimately answer with `CapabilityUnavailable` rather than
+/// `MissingImport` — the ADR corollary explicitly permits BOTH
+/// variants when the caller's catch is "adapter can't do the thing."
+/// Dual-accept both here so a future stub-adapter's honest refusal
+/// doesn't spuriously fail the check.
 async fn call_export_missing_name_yields_missing_import<R: Runtime>(
     runtime: &R,
     report: &mut ConformanceReport,
@@ -150,8 +158,16 @@ async fn call_export_missing_name_yields_missing_import<R: Runtime>(
                 Outcome::Failed(format!("interface name mismatch: {}", inner.interface))
             }
         }
+        Err(RuntimeError::CapabilityUnavailable(_)) => {
+            // ADR-0034: adapter honestly declares no call_export
+            // wiring. Semantically parallel to the wasi-command
+            // check's dual-accept above.
+            Outcome::Passed
+        }
         Ok(_) => Outcome::Failed("nonexistent export succeeded".to_string()),
-        Err(other) => Outcome::Failed(format!("expected MissingImport; got {other:?}")),
+        Err(other) => Outcome::Failed(format!(
+            "expected MissingImport OR CapabilityUnavailable; got {other:?}"
+        )),
     };
     report.record(
         "invocation.call_export_missing_name_yields_missing_import",
@@ -479,9 +495,18 @@ async fn call_function_missing_name_yields_missing_import<R: Runtime>(
             return;
         }
     };
+    // ADR-0034: dual-accept MissingImport OR CapabilityUnavailable.
+    // The outer `instantiate_module` succeeded, so the adapter ships
+    // core-module instantiation, but `call_function` may still be
+    // gated separately per the capability-taxonomy convention. A
+    // future stub-adapter that only wires instantiate would return
+    // CU here; that is an honest refusal, not a bug.
     let outcome = match instance.call_function("nonexistent", &[]).await {
         Err(RuntimeError::MissingImport(_)) => Outcome::Passed,
-        Err(e) => Outcome::Failed(format!("expected MissingImport, got {e:?}")),
+        Err(RuntimeError::CapabilityUnavailable(_)) => Outcome::Passed,
+        Err(e) => Outcome::Failed(format!(
+            "expected MissingImport OR CapabilityUnavailable, got {e:?}"
+        )),
         Ok(vals) => Outcome::Failed(format!("expected error, got Ok({vals:?})")),
     };
     report.record(

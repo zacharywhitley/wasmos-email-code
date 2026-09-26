@@ -344,5 +344,6 @@ WASI-free workload).
 | WASI in wamr-cm (A1) | THIS ROADMAP OPENS | — |
 | Wasmcm-runtime import fix (A2) | COMPLETE | See `wasmcm-runtime-import-fix-arc.md` |
 | Consumer adapter flags (A3) | THIS ROADMAP OPENS | — |
+| ADR-0034 conformance audit (D1) | COMPLETE | See `adr-0034-conformance-audit-arc.md` |
 | Preemption / fuel / deadline (C1) | THIS ROADMAP OPENS | — |
 | Perf bench (D2) | THIS ROADMAP OPENS | — |
