@@ -100,7 +100,24 @@ pub use metadata::{RuntimeApiVersion, RuntimeChannel, RuntimeIdentity, RuntimeMe
 pub use preemption::{
     BoxedPreemptionHandler, PreemptionHandler, PreemptionOutcome, PreemptionSlot, YieldDecision,
 };
-pub use resource::{HostResourceType, Resource, ResourceAny, ResourceError, ResourceTable};
+pub use resource::{HostResourceType, Resource, ResourceAny, ResourceError};
+
+/// Engine-independence arc Slice 5 (`docs/design/runtime-abstraction/
+/// engine-independence-arc.md`) — `ResourceTable` is now
+/// adapter-internal-facing. New consumers reach for
+/// [`Resource<T>`] / [`ResourceAny`] handles + the WIT-typed
+/// accessors (`HostCallContext::new_typed_resource` /
+/// `typed_resource_rep`) instead of manipulating the table
+/// directly. The re-export stays for existing adapter code and
+/// internal migrations; a workspace grep test enforces that no
+/// non-adapter crate names it (`runtime/selector/tests/
+/// no_wasmos_resource_table_import.rs`).
+///
+/// Marked `#[doc(hidden)]` so it does NOT appear in the primary
+/// wasmos-runtime-api documentation surface. The type itself
+/// remains public for compile purposes.
+#[doc(hidden)]
+pub use resource::ResourceTable;
 pub use runtime::{
     ExportHandle, ExportHandleImpl, GlobalDescriptor, Instance, InstanceImpl, MemoryView,
     MemoryViewImpl, ModuleInstance, ModuleInstanceImpl, Runtime, TableDescriptor,
