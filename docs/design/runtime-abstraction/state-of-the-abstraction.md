@@ -1,5 +1,45 @@
 # State of the ADR-0029 wasmos runtime abstraction
 
+**As of 2026-09-26** — three landings on top of the 2026-09-22
+Phase 6.22 + 6.24 baseline:
+
+1. **TPM + PKCS11 substrate migration COMPLETE**
+   (`bc61fcd7a`..`331c1338d`). vtpm-wasm + hwtpm-host +
+   pkcs11-bridge/harness + pkcs11-gateway-adapter/harness all on
+   `wasmos-runtime-api`, all four subsequently migrated onto
+   `wasmos-runtime-select`'s `SelectedRuntime` /
+   `SelectedSyncRuntime` / `SelectedSyncInstance` aliases.
+   Real-runtime smoke: all 6 signature algorithms + vtpm-wasm
+   end-to-end via `SelectedSyncRuntime` → wasmtime-lts →
+   libtpms 0.10.0 verified.
+
+2. **ADR-0029 §6.5 facade contract now compile-time enforced**
+   (`d62768277`). The two adapter crates gained
+   `compile_error!` gated on a new
+   `wasmos-facade-authorized` feature; `wasmos-runtime-select`
+   enables that feature via passthrough for its two adapter
+   variants (`wasmtime-lts` / `wasmtime-edge`). The dual-dep
+   bypass Cargo's feature unification allows (a crate pulling
+   selector AND directly naming the adapter — the compile_error
+   disarms silently) is caught by
+   `runtime/selector/tests/no_direct_adapter_dep.rs`
+   (`a24d30ab3`), which greps every git-tracked Cargo.toml and
+   fails on the pattern. All four TPM/PKCS11 harnesses migrated
+   under the gate; test currently green.
+
+3. **wasmos-node userspace TPM arc COMPLETE**
+   (`be634ffa8`..`db15dfee0`, 5 slices + 3 post-arc refinements).
+   Adds a `TpmBackend` trait with three backends (hwtpm-userspace
+   → nanos-syscall → vtpm-software, hardware-first precedence) +
+   `WASMOS_TPM_PREFER` runtime override. Boot JSON gains
+   `tpm.engine` + `providers` fields under any TPM backend
+   feature. Also unblocks `--features nanos-tpm` on macOS via
+   `libc::syscall` boundary casts + `target_os = "linux"` gate on
+   real dispatch. See
+   `docs/design/wasmos-node-userspace-tpm.md`.
+
+Below: prior 2026-09-22 snapshot.
+
 **As of 2026-09-22** (Phase 6.22 + Phase 6.24 arcs COMPLETE —
 every wasmos-side blocker for ducklink's Path B migration is
 shipped. Phase 6.24 ships the CROSS-instance sync reentry
