@@ -63,20 +63,26 @@ Crates:
 - `girder/` + `girder/crates/girder-wasmtime`
 - `tvm-wasm/` + `tvm-wasm/crates/tvm-wasmtime`
 
-### Deferred (1) — git-dep pinned to a released tag
+### Deferred (2) — tvm-wasm
 
-- `tvm-wasm/crates/tvm-wasmtime/Cargo.toml` names
-  `wasmos-runtime-wasmtime-v48 = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2" }`.
-  The `v0.3.2` wasmos tag PRE-DATES `wasmos-runtime-select`, so
-  the crate cannot switch to select without either:
-  - a new wasmos release that includes select, and a tag bump on
-    this dep line, OR
-  - switching the git dep to a path dep (already how the OUTER
-    `tvm-wasm/Cargo.toml` handles it — so the nested crate has a
-    scope-of-borrow question).
+Both tvm-wasm crates share one root cause: the inner
+`tvm-wasm/crates/tvm-wasmtime/Cargo.toml` pins its dep via
+`wasmos-runtime-wasmtime-v48 = { git = "https://github.com/tegmentum/wasmos.git", tag = "v0.3.2" }`.
+The `v0.3.2` wasmos tag PRE-DATES `wasmos-runtime-select`, so
+the crate cannot switch to select without a new wasmos release
+and a tag bump.
 
-Deferred to a follow-on: bump the wasmos tag after the arc lands
-and cut a new wasmos release, then bump this line.
+The OUTER `tvm-wasm/Cargo.toml`'s only reference is a
+`[patch."https://github.com/tegmentum/wasmos.git"]` section
+redirecting the inner crate's git dep to a local path — not a
+real consumer dep. When the inner crate's git-tag bumps to a
+wasmos version that includes select, this patch entry updates in
+lockstep (or retires if the inner crate migrates to the select
+git-dep by name).
+
+Deferred to a follow-on: cut a new wasmos release after this arc
+lands, then bump the git-tag dep in tvm-wasmtime + adjust the
+outer patch.
 
 ## Exclusions (rationale documented so future audits skip them)
 
@@ -117,7 +123,13 @@ whitelist stays minimal.
   disarms the gate).
 - **Slice 3 — girder + girder/crates/girder-wasmtime.** Uses
   Slice 1's bridge re-exports.
-- **Slice 4 — tvm-wasm outer.** Same.
+- **Slice 4 — tvm-wasm outer** (COLLAPSED). Investigation
+  revealed the outer `tvm-wasm/Cargo.toml`'s only reference is a
+  `[patch]` redirect for the inner tvm-wasmtime crate's git dep
+  — not a real consumer. The outer has nothing to migrate
+  independently; both tvm-wasm crates are deferred together
+  until the wasmos release + git-tag bump lands. See Deferred
+  section above.
 - **Slice 5 — §6.5 test whitelist update.** Add the 5
   legitimate direct-adapter exclusions from the Exclusions
   section to `runtime/selector/tests/no_direct_adapter_dep.rs`'s

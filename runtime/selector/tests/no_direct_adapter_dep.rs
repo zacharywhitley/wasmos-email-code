@@ -40,9 +40,13 @@ const EDGE_DEP: &str = "wasmos-runtime-wasmtime-edge";
 /// Crates the rule intentionally does not apply to, expressed as
 /// paths relative to the wasmos repo root.
 const WHITELIST: &[&str] = &[
-    // The two adapter crates naming themselves.
+    // The three adapter crates naming themselves. (v46 exists to
+    // serve consumers pinned to wasmtime 46 — see
+    // runtime/wasmtime/v46/Cargo.toml for the ADR-0029 §25
+    // crate-name-immutability rationale.)
     "runtime/wasmtime/v48/Cargo.toml",
     "runtime/wasmtime/edge/Cargo.toml",
+    "runtime/wasmtime/v46/Cargo.toml",
     // The selector aggregating them.
     "runtime/selector/Cargo.toml",
     // Root workspace Cargo.toml — `[workspace.dependencies]` is
@@ -50,6 +54,30 @@ const WHITELIST: &[&str] = &[
     // adapter via `workspace = true` still counts because ITS
     // Cargo.toml names the dep.
     "Cargo.toml",
+    // Differential-testing harnesses. They DELIBERATELY name both
+    // adapters (v48 AND edge) to compare their outputs check-by-check
+    // — the selector picks exactly one, so the sanctioned path can't
+    // serve this use case. See each Cargo.toml's description for the
+    // motivating rationale.
+    "runtime/differential/Cargo.toml",
+    "runtime/perf/Cargo.toml",
+    "wasm-cm/tests/differential/Cargo.toml",
+    // FortuneCookie's own wasmtime-v48 executor. The crate name pins
+    // to the wasmtime major intentionally per FC's runtime-crate
+    // convention (fc-runtime-wasmtime-{v46,v48,edge,...}) — layering
+    // FC-specific ctx-marshalling on top of the wasmos adapter is the
+    // crate's stated purpose. Not a §6.5 shortcut.
+    "fortunecookie/runtime/crates/fc-runtime-wasmtime-v48/Cargo.toml",
+    // tvm-wasm — deferred by the 2026-09-26 selector-migration arc
+    // pending a wasmos release cut. `tvm-wasm/Cargo.toml`'s reference
+    // is a `[patch]` redirect for the inner `tvm-wasmtime` crate's
+    // git dep to a released tag; `tvm-wasm/crates/tvm-wasmtime`
+    // itself pins to `tag = "v0.3.2"` which pre-dates
+    // wasmos-runtime-select. Both entries retire when the git-tag
+    // bumps. See docs/design/runtime-abstraction/
+    // selector-migration-arc.md.
+    "tvm-wasm/Cargo.toml",
+    "tvm-wasm/crates/tvm-wasmtime/Cargo.toml",
 ];
 
 #[test]
