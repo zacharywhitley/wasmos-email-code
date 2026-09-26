@@ -3,21 +3,22 @@
 //!
 //! Runtime injection via
 //! `wasmos_runtime_wasmtime_v48::SyncRuntime` (sync-facade feature);
-//! guest calls dispatched via `SyncInstance::call_export` returning
-//! `Vec<Value>`, lifted through the hand-written mirrors in
-//! `bindings.rs` (`TpmVersion`, `StateType`, `TpmProperty`, `BlobType`,
-//! `StateValidationFlags`, `InfoFlags`, `BufferSizeInfo`).
+//! guest exports dispatched via
+//! `SyncInstance::call_typed_export<Args, Ret>` — typed lifting
+//! through `WitEnum`/`WitFlags`/`WitRecord`-derived mirrors
+//! (`TpmVersion`, `StateType`, `TpmProperty`, `BlobType`,
+//! `StateValidationFlags`, `InfoFlags`, `BufferSizeInfo`) plus
+//! wasmos-runtime-api's built-in `Result<T, E>` / `Vec<u8>` /
+//! primitive impls. Each method body is 2-3 lines.
 //!
 //! The `ephemeral-tpm` world imports nothing beyond WASI; the WASI
-//! environment is `sandboxed().inherit_stderr()` — mirroring the
-//! pre-migration `WasiCtxBuilder::new().inherit_stderr().build()` used
-//! by the wasmtime engine.
+//! environment is `sandboxed().inherit_stderr()`.
 
 use std::path::Path;
 
 use wasmos_runtime_api::{
-    ComponentSource, ExecutionContext, HostImports, RuntimeConfig, Value, WasiEnvironment,
-    WitBridge,
+    impl_typed_host_for_wit_bridge, ComponentSource, ExecutionContext, HostImports, RuntimeConfig,
+    WasiEnvironment,
 };
 use wasmos_runtime_wasmtime_v48::{SyncInstance, SyncRuntime};
 
@@ -25,6 +26,17 @@ use crate::bindings::{
     BlobType, BufferSizeInfo, InfoFlags, StateType, StateValidationFlags, TpmProperty, TpmVersion,
 };
 use crate::error::VtpmError;
+
+// Opt WIT-mirroring types into typed-export dispatch. The
+// primitives / tuples / `Result<T, E>` / `Vec<T>` impls that ship in
+// wasmos-runtime-api cover the rest of the surface.
+impl_typed_host_for_wit_bridge!(TpmVersion);
+impl_typed_host_for_wit_bridge!(StateType);
+impl_typed_host_for_wit_bridge!(TpmProperty);
+impl_typed_host_for_wit_bridge!(BlobType);
+impl_typed_host_for_wit_bridge!(StateValidationFlags);
+impl_typed_host_for_wit_bridge!(InfoFlags);
+impl_typed_host_for_wit_bridge!(BufferSizeInfo);
 
 const LIFECYCLE_IFACE: &str = "tegmentum:tpm/lifecycle@0.1.0";
 const COMMANDS_IFACE: &str = "tegmentum:tpm/commands@0.1.0";
@@ -72,261 +84,86 @@ impl VtpmEngine {
         Ok(Self { runtime, instance })
     }
 
-    // ─── invocation helpers ─────────────────────────────────────
-
-    fn call(&mut self, iface: &str, method: &str, args: &[Value]) -> Result<Vec<Value>, VtpmError> {
-        let name = format!("{iface}#{method}");
-        self.instance.call_export(&name, args).map_err(Into::into)
-    }
-
-    fn lift_unit(&self, results: Vec<Value>, ctx: &'static str) -> Result<(), VtpmError> {
-        match results.first() {
-            None => Ok(()),
-            Some(Value::Unit) => Ok(()),
-            Some(other) => Err(VtpmError::Protocol(format!(
-                "{ctx}: expected unit, got {}",
-                other.kind()
-            ))),
-        }
-    }
-
-    fn lift_bool(&self, results: Vec<Value>, ctx: &'static str) -> Result<bool, VtpmError> {
-        match results.into_iter().next() {
-            Some(Value::Bool(b)) => Ok(b),
-            other => Err(VtpmError::Protocol(format!(
-                "{ctx}: expected bool, got {}",
-                other.as_ref().map(|v| v.kind()).unwrap_or("nothing")
-            ))),
-        }
-    }
-
-    fn lift_u32(&self, results: Vec<Value>, ctx: &'static str) -> Result<u32, VtpmError> {
-        match results.into_iter().next() {
-            Some(Value::U32(n)) => Ok(n),
-            other => Err(VtpmError::Protocol(format!(
-                "{ctx}: expected u32, got {}",
-                other.as_ref().map(|v| v.kind()).unwrap_or("nothing")
-            ))),
-        }
-    }
-
-    fn lift_string(&self, results: Vec<Value>, ctx: &'static str) -> Result<String, VtpmError> {
-        match results.into_iter().next() {
-            Some(Value::String(s)) => Ok(s),
-            other => Err(VtpmError::Protocol(format!(
-                "{ctx}: expected string, got {}",
-                other.as_ref().map(|v| v.kind()).unwrap_or("nothing")
-            ))),
-        }
-    }
-
-    fn lift_bytes(&self, value: Value, ctx: &'static str) -> Result<Vec<u8>, VtpmError> {
-        match value {
-            Value::Bytes(b) => Ok(b.to_vec()),
-            Value::List(xs) => xs
-                .into_iter()
-                .map(|x| match x {
-                    Value::U8(b) => Ok(b),
-                    other => Err(VtpmError::Protocol(format!(
-                        "{ctx}: expected u8 in list, got {}",
-                        other.kind()
-                    ))),
-                })
-                .collect(),
-            other => Err(VtpmError::Protocol(format!(
-                "{ctx}: expected list<u8>, got {}",
-                other.kind()
-            ))),
-        }
-    }
-
-    fn lift_result_unit_u32(
-        &self,
-        results: Vec<Value>,
-        ctx: &'static str,
-    ) -> Result<(), VtpmError> {
-        let r = self.expect_result(results, ctx)?;
-        match r {
-            Ok(_) => Ok(()),
-            Err(payload) => Err(self.lift_tpm_error(payload, ctx)),
-        }
-    }
-
-    fn lift_result_bytes_u32(
-        &self,
-        results: Vec<Value>,
-        ctx: &'static str,
-    ) -> Result<Vec<u8>, VtpmError> {
-        let r = self.expect_result(results, ctx)?;
-        match r {
-            Ok(Some(inner)) => self.lift_bytes(*inner, ctx),
-            Ok(None) => Err(VtpmError::Protocol(format!(
-                "{ctx}: expected Ok(list<u8>), got Ok(_)"
-            ))),
-            Err(payload) => Err(self.lift_tpm_error(payload, ctx)),
-        }
-    }
-
-    fn lift_result_bool_u32(
-        &self,
-        results: Vec<Value>,
-        ctx: &'static str,
-    ) -> Result<bool, VtpmError> {
-        let r = self.expect_result(results, ctx)?;
-        match r {
-            Ok(Some(inner)) => match *inner {
-                Value::Bool(b) => Ok(b),
-                other => Err(VtpmError::Protocol(format!(
-                    "{ctx}: expected Ok(bool), got Ok({})",
-                    other.kind()
-                ))),
-            },
-            Ok(None) => Err(VtpmError::Protocol(format!(
-                "{ctx}: expected Ok(bool), got Ok(_)"
-            ))),
-            Err(payload) => Err(self.lift_tpm_error(payload, ctx)),
-        }
-    }
-
-    fn lift_result_i32_u32(
-        &self,
-        results: Vec<Value>,
-        ctx: &'static str,
-    ) -> Result<i32, VtpmError> {
-        let r = self.expect_result(results, ctx)?;
-        match r {
-            Ok(Some(inner)) => match *inner {
-                Value::S32(n) => Ok(n),
-                other => Err(VtpmError::Protocol(format!(
-                    "{ctx}: expected Ok(s32), got Ok({})",
-                    other.kind()
-                ))),
-            },
-            Ok(None) => Err(VtpmError::Protocol(format!(
-                "{ctx}: expected Ok(s32), got Ok(_)"
-            ))),
-            Err(payload) => Err(self.lift_tpm_error(payload, ctx)),
-        }
-    }
-
-    fn lift_result_record_u32<T: WitBridge>(
-        &self,
-        results: Vec<Value>,
-        ctx: &'static str,
-    ) -> Result<T, VtpmError> {
-        let r = self.expect_result(results, ctx)?;
-        match r {
-            Ok(Some(inner)) => T::from_value(*inner).map_err(VtpmError::Runtime),
-            Ok(None) => Err(VtpmError::Protocol(format!(
-                "{ctx}: expected Ok(record), got Ok(_)"
-            ))),
-            Err(payload) => Err(self.lift_tpm_error(payload, ctx)),
-        }
-    }
-
-    fn expect_result(
-        &self,
-        results: Vec<Value>,
-        ctx: &'static str,
-    ) -> Result<Result<Option<Box<Value>>, Option<Box<Value>>>, VtpmError> {
-        match results.into_iter().next() {
-            Some(Value::Result(r)) => Ok(r),
-            other => Err(VtpmError::Protocol(format!(
-                "{ctx}: expected result, got {}",
-                other.as_ref().map(|v| v.kind()).unwrap_or("nothing")
-            ))),
-        }
-    }
-
-    fn lift_tpm_error(&self, payload: Option<Box<Value>>, ctx: &'static str) -> VtpmError {
-        match payload.as_deref() {
-            Some(Value::U32(code)) => VtpmError::Tpm(*code),
-            Some(other) => VtpmError::Protocol(format!(
-                "{ctx}: expected u32 tpm-error payload, got {}",
-                other.kind()
-            )),
-            None => VtpmError::Protocol(format!(
-                "{ctx}: result Err payload missing (expected u32 tpm-error)"
-            )),
-        }
+    fn export(&self, iface: &str, method: &str) -> String {
+        format!("{iface}#{method}")
     }
 
     // ─── lifecycle ─────────────────────────────────────────────
 
     /// Get the packed version of the TPM implementation.
     pub fn get_version(&mut self) -> Result<u32, VtpmError> {
-        let r = self.call(LIFECYCLE_IFACE, "get-version", &[])?;
-        self.lift_u32(r, "get-version")
+        let name = self.export(LIFECYCLE_IFACE, "get-version");
+        Ok(self.instance.call_typed_export::<_, u32>(&name, ())?)
     }
 
     /// Select the TPM specification version before init.
     pub fn choose_version(&mut self, version: TpmVersion) -> Result<(), VtpmError> {
-        let r = self.call(LIFECYCLE_IFACE, "choose-version", &[version.to_value()])?;
-        self.lift_result_unit_u32(r, "choose-version")
+        let name = self.export(LIFECYCLE_IFACE, "choose-version");
+        let r: Result<(), u32> = self.instance.call_typed_export(&name, (version,))?;
+        r.map_err(VtpmError::Tpm)
     }
 
     /// Initialize the TPM after choose-version and state setup.
     pub fn init_tpm(&mut self) -> Result<(), VtpmError> {
-        let r = self.call(LIFECYCLE_IFACE, "init", &[])?;
-        self.lift_result_unit_u32(r, "init")
+        let name = self.export(LIFECYCLE_IFACE, "init");
+        let r: Result<(), u32> = self.instance.call_typed_export(&name, ())?;
+        r.map_err(VtpmError::Tpm)
     }
 
     /// Shutdown and release TPM resources.
     pub fn terminate(&mut self) -> Result<(), VtpmError> {
-        let r = self.call(LIFECYCLE_IFACE, "terminate", &[])?;
-        self.lift_unit(r, "terminate")
+        let name = self.export(LIFECYCLE_IFACE, "terminate");
+        self.instance.call_typed_export::<_, ()>(&name, ())?;
+        Ok(())
     }
 
     /// Returns true if the TPM has valid permanent state.
     pub fn was_manufactured(&mut self) -> Result<bool, VtpmError> {
-        let r = self.call(LIFECYCLE_IFACE, "was-manufactured", &[])?;
-        self.lift_bool(r, "was-manufactured")
+        let name = self.export(LIFECYCLE_IFACE, "was-manufactured");
+        Ok(self.instance.call_typed_export::<_, bool>(&name, ())?)
     }
 
     /// Decode a base64-encoded state blob to raw binary.
     pub fn decode_blob(&mut self, data: &str, blob_type: BlobType) -> Result<Vec<u8>, VtpmError> {
-        let r = self.call(
-            LIFECYCLE_IFACE,
-            "decode-blob",
-            &[Value::String(data.to_string()), blob_type.to_value()],
-        )?;
-        self.lift_result_bytes_u32(r, "decode-blob")
+        let name = self.export(LIFECYCLE_IFACE, "decode-blob");
+        let r: Result<Vec<u8>, u32> = self
+            .instance
+            .call_typed_export(&name, (data.to_string(), blob_type))?;
+        r.map_err(VtpmError::Tpm)
     }
 
     // ─── commands ──────────────────────────────────────────────
 
     /// Submit a raw TPM command and receive the response.
     pub fn process(&mut self, command: &[u8]) -> Result<Vec<u8>, VtpmError> {
-        let r = self.call(
-            COMMANDS_IFACE,
-            "process",
-            &[Value::Bytes(command.to_vec().into())],
-        )?;
-        self.lift_result_bytes_u32(r, "process")
+        let name = self.export(COMMANDS_IFACE, "process");
+        let r: Result<Vec<u8>, u32> = self.instance.call_typed_export(&name, (command.to_vec(),))?;
+        r.map_err(VtpmError::Tpm)
     }
 
     /// Request cancellation of the currently executing command.
     pub fn cancel_command(&mut self) -> Result<(), VtpmError> {
-        let r = self.call(COMMANDS_IFACE, "cancel-command", &[])?;
-        self.lift_result_unit_u32(r, "cancel-command")
+        let name = self.export(COMMANDS_IFACE, "cancel-command");
+        let r: Result<(), u32> = self.instance.call_typed_export(&name, ())?;
+        r.map_err(VtpmError::Tpm)
     }
 
     // ─── state ─────────────────────────────────────────────────
 
     /// Retrieve a TPM state blob.
     pub fn get_state(&mut self, st: StateType) -> Result<Vec<u8>, VtpmError> {
-        let r = self.call(STATE_IFACE, "get-state", &[st.to_value()])?;
-        self.lift_result_bytes_u32(r, "get-state")
+        let name = self.export(STATE_IFACE, "get-state");
+        let r: Result<Vec<u8>, u32> = self.instance.call_typed_export(&name, (st,))?;
+        r.map_err(VtpmError::Tpm)
     }
 
     /// Load a state blob before init.
     pub fn set_state(&mut self, st: StateType, data: &[u8]) -> Result<(), VtpmError> {
-        let r = self.call(
-            STATE_IFACE,
-            "set-state",
-            &[st.to_value(), Value::Bytes(data.to_vec().into())],
-        )?;
-        self.lift_result_unit_u32(r, "set-state")
+        let name = self.export(STATE_IFACE, "set-state");
+        let r: Result<(), u32> = self
+            .instance
+            .call_typed_export(&name, (st, data.to_vec()))?;
+        r.map_err(VtpmError::Tpm)
     }
 
     /// Validate state blob compatibility before init.
@@ -335,99 +172,101 @@ impl VtpmEngine {
         flags: StateValidationFlags,
         extra: u32,
     ) -> Result<(), VtpmError> {
-        let r = self.call(
-            STATE_IFACE,
-            "validate-state",
-            &[flags.to_value(), Value::U32(extra)],
-        )?;
-        self.lift_result_unit_u32(r, "validate-state")
+        let name = self.export(STATE_IFACE, "validate-state");
+        let r: Result<(), u32> = self.instance.call_typed_export(&name, (flags, extra))?;
+        r.map_err(VtpmError::Tpm)
     }
 
     /// Store all volatile state in a single blob for migration.
     pub fn volatile_all_store(&mut self) -> Result<Vec<u8>, VtpmError> {
-        let r = self.call(STATE_IFACE, "volatile-all-store", &[])?;
-        self.lift_result_bytes_u32(r, "volatile-all-store")
+        let name = self.export(STATE_IFACE, "volatile-all-store");
+        let r: Result<Vec<u8>, u32> = self.instance.call_typed_export(&name, ())?;
+        r.map_err(VtpmError::Tpm)
     }
 
     // ─── config ────────────────────────────────────────────────
 
     /// Query a TPM property value.
     pub fn get_property(&mut self, prop: TpmProperty) -> Result<i32, VtpmError> {
-        let r = self.call(CONFIG_IFACE, "get-property", &[prop.to_value()])?;
-        self.lift_result_i32_u32(r, "get-property")
+        let name = self.export(CONFIG_IFACE, "get-property");
+        let r: Result<i32, u32> = self.instance.call_typed_export(&name, (prop,))?;
+        r.map_err(VtpmError::Tpm)
     }
 
     /// Set the command/response buffer size.
     pub fn set_buffer_size(&mut self, wanted: u32) -> Result<BufferSizeInfo, VtpmError> {
-        let r = self.call(CONFIG_IFACE, "set-buffer-size", &[Value::U32(wanted)])?;
-        self.lift_result_record_u32::<BufferSizeInfo>(r, "set-buffer-size")
+        let name = self.export(CONFIG_IFACE, "set-buffer-size");
+        let r: Result<BufferSizeInfo, u32> = self.instance.call_typed_export(&name, (wanted,))?;
+        r.map_err(VtpmError::Tpm)
     }
 
     /// Set the operational profile (JSON string).
     pub fn set_profile(&mut self, profile: &str) -> Result<(), VtpmError> {
-        let r = self.call(
-            CONFIG_IFACE,
-            "set-profile",
-            &[Value::String(profile.to_string())],
-        )?;
-        self.lift_result_unit_u32(r, "set-profile")
+        let name = self.export(CONFIG_IFACE, "set-profile");
+        let r: Result<(), u32> = self
+            .instance
+            .call_typed_export(&name, (profile.to_string(),))?;
+        r.map_err(VtpmError::Tpm)
     }
 
     /// Query TPM info as JSON.
     pub fn get_info(&mut self, flags: InfoFlags) -> Result<String, VtpmError> {
-        let r = self.call(CONFIG_IFACE, "get-info", &[flags.to_value()])?;
-        self.lift_string(r, "get-info")
+        let name = self.export(CONFIG_IFACE, "get-info");
+        Ok(self
+            .instance
+            .call_typed_export::<_, String>(&name, (flags,))?)
     }
 
     /// Set debug verbosity (0 disables).
     pub fn set_debug_level(&mut self, level: u32) -> Result<(), VtpmError> {
-        let r = self.call(CONFIG_IFACE, "set-debug-level", &[Value::U32(level)])?;
-        self.lift_unit(r, "set-debug-level")
+        let name = self.export(CONFIG_IFACE, "set-debug-level");
+        self.instance.call_typed_export::<_, ()>(&name, (level,))?;
+        Ok(())
     }
 
     /// Set a prefix for debug messages.
     pub fn set_debug_prefix(&mut self, prefix: &str) -> Result<(), VtpmError> {
-        let r = self.call(
-            CONFIG_IFACE,
-            "set-debug-prefix",
-            &[Value::String(prefix.to_string())],
-        )?;
-        self.lift_result_unit_u32(r, "set-debug-prefix")
+        let name = self.export(CONFIG_IFACE, "set-debug-prefix");
+        let r: Result<(), u32> = self
+            .instance
+            .call_typed_export(&name, (prefix.to_string(),))?;
+        r.map_err(VtpmError::Tpm)
     }
 
     // ─── tis ───────────────────────────────────────────────────
 
     /// Begin hash sequence for extend-to-PCR-17 at locality 4.
     pub fn hash_start(&mut self) -> Result<(), VtpmError> {
-        let r = self.call(TIS_IFACE, "hash-start", &[])?;
-        self.lift_result_unit_u32(r, "hash-start")
+        let name = self.export(TIS_IFACE, "hash-start");
+        let r: Result<(), u32> = self.instance.call_typed_export(&name, ())?;
+        r.map_err(VtpmError::Tpm)
     }
 
     /// Feed data into the active hash.
     pub fn hash_data(&mut self, data: &[u8]) -> Result<(), VtpmError> {
-        let r = self.call(
-            TIS_IFACE,
-            "hash-data",
-            &[Value::Bytes(data.to_vec().into())],
-        )?;
-        self.lift_result_unit_u32(r, "hash-data")
+        let name = self.export(TIS_IFACE, "hash-data");
+        let r: Result<(), u32> = self.instance.call_typed_export(&name, (data.to_vec(),))?;
+        r.map_err(VtpmError::Tpm)
     }
 
     /// Complete hash and extend PCR 17.
     pub fn hash_end(&mut self) -> Result<(), VtpmError> {
-        let r = self.call(TIS_IFACE, "hash-end", &[])?;
-        self.lift_result_unit_u32(r, "hash-end")
+        let name = self.export(TIS_IFACE, "hash-end");
+        let r: Result<(), u32> = self.instance.call_typed_export(&name, ())?;
+        r.map_err(VtpmError::Tpm)
     }
 
     /// Query TPM Established bit.
     pub fn tpm_established_get(&mut self) -> Result<bool, VtpmError> {
-        let r = self.call(TIS_IFACE, "tpm-established-get", &[])?;
-        self.lift_result_bool_u32(r, "tpm-established-get")
+        let name = self.export(TIS_IFACE, "tpm-established-get");
+        let r: Result<bool, u32> = self.instance.call_typed_export(&name, ())?;
+        r.map_err(VtpmError::Tpm)
     }
 
     /// Reset TPM Established bit (only from locality 3–4).
     pub fn tpm_established_reset(&mut self) -> Result<(), VtpmError> {
-        let r = self.call(TIS_IFACE, "tpm-established-reset", &[])?;
-        self.lift_result_unit_u32(r, "tpm-established-reset")
+        let name = self.export(TIS_IFACE, "tpm-established-reset");
+        let r: Result<(), u32> = self.instance.call_typed_export(&name, ())?;
+        r.map_err(VtpmError::Tpm)
     }
 }

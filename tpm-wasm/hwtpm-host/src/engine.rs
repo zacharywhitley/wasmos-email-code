@@ -4,19 +4,20 @@
 //! Runtime injection via
 //! `wasmos_runtime_wasmtime_v48::SyncRuntime` (sync-facade feature);
 //! the imported `tegmentum:tpm/device` interface is satisfied by
-//! [`crate::DeviceHost`] (Slice 1 pilot) — the wasmtime bindgen impl
-//! that previously did the same job is gone.
+//! [`crate::DeviceHost`] via `install_on(HostImports)`.
 //!
-//! Guest exports dispatched via `SyncInstance::call_export` returning
-//! `Vec<Value>`, lifted through per-shape helpers. The `hardware-tpm`
-//! world exports the `lifecycle`, `commands`, and `tis` interfaces
-//! (a subset of the software-tpm world — no state/config surface).
+//! Guest exports dispatched via
+//! `SyncInstance::call_typed_export<Args, Ret>` — typed lifting
+//! through `WitEnum`-derived `TpmVersion`/`BlobType` mirrors plus
+//! wasmos-runtime-api's built-in `Result<T, E>` / `Vec<u8>` /
+//! primitive impls. Each method body is 2-3 lines; every lift error
+//! surfaces as `HwTpmError::Runtime` (naming the actual shape seen).
 
 use std::path::Path;
 
 use wasmos_runtime_api::{
-    ComponentSource, ExecutionContext, HostImports, RuntimeConfig, Value, WasiEnvironment,
-    WitBridge,
+    impl_typed_host_for_wit_bridge, ComponentSource, ExecutionContext, HostImports, RuntimeConfig,
+    WasiEnvironment,
 };
 use wasmos_runtime_wasmtime_v48::{SyncInstance, SyncRuntime};
 
@@ -24,6 +25,12 @@ use crate::bindings::{BlobType, TpmVersion};
 use crate::device::{DeviceHandler, LinuxTpmDevice};
 use crate::error::HwTpmError;
 use crate::wasmos_install::DeviceHost;
+
+// Opt the two WIT-mirroring enums into typed-export dispatch. The
+// primitives / tuples / `Result<T, E>` / `Vec<T>` impls that ship in
+// wasmos-runtime-api handle the rest of the surface.
+impl_typed_host_for_wit_bridge!(TpmVersion);
+impl_typed_host_for_wit_bridge!(BlobType);
 
 const LIFECYCLE_IFACE: &str = "tegmentum:tpm/lifecycle@0.1.0";
 const COMMANDS_IFACE: &str = "tegmentum:tpm/commands@0.1.0";
@@ -81,214 +88,94 @@ impl HwTpmEngine {
         Ok(Self { runtime, instance })
     }
 
-    // ─── invocation helpers ─────────────────────────────────────
-
-    fn call(&mut self, iface: &str, method: &str, args: &[Value]) -> Result<Vec<Value>, HwTpmError> {
-        let name = format!("{iface}#{method}");
-        self.instance.call_export(&name, args).map_err(Into::into)
-    }
-
-    fn lift_unit(&self, results: Vec<Value>, ctx: &'static str) -> Result<(), HwTpmError> {
-        match results.first() {
-            None => Ok(()),
-            Some(Value::Unit) => Ok(()),
-            Some(other) => Err(HwTpmError::Protocol(format!(
-                "{ctx}: expected unit, got {}",
-                other.kind()
-            ))),
-        }
-    }
-
-    fn lift_bool(&self, results: Vec<Value>, ctx: &'static str) -> Result<bool, HwTpmError> {
-        match results.into_iter().next() {
-            Some(Value::Bool(b)) => Ok(b),
-            other => Err(HwTpmError::Protocol(format!(
-                "{ctx}: expected bool, got {}",
-                other.as_ref().map(|v| v.kind()).unwrap_or("nothing")
-            ))),
-        }
-    }
-
-    fn lift_u32(&self, results: Vec<Value>, ctx: &'static str) -> Result<u32, HwTpmError> {
-        match results.into_iter().next() {
-            Some(Value::U32(n)) => Ok(n),
-            other => Err(HwTpmError::Protocol(format!(
-                "{ctx}: expected u32, got {}",
-                other.as_ref().map(|v| v.kind()).unwrap_or("nothing")
-            ))),
-        }
-    }
-
-    fn lift_bytes(&self, value: Value, ctx: &'static str) -> Result<Vec<u8>, HwTpmError> {
-        match value {
-            Value::Bytes(b) => Ok(b.to_vec()),
-            Value::List(xs) => xs
-                .into_iter()
-                .map(|x| match x {
-                    Value::U8(b) => Ok(b),
-                    other => Err(HwTpmError::Protocol(format!(
-                        "{ctx}: expected u8 in list, got {}",
-                        other.kind()
-                    ))),
-                })
-                .collect(),
-            other => Err(HwTpmError::Protocol(format!(
-                "{ctx}: expected list<u8>, got {}",
-                other.kind()
-            ))),
-        }
-    }
-
-    fn lift_result_unit_u32(&self, results: Vec<Value>, ctx: &'static str) -> Result<(), HwTpmError> {
-        let r = self.expect_result(results, ctx)?;
-        match r {
-            Ok(_) => Ok(()),
-            Err(payload) => Err(self.lift_tpm_error(payload, ctx)),
-        }
-    }
-
-    fn lift_result_bytes_u32(
-        &self,
-        results: Vec<Value>,
-        ctx: &'static str,
-    ) -> Result<Vec<u8>, HwTpmError> {
-        let r = self.expect_result(results, ctx)?;
-        match r {
-            Ok(Some(inner)) => self.lift_bytes(*inner, ctx),
-            Ok(None) => Err(HwTpmError::Protocol(format!(
-                "{ctx}: expected Ok(list<u8>), got Ok(_)"
-            ))),
-            Err(payload) => Err(self.lift_tpm_error(payload, ctx)),
-        }
-    }
-
-    fn lift_result_bool_u32(
-        &self,
-        results: Vec<Value>,
-        ctx: &'static str,
-    ) -> Result<bool, HwTpmError> {
-        let r = self.expect_result(results, ctx)?;
-        match r {
-            Ok(Some(inner)) => match *inner {
-                Value::Bool(b) => Ok(b),
-                other => Err(HwTpmError::Protocol(format!(
-                    "{ctx}: expected Ok(bool), got Ok({})",
-                    other.kind()
-                ))),
-            },
-            Ok(None) => Err(HwTpmError::Protocol(format!(
-                "{ctx}: expected Ok(bool), got Ok(_)"
-            ))),
-            Err(payload) => Err(self.lift_tpm_error(payload, ctx)),
-        }
-    }
-
-    fn expect_result(
-        &self,
-        results: Vec<Value>,
-        ctx: &'static str,
-    ) -> Result<Result<Option<Box<Value>>, Option<Box<Value>>>, HwTpmError> {
-        match results.into_iter().next() {
-            Some(Value::Result(r)) => Ok(r),
-            other => Err(HwTpmError::Protocol(format!(
-                "{ctx}: expected result, got {}",
-                other.as_ref().map(|v| v.kind()).unwrap_or("nothing")
-            ))),
-        }
-    }
-
-    fn lift_tpm_error(&self, payload: Option<Box<Value>>, ctx: &'static str) -> HwTpmError {
-        match payload.as_deref() {
-            Some(Value::U32(code)) => HwTpmError::Tpm(*code),
-            Some(other) => HwTpmError::Protocol(format!(
-                "{ctx}: expected u32 tpm-error payload, got {}",
-                other.kind()
-            )),
-            None => HwTpmError::Protocol(format!(
-                "{ctx}: result Err payload missing (expected u32 tpm-error)"
-            )),
-        }
+    fn export(&self, iface: &str, method: &str) -> String {
+        format!("{iface}#{method}")
     }
 
     // ─── lifecycle ─────────────────────────────────────────────
 
     pub fn get_version(&mut self) -> Result<u32, HwTpmError> {
-        let r = self.call(LIFECYCLE_IFACE, "get-version", &[])?;
-        self.lift_u32(r, "get-version")
+        let name = self.export(LIFECYCLE_IFACE, "get-version");
+        Ok(self.instance.call_typed_export::<_, u32>(&name, ())?)
     }
 
     pub fn choose_version(&mut self, version: TpmVersion) -> Result<(), HwTpmError> {
-        let r = self.call(LIFECYCLE_IFACE, "choose-version", &[version.to_value()])?;
-        self.lift_result_unit_u32(r, "choose-version")
+        let name = self.export(LIFECYCLE_IFACE, "choose-version");
+        let r: Result<(), u32> = self.instance.call_typed_export(&name, (version,))?;
+        r.map_err(HwTpmError::Tpm)
     }
 
     /// Open the underlying TPM device via the DeviceHandler.
     pub fn init_tpm(&mut self) -> Result<(), HwTpmError> {
-        let r = self.call(LIFECYCLE_IFACE, "init", &[])?;
-        self.lift_result_unit_u32(r, "init")
+        let name = self.export(LIFECYCLE_IFACE, "init");
+        let r: Result<(), u32> = self.instance.call_typed_export(&name, ())?;
+        r.map_err(HwTpmError::Tpm)
     }
 
     /// Close the underlying TPM device via the DeviceHandler.
     pub fn terminate(&mut self) -> Result<(), HwTpmError> {
-        let r = self.call(LIFECYCLE_IFACE, "terminate", &[])?;
-        self.lift_unit(r, "terminate")
+        let name = self.export(LIFECYCLE_IFACE, "terminate");
+        self.instance.call_typed_export::<_, ()>(&name, ())?;
+        Ok(())
     }
 
     pub fn was_manufactured(&mut self) -> Result<bool, HwTpmError> {
-        let r = self.call(LIFECYCLE_IFACE, "was-manufactured", &[])?;
-        self.lift_bool(r, "was-manufactured")
+        let name = self.export(LIFECYCLE_IFACE, "was-manufactured");
+        Ok(self.instance.call_typed_export::<_, bool>(&name, ())?)
     }
 
     pub fn decode_blob(&mut self, data: &str, blob_type: BlobType) -> Result<Vec<u8>, HwTpmError> {
-        let r = self.call(
-            LIFECYCLE_IFACE,
-            "decode-blob",
-            &[Value::String(data.to_string()), blob_type.to_value()],
-        )?;
-        self.lift_result_bytes_u32(r, "decode-blob")
+        let name = self.export(LIFECYCLE_IFACE, "decode-blob");
+        let r: Result<Vec<u8>, u32> = self
+            .instance
+            .call_typed_export(&name, (data.to_string(), blob_type))?;
+        r.map_err(HwTpmError::Tpm)
     }
 
     // ─── commands ──────────────────────────────────────────────
 
     /// Submit a raw TPM command; the guest forwards it to the DeviceHandler.
     pub fn process(&mut self, command: &[u8]) -> Result<Vec<u8>, HwTpmError> {
-        let r = self.call(
-            COMMANDS_IFACE,
-            "process",
-            &[Value::Bytes(command.to_vec().into())],
-        )?;
-        self.lift_result_bytes_u32(r, "process")
+        let name = self.export(COMMANDS_IFACE, "process");
+        let r: Result<Vec<u8>, u32> = self.instance.call_typed_export(&name, (command.to_vec(),))?;
+        r.map_err(HwTpmError::Tpm)
     }
 
     pub fn cancel_command(&mut self) -> Result<(), HwTpmError> {
-        let r = self.call(COMMANDS_IFACE, "cancel-command", &[])?;
-        self.lift_result_unit_u32(r, "cancel-command")
+        let name = self.export(COMMANDS_IFACE, "cancel-command");
+        let r: Result<(), u32> = self.instance.call_typed_export(&name, ())?;
+        r.map_err(HwTpmError::Tpm)
     }
 
     // ─── tis ───────────────────────────────────────────────────
 
     pub fn hash_start(&mut self) -> Result<(), HwTpmError> {
-        let r = self.call(TIS_IFACE, "hash-start", &[])?;
-        self.lift_result_unit_u32(r, "hash-start")
+        let name = self.export(TIS_IFACE, "hash-start");
+        let r: Result<(), u32> = self.instance.call_typed_export(&name, ())?;
+        r.map_err(HwTpmError::Tpm)
     }
 
     pub fn hash_data(&mut self, data: &[u8]) -> Result<(), HwTpmError> {
-        let r = self.call(TIS_IFACE, "hash-data", &[Value::Bytes(data.to_vec().into())])?;
-        self.lift_result_unit_u32(r, "hash-data")
+        let name = self.export(TIS_IFACE, "hash-data");
+        let r: Result<(), u32> = self.instance.call_typed_export(&name, (data.to_vec(),))?;
+        r.map_err(HwTpmError::Tpm)
     }
 
     pub fn hash_end(&mut self) -> Result<(), HwTpmError> {
-        let r = self.call(TIS_IFACE, "hash-end", &[])?;
-        self.lift_result_unit_u32(r, "hash-end")
+        let name = self.export(TIS_IFACE, "hash-end");
+        let r: Result<(), u32> = self.instance.call_typed_export(&name, ())?;
+        r.map_err(HwTpmError::Tpm)
     }
 
     pub fn tpm_established_get(&mut self) -> Result<bool, HwTpmError> {
-        let r = self.call(TIS_IFACE, "tpm-established-get", &[])?;
-        self.lift_result_bool_u32(r, "tpm-established-get")
+        let name = self.export(TIS_IFACE, "tpm-established-get");
+        let r: Result<bool, u32> = self.instance.call_typed_export(&name, ())?;
+        r.map_err(HwTpmError::Tpm)
     }
 
     pub fn tpm_established_reset(&mut self) -> Result<(), HwTpmError> {
-        let r = self.call(TIS_IFACE, "tpm-established-reset", &[])?;
-        self.lift_result_unit_u32(r, "tpm-established-reset")
+        let name = self.export(TIS_IFACE, "tpm-established-reset");
+        let r: Result<(), u32> = self.instance.call_typed_export(&name, ())?;
+        r.map_err(HwTpmError::Tpm)
     }
 }
