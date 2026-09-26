@@ -101,6 +101,14 @@ mod marshal;
 mod sdk;
 #[cfg(all(feature = "wamr-cm-sdk", feature = "sync-facade"))]
 mod sync_runtime;
+/// Roadmap-post-second-adapter §A1b Slice 1 — wasmos-native
+/// preview2 WASI HostCallback dispatch. Ships a minimal
+/// `wasi:cli/environment` implementation today; grows to cover
+/// the remaining preview2 interfaces (`wasi:cli/exit`,
+/// `wasi:filesystem/*`, `wasi:clocks/*`, etc) as consumer
+/// workloads demand.
+#[cfg(feature = "wamr-cm-sdk")]
+pub mod wasi_native;
 
 /// Sync facade over [`WamrCmRuntime`] — mirror of
 /// `wasmos_runtime_wasmtime_v48::SyncRuntime`. Owns a private
