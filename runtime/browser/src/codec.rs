@@ -523,27 +523,50 @@ fn consume_typed(
                 Value::Result(Err(payload))
             }
         }
-        WitType::Tuple(_) => {
-            // Tuples flatten field-by-field; a full impl walks
-            // the fields recursively. Fallback: consume one
-            // slot as S32.
-            let (_, lo) = take_slot(cursor)?;
-            Value::S32((lo as u32) as i32)
+        WitType::Tuple(fields) => {
+            // Canonical-ABI flat form for tuple<T1, ..., Tn>:
+            // fields flatten field-by-field, no padding
+            // between fields (no discriminant either — tuples
+            // are fixed-shape). Recurse into each field's
+            // decoder.
+            let mut items = Vec::with_capacity(fields.len());
+            for f in fields {
+                items.push(consume_typed(f, slots, cursor, memory)?);
+            }
+            Value::Tuple(items)
         }
         WitType::Variant(cases) => {
-            // Variant flat form: discriminant slot + payload
-            // slots. Slice 3.9(a) — decode the discriminant
-            // only; payload decoding needs
-            // wasmcm-canonical's flat_lift_variant.
+            // Canonical-ABI flat form: 1 discriminant slot +
+            // max-payload padded slots. Decode the discriminant,
+            // look up the case's payload type from the case
+            // list, decode it, then discard padding slots so
+            // the frame cursor stays aligned for the next
+            // value.
             let (_, disc) = take_slot(cursor)?;
             let idx = disc as usize;
-            let case = cases
-                .get(idx)
+            let matched = cases.get(idx);
+            let case_name = matched
                 .map(|c| c.name.clone())
                 .unwrap_or_else(|| format!("unknown-case-{idx}"));
+            let case_payload_slots =
+                matched.map_or(0, |c| c.payload.as_deref().map_or(0, flat_slot_count));
+            let max_payload_slots = cases
+                .iter()
+                .map(|c| c.payload.as_deref().map_or(0, flat_slot_count))
+                .max()
+                .unwrap_or(0);
+            // Decode the matching case's payload if any.
+            let payload = match matched.and_then(|c| c.payload.as_deref()) {
+                Some(t) => Some(Box::new(consume_typed(t, slots, cursor, memory)?)),
+                None => None,
+            };
+            // Discard padding slots up to the max width.
+            for _ in case_payload_slots..max_payload_slots {
+                let _ = take_slot(cursor)?;
+            }
             Value::Variant {
-                discriminant: case,
-                payload: None,
+                discriminant: case_name,
+                payload,
             }
         }
         WitType::Enum(cases) => {
@@ -963,6 +986,151 @@ mod tests {
         assert_eq!(
             decoded,
             vec![Value::Result(Err(Some(Box::new(Value::S32(-3)))))]
+        );
+    }
+
+    #[test]
+    fn typed_decode_tuple_of_scalars() {
+        let ty = WitType::Tuple(vec![WitType::U32, WitType::S32, WitType::U64]);
+        let frame = frame_bytes(&[
+            (HOST_VT_I32, 1),
+            (HOST_VT_I32, (-2i32 as u32) as u64),
+            (HOST_VT_I64, 3),
+        ]);
+        let mem = FakeGuestMemory::new_at(0xc00);
+        let decoded =
+            decode_value_frame_typed(&frame, &[ty], &mem).unwrap();
+        assert_eq!(
+            decoded,
+            vec![Value::Tuple(vec![
+                Value::U32(1),
+                Value::S32(-2),
+                Value::U64(3),
+            ])]
+        );
+    }
+
+    #[test]
+    fn typed_decode_tuple_with_string() {
+        let ty = WitType::Tuple(vec![WitType::U32, WitType::String]);
+        let mem = FakeGuestMemory::new_at(0xd00);
+        let ptr = mem.alloc(3, 1).unwrap();
+        mem.write_bytes(ptr, b"tup");
+        let frame = frame_bytes(&[
+            (HOST_VT_I32, 42),
+            (HOST_VT_I32, u64::from(ptr)),
+            (HOST_VT_I32, 3),
+        ]);
+        let decoded =
+            decode_value_frame_typed(&frame, &[ty], &mem).unwrap();
+        assert_eq!(
+            decoded,
+            vec![Value::Tuple(vec![
+                Value::U32(42),
+                Value::String("tup".to_string()),
+            ])]
+        );
+    }
+
+    #[test]
+    fn typed_decode_variant_with_scalar_payload() {
+        use crate::wit_sig::VariantCase;
+        // variant { none, some(u32) } — 1 disc + max(0, 1) = 2 slots.
+        let ty = WitType::Variant(vec![
+            VariantCase {
+                name: "none".into(),
+                payload: None,
+            },
+            VariantCase {
+                name: "some".into(),
+                payload: Some(Box::new(WitType::U32)),
+            },
+        ]);
+        // Some(42): disc=1, payload=42.
+        let frame = frame_bytes(&[(HOST_VT_I32, 1), (HOST_VT_I32, 42)]);
+        let mem = FakeGuestMemory::new_at(0x900);
+        let decoded =
+            decode_value_frame_typed(&frame, &[ty.clone()], &mem).unwrap();
+        assert_eq!(
+            decoded,
+            vec![Value::Variant {
+                discriminant: "some".to_string(),
+                payload: Some(Box::new(Value::U32(42))),
+            }]
+        );
+    }
+
+    #[test]
+    fn typed_decode_variant_none_discards_padding() {
+        use crate::wit_sig::VariantCase;
+        // variant { alpha, beta(u32) } — 1 disc + 1 max-payload = 2 slots.
+        let ty = WitType::Variant(vec![
+            VariantCase {
+                name: "alpha".into(),
+                payload: None,
+            },
+            VariantCase {
+                name: "beta".into(),
+                payload: Some(Box::new(WitType::U32)),
+            },
+        ]);
+        // Alpha selected (disc=0); pad slot present + a
+        // subsequent u32 value at the end verifying alignment.
+        let frame = frame_bytes(&[
+            (HOST_VT_I32, 0),   // disc = alpha
+            (HOST_VT_I32, 999), // padding slot
+            (HOST_VT_I32, 7),   // trailing u32
+        ]);
+        let mem = FakeGuestMemory::new_at(0xa00);
+        let decoded = decode_value_frame_typed(
+            &frame,
+            &[ty, WitType::U32],
+            &mem,
+        )
+        .unwrap();
+        assert_eq!(
+            decoded[0],
+            Value::Variant {
+                discriminant: "alpha".to_string(),
+                payload: None,
+            }
+        );
+        assert_eq!(decoded[1], Value::U32(7));
+    }
+
+    #[test]
+    fn typed_decode_variant_with_string_payload() {
+        use crate::wit_sig::VariantCase;
+        let ty = WitType::Variant(vec![
+            VariantCase {
+                name: "err".into(),
+                payload: Some(Box::new(WitType::U32)),
+            },
+            VariantCase {
+                name: "msg".into(),
+                payload: Some(Box::new(WitType::String)),
+            },
+        ]);
+        // String flat = 2 slots (ptr, len). Max payload =
+        // max(u32=1, string=2) = 2. So frame layout is:
+        // disc + 2 payload slots.
+        let mem = FakeGuestMemory::new_at(0xb00);
+        let ptr = mem.alloc(5, 1).unwrap();
+        mem.write_bytes(ptr, b"hello");
+        // Msg("hello") — disc=1, ptr, len.
+        let frame = frame_bytes(&[
+            (HOST_VT_I32, 1),
+            (HOST_VT_I32, u64::from(ptr)),
+            (HOST_VT_I32, 5),
+        ]);
+        let decoded =
+            decode_value_frame_typed(&frame, &[ty], &mem).unwrap();
+        assert_eq!(
+            decoded,
+            vec![Value::Variant {
+                discriminant: "msg".to_string(),
+                payload: Some(Box::new(Value::String("hello".to_string()))),
+            }]
         );
     }
 
