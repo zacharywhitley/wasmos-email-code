@@ -53,6 +53,8 @@ wamr-cm-sdk = [
     # Roadmap §A1b Slice 1 — wasi_native module needs OS RNG for
     # wasi:random's get-random-bytes / get-random-u64.
     "dep:getrandom",
+    # Slice 30 (2026-09-27) — HTTPS-capable outgoing-handler.
+    "dep:reqwest",
 ]
 
 
@@ -103,6 +105,12 @@ tokio = { workspace = true, features = ["sync", "rt"], optional = true }
 bytes = { workspace = true, optional = true }
 # Roadmap §A1b Slice 1 — wasi_native module needs OS RNG.
 getrandom = { workspace = true, optional = true }
+# Slice 30 (2026-09-27) — wasi:http/outgoing-handler.handle real
+# dispatch swaps its plain-TCP HTTP/1.1 formatter for a reqwest
+# blocking client so `https://` requests dispatch with TLS.
+# `blocking` + `rustls-tls` — reqwest's own tokio runtime lives
+# inside the blocking client so we don't need our own here.
+reqwest = { workspace = true, optional = true, features = ["blocking", "rustls-tls"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
