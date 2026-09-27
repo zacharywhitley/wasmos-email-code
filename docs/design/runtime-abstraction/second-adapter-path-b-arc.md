@@ -198,14 +198,49 @@ checkout).
   translation, canonical-ABI-encoded value framing for the
   call_export result) land in Slice 3.5.
 
-**Slice 3.5 — trait-impl wiring** (next up):
-`BrowserRuntime::compile_component` calls
-`sdk_mode::boot_driver` (once, cached on the Runtime) +
-`sdk_mode::parse_component`, packs the component handle into
-a `CompiledComponent`; `instantiate` calls
-`sdk_mode::instantiate_no_imports`; `Instance::call_export`
-calls `sdk_mode::call_export` with canonical-ABI-encoded
-args. First real browser roundtrip test through the adapter.
+**Slice 3.5 landed 2026-09-27**. Trait-impl wiring:
+
+* `BrowserRuntime::try_new(runtime_guest_bytes)` — fallible
+  async constructor that boots the driver once and caches it
+  as `Option<SharedDriver>`. Adds `WASM_COMPONENT_MODEL` to
+  the capability set (the skeleton path only carries
+  `WASMOS_ASYNC`). `SharedDriver` is
+  `Arc<JsDriver>` with `unsafe impl Send + Sync` matching
+  `BrowserRuntime`'s existing browser-main-thread-singularity
+  rationale.
+
+* `BrowserCompiledComponent` (`CompiledComponentImpl`) —
+  carries `component_handle: u32` + a clone of the
+  `SharedDriver`. `compile_component` calls
+  `sdk_mode::parse_component`, packs the handle. Only
+  `ComponentSource::Bytes` supported for Slice 3.5;
+  `Path` / `Precompiled` return a diagnostic.
+
+* `BrowserInstance` (`InstanceImpl`) — carries
+  `instance_handle: u32` + `SharedDriver` clone.
+  `instantiate` calls `sdk_mode::instantiate_no_imports`
+  (import-free path only; ExecutionContext ignored for
+  Slice 3.5). `call_wasi_command` routes through
+  `sdk_mode::call_export` with an empty arg frame.
+  `call_export` supports zero-arg exports only — non-empty
+  `args` return a diagnostic ("typed value framing is a
+  Slice 3.7 follow-on").
+
+Both native `cargo check --workspace` and `cargo check -p
+wasmos-runtime-browser --features browser-sdk --target
+wasm32-unknown-unknown` clean; 2 native lib tests + 1 doc test
+pass.
+
+**Slice 3.7 — remaining scope**:
+* Typed value framing — Value ↔ canonical-ABI bytes codec
+  matching wasmcm-runtime-guest + wit-js-bindgen. Needed for
+  any export beyond zero-arg / zero-return.
+* Import bindings — ExecutionContext's imports plumbed into
+  the `imports` array `instantiateWithImports` accepts.
+* `imported_instance_names` populated via `driver.introspect`.
+* First real in-browser `#[wasm_bindgen_test]` that boots the
+  driver + parses a real component fixture + calls one
+  zero-arg export end-to-end.
 
 **Phantom-blocker retraction** (2026-09-26): an earlier draft
 listed a third blocker — a `web-sys` pin bump for the

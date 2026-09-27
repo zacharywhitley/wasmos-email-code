@@ -123,3 +123,43 @@ impl JsDriver {
         JsValue::UNDEFINED.unchecked_into::<JsDriver>()
     }
 }
+
+// ----------------------------------------------------------------
+// SharedDriver — Arc-cloneable, Send+Sync-asserting wrapper. Same
+// browser-main-thread-singularity argument as BrowserRuntime's
+// unsafe impls at lib.rs. Slice 3.5 (2026-09-27).
+// ----------------------------------------------------------------
+
+/// Reference-counted, Send+Sync-asserting share of a JsDriver.
+/// Cloned into each `BrowserCompiledComponent` +
+/// `BrowserInstance` so a compile → instantiate → call chain
+/// keeps the driver alive without borrowing back from the
+/// Runtime.
+#[derive(Clone)]
+pub struct SharedDriver(std::sync::Arc<JsDriver>);
+
+impl SharedDriver {
+    /// Wrap a `JsDriver` obtained from `boot_runtime_guest`.
+    pub fn new(driver: JsDriver) -> Self {
+        Self(std::sync::Arc::new(driver))
+    }
+
+    /// Borrow the underlying driver for a single method call.
+    pub fn as_driver(&self) -> &JsDriver {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for SharedDriver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedDriver").finish_non_exhaustive()
+    }
+}
+
+// SAFETY: same rationale as `BrowserRuntime`'s unsafe impls at
+// runtime/browser/src/lib.rs — browser main thread is the only
+// thread wasm-bindgen's type system ever addresses on wasm32.
+#[allow(unsafe_code)]
+unsafe impl Send for SharedDriver {}
+#[allow(unsafe_code)]
+unsafe impl Sync for SharedDriver {}

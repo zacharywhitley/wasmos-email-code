@@ -103,26 +103,21 @@ mod sdk;
 
 // Slice 3 (2026-09-27) — Slice-3 real-body sdk-mode helpers.
 // Compiled ONLY on wasm32 under browser-sdk; native check
-// paths skip it. Not yet wired into BrowserRuntime's Runtime
-// trait impl — those bridging pieces (CompiledComponent state
-// carrying the component_handle, ExecutionContext →
-// instantiateWithImports translation, canonical-ABI-encoded
-// value framing for call_export) land in Slice 3.5. Helpers
-// live here so both the wiring code and the wasm-bindgen-test
-// smoke can drive them from a single seam.
+// paths skip it. Slice 3.5 wires these into the Runtime trait
+// impl via `BrowserCompiledComponent` + `BrowserInstance`
+// below.
 #[cfg(all(target_arch = "wasm32", feature = "browser-sdk"))]
-#[allow(dead_code)] // wired in Slice 3.5
 mod sdk_mode {
     use bytes::Bytes;
     use js_sys::{Array, Uint8Array};
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
 
-    use super::sdk::{boot_runtime_guest, BootResult, JsDriver};
+    use super::sdk::{boot_runtime_guest, BootResult, JsDriver, SharedDriver};
 
     /// Boot the runtime-guest and hand back the driver. Async
     /// because `bootRuntimeGuest` returns a Promise.
-    pub(super) async fn boot_driver(bytes: Bytes) -> Result<JsDriver, String> {
+    pub(super) async fn boot_driver(bytes: Bytes) -> Result<SharedDriver, String> {
         let arr = Uint8Array::from(bytes.as_ref());
         let promise = boot_runtime_guest(&arr).map_err(|e| format!("boot: {e:?}"))?;
         let result =
@@ -130,7 +125,7 @@ mod sdk_mode {
         let boot: BootResult = result.dyn_into().map_err(|_| {
             "boot result is not an Object".to_string()
         })?;
-        Ok(boot.driver())
+        Ok(SharedDriver::new(boot.driver()))
     }
 
     /// Parse a component blob through the driver. Returns the
@@ -147,7 +142,7 @@ mod sdk_mode {
 
     /// Instantiate a previously-parsed component with no
     /// imports. Slice-3 supports the WASI-free / import-free
-    /// path only; imports plumb in Slice 3.5+.
+    /// path only; imports plumb in Slice 3.7+.
     pub(super) fn instantiate_no_imports(
         driver: &JsDriver,
         component_handle: u32,
@@ -175,6 +170,123 @@ mod sdk_mode {
     }
 }
 
+// Slice 3.5 (2026-09-27) — CompiledComponentImpl + InstanceImpl
+// bridging. Compiled ONLY on wasm32 under browser-sdk.
+#[cfg(all(target_arch = "wasm32", feature = "browser-sdk"))]
+mod bridge {
+    use std::any::Any;
+
+    use async_trait::async_trait;
+    use bytes::Bytes;
+    use wasmos_runtime_api::component::CompiledComponentImpl;
+    use wasmos_runtime_api::runtime::InstanceImpl;
+    use wasmos_runtime_api::{RuntimeError, RuntimeResult, Value};
+
+    use super::sdk::SharedDriver;
+    use super::sdk_mode;
+
+    /// A `CompiledComponent` returned by
+    /// `BrowserRuntime::compile_component`. Carries the
+    /// runtime-guest's `component_handle` back to `instantiate`.
+    #[derive(Debug)]
+    pub(super) struct BrowserCompiledComponent {
+        pub(super) name: String,
+        pub(super) component_handle: u32,
+        pub(super) driver: SharedDriver,
+        pub(super) imported_instance_names: Vec<String>,
+    }
+
+    impl CompiledComponentImpl for BrowserCompiledComponent {
+        fn name(&self) -> &str {
+            &self.name
+        }
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+        fn imported_instance_names(&self) -> Vec<String> {
+            self.imported_instance_names.clone()
+        }
+    }
+
+    /// An `Instance` returned by `BrowserRuntime::instantiate`.
+    /// Carries the `instance_handle` for follow-on
+    /// `call_export` invocations.
+    pub(super) struct BrowserInstance {
+        pub(super) name: String,
+        pub(super) instance_handle: u32,
+        pub(super) driver: SharedDriver,
+    }
+
+    impl std::fmt::Debug for BrowserInstance {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("BrowserInstance")
+                .field("name", &self.name)
+                .field("instance_handle", &self.instance_handle)
+                .finish_non_exhaustive()
+        }
+    }
+
+    #[async_trait]
+    impl InstanceImpl for BrowserInstance {
+        fn name(&self) -> &str {
+            &self.name
+        }
+
+        async fn call_wasi_command(&mut self) -> RuntimeResult<Result<(), ()>> {
+            // Slice 3.5 (2026-09-27): route through call_export
+            // with an empty arg frame, ignore the result frame
+            // shape. Real wasip2 Command result decoding needs
+            // canonical-ABI framing (Slice 3.7 arc).
+            let _ = sdk_mode::call_export(
+                self.driver.as_driver(),
+                self.instance_handle,
+                "wasi:cli/run@0.2.0#run",
+                Bytes::new(),
+            )
+            .map_err(RuntimeError::msg)?;
+            Ok(Ok(()))
+        }
+
+        async fn call_export(
+            &mut self,
+            name: &str,
+            args: &[Value],
+        ) -> RuntimeResult<Vec<Value>> {
+            // Slice 3.5 (2026-09-27): only the zero-arg /
+            // zero-return case is exercised. The canonical-ABI
+            // value-frame codec (Value ↔ bytes) is the Slice 3.7
+            // arc — it needs to mirror the wit-js-bindgen
+            // runtime-guest bridge's encoding + wasmcm-runtime's
+            // Value shape. Until then, non-empty args return
+            // an explicit "not-implemented-for-typed-values"
+            // error rather than silently mis-framing.
+            if !args.is_empty() {
+                return Err(RuntimeError::msg(
+                    "wasmos-runtime-browser: typed value framing for \
+                     call_export is a Slice 3.7 follow-on; only \
+                     zero-arg exports are exercised in Slice 3.5",
+                ));
+            }
+            let result_bytes = sdk_mode::call_export(
+                self.driver.as_driver(),
+                self.instance_handle,
+                name,
+                Bytes::new(),
+            )
+            .map_err(RuntimeError::msg)?;
+            // Slice 3.5 returns raw result-frame bytes wrapped as
+            // Value::Bytes for the (rare) caller that wants to
+            // inspect the frame directly. Slice 3.7 decodes into
+            // real Value shapes once the codec lands.
+            if result_bytes.is_empty() {
+                Ok(Vec::new())
+            } else {
+                Ok(vec![Value::Bytes(result_bytes.into())])
+            }
+        }
+    }
+}
+
 /// The browser adapter's `Runtime` implementation.
 ///
 /// **Session-1 skeleton.** Metadata is populated for diagnostics
@@ -190,8 +302,12 @@ mod sdk_mode {
 #[derive(Debug)]
 pub struct BrowserRuntime {
     metadata: RuntimeMetadata,
+    /// Slice 3.5 (2026-09-27) — populated by `try_new(...)` on
+    /// wasm32+browser-sdk. `None` on the skeleton path
+    /// (`new()`), which the trait's gated methods short-circuit
+    /// with `CapabilityUnavailable` before touching it.
     #[cfg(all(target_arch = "wasm32", feature = "browser-sdk"))]
-    _driver: sdk::JsDriver,
+    driver: Option<sdk::SharedDriver>,
 }
 
 // SAFETY: on `wasm32-unknown-unknown` the browser main thread is
@@ -231,8 +347,8 @@ impl BrowserRuntime {
         Self::new_skeleton()
     }
 
-    /// Skeleton constructor — the only constructor until Session
-    /// 3 wires the SDK path.
+    /// Skeleton constructor — the only constructor until
+    /// Slice 3.5's `try_new(...)` wires the SDK path.
     fn new_skeleton() -> Self {
         let mut caps = RuntimeCapabilities::new();
         // Async satisfied at the trait boundary via
@@ -253,8 +369,43 @@ impl BrowserRuntime {
                 )),
             },
             #[cfg(all(target_arch = "wasm32", feature = "browser-sdk"))]
-            _driver: sdk::JsDriver::skeleton(),
+            driver: None,
         }
+    }
+
+    /// Slice 3.5 (2026-09-27) — fallible async constructor. Boots
+    /// the JS-side runtime-guest driver from the given
+    /// `runtime_guest_bytes` (the compiled `wasmcm_runtime_guest.wasm`
+    /// core module) and caches the resulting driver. Adds
+    /// `WASM_COMPONENT_MODEL` to the capability set.
+    ///
+    /// Only available on `wasm32-unknown-unknown` under the
+    /// `browser-sdk` feature — the native rlib carries no driver
+    /// path.
+    #[cfg(all(target_arch = "wasm32", feature = "browser-sdk"))]
+    pub async fn try_new(
+        runtime_guest_bytes: bytes::Bytes,
+    ) -> RuntimeResult<Self> {
+        let driver = sdk_mode::boot_driver(runtime_guest_bytes)
+            .await
+            .map_err(RuntimeError::msg)?;
+        let mut caps = RuntimeCapabilities::new();
+        caps.insert(WASMOS_ASYNC);
+        caps.insert(WASM_COMPONENT_MODEL);
+        Ok(Self {
+            metadata: RuntimeMetadata {
+                api_version: RuntimeApiVersion::new(1),
+                implementation: Cow::Borrowed("browser"),
+                implementation_version: Cow::Borrowed(env!("CARGO_PKG_VERSION")),
+                channel: RuntimeChannel::Dev,
+                capabilities: caps,
+                adapter: Cow::Borrowed(concat!(
+                    "wasmos-runtime-browser ",
+                    env!("CARGO_PKG_VERSION"),
+                )),
+            },
+            driver: Some(driver),
+        })
     }
 
     /// Helper: build a `CapabilityUnavailable` error against the
@@ -281,12 +432,52 @@ impl Runtime for BrowserRuntime {
 
     async fn compile_component(
         &self,
-        _source: ComponentSource,
+        source: ComponentSource,
         _options: CompileOptions,
     ) -> RuntimeResult<CompiledComponent> {
-        // Session 3 wires @tegmentum/wasmos-browser's
-        // `driver.parseComponent(bytes)` here.
-        Err(self.unavailable(WASM_COMPONENT_MODEL))
+        // Slice 3.5 (2026-09-27) — real body when the driver has
+        // been booted via `try_new(...)`; skeleton path returns
+        // CapabilityUnavailable.
+        #[cfg(all(target_arch = "wasm32", feature = "browser-sdk"))]
+        {
+            let driver = self
+                .driver
+                .as_ref()
+                .ok_or_else(|| self.unavailable(WASM_COMPONENT_MODEL))?;
+            let (bytes, name) = match source {
+                ComponentSource::Bytes { bytes, name } => (
+                    bytes,
+                    name.unwrap_or_else(|| "<unnamed>".to_string()),
+                ),
+                ComponentSource::Path { .. } | ComponentSource::Precompiled { .. } => {
+                    return Err(RuntimeError::msg(
+                        "wasmos-runtime-browser: only ComponentSource::Bytes is \
+                         supported in Slice 3.5; browser adapter cannot resolve \
+                         host filesystem paths and precompiled bytes lack a \
+                         wasmos-produced identity check",
+                    ));
+                }
+            };
+            let component_handle =
+                sdk_mode::parse_component(driver.as_driver(), bytes)
+                    .map_err(RuntimeError::msg)?;
+            // Slice 3.5: leave imported_instance_names empty
+            // until the introspect JSON path is wired in a
+            // follow-on. Guests with no imports (Slice 3
+            // scope) return an empty list either way.
+            let compiled = bridge::BrowserCompiledComponent {
+                name,
+                component_handle,
+                driver: driver.clone(),
+                imported_instance_names: Vec::new(),
+            };
+            return Ok(CompiledComponent::from_impl(::std::sync::Arc::new(compiled)));
+        }
+        #[cfg(not(all(target_arch = "wasm32", feature = "browser-sdk")))]
+        {
+            let _ = source;
+            Err(self.unavailable(WASM_COMPONENT_MODEL))
+        }
     }
 
     async fn compile_module(
@@ -302,11 +493,46 @@ impl Runtime for BrowserRuntime {
 
     async fn instantiate(
         &self,
-        _component: &CompiledComponent,
+        component: &CompiledComponent,
         _context: ExecutionContext,
     ) -> RuntimeResult<Instance> {
-        // Session 3 wires `driver.instantiateWithImports(...)`.
-        Err(self.unavailable(WASM_COMPONENT_MODEL))
+        // Slice 3.5 (2026-09-27) — real body via the driver.
+        // ExecutionContext (WASI env, preopens, import bindings)
+        // is currently ignored; the WASI-free / import-free
+        // path is what Slice 3 targets. Real imports plumb in
+        // Slice 3.7.
+        #[cfg(all(target_arch = "wasm32", feature = "browser-sdk"))]
+        {
+            let driver = self
+                .driver
+                .as_ref()
+                .ok_or_else(|| self.unavailable(WASM_COMPONENT_MODEL))?;
+            let compiled = component
+                .as_any()
+                .downcast_ref::<bridge::BrowserCompiledComponent>()
+                .ok_or_else(|| {
+                    RuntimeError::msg(
+                        "wasmos-runtime-browser: CompiledComponent was not \
+                         produced by this adapter (as_any downcast failed)",
+                    )
+                })?;
+            let instance_handle = sdk_mode::instantiate_no_imports(
+                driver.as_driver(),
+                compiled.component_handle,
+            )
+            .map_err(RuntimeError::msg)?;
+            let instance = bridge::BrowserInstance {
+                name: compiled.name.clone(),
+                instance_handle,
+                driver: driver.clone(),
+            };
+            return Ok(Instance::from_impl(::std::boxed::Box::new(instance)));
+        }
+        #[cfg(not(all(target_arch = "wasm32", feature = "browser-sdk")))]
+        {
+            let _ = component;
+            Err(self.unavailable(WASM_COMPONENT_MODEL))
+        }
     }
 
     async fn instantiate_module(
