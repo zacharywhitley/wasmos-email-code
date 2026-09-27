@@ -232,19 +232,29 @@ Slice 1 splits into two sub-slices:
   returned as bare number for now; a future slice can attach a
   per-instance error table when a workload asks.
 
-- **Slice 3 — `wasi:io/streams@0.2.x` skeleton.** WIT is large but
-  most method surfaces are stubbable. Prioritise:
-    - `output-stream.check-write` — returns u64 (bytes writable).
-    - `output-stream.write` — takes a `list<u8>`, returns
-      `result<_, stream-error>`.
-    - `output-stream.blocking-write-and-flush` — blocking variant.
-    - `output-stream.blocking-flush` — flush.
-    - `output-stream.subscribe` — returns a `pollable` (io/poll's
-      resource; can trap for Slice 3 as consumers with poll needs
-      are rare in the smoke path).
-  Rest of the surface (read-side, splice, etc.) traps with a
-  clear "wasi:io/streams.X: not yet implemented" per the
-  Slice-3a pattern.
+- **Slice 3 — `wasi:io/streams@0.2.x` skeleton.** **LANDED 2026-09-26**.
+  Added `WasiIoStreamsHost` with a write-side skeleton in
+  `runtime/wamr-cm/src/wasi_native.rs`:
+    - `output-stream.check-write` — returns Ok(u64) with a 64 KiB
+      ceiling from `OUTPUT_STREAM_CHECK_WRITE_CEILING`.
+    - `output-stream.write` — accepts `list<u8>` OR `bytes` payload
+      (marshaler-dependent), discards it, returns Ok(_).
+    - `output-stream.blocking-write-and-flush` — same discard shape.
+    - `output-stream.blocking-flush` / `output-stream.flush` — Ok(_).
+    - `output-stream.subscribe` — traps ("not yet implemented");
+      poll integration is its own arc.
+    - Every other method (`read`, `skip`, `splice`, `forward`,
+      `write-zeroes`, `input-stream.*`) — traps with the same clear
+      "not yet implemented" tag.
+  `split_method` peels the wit-bindgen `[method]<resource>.<bare>`
+  prefix and falls through to bare-`resource.method` naming as
+  defense-in-depth. 8 unit tests cover: check-write ceiling,
+  write via Bytes + via List<U8>, blocking-flush, blocking-write-
+  and-flush, subscribe trap, input-stream.read trap,
+  split_method's three shapes.
+  Registered in `default_wasi_imports` and
+  `default_wasi_import_for` so a guest importing
+  `wasi:io/streams@0.2.x` auto-receives this handler.
 
 - **Slice 4 — `wasi:cli/{stdin,stdout,stderr}@0.2.x`.** Each
   interface exports one func: `get-<stream>: func() -> <type>`.
@@ -296,6 +306,9 @@ Slice 1 splits into two sub-slices:
   methods to it). **LANDED 2026-09-26.**
 - Slice 2: half a day (small). **LANDED 2026-09-26.**
 - Slice 3: 2-3 days (io/streams is the biggest single interface).
+  **LANDED 2026-09-26 as a write-side skeleton** — read side + poll
+  subscribe remain trapped follow-ons; a real workload can grow
+  those individually.
 - Slice 4: 1-2 days (three thin wrappers over Slice 3).
 - Slice 5: 1 day (mostly running the smoke and closing
   whatever last mile shows up).

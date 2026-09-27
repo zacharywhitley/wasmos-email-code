@@ -545,6 +545,157 @@ pub fn wasi_io_error() -> Arc<dyn HostCall> {
 }
 
 // ----------------------------------------------------------------
+// wasi:io/streams — the second resource-carrying WASI interface.
+// Two resources (input-stream, output-stream) with many methods
+// each. Slice 3 lands the write-side surface + stubs the rest.
+// Guest code that only WRITES (stdio path, common) works
+// end-to-end; guest code that reads or subscribes traps with a
+// clear "not yet implemented" message that a future slice can
+// close.
+// ----------------------------------------------------------------
+
+/// Bytes-writable ceiling reported by `output-stream.check-write`.
+/// Deliberately generous — real streams cap at an OS-page-sized
+/// window but stubbing a large ceiling lets the guest's usual
+/// `check-write` loop drain a single write in one go. Callers who
+/// need a real ring-buffer discipline replace this handler with
+/// their own.
+const OUTPUT_STREAM_CHECK_WRITE_CEILING: u64 = 64 * 1024;
+
+/// `wasi:io/streams@0.2.x` HostCall — Slice 3 write-side skeleton.
+///
+/// Roadmap-post-second-adapter §A1b Slice 3 (2026-09-26). Handles
+/// the output-stream write path that stdio (Slice 4) will build
+/// on. Read-side + splice + subscribe surface trap with a clear
+/// "not yet implemented" message tagged by the method name.
+///
+/// # Method routing
+///
+/// wit-bindgen emits resource-methods with a `[method]<resource>.<name>`
+/// prefix at the component-import level; the wasmcm-runtime
+/// walker preserves that shape. This handler matches against the
+/// prefixed form directly and falls through to bare-name matching
+/// as a defense-in-depth escape hatch for adapters that strip the
+/// prefix at their walker layer.
+///
+/// # What Slice 3 handles
+///
+/// - `output-stream.check-write` — reports [`OUTPUT_STREAM_CHECK_WRITE_CEILING`]
+///   bytes writable, always.
+/// - `output-stream.write` — accepts the bytes, discards them,
+///   returns Ok(_). A `/dev/null`-style sink.
+/// - `output-stream.blocking-write-and-flush` — same discard shape,
+///   returns Ok(_).
+/// - `output-stream.blocking-flush` — no-op success.
+/// - `output-stream.flush` — same no-op success.
+///
+/// # What Slice 3 stubs (traps)
+///
+/// - `output-stream.subscribe` — returns a `pollable` resource;
+///   trap for Slice 3 (poll integration is its own arc).
+/// - `output-stream.splice` / `.forward` — cross-stream operations;
+///   trap.
+/// - `output-stream.write-zeroes` variants — trap for now (rarely
+///   used by guest stdio paths).
+/// - Every `input-stream.*` method — read side is a Slice-5+ ask.
+///
+/// Consumer that hits a trap can build their own handler by wrapping
+/// this one and providing the missing method.
+#[derive(Debug, Default)]
+pub struct WasiIoStreamsHost;
+
+impl WasiIoStreamsHost {
+    /// The WIT interface identity this handler satisfies.
+    #[must_use]
+    pub const fn interface_name() -> &'static str {
+        "wasi:io/streams@0.2.0"
+    }
+
+    /// Peel the wit-bindgen resource-method prefix (e.g.
+    /// `"[method]output-stream.check-write"`) to a `(resource, bare)`
+    /// tuple. Returns `("", method)` for a method that arrives
+    /// already-bare.
+    fn split_method(method: &str) -> (&str, &str) {
+        if let Some(rest) = method.strip_prefix("[method]") {
+            match rest.split_once('.') {
+                Some((resource, bare)) => (resource, bare),
+                None => ("", rest),
+            }
+        } else {
+            match method.split_once('.') {
+                Some((resource, bare))
+                    if resource == "output-stream" || resource == "input-stream" =>
+                {
+                    (resource, bare)
+                }
+                _ => ("", method),
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl HostCall for WasiIoStreamsHost {
+    async fn call(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        method: &str,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        let (resource, bare) = Self::split_method(method);
+        match (resource, bare) {
+            // output-stream.check-write() -> result<u64, stream-error>
+            ("output-stream", "check-write") | ("", "check-write") => {
+                Ok(vec![Value::Result(Ok(Some(Box::new(Value::U64(
+                    OUTPUT_STREAM_CHECK_WRITE_CEILING,
+                )))))])
+            }
+            // output-stream.write(bytes: list<u8>) -> result<_, stream-error>
+            ("output-stream", "write")
+            | ("output-stream", "blocking-write-and-flush")
+            | ("", "write")
+            | ("", "blocking-write-and-flush") => {
+                // Byte-count-check the payload only — the actual
+                // bytes are discarded. `list<u8>` arrives as
+                // Value::List(Vec<Value::U8(_)>) OR Value::Bytes
+                // depending on the marshaller's optimisation path.
+                match args.get(1) {
+                    Some(Value::List(_)) | Some(Value::Bytes(_)) => {
+                        Ok(vec![Value::Result(Ok(None))])
+                    }
+                    Some(other) => Err(RuntimeError::msg(format!(
+                        "wasi:io/streams.{bare}: arg #1 expected \
+                         list<u8> / Bytes, got {other:?}"
+                    ))),
+                    None => Err(RuntimeError::msg(format!(
+                        "wasi:io/streams.{bare}: expected (self, bytes) args"
+                    ))),
+                }
+            }
+            // output-stream.blocking-flush() -> result<_, stream-error>
+            // output-stream.flush() -> result<_, stream-error>
+            ("output-stream", "blocking-flush")
+            | ("output-stream", "flush")
+            | ("", "blocking-flush")
+            | ("", "flush") => Ok(vec![Value::Result(Ok(None))]),
+            // Anything else — trap with a clear "not yet
+            // implemented" tag so a caller sees the exact gap.
+            _ => Err(RuntimeError::msg(format!(
+                "wasi:io/streams.{method}: not yet implemented in wamr-cm's \
+                 Slice-3 skeleton. Register a custom HostCall for this \
+                 interface if your workload needs {method}."
+            ))),
+        }
+    }
+}
+
+/// Boxed-Arc factory for [`WasiIoStreamsHost`].
+#[must_use]
+pub fn wasi_io_streams() -> Arc<dyn HostCall> {
+    Arc::new(WasiIoStreamsHost)
+}
+
+// ----------------------------------------------------------------
 // default_wasi_imports — one-call convenience that bundles every
 // Slice 1/2 handler into a HostImports bag ready to pass to
 // ExecutionContext::with_host_imports.
@@ -562,14 +713,14 @@ pub fn wasi_io_error() -> Arc<dyn HostCall> {
 /// Included today: `wasi:cli/environment`, `wasi:cli/exit`,
 /// `wasi:clocks/wall-clock`, `wasi:clocks/monotonic-clock`,
 /// `wasi:random/random`, `wasi:random/insecure`, `wasi:io/error`
-/// (§A1b Slice 2).
+/// (§A1b Slice 2), `wasi:io/streams` write-side skeleton
+/// (§A1b Slice 3 — read side + subscribe trap).
 ///
 /// Not yet included (added slice-by-slice as consumer workloads
 /// exercise them): `wasi:cli/stdin`, `wasi:cli/stdout`,
 /// `wasi:cli/stderr`, `wasi:filesystem/*`, `wasi:sockets/*`,
-/// `wasi:http/*`, `wasi:io/streams`, `wasi:io/poll`. These need
-/// larger resource + poll plumbing than `wasi:io/error`'s single
-/// `to-debug-string` method.
+/// `wasi:http/*`, `wasi:io/poll`. Slice 4 layers cli/std{in,out,err}
+/// on top of the Slice 3 stream skeleton.
 #[must_use]
 pub fn default_wasi_imports(env: &WasiEnvironment) -> HostImports {
     HostImports::new()
@@ -595,6 +746,7 @@ pub fn default_wasi_imports(env: &WasiEnvironment) -> HostImports {
             wasi_random_insecure(),
         )
         .register(WasiIoErrorHost::interface_name(), wasi_io_error())
+        .register(WasiIoStreamsHost::interface_name(), wasi_io_streams())
 }
 
 /// Strip the trailing `@x.y.z` version suffix from a WIT interface
@@ -648,6 +800,7 @@ pub fn default_wasi_import_for(
         "wasi:random/random" => Some(wasi_random_secure()),
         "wasi:random/insecure" => Some(wasi_random_insecure()),
         "wasi:io/error" => Some(wasi_io_error()),
+        "wasi:io/streams" => Some(wasi_io_streams()),
         _ => None,
     }
 }
@@ -1100,6 +1253,160 @@ mod tests {
         assert!(err.to_string().contains("unknown method"));
     }
 
+    // ---- wasi:io/streams (Slice 3 write-side skeleton) ----
+
+    #[test]
+    fn io_streams_check_write_returns_ok_with_ceiling() {
+        let host = WasiIoStreamsHost;
+        let result = call_generic(
+            &host,
+            "[method]output-stream.check-write",
+            vec![Value::Resource {
+                store_id: 1,
+                handle_id: 42,
+            }],
+        )
+        .expect("check-write");
+        match &result[0] {
+            Value::Result(Ok(Some(payload))) => match payload.as_ref() {
+                Value::U64(n) => assert_eq!(*n, OUTPUT_STREAM_CHECK_WRITE_CEILING),
+                other => panic!("expected U64 payload, got {other:?}"),
+            },
+            other => panic!("expected Result(Ok(Some)), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn io_streams_write_accepts_bytes_returns_ok_unit() {
+        let host = WasiIoStreamsHost;
+        let bytes = Value::Bytes(bytes::Bytes::from_static(b"hello"));
+        let result = call_generic(
+            &host,
+            "[method]output-stream.write",
+            vec![
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: 42,
+                },
+                bytes,
+            ],
+        )
+        .expect("write");
+        assert!(
+            matches!(&result[0], Value::Result(Ok(None))),
+            "expected Result(Ok(None)), got {:?}",
+            result[0]
+        );
+    }
+
+    #[test]
+    fn io_streams_write_accepts_list_of_u8_bytes_form_too() {
+        let host = WasiIoStreamsHost;
+        let bytes = Value::List(vec![Value::U8(1), Value::U8(2), Value::U8(3)]);
+        let result = call_generic(
+            &host,
+            "[method]output-stream.write",
+            vec![
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: 42,
+                },
+                bytes,
+            ],
+        )
+        .expect("write via List");
+        assert!(matches!(&result[0], Value::Result(Ok(None))));
+    }
+
+    #[test]
+    fn io_streams_blocking_flush_returns_ok_unit() {
+        let host = WasiIoStreamsHost;
+        let result = call_generic(
+            &host,
+            "[method]output-stream.blocking-flush",
+            vec![Value::Resource {
+                store_id: 1,
+                handle_id: 42,
+            }],
+        )
+        .expect("blocking-flush");
+        assert!(matches!(&result[0], Value::Result(Ok(None))));
+    }
+
+    #[test]
+    fn io_streams_blocking_write_and_flush_accepts_bytes() {
+        let host = WasiIoStreamsHost;
+        let bytes = Value::Bytes(bytes::Bytes::from_static(b"world"));
+        let result = call_generic(
+            &host,
+            "[method]output-stream.blocking-write-and-flush",
+            vec![
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: 42,
+                },
+                bytes,
+            ],
+        )
+        .expect("blocking-write-and-flush");
+        assert!(matches!(&result[0], Value::Result(Ok(None))));
+    }
+
+    #[test]
+    fn io_streams_subscribe_traps_as_not_implemented() {
+        let host = WasiIoStreamsHost;
+        let err = call_generic(
+            &host,
+            "[method]output-stream.subscribe",
+            vec![Value::Resource {
+                store_id: 1,
+                handle_id: 42,
+            }],
+        )
+        .expect_err("subscribe must trap");
+        assert!(
+            err.to_string().contains("not yet implemented"),
+            "expected 'not yet implemented' message, got: {err}"
+        );
+    }
+
+    #[test]
+    fn io_streams_input_stream_read_traps_as_not_implemented() {
+        let host = WasiIoStreamsHost;
+        let err = call_generic(
+            &host,
+            "[method]input-stream.read",
+            vec![
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: 42,
+                },
+                Value::U64(16),
+            ],
+        )
+        .expect_err("input-stream.read must trap");
+        assert!(err.to_string().contains("not yet implemented"));
+    }
+
+    #[test]
+    fn io_streams_split_method_handles_bracketed_and_bare_forms() {
+        // Bracketed wit-bindgen convention.
+        assert_eq!(
+            WasiIoStreamsHost::split_method("[method]output-stream.check-write"),
+            ("output-stream", "check-write")
+        );
+        // Bare `resource.method` form (defense-in-depth).
+        assert_eq!(
+            WasiIoStreamsHost::split_method("output-stream.write"),
+            ("output-stream", "write")
+        );
+        // No dot / no prefix — falls through with empty resource.
+        assert_eq!(
+            WasiIoStreamsHost::split_method("check-write"),
+            ("", "check-write")
+        );
+    }
+
     // ---- default_wasi_imports bundle ----
 
     #[test]
@@ -1142,16 +1449,18 @@ mod tests {
         assert!(default_wasi_import_for("wasi:random/insecure@0.2.6", &env).is_some());
         // Slice 2 — wasi:io/error.
         assert!(default_wasi_import_for("wasi:io/error@0.2.6", &env).is_some());
+        // Slice 3 — wasi:io/streams write-side skeleton.
+        assert!(default_wasi_import_for("wasi:io/streams@0.2.6", &env).is_some());
     }
 
     #[test]
     fn default_wasi_import_for_returns_none_for_unimplemented_wasi() {
         let env = WasiEnvironment::sandboxed();
-        // Not yet natively implemented — resource-handle plumbing
-        // beyond wasi:io/error (which Slice 2 shipped).
+        // Not yet natively implemented — larger surfaces beyond
+        // Slice 3's io/streams write-side skeleton.
         assert!(default_wasi_import_for("wasi:cli/stderr@0.2.6", &env).is_none());
-        assert!(default_wasi_import_for("wasi:io/streams@0.2.6", &env).is_none());
         assert!(default_wasi_import_for("wasi:filesystem/types@0.2.6", &env).is_none());
+        assert!(default_wasi_import_for("wasi:io/poll@0.2.6", &env).is_none());
     }
 
     #[test]
