@@ -101,6 +101,80 @@ use wasmos_runtime_api::{
 #[cfg(all(target_arch = "wasm32", feature = "browser-sdk"))]
 mod sdk;
 
+// Slice 3 (2026-09-27) — Slice-3 real-body sdk-mode helpers.
+// Compiled ONLY on wasm32 under browser-sdk; native check
+// paths skip it. Not yet wired into BrowserRuntime's Runtime
+// trait impl — those bridging pieces (CompiledComponent state
+// carrying the component_handle, ExecutionContext →
+// instantiateWithImports translation, canonical-ABI-encoded
+// value framing for call_export) land in Slice 3.5. Helpers
+// live here so both the wiring code and the wasm-bindgen-test
+// smoke can drive them from a single seam.
+#[cfg(all(target_arch = "wasm32", feature = "browser-sdk"))]
+#[allow(dead_code)] // wired in Slice 3.5
+mod sdk_mode {
+    use bytes::Bytes;
+    use js_sys::{Array, Uint8Array};
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_futures::JsFuture;
+
+    use super::sdk::{boot_runtime_guest, BootResult, JsDriver};
+
+    /// Boot the runtime-guest and hand back the driver. Async
+    /// because `bootRuntimeGuest` returns a Promise.
+    pub(super) async fn boot_driver(bytes: Bytes) -> Result<JsDriver, String> {
+        let arr = Uint8Array::from(bytes.as_ref());
+        let promise = boot_runtime_guest(&arr).map_err(|e| format!("boot: {e:?}"))?;
+        let result =
+            JsFuture::from(promise).await.map_err(|e| format!("boot-await: {e:?}"))?;
+        let boot: BootResult = result.dyn_into().map_err(|_| {
+            "boot result is not an Object".to_string()
+        })?;
+        Ok(boot.driver())
+    }
+
+    /// Parse a component blob through the driver. Returns the
+    /// component handle (opaque u32).
+    pub(super) fn parse_component(
+        driver: &JsDriver,
+        bytes: Bytes,
+    ) -> Result<u32, String> {
+        let arr = Uint8Array::from(bytes.as_ref());
+        driver
+            .parse_component(&arr)
+            .map_err(|e| format!("parseComponent: {e:?}"))
+    }
+
+    /// Instantiate a previously-parsed component with no
+    /// imports. Slice-3 supports the WASI-free / import-free
+    /// path only; imports plumb in Slice 3.5+.
+    pub(super) fn instantiate_no_imports(
+        driver: &JsDriver,
+        component_handle: u32,
+    ) -> Result<u32, String> {
+        let empty_imports = Array::new();
+        driver
+            .instantiate_with_imports(component_handle, empty_imports.as_ref())
+            .map_err(|e| format!("instantiateWithImports: {e:?}"))
+    }
+
+    /// Call a component export. `arg_frame` is the canonical-
+    /// ABI-encoded argument bytes; the return is the result
+    /// frame (possibly empty). Sync-mode only for Slice 3.
+    pub(super) fn call_export(
+        driver: &JsDriver,
+        instance_handle: u32,
+        name: &str,
+        arg_frame: Bytes,
+    ) -> Result<Vec<u8>, String> {
+        let arr = Uint8Array::from(arg_frame.as_ref());
+        let result = driver
+            .call_export(instance_handle, name, &arr)
+            .map_err(|e| format!("callExport: {e:?}"))?;
+        Ok(result.to_vec())
+    }
+}
+
 /// The browser adapter's `Runtime` implementation.
 ///
 /// **Session-1 skeleton.** Metadata is populated for diagnostics
@@ -130,9 +204,15 @@ pub struct BrowserRuntime {
 // These impls are ONLY compiled under the browser-sdk feature +
 // wasm32 target; the native rlib build carries no JsValue-holding
 // state and needs no unsafe impls.
+// Slice 3 (2026-09-27): the workspace `-D unsafe-code` lint
+// applies here — narrowly allow it for these two impls only.
+// The safety rationale (browser main-thread singularity)
+// is documented in the comment block above.
 #[cfg(all(target_arch = "wasm32", feature = "browser-sdk"))]
+#[allow(unsafe_code)]
 unsafe impl Send for BrowserRuntime {}
 #[cfg(all(target_arch = "wasm32", feature = "browser-sdk"))]
+#[allow(unsafe_code)]
 unsafe impl Sync for BrowserRuntime {}
 
 impl BrowserRuntime {

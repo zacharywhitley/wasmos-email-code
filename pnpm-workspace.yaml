@@ -1,11 +1,15 @@
 packages:
   - packages/runtime-guest-bridge
   - packages/wasi-plugins
-  # Second-adapter Path B arc Slice 3 scaffold (2026-09-27).
-  # `@tegmentum/wasmos-browser` is `private: true` — never publishes.
-  # Reachable through pnpm `link:` / `workspace:*` from consumers in
-  # this checkout only. Contents are placeholder until Slice 3 wires
-  # the real wasm-pack build output + wit-js-bindgen runtime-guest
-  # driver. See docs/design/runtime-abstraction/
-  # second-adapter-path-b-arc.md.
-  - packages/runtime-browser
+  # Second-adapter Path B arc Slice 3 workspace member
+  # (2026-09-27). `@tegmentum/wasmos-browser` — the JS-side
+  # runtime-guest driver already exists in fully-working form at
+  # `wit-js-bindgen/examples/wasmos-browser/` (`bootRuntimeGuest`,
+  # `bootComponentGuest`, JSPI probe, precompiled-module
+  # pre-registration). Adding it to this workspace means consumers
+  # can reach it via `workspace:*` instead of relative `file:` paths.
+  # Currently published to npm (unlike the earlier scaffold plan);
+  # vela-wasm consumers reach it via `file:../../../wit-js-bindgen/
+  # examples/wasmos-browser` today, migration to `workspace:*` is
+  # a follow-on cleanup.
+  - wit-js-bindgen/examples/wasmos-browser

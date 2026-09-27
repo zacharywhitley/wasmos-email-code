@@ -153,8 +153,8 @@ runtime-guest binary served locally via `link:` /
 publishes, only reachable from other packages in this
 checkout).
 
-**Slice 3 scaffold landed 2026-09-27**. Both (a) + (b) have
-concrete on-disk landing points:
+**Slice 3 scaffold + extern block landed 2026-09-27**. Both
+(a) + (b) have concrete on-disk landing points:
 
 * (a) `runtime/browser/tests/wasm_bindgen_smoke.rs` — one
   `#[wasm_bindgen_test]` that verifies `BrowserRuntime::new()`
@@ -166,16 +166,46 @@ concrete on-disk landing points:
   (real browser). Developer needs `cargo install wasm-pack`;
   no CI-level toolchain wiring yet.
 
-* (b) `packages/runtime-browser/` — `private: true`
-  `@tegmentum/wasmos-browser` scaffold added to root
-  `pnpm-workspace.yaml`. Currently a placeholder module
-  exporting `{ SLICE: 3, STATUS: "scaffold" }`. Slice 3 real
-  bodies replace this with the wit-js-bindgen'd runtime-guest
-  driver + wasm-pack build output of `wasmcm-runtime-guest`.
+* (b) `@tegmentum/wasmos-browser` — realized this driver
+  already exists in fully-working form at
+  `wit-js-bindgen/examples/wasmos-browser/` (with
+  `bootRuntimeGuest`, JSPI probe, precompiled-module
+  registration, transport isolation). vela-wasm consumers
+  already reach it via relative `file:` paths. The initial
+  `packages/runtime-browser/` scaffold was a name-conflict
+  duplicate and was removed; instead
+  `wit-js-bindgen/examples/wasmos-browser` was added to root
+  `pnpm-workspace.yaml` so consumers can migrate to
+  `workspace:*` in a follow-on.
 
-Slice 3 real bodies (`compile_component` + `instantiate` +
-one export call) land next; the scaffold above unblocks the
-"where does the code go?" question.
+* **wasm-bindgen extern block** — `runtime/browser/src/sdk.rs`
+  now types the real `RuntimeGuestDriver` surface:
+  `bootRuntimeGuest` (returns a Promise wrapping
+  `{ driver }`), `parseComponent`, `instantiateWithImports`,
+  `callExport`, `introspect`,
+  `provideprecompiledModule`. Compiles cleanly on
+  `wasm32-unknown-unknown` under `--features browser-sdk`.
+
+* **sdk_mode helpers** — `runtime/browser/src/lib.rs`'s
+  `sdk_mode` module wraps the extern methods into ergonomic
+  Rust functions: `boot_driver(bytes) -> Result<JsDriver>`
+  (async, `await`s the boot Promise via
+  `wasm-bindgen-futures`), `parse_component`,
+  `instantiate_no_imports`, `call_export`. Not yet wired
+  into `BrowserRuntime`'s `Runtime` trait — the bridging
+  pieces (CompiledComponent state carrying the
+  component_handle, ExecutionContext → import binding
+  translation, canonical-ABI-encoded value framing for the
+  call_export result) land in Slice 3.5.
+
+**Slice 3.5 — trait-impl wiring** (next up):
+`BrowserRuntime::compile_component` calls
+`sdk_mode::boot_driver` (once, cached on the Runtime) +
+`sdk_mode::parse_component`, packs the component handle into
+a `CompiledComponent`; `instantiate` calls
+`sdk_mode::instantiate_no_imports`; `Instance::call_export`
+calls `sdk_mode::call_export` with canonical-ABI-encoded
+args. First real browser roundtrip test through the adapter.
 
 **Phantom-blocker retraction** (2026-09-26): an earlier draft
 listed a third blocker — a `web-sys` pin bump for the
