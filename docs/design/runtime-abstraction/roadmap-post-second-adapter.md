@@ -347,7 +347,7 @@ WASI-free workload).
 | Second-adapter Path A | COMPLETE | `866fac4d5..fc27707a8` |
 | Second-adapter Path B | Slice 0/1/2 landed | `1c4c62ed3`, `5c69b20f6`, `fc27707a8` |
 | WASI in wamr-cm (A1a) | OPEN — Slices 0/1/2 landed + Slice 3 auto-injection + version-agnostic dispatch + trap-stubs | See `wasi-on-wamr-cm-arc.md`; MissingImport wall closed for vtpm-wasm; end-to-end blocked on the wamr-cm-host cross-module `CoreFunc/Sdk` gap (new friction-ledger entry) which is orthogonal to WASI |
-| WASI in wamr-cm (A1b) | OPEN — Slices 1/2/3 landed + resource-plumbing arc Slice 0 recon (2026-09-26) | 6 preview2 interfaces shipped (cli/{environment,exit}, clocks/{wall,monotonic}, random/{secure,insecure}) + `default_wasi_imports` bundle; remaining preview2 interfaces (cli/std{in,out,err}, filesystem/*, sockets/*, http/*, io/*) need resource-handle plumbing per `wamr-cm-resource-plumbing-arc.md` |
+| WASI in wamr-cm (A1b) | **COMPLETE 2026-09-26** — Slices 1-7 all landed | Resource-plumbing sub-arc closed (`HostResourceMinter` + name→TypeIdx resolver + ctx trait wiring); 18 preview2 interfaces natively handled; real stdio inheritance from `WasiEnvironment`; **vtpm-wasm E2E smoke green** on wamr-cm (§25 Test E demonstrated for a real cargo-component workload). See `wamr-cm-resource-plumbing-arc.md`. |
 | Wasmcm-runtime import fix (A2) | COMPLETE | See `wasmcm-runtime-import-fix-arc.md` |
 | Consumer adapter flags (A3) | COMPLETE | See `adapter-flag-rollout-arc.md` |
 | ADR-0034 conformance audit (D1) | COMPLETE | See `adr-0034-conformance-audit-arc.md` |
