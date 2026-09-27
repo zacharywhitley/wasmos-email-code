@@ -55,6 +55,7 @@ wamr-cm-sdk = [
     "dep:getrandom",
 ]
 
+
 # `sync-facade` — opt-in `SyncRuntime` + `SyncInstance` wrappers
 # that let mid-migration consumers drive the wasmos-native
 # `Runtime::instantiate` + `Instance::call_export` paths from

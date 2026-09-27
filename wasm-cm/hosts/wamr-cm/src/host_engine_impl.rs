@@ -606,11 +606,26 @@ impl HostEngine for WamrEngine {
             });
         }
         let inst = inst_result.map_err(|e| uninstantiable_err(format!("{e:?}")))?;
+        // Roadmap-post-second-adapter A1b Slice 5 (2026-09-26):
+        // cache the `_initialize` func pointer, if the module has
+        // one. WAMR auto-called it at `wasm_runtime_instantiate`
+        // time; wasmcm-runtime's `deferred_reactor_init` will try
+        // to call it AGAIN via `HostEngine::call`, tripping wasi-
+        // libc's re-entry guard. `HostEngine::call` compares the
+        // target against this cached ptr and short-circuits.
+        let module_inst = inst.get_inner_instance();
+        let init_name_c = std::ffi::CString::new("_initialize").expect("literal");
+        let initialize_func = unsafe {
+            wamr_sys::wasm_runtime_lookup_function(module_inst, init_name_c.as_ptr())
+        };
         Ok(self
             .tables
             .borrow_mut()
             .instances
-            .insert(WamrInstance { inner: inst }))
+            .insert(WamrInstance {
+                inner: inst,
+                initialize_func,
+            }))
     }
 
     #[cfg(not(feature = "wamr"))]
@@ -961,12 +976,32 @@ impl HostEngine for WamrEngine {
                 resources::ensure_thread_env();
                 // Grab the module_inst up-front — needed by the
                 // ExternRef arm of the argv-marshal loop to call
-                // `wasm_externref_obj2ref`.
-                let module_inst = {
+                // `wasm_externref_obj2ref`. Also capture the
+                // `_initialize` func pointer so we can compare
+                // against the target: WAMR auto-called
+                // `_initialize` at `wasm_runtime_instantiate` time,
+                // and wasi-libc's re-entry guard will trap on a
+                // second call. See resources.rs `WamrInstance
+                // ::initialize_func` for the design rationale.
+                let (module_inst, cached_initialize_func) = {
                     let tables = self.tables.borrow();
                     let inst_ref = tables.instances.get(parent)?;
-                    inst_ref.inner.get_inner_instance()
+                    (
+                        inst_ref.inner.get_inner_instance(),
+                        inst_ref.initialize_func,
+                    )
                 };
+                // A1b Slice 5 fix (2026-09-26): short-circuit the
+                // redundant `_initialize` call that
+                // wasmcm-runtime's `deferred_reactor_init` fires
+                // after WAMR already auto-invoked it. Signature is
+                // `func(): void`, so an empty return vec is the
+                // correct output shape.
+                if !cached_initialize_func.is_null()
+                    && func_inst == cached_initialize_func
+                {
+                    return Ok(Vec::new());
+                }
                 // Build argv per WAMR's cell convention: each i32/f32
                 // param takes 1 u32 cell, i64/f64 takes 2.  argc =
                 // total cells consumed by params (NOT arg count).
@@ -1094,6 +1129,30 @@ impl HostEngine for WamrEngine {
                             .to_string_lossy()
                             .into_owned()
                     };
+                    // Roadmap-post-second-adapter A1b Slice 5
+                    // diagnostic (2026-09-26): when compiled with
+                    // `--features wamr-debug` (which builds WAMR
+                    // with `WAMR_BUILD_DUMP_CALL_STACK=1`), dump
+                    // the wasm-level call stack to stderr so a
+                    // consumer investigating an `unreachable` trap
+                    // sees which guest function tripped it.
+                    // No-op in the default build — the wamr-sys
+                    // symbol is stubbed out at C level unless
+                    // dump-call-stack is on.
+                    // Roadmap-post-second-adapter A1b Slice 5
+                    // diagnostic (2026-09-26): dump the wasm-level
+                    // call stack to stderr on trap. Gated behind
+                    // an env var so the trace only fires when
+                    // consumers ask; the underlying WAMR feature
+                    // (`WAMR_BUILD_DUMP_CALL_STACK=1`) is always
+                    // on with the `wamr` cargo feature — the
+                    // env-var gate keeps stderr quiet unless the
+                    // consumer is investigating.
+                    if std::env::var("WASMOS_WAMR_DUMP_CALL_STACK").is_ok() {
+                        unsafe {
+                            wamr_sys::wasm_runtime_dump_call_stack(exec_env);
+                        }
+                    }
                     return Err(trap_err(format!("wasm_runtime_call_wasm: {exc}")));
                 }
                 drop(tables);

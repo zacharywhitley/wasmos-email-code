@@ -120,6 +120,20 @@ pub struct WamrModule {
 #[cfg(feature = "wamr")]
 pub struct WamrInstance {
     pub(crate) inner: wamr_rust_sdk::instance::Instance,
+    /// Roadmap-post-second-adapter A1b Slice 5 fix (2026-09-26):
+    /// raw `wasm_function_inst_t` of the module's `_initialize`
+    /// export, if it has one. WAMR auto-calls `_initialize` at
+    /// `wasm_runtime_instantiate` time when the module imports
+    /// WASI (see `interpreter/wasm_runtime.c` around line 1401);
+    /// wasmcm-runtime's `deferred_reactor_init` also calls it via
+    /// `HostEngine::call`, which trips libtpms's re-entry guard.
+    /// wamr-cm-host now compares the `HostEngine::call` target
+    /// against this cached ptr and short-circuits with Ok(())
+    /// when they match — WAMR already did the work. Null when the
+    /// module has no `_initialize` export (either non-reactor or
+    /// non-WASI).
+    #[allow(dead_code)] // populated during instantiate; read in call
+    pub(crate) initialize_func: wamr_sys::wasm_function_inst_t,
 }
 #[cfg(feature = "wamr")]
 // SAFETY: WAMR internally synchronizes Instance access.

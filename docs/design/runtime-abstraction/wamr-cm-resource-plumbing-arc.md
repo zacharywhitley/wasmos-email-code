@@ -279,23 +279,30 @@ Slice 1 splits into two sub-slices:
   future slice can wire those to real backing state (Vec<u8>
   capture, std::io::Stdout inherit, or drop) once a workload asks.
 
-- **Slice 5 — vtpm-wasm end-to-end.** **PARTIALLY UNBLOCKED
-  2026-09-26** (`4b101ffa6`): the wamr-cm-host CoreFunc/Sdk arc's
-  Slice 3 (short-circuiting `wasi_snapshot_preview1` imports to
-  WAMR's built-in libc-wasi) closed the classic
-  cross-module-memory-crossing gap that blocked libtpms's
-  instantiation. The vtpm-wasm smoke now clears instantiation
-  and enters actual guest execution — it hits a NEW `unreachable`
-  trap inside libtpms's `_initialize`, which is a genuinely
-  different (later-stage) gap probably related to libtpms's
-  preview1 usage pattern hitting an unsupported code path.
-  Slice 5's remaining work is diagnosing the `unreachable`:
-  likely one of (a) WAMR libc-wasi returning ENOTSUP on some
-  preview1 syscall libtpms uses at init, (b) preview2 CM
-  handlers behaving differently than wasmtime-wasi, or (c) a
-  libtpms-side assertion tripped by unexpected env values. That
-  investigation is its own sub-slice; the CROSS-MODULE plumbing
-  it depended on is now closed.
+- **Slice 5 — vtpm-wasm end-to-end.** **COMPLETE 2026-09-26**
+  (two-part landing):
+  Part 1 (`4b101ffa6`): the wamr-cm-host preview1 short-circuit
+  routed `wasi_snapshot_preview1.*` imports through WAMR's
+  built-in libc-wasi, closing the cross-module-memory-crossing
+  gap that blocked instantiation.
+  Part 2 (WAMR-auto-init dedup, 2026-09-26 same evening): the
+  `WASMOS_WAMR_DUMP_CALL_STACK=1` diagnostic (also landed this
+  session) surfaced that `_initialize` was being called TWICE
+  on the wamr-cm path — once by WAMR itself
+  (`wasm_runtime_instantiate` auto-invokes it for
+  WASI-importing modules; see
+  `interpreter/wasm_runtime.c:1399-1402`), and again by
+  `wasmcm-runtime::deferred_reactor_init`. wasi-libc's re-entry
+  guard trapped the second call at offset `0x0056`.
+  Fix: `wasmcm-cm-host-wamr::WamrInstance` caches the
+  `_initialize` `wasm_function_inst_t` at instantiate time;
+  `HostEngine::call` short-circuits with `Ok(Vec::new())` when
+  the target matches. WAMR already did the work.
+  **Result:** vtpm-wasm smoke on wamr-cm now runs end-to-end,
+  producing the same `get-version() = 0x00000A00` /
+  `was-manufactured() = false` output as the wasmtime path.
+  §25 Test E (second-adapter falsification) end-to-end for a
+  real cargo-component workload: DEMONSTRATED.
 
 - **Slice 6 — trap-stub replacements landed 2026-09-26 (`?`).**
   Filled in `wasi:cli/terminal-{stdin,stdout,stderr}` (three
@@ -368,9 +375,7 @@ Slice 1 splits into two sub-slices:
 - Slice 4: 1-2 days (three thin wrappers over Slice 3).
   **LANDED 2026-09-26.**
 - Slice 5: 1 day (mostly running the smoke and closing
-  whatever last mile shows up). **BLOCKED 2026-09-26** on
-  the CoreFunc/Sdk cross-module memory-crossing gap; reactivates
-  when that arc's Slice 2 lands.
+  whatever last mile shows up). **LANDED 2026-09-26.**
 - Slice 6+: sized per-interface, opens on workload demand.
 
 Rough total (Slices 1c-5): ~1.5 weeks focused effort.

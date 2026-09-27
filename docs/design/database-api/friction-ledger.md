@@ -512,7 +512,7 @@ categories added only when an entry genuinely does not fit.
 ### vtpm-wasm smoke traps with `unreachable` inside libtpms _initialize on wamr-cm
 
 - **Category:** Adapter-level workload gap — surfaces at the
-  WASI-preview1-to-libtpms handoff.
+  WASI-preview1-to-libtpms handoff. **CLOSED 2026-09-26 evening.**
 - **Consumer:** vtpm-wasm smoke on wamr-cm (surfaced 2026-09-26
   evening, after the wamr-cm-host preview1 short-circuit closed
   the earlier cross-module blocker).
@@ -568,5 +568,37 @@ categories added only when an entry genuinely does not fit.
   only concrete workload driving A1b to a demonstrable smoke.
 - **Date filed:** 2026-09-26 evening (post preview1
   short-circuit at `4b101ffa6`).
-- **Status:** DOCUMENTED. Blocks A1b Slice 5's end-to-end
-  demonstration but not the plumbing landed by Slices 1a-6.
+- **Status:** CLOSED 2026-09-26. Root cause identified via the
+  `WASMOS_WAMR_DUMP_CALL_STACK=1` diagnostic added earlier this
+  session: unreachable at offset `0x0056` inside libtpms's
+  `_initialize`, which is wasi-libc's re-entry guard:
+  ```wat
+  ;; _initialize prologue:
+  block
+    global.get 2
+    i32.const 784000       ;; init-flag offset
+    i32.add
+    i32.load
+    i32.eqz                ;; flag == 0 ?
+    br_if 0                ;; yes → skip trap
+    unreachable            ;; no → trap on re-entry
+  end
+  ```
+  Root cause: WAMR's `interpreter/wasm_runtime.c` auto-invokes
+  `_initialize` at `wasm_runtime_instantiate` time when the
+  module `import_wasi_api` is true (line 1399-1402); wasmcm-
+  runtime's `deferred_reactor_init` then calls it AGAIN via
+  `engine.call`, tripping the re-entry guard. Wasmtime doesn't
+  auto-invoke `_initialize`, so the wasmcm-runtime call is the
+  only one on that path.
+  **Fix:** `wasmcm-cm-host-wamr::WamrInstance` now caches the
+  `_initialize` `wasm_function_inst_t` at instantiate time (via
+  `wasm_runtime_lookup_function`). `HostEngine::call` compares
+  the target `func_inst` against this cached ptr and returns
+  `Ok(Vec::new())` immediately when they match — WAMR already
+  did the work. Empty-return matches `_initialize`'s
+  `func(): void` signature.
+  **Result:** vtpm-wasm smoke on wamr-cm now runs end-to-end,
+  producing the same output as the wasmtime path
+  (`get-version() = 0x00000A00`, `was-manufactured() = false`).
+  A1b Slice 5 is COMPLETE.

@@ -17,8 +17,17 @@ name = "wasmcm_cm_host_wamr"
 default = []
 # Turn on the real WAMR bodies. Pulls wamr-rust-sdk from GitHub; the
 # SDK vendors WAMR's C sources and builds them via cmake in its
-# build.rs (requires cmake + a C toolchain).
-wamr = ["dep:wamr-rust-sdk", "dep:wamr-sys"]
+# build.rs (requires cmake + a C toolchain). Enables
+# `dump-call-stack` on the wamr-sys build so `HostEngine::call`
+# can dump the guest-side wasm call stack to stderr when a trap
+# fires — a small (~10%) size hit for a big diagnostic win when
+# investigating an `unreachable`. Landed 2026-09-26 as part of
+# the A1b Slice 5 vtpm-wasm investigation.
+wamr = [
+    "dep:wamr-rust-sdk",
+    "dep:wamr-sys",
+    "wamr-sys/dump-call-stack",
+]
 
 [dependencies]
 # The whole boundary this crate implements — the ADR-014 `HostEngine`
