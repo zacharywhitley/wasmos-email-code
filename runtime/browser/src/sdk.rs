@@ -250,59 +250,96 @@ impl SharedDriver {
     }
 
     /// Slice 3.7(c) (2026-09-27) — install a host-provider
-    /// binding for a WIT import. Registers the provider with
-    /// the driver and installs a trap-router that returns an
-    /// empty byte-frame + logs a diagnostic to the JS console
-    /// when the guest invokes an imported function.
+    /// binding for a WIT import with a TRAP router. Registers
+    /// the provider + installs a router that returns an empty
+    /// byte-frame + logs a `console.warn` diagnostic on
+    /// invocation. Guests that don't call any imported
+    /// function run cleanly; guests that DO invoke them get
+    /// a well-shaped empty result frame (probably tripping
+    /// a shape mismatch, but no crash on the router side).
     ///
-    /// This is the scaffold form: components with imports
-    /// INSTANTIATE cleanly, and guests that don't invoke
-    /// imports run through end-to-end. Guests that DO invoke
-    /// them get a well-shaped empty result frame (probably
-    /// causing them to trap with a shape mismatch, but no
-    /// crash on the router side).
-    ///
-    /// The real router body needs a Rust-async → JS-sync
-    /// bridge (or JSPI for the async case) — deferred until a
-    /// workload actually exercises the import surface.
+    /// For components that ACTUALLY exercise imports, use
+    /// [`Self::install_import_provider_with_router`] with a
+    /// Rust closure that produces the real byte-frame result.
     ///
     /// Returns the provider handle for use in
-    /// `instantiate_with_imports`. The Closure is leaked to
-    /// keep it alive for the lifetime of the driver — matches
-    /// the wasm-bindgen "closure lives as long as JS references
-    /// it" pattern.
+    /// `instantiate_with_imports`.
     pub fn install_import_provider(
         &self,
         interface_name: &str,
         num_funcs: u32,
     ) -> Result<u32, String> {
+        let iface = interface_name.to_string();
+        self.install_import_provider_with_router(
+            interface_name,
+            num_funcs,
+            move |func_idx, _args| {
+                web_sys_console_warn(&format!(
+                    "wasmos-runtime-browser: guest invoked import \
+                     '{iface}' funcIdx={func_idx}, but no real router \
+                     is wired for it yet (Slice 3.7(c) trap-scaffold). \
+                     Returning empty frame — guest may trap on the \
+                     shape mismatch.",
+                ));
+                Vec::new()
+            },
+        )
+    }
+
+    /// Slice 3.7(c) full-router form (2026-09-27) — install a
+    /// host-provider with a REAL router body. `router` is a
+    /// Rust `FnMut(func_idx, &[u8]) -> Vec<u8>` that produces
+    /// the raw byte-frame result the guest sees when it
+    /// invokes function `func_idx` on this provider.
+    ///
+    /// The router owns any state it needs (e.g. a
+    /// `HashMap<u32, HostCall>` to dispatch by func_idx).
+    /// Because it runs synchronously inside the JS callback
+    /// path, an async operation must be resolved before the
+    /// return — spawn a task via wasm_bindgen_futures and
+    /// join it via a Promise on the JS side if needed
+    /// (JSPI-aware routers can return Uint8Array | Promise
+    /// but the sync form here always returns Uint8Array).
+    ///
+    /// The wasm-bindgen `Closure` is leaked (`.forget()`) to
+    /// keep it alive for the driver's lifetime — matches the
+    /// standard wasm-bindgen "closure outlives all JS
+    /// references" pattern. If the router needs deterministic
+    /// teardown, keep a `Closure` handle at the consumer and
+    /// drop it explicitly instead of leaking.
+    pub fn install_import_provider_with_router<F>(
+        &self,
+        interface_name: &str,
+        num_funcs: u32,
+        mut router: F,
+    ) -> Result<u32, String>
+    where
+        F: FnMut(u32, &[u8]) -> Vec<u8> + 'static,
+    {
         let handle = self
             .as_driver()
             .register_host_provider(interface_name, num_funcs)
             .map_err(|e| {
                 format!("registerHostProvider({interface_name},{num_funcs}): {e:?}")
             })?;
-        let iface = interface_name.to_string();
-        // Trap-router placeholder: log + return empty frame.
+        // Wrap the Rust closure in a wasm-bindgen Closure
+        // that converts the JS Uint8Array args to a Rust
+        // slice + converts the Vec<u8> return back to a
+        // fresh Uint8Array.
         let closure = wasm_bindgen::closure::Closure::wrap(
-            Box::new(move |func_idx: u32, _args: js_sys::Uint8Array| {
-                web_sys_console_warn(&format!(
-                    "wasmos-runtime-browser: guest invoked import \
-                     '{iface}' funcIdx={func_idx}, but no real router \
-                     is wired for it yet (Slice 3.7(c) scaffold). \
-                     Returning empty frame — guest may trap on the \
-                     shape mismatch.",
-                ));
-                js_sys::Uint8Array::new_with_length(0)
+            Box::new(move |func_idx: u32, args: js_sys::Uint8Array| -> js_sys::Uint8Array {
+                let mut args_bytes = vec![0u8; args.length() as usize];
+                args.copy_to(&mut args_bytes);
+                let result = router(func_idx, &args_bytes);
+                let out = js_sys::Uint8Array::new_with_length(result.len() as u32);
+                out.copy_from(&result);
+                out
             })
                 as Box<dyn FnMut(u32, js_sys::Uint8Array) -> js_sys::Uint8Array>,
         );
         self.as_driver()
             .register_router(handle, closure.as_ref().unchecked_ref())
             .map_err(|e| format!("registerRouter({handle}): {e:?}"))?;
-        // Leak so the closure stays alive for the driver's
-        // lifetime — matches wasm-bindgen's "hold a ref that
-        // outlives all JS uses" pattern.
         closure.forget();
         Ok(handle)
     }
