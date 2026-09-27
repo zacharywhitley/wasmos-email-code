@@ -1030,6 +1030,38 @@ impl HostCall for WasiIoStreamsHost {
                     Ok(vec![Value::Result(Ok(Some(Box::new(Value::U64(n)))))])
                 }
             }
+            // input-stream.subscribe / output-stream.subscribe →
+            // returns a pollable resource whose rep encodes the
+            // stream's rep. Slice 10 (2026-09-27).
+            //
+            // The pollable is the wasi:io/poll interface's
+            // `pollable` resource; its rep is opaque to the guest
+            // — the guest passes it to `wasi:io/poll.poll(...)`
+            // (our Slice-6 handler, which currently reports every
+            // pollable as ready). A future slice can grow the
+            // pollable resource with real readiness semantics
+            // (e.g., check if the underlying pipe has bytes).
+            ("input-stream", "subscribe")
+            | ("output-stream", "subscribe")
+            | ("", "subscribe") => {
+                let stream_rep = match args.first() {
+                    Some(handle) => match ctx.resource_rep(handle) {
+                        Ok(rep) => rep,
+                        Err(_) => 0,
+                    },
+                    None => 0,
+                };
+                // Mint a pollable resource via the ctx. The
+                // (interface, resource_name) pair matches what
+                // wasmcm-runtime's type_idx_to_id map recognises;
+                // the base name is version-agnostic so this works
+                // regardless of the guest's `@0.2.x` tag.
+                Ok(vec![ctx.new_host_resource(
+                    "wasi:io/poll",
+                    "pollable",
+                    stream_rep,
+                )?])
+            }
             // Anything else — trap with a clear "not yet
             // implemented" tag so a caller sees the exact gap.
             _ => Err(RuntimeError::msg(format!(
@@ -1410,8 +1442,15 @@ impl HostCall for WasiIoPollHost {
         method: &str,
         args: Vec<Value>,
     ) -> RuntimeResult<Vec<Value>> {
-        match method {
-            "poll" => {
+        // Peel the wit-bindgen `[method]pollable.<bare>` prefix so
+        // the pollable resource-method arms below match cleanly.
+        // Slice 10 (2026-09-27).
+        let (bare, is_pollable_method) = match method.strip_prefix("[method]pollable.") {
+            Some(b) => (b, true),
+            None => (method, false),
+        };
+        match (bare, is_pollable_method) {
+            ("poll", false) => {
                 let n = match args.first() {
                     Some(Value::List(items)) => items.len(),
                     Some(other) => {
@@ -1435,8 +1474,18 @@ impl HostCall for WasiIoPollHost {
                     .collect();
                 Ok(vec![Value::List(ready)])
             }
-            other => Err(RuntimeError::msg(format!(
-                "wasi:io/poll: unknown method '{other}' (known: poll)"
+            // pollable.ready(): bool — Slice 10 (2026-09-27).
+            // Stubs to `true` (always ready). Real readiness would
+            // decode the pollable's rep (the stream's rep) and
+            // check the underlying sink; sufficient stub for guests
+            // whose control flow just polls-then-reads.
+            ("ready", true) => Ok(vec![Value::Bool(true)]),
+            // pollable.block(): void — Slice 10 (2026-09-27).
+            // Since ready() reports ready, block() is a no-op.
+            ("block", true) => Ok(vec![]),
+            (other, _) => Err(RuntimeError::msg(format!(
+                "wasi:io/poll: unknown method '{other}' (known: poll, \
+                 pollable.ready, pollable.block)"
             ))),
         }
     }
@@ -2188,22 +2237,57 @@ mod tests {
         assert!(matches!(&result[0], Value::Result(Ok(None))));
     }
 
+    /// Pre-Slice-10: `output-stream.subscribe` trapped as "not yet
+    /// implemented". Slice 10 (2026-09-27) now mints a pollable
+    /// resource via ctx.new_host_resource. The test uses a
+    /// MintingCtx to observe the (interface, resource, rep) triple
+    /// the handler asks for and verify it targets wasi:io/poll's
+    /// pollable.
     #[test]
-    fn io_streams_subscribe_traps_as_not_implemented() {
+    fn io_streams_output_subscribe_mints_pollable_via_ctx() {
         let host = WasiIoStreamsHost::default();
-        let err = call_generic(
+        let canned = Value::Resource {
+            store_id: 1,
+            handle_id: 0xABCD,
+        };
+        let (result, last) = call_with_minting_ctx(
             &host,
+            canned.clone(),
             "[method]output-stream.subscribe",
             vec![Value::Resource {
                 store_id: 1,
-                handle_id: 42,
+                handle_id: u64::from(STDERR_REP),
             }],
-        )
-        .expect_err("subscribe must trap");
-        assert!(
-            err.to_string().contains("not yet implemented"),
-            "expected 'not yet implemented' message, got: {err}"
         );
+        let out = result.expect("subscribe");
+        assert_eq!(out[0], canned);
+        let (iface, res, _rep) = last.expect("ctx recorded a call");
+        assert_eq!(iface, "wasi:io/poll");
+        assert_eq!(res, "pollable");
+    }
+
+    /// Same shape for input-stream.subscribe.
+    #[test]
+    fn io_streams_input_subscribe_mints_pollable_via_ctx() {
+        let host = WasiIoStreamsHost::default();
+        let canned = Value::Resource {
+            store_id: 1,
+            handle_id: 0xDEAD,
+        };
+        let (result, last) = call_with_minting_ctx(
+            &host,
+            canned.clone(),
+            "[method]input-stream.subscribe",
+            vec![Value::Resource {
+                store_id: 1,
+                handle_id: u64::from(STDIN_REP),
+            }],
+        );
+        let out = result.expect("subscribe");
+        assert_eq!(out[0], canned);
+        let (iface, res, _rep) = last.expect("ctx recorded a call");
+        assert_eq!(iface, "wasi:io/poll");
+        assert_eq!(res, "pollable");
     }
 
     /// Slice 8 (2026-09-27): pipe-fed stdin makes read return bytes.
@@ -2625,6 +2709,38 @@ mod tests {
         let err = call_generic(&host, "poll", vec![Value::U32(3)])
             .expect_err("non-list arg must fail");
         assert!(err.to_string().contains("expected list"));
+    }
+
+    // ---- wasi:io/poll pollable resource methods (Slice 10) ----
+
+    #[test]
+    fn io_poll_pollable_ready_returns_true() {
+        let host = WasiIoPollHost;
+        let result = call_generic(
+            &host,
+            "[method]pollable.ready",
+            vec![Value::Resource {
+                store_id: 1,
+                handle_id: 42,
+            }],
+        )
+        .expect("pollable.ready");
+        assert_eq!(result[0], Value::Bool(true));
+    }
+
+    #[test]
+    fn io_poll_pollable_block_returns_empty() {
+        let host = WasiIoPollHost;
+        let result = call_generic(
+            &host,
+            "[method]pollable.block",
+            vec![Value::Resource {
+                store_id: 1,
+                handle_id: 42,
+            }],
+        )
+        .expect("pollable.block");
+        assert!(result.is_empty(), "block returns void");
     }
 
     // ---- wasi:io/streams split_method continued ----
