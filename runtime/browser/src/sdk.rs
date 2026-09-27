@@ -129,6 +129,32 @@ extern "C" {
     /// returned by `alloc`. Safe with ptr=0.
     #[wasm_bindgen(method, catch, js_name = "free")]
     pub fn free(this: &JsDriver, ptr: u32, size: u32) -> Result<(), JsValue>;
+
+    /// Slice 3.7(c) (2026-09-27) — register a host provider
+    /// for a WIT interface. `interface_name` is the canonical
+    /// WIT name (e.g. `"wasi:clocks/wall-clock"`); `num_funcs`
+    /// is the count of functions the interface declares.
+    /// Returns an opaque provider handle used by
+    /// `instantiateWithImports` + `registerRouter`.
+    #[wasm_bindgen(method, catch, js_name = "registerHostProvider")]
+    pub fn register_host_provider(
+        this: &JsDriver,
+        interface_name: &str,
+        num_funcs: u32,
+    ) -> Result<u32, JsValue>;
+
+    /// Slice 3.7(c) — bind a dispatch callback to a provider
+    /// handle. `callback` is a JS function
+    /// `(funcIdx: u32, args: Uint8Array) -> Uint8Array`
+    /// invoked on every host-call reaching this provider. The
+    /// Rust caller passes a `Closure<dyn FnMut(u32, Uint8Array)
+    /// -> Uint8Array>` cast to a JsValue.
+    #[wasm_bindgen(method, catch, js_name = "registerRouter")]
+    pub fn register_router(
+        this: &JsDriver,
+        provider_handle: u32,
+        callback: &JsValue,
+    ) -> Result<(), JsValue>;
 }
 
 impl std::fmt::Debug for JsDriver {
@@ -222,6 +248,83 @@ impl SharedDriver {
         subview.copy_to(&mut out);
         out
     }
+
+    /// Slice 3.7(c) (2026-09-27) — install a host-provider
+    /// binding for a WIT import. Registers the provider with
+    /// the driver and installs a trap-router that returns an
+    /// empty byte-frame + logs a diagnostic to the JS console
+    /// when the guest invokes an imported function.
+    ///
+    /// This is the scaffold form: components with imports
+    /// INSTANTIATE cleanly, and guests that don't invoke
+    /// imports run through end-to-end. Guests that DO invoke
+    /// them get a well-shaped empty result frame (probably
+    /// causing them to trap with a shape mismatch, but no
+    /// crash on the router side).
+    ///
+    /// The real router body needs a Rust-async → JS-sync
+    /// bridge (or JSPI for the async case) — deferred until a
+    /// workload actually exercises the import surface.
+    ///
+    /// Returns the provider handle for use in
+    /// `instantiate_with_imports`. The Closure is leaked to
+    /// keep it alive for the lifetime of the driver — matches
+    /// the wasm-bindgen "closure lives as long as JS references
+    /// it" pattern.
+    pub fn install_import_provider(
+        &self,
+        interface_name: &str,
+        num_funcs: u32,
+    ) -> Result<u32, String> {
+        let handle = self
+            .as_driver()
+            .register_host_provider(interface_name, num_funcs)
+            .map_err(|e| {
+                format!("registerHostProvider({interface_name},{num_funcs}): {e:?}")
+            })?;
+        let iface = interface_name.to_string();
+        // Trap-router placeholder: log + return empty frame.
+        let closure = wasm_bindgen::closure::Closure::wrap(
+            Box::new(move |func_idx: u32, _args: js_sys::Uint8Array| {
+                web_sys_console_warn(&format!(
+                    "wasmos-runtime-browser: guest invoked import \
+                     '{iface}' funcIdx={func_idx}, but no real router \
+                     is wired for it yet (Slice 3.7(c) scaffold). \
+                     Returning empty frame — guest may trap on the \
+                     shape mismatch.",
+                ));
+                js_sys::Uint8Array::new_with_length(0)
+            })
+                as Box<dyn FnMut(u32, js_sys::Uint8Array) -> js_sys::Uint8Array>,
+        );
+        self.as_driver()
+            .register_router(handle, closure.as_ref().unchecked_ref())
+            .map_err(|e| format!("registerRouter({handle}): {e:?}"))?;
+        // Leak so the closure stays alive for the driver's
+        // lifetime — matches wasm-bindgen's "hold a ref that
+        // outlives all JS uses" pattern.
+        closure.forget();
+        Ok(handle)
+    }
+}
+
+/// Slice 3.7(c) — wrapper around `console.warn` for diagnostic
+/// output from the trap-router. Uses `js_sys::eval` to reach
+/// `console.warn` without pulling in `web-sys` (which the crate
+/// intentionally avoids).
+fn web_sys_console_warn(msg: &str) {
+    // js_sys doesn't expose console.warn directly; emit via
+    // `Function::new_with_args + JsValue::from_str` for a
+    // minimal wrapper. Best-effort — a failure here shouldn't
+    // trap the caller.
+    let _ = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("console"))
+        .and_then(|console| {
+            js_sys::Reflect::get(&console, &JsValue::from_str("warn"))
+                .and_then(|warn_fn| {
+                    let f: js_sys::Function = warn_fn.unchecked_into();
+                    f.call1(&console, &JsValue::from_str(msg))
+                })
+        });
 }
 
 impl std::fmt::Debug for SharedDriver {

@@ -188,7 +188,7 @@ mod sdk_mode {
 
     /// Instantiate a previously-parsed component with no
     /// imports. Slice-3 supports the WASI-free / import-free
-    /// path only; imports plumb in Slice 3.7+.
+    /// path.
     pub(super) fn instantiate_no_imports(
         driver: &JsDriver,
         component_handle: u32,
@@ -196,6 +196,26 @@ mod sdk_mode {
         let empty_imports = Array::new();
         driver
             .instantiate_with_imports(component_handle, empty_imports.as_ref())
+            .map_err(|e| format!("instantiateWithImports: {e:?}"))
+    }
+
+    /// Slice 3.7(c) (2026-09-27) — instantiate a component with
+    /// pre-registered provider handles. Each handle in
+    /// `provider_handles` corresponds to one imported
+    /// interface, in the WIT-canonical import order the
+    /// manifest surfaces. The handles are wrapped into the JS
+    /// array `instantiateWithImports` expects.
+    pub(super) fn instantiate_with_provider_handles(
+        driver: &JsDriver,
+        component_handle: u32,
+        provider_handles: &[u32],
+    ) -> Result<u32, String> {
+        let arr = Array::new();
+        for h in provider_handles {
+            arr.push(&wasm_bindgen::JsValue::from_f64(f64::from(*h)));
+        }
+        driver
+            .instantiate_with_imports(component_handle, arr.as_ref())
             .map_err(|e| format!("instantiateWithImports: {e:?}"))
     }
 
