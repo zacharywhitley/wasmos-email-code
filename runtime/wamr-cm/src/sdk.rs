@@ -141,7 +141,27 @@ impl SdkError {
             SdkError::UnsatisfiedImport(name) => {
                 RuntimeError::MissingImport(MissingImportError::interface(name))
             }
-            SdkError::Other(msg) => RuntimeError::msg(msg),
+            SdkError::Other(msg) => {
+                // Slice-9-extension (2026-09-27): wamr-cm-host's
+                // `HostEngine::call` encodes WAMR's preview1
+                // `proc_exit` exception as
+                // `wasmos-wamr-cm:wasi-exit:<code>` (see
+                // host_engine_impl.rs). Recognise and re-map to
+                // `RuntimeError::WasiExit(code)` so consumers can
+                // pattern-match on the clean-exit taxonomy.
+                if let Some(tail) = msg
+                    .rsplit_once("wasmos-wamr-cm:wasi-exit:")
+                    .map(|(_, t)| t)
+                {
+                    let digits: String =
+                        tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+                    if let Ok(code) = digits.parse::<u32>() {
+                        #[allow(clippy::cast_possible_wrap)]
+                        return RuntimeError::WasiExit(code as i32);
+                    }
+                }
+                RuntimeError::msg(msg)
+            }
         }
     }
 }
@@ -1521,5 +1541,53 @@ mod translate_wasi_env_tests {
         assert!(ctx.get_arguments().is_empty());
         assert!(ctx.get_env_vars().is_empty());
         assert!(ctx.get_preopen_real_paths().is_empty());
+    }
+
+    // ---- SdkError::into_runtime_error WasiExit tag decoding
+    // (Slice-9-extension, 2026-09-27) ----
+
+    #[test]
+    fn sdk_error_decodes_wasi_exit_zero_tag() {
+        let e = SdkError::Other("wasmos-wamr-cm:wasi-exit:0".to_string());
+        match e.into_runtime_error() {
+            RuntimeError::WasiExit(0) => {}
+            other => panic!("expected WasiExit(0), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sdk_error_decodes_wasi_exit_nonzero_tag() {
+        let e = SdkError::Other("wasmos-wamr-cm:wasi-exit:42".to_string());
+        match e.into_runtime_error() {
+            RuntimeError::WasiExit(42) => {}
+            other => panic!("expected WasiExit(42), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sdk_error_decodes_wasi_exit_tag_when_wrapped_in_trap_prefix() {
+        // wamr-cm-host formats the trap as
+        // "wasm_runtime_call_wasm: <message>". Ensure the SDK's
+        // rsplit_once finds the tag even when nested inside a wider
+        // trap message.
+        let e = SdkError::Other(
+            "trap: wasm_runtime_call_wasm: wasmos-wamr-cm:wasi-exit:7"
+                .to_string(),
+        );
+        match e.into_runtime_error() {
+            RuntimeError::WasiExit(7) => {}
+            other => panic!("expected WasiExit(7), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sdk_error_falls_back_to_msg_when_not_wasi_exit_tag() {
+        let e = SdkError::Other("some other trap".to_string());
+        match e.into_runtime_error() {
+            RuntimeError::WasiExit(_) => {
+                panic!("non-tag message must not decode to WasiExit")
+            }
+            _ => {}
+        }
     }
 }

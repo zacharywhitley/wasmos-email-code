@@ -1129,25 +1129,32 @@ impl HostEngine for WamrEngine {
                             .to_string_lossy()
                             .into_owned()
                     };
-                    // Roadmap-post-second-adapter A1b Slice 5
-                    // diagnostic (2026-09-26): when compiled with
-                    // `--features wamr-debug` (which builds WAMR
-                    // with `WAMR_BUILD_DUMP_CALL_STACK=1`), dump
-                    // the wasm-level call stack to stderr so a
-                    // consumer investigating an `unreachable` trap
-                    // sees which guest function tripped it.
-                    // No-op in the default build — the wamr-sys
-                    // symbol is stubbed out at C level unless
-                    // dump-call-stack is on.
-                    // Roadmap-post-second-adapter A1b Slice 5
-                    // diagnostic (2026-09-26): dump the wasm-level
-                    // call stack to stderr on trap. Gated behind
-                    // an env var so the trace only fires when
-                    // consumers ask; the underlying WAMR feature
-                    // (`WAMR_BUILD_DUMP_CALL_STACK=1`) is always
-                    // on with the `wamr` cargo feature — the
-                    // env-var gate keeps stderr quiet unless the
-                    // consumer is investigating.
+                    // Slice-9-extension (2026-09-27): WAMR's
+                    // libc-wasi `wasi_proc_exit` sets the exception
+                    // string to "wasi proc exit" and stashes the
+                    // caller-supplied exit code on the wasi_ctx.
+                    // Detect this specific exception, read the code
+                    // via `wasm_runtime_get_wasi_exit_code`, and
+                    // encode it in a distinctive tag string that
+                    // the outer wasmos-runtime-wamr-cm SDK
+                    // recognises and re-maps to
+                    // `RuntimeError::WasiExit(code)`. Avoids adding
+                    // an upstream `Error::WasiExit` variant to
+                    // `wasmcm_host_api::Error` (which would ripple
+                    // through every HostEngine consumer).
+                    if exc.contains("wasi proc exit") {
+                        let code =
+                            unsafe { wamr_sys::wasm_runtime_get_wasi_exit_code(module_inst) };
+                        return Err(trap_err(format!(
+                            "wasmos-wamr-cm:wasi-exit:{code}"
+                        )));
+                    }
+                    // Slice 5 diagnostic (2026-09-26): dump the
+                    // wasm-level call stack to stderr on trap.
+                    // Gated behind an env var so the trace only
+                    // fires when consumers ask; the underlying
+                    // WAMR feature (`WAMR_BUILD_DUMP_CALL_STACK=1`)
+                    // is always on with the `wamr` cargo feature.
                     if std::env::var("WASMOS_WAMR_DUMP_CALL_STACK").is_ok() {
                         unsafe {
                             wamr_sys::wasm_runtime_dump_call_stack(exec_env);
