@@ -279,11 +279,18 @@ Slice 1 splits into two sub-slices:
   future slice can wire those to real backing state (Vec<u8>
   capture, std::io::Stdout inherit, or drop) once a workload asks.
 
-- **Slice 5 — vtpm-wasm end-to-end.** With stdio real, the
-  vtpm-wasm smoke should reach the first export call — UNLESS the
-  cross-module `CoreFunc/Sdk` gap (see friction-ledger entry
-  filed 2026-09-26 evening) is still open. If it is, that gap's
-  arc opens first; this slice is its consumer.
+- **Slice 5 — vtpm-wasm end-to-end.** **BLOCKED on the CoreFunc/Sdk
+  cross-module memory-crossing gap** (see friction-ledger entry
+  "wamr-cm-host doesn't wire cross-module CoreFunc imports").
+  Rerunning the smoke after Slice 4 landing (2026-09-26) surfaces
+  the SAME `wasm_runtime_call_wasm: <empty exception>` error the
+  friction-ledger entry documents — Slices 1a/1b/1c/2/3/4's
+  plumbing is all correct, but the wamr-cm-host layer still fails
+  when the wasi-preview1 adapter's exports need to be bound as
+  libtpms's imports across separate WAMR module instances. That
+  gap's Slice 2 (routing back through canon.lift/lower to
+  translate memory across the boundary) is its own arc; this
+  slice reactivates when it lands.
 
 - **Slice 6+ — `wasi:filesystem/*`, `wasi:sockets/*`, `wasi:http/*`,
   `wasi:io/poll`.** Land as consumer workloads exercise them. Each
@@ -326,7 +333,9 @@ Slice 1 splits into two sub-slices:
 - Slice 4: 1-2 days (three thin wrappers over Slice 3).
   **LANDED 2026-09-26.**
 - Slice 5: 1 day (mostly running the smoke and closing
-  whatever last mile shows up).
+  whatever last mile shows up). **BLOCKED 2026-09-26** on
+  the CoreFunc/Sdk cross-module memory-crossing gap; reactivates
+  when that arc's Slice 2 lands.
 - Slice 6+: sized per-interface, opens on workload demand.
 
 Rough total (Slices 1c-5): ~1.5 weeks focused effort.
