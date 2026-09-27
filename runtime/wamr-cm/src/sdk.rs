@@ -502,13 +502,30 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
                                             // by (interface,
                                             // resource_name) tuple in
                                             // O(log n) per call.
+                                            // Slice 1c + Slice 4: normalize
+                                            // keys to base interface names
+                                            // (no `@x.y.z` suffix). A guest
+                                            // that imports
+                                            // `"wasi:io/streams@0.2.6"` and a
+                                            // handler that calls
+                                            // `ctx.new_host_resource(
+                                            // "wasi:io/streams@0.2.0", ...)`
+                                            // both resolve via the same base
+                                            // key. Matches
+                                            // `default_wasi_import_for`'s
+                                            // version-agnostic dispatch.
                                             let mut type_idx_map:
                                                 std::collections::BTreeMap<
                                                     (String, String),
                                                     wasmcm_ir::TypeIdx,
                                                 > = std::collections::BTreeMap::new();
                                             for (iface, res, ty) in inst.imported_resource_types() {
-                                                type_idx_map.insert((iface, res), ty);
+                                                let (base_iface, _v) =
+                                                    crate::wasi_native::split_wit_version(&iface);
+                                                type_idx_map.insert(
+                                                    (base_iface.to_string(), res),
+                                                    ty,
+                                                );
                                             }
                                             let id = next_instance_id;
                                             next_instance_id += 1;

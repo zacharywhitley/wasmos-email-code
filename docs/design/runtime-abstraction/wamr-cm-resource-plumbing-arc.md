@@ -256,14 +256,28 @@ Slice 1 splits into two sub-slices:
   `default_wasi_import_for` so a guest importing
   `wasi:io/streams@0.2.x` auto-receives this handler.
 
-- **Slice 4 — `wasi:cli/{stdin,stdout,stderr}@0.2.x`.** Each
-  interface exports one func: `get-<stream>: func() -> <type>`.
-  `WasiEnvironment` already carries `capture_stdout`,
-  `capture_stderr`, `stdio_sink`, `inherit_stdin`, `inherit_stdout`,
-  `inherit_stderr` flags — the Slice 4 handlers translate these
-  into concrete output-stream resources whose backing state is
-  either a `Vec<u8>` (capture), a real `std::io::Stdout` handle
-  (inherit), or `/dev/null` (drop).
+- **Slice 4 — `wasi:cli/{stdin,stdout,stderr}@0.2.x`.**
+  **LANDED 2026-09-26**. Three thin wrappers over `wasi:io/streams`
+  in `runtime/wamr-cm/src/wasi_native.rs`:
+  `WasiCliStdinHost::get-stdin` mints an `input-stream` handle
+  via `ctx.new_host_resource("wasi:io/streams", "input-stream",
+  STDIN_REP=0)`; `WasiCliStdoutHost::get-stdout` mints an
+  `output-stream` with `STDOUT_REP=1`; `WasiCliStderrHost::get-stderr`
+  mints one with `STDERR_REP=2`. Subsequent write/flush calls flow
+  through the Slice-3 streams handler (currently /dev/null). All
+  three registered in `default_wasi_imports` and
+  `default_wasi_import_for`. `HostCallCtx::new_host_resource` uses
+  version-agnostic lookup — a handler calling
+  `ctx.new_host_resource("wasi:io/streams", ...)` (no version)
+  matches a guest that imported `wasi:io/streams@0.2.6` because
+  the SDK's map building strips versions to base names at
+  instantiate-time. 5 unit tests via a new `MintingCtx` that
+  records the (interface, resource_name, rep) triple the handler
+  asked for.
+  Not in Slice 4: real stdio side-effects. `WasiEnvironment`
+  already carries `capture_stdout`/`inherit_stderr`/etc flags — a
+  future slice can wire those to real backing state (Vec<u8>
+  capture, std::io::Stdout inherit, or drop) once a workload asks.
 
 - **Slice 5 — vtpm-wasm end-to-end.** With stdio real, the
   vtpm-wasm smoke should reach the first export call — UNLESS the
@@ -310,6 +324,7 @@ Slice 1 splits into two sub-slices:
   subscribe remain trapped follow-ons; a real workload can grow
   those individually.
 - Slice 4: 1-2 days (three thin wrappers over Slice 3).
+  **LANDED 2026-09-26.**
 - Slice 5: 1 day (mostly running the smoke and closing
   whatever last mile shows up).
 - Slice 6+: sized per-interface, opens on workload demand.

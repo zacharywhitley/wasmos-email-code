@@ -157,7 +157,15 @@ impl HostCallCtxImpl for WamrCmHostCallCtx {
                 Vec::new(),
             )));
         };
-        let key = (interface.to_string(), resource_name.to_string());
+        // Version-agnostic lookup: the map is keyed on base
+        // interface names (no `@x.y.z` suffix). A caller passing
+        // `"wasi:io/streams@0.2.0"` and a guest that imports
+        // `"wasi:io/streams@0.2.6"` both resolve to the same
+        // TypeIdx via the shared base `"wasi:io/streams"`. Matches
+        // the version-agnostic dispatch posture the auto-inject
+        // path (`default_wasi_import_for`) already uses.
+        let (base_iface, _version) = crate::wasi_native::split_wit_version(interface);
+        let key = (base_iface.to_string(), resource_name.to_string());
         let Some(&type_idx) = rc.type_idx_map.get(&key) else {
             return Err(RuntimeError::CapabilityUnavailable(CapabilityError::new(
                 CapabilityId::from(format!(

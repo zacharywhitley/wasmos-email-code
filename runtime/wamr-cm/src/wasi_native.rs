@@ -696,6 +696,151 @@ pub fn wasi_io_streams() -> Arc<dyn HostCall> {
 }
 
 // ----------------------------------------------------------------
+// wasi:cli/{stdin,stdout,stderr} — three thin wrappers over
+// wasi:io/streams. Each interface exports one func
+// `get-<stream>: func() -> <type>` that returns an owning
+// stream resource. Slice 4 mints the handle via
+// `ctx.new_host_resource("wasi:io/streams", "output-stream" | "input-stream",
+// rep)` where `rep` names which OS stream the guest is asking for.
+// The wasmos-native `wasi:io/streams` handler (Slice 3) then
+// services the resulting write / flush calls.
+// ----------------------------------------------------------------
+
+/// Rep value for stdin — the guest's `wasi:io/streams` handler can
+/// use this to distinguish stdin from stdout / stderr if it grows
+/// per-stream state (Slice 4 body ignores the rep — writes go to
+/// `/dev/null` regardless — but the rep is preserved so a future
+/// slice can attach real OS-file mediation).
+const STDIN_REP: u32 = 0;
+/// Rep value for stdout — see [`STDIN_REP`].
+const STDOUT_REP: u32 = 1;
+/// Rep value for stderr — see [`STDIN_REP`].
+const STDERR_REP: u32 = 2;
+
+/// The interface `wasi:io/streams` names the resource types
+/// (input-stream, output-stream) that stdin/stdout/stderr return.
+/// Base name (no version tag) so version-agnostic map lookup in
+/// [`crate::host_ctx::WamrCmHostCallCtx`] resolves cleanly.
+const STREAMS_INTERFACE: &str = "wasi:io/streams";
+
+/// Common stdin body — `get-stdin: func() -> input-stream`.
+#[derive(Debug, Default)]
+pub struct WasiCliStdinHost;
+
+impl WasiCliStdinHost {
+    /// The WIT interface identity this handler satisfies.
+    #[must_use]
+    pub const fn interface_name() -> &'static str {
+        "wasi:cli/stdin@0.2.0"
+    }
+}
+
+#[async_trait]
+impl HostCall for WasiCliStdinHost {
+    async fn call(
+        &self,
+        ctx: &mut HostCallContext<'_>,
+        method: &str,
+        _args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        match method {
+            "get-stdin" => Ok(vec![ctx.new_host_resource(
+                STREAMS_INTERFACE,
+                "input-stream",
+                STDIN_REP,
+            )?]),
+            other => Err(RuntimeError::msg(format!(
+                "wasi:cli/stdin: unknown method '{other}' (known: get-stdin)"
+            ))),
+        }
+    }
+}
+
+/// Common stdout body — `get-stdout: func() -> output-stream`.
+#[derive(Debug, Default)]
+pub struct WasiCliStdoutHost;
+
+impl WasiCliStdoutHost {
+    /// The WIT interface identity this handler satisfies.
+    #[must_use]
+    pub const fn interface_name() -> &'static str {
+        "wasi:cli/stdout@0.2.0"
+    }
+}
+
+#[async_trait]
+impl HostCall for WasiCliStdoutHost {
+    async fn call(
+        &self,
+        ctx: &mut HostCallContext<'_>,
+        method: &str,
+        _args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        match method {
+            "get-stdout" => Ok(vec![ctx.new_host_resource(
+                STREAMS_INTERFACE,
+                "output-stream",
+                STDOUT_REP,
+            )?]),
+            other => Err(RuntimeError::msg(format!(
+                "wasi:cli/stdout: unknown method '{other}' (known: get-stdout)"
+            ))),
+        }
+    }
+}
+
+/// Common stderr body — `get-stderr: func() -> output-stream`.
+#[derive(Debug, Default)]
+pub struct WasiCliStderrHost;
+
+impl WasiCliStderrHost {
+    /// The WIT interface identity this handler satisfies.
+    #[must_use]
+    pub const fn interface_name() -> &'static str {
+        "wasi:cli/stderr@0.2.0"
+    }
+}
+
+#[async_trait]
+impl HostCall for WasiCliStderrHost {
+    async fn call(
+        &self,
+        ctx: &mut HostCallContext<'_>,
+        method: &str,
+        _args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        match method {
+            "get-stderr" => Ok(vec![ctx.new_host_resource(
+                STREAMS_INTERFACE,
+                "output-stream",
+                STDERR_REP,
+            )?]),
+            other => Err(RuntimeError::msg(format!(
+                "wasi:cli/stderr: unknown method '{other}' (known: get-stderr)"
+            ))),
+        }
+    }
+}
+
+/// Boxed-Arc factory for [`WasiCliStdinHost`].
+#[must_use]
+pub fn wasi_cli_stdin() -> Arc<dyn HostCall> {
+    Arc::new(WasiCliStdinHost)
+}
+
+/// Boxed-Arc factory for [`WasiCliStdoutHost`].
+#[must_use]
+pub fn wasi_cli_stdout() -> Arc<dyn HostCall> {
+    Arc::new(WasiCliStdoutHost)
+}
+
+/// Boxed-Arc factory for [`WasiCliStderrHost`].
+#[must_use]
+pub fn wasi_cli_stderr() -> Arc<dyn HostCall> {
+    Arc::new(WasiCliStderrHost)
+}
+
+// ----------------------------------------------------------------
 // default_wasi_imports — one-call convenience that bundles every
 // Slice 1/2 handler into a HostImports bag ready to pass to
 // ExecutionContext::with_host_imports.
@@ -714,13 +859,14 @@ pub fn wasi_io_streams() -> Arc<dyn HostCall> {
 /// `wasi:clocks/wall-clock`, `wasi:clocks/monotonic-clock`,
 /// `wasi:random/random`, `wasi:random/insecure`, `wasi:io/error`
 /// (§A1b Slice 2), `wasi:io/streams` write-side skeleton
-/// (§A1b Slice 3 — read side + subscribe trap).
+/// (§A1b Slice 3 — read side + subscribe trap),
+/// `wasi:cli/{stdin,stdout,stderr}` (§A1b Slice 4 — mint stream
+/// resources via ctx.new_host_resource that flow into the Slice-3
+/// streams handler).
 ///
 /// Not yet included (added slice-by-slice as consumer workloads
-/// exercise them): `wasi:cli/stdin`, `wasi:cli/stdout`,
-/// `wasi:cli/stderr`, `wasi:filesystem/*`, `wasi:sockets/*`,
-/// `wasi:http/*`, `wasi:io/poll`. Slice 4 layers cli/std{in,out,err}
-/// on top of the Slice 3 stream skeleton.
+/// exercise them): `wasi:filesystem/*`, `wasi:sockets/*`,
+/// `wasi:http/*`, `wasi:io/poll`.
 #[must_use]
 pub fn default_wasi_imports(env: &WasiEnvironment) -> HostImports {
     HostImports::new()
@@ -747,6 +893,9 @@ pub fn default_wasi_imports(env: &WasiEnvironment) -> HostImports {
         )
         .register(WasiIoErrorHost::interface_name(), wasi_io_error())
         .register(WasiIoStreamsHost::interface_name(), wasi_io_streams())
+        .register(WasiCliStdinHost::interface_name(), wasi_cli_stdin())
+        .register(WasiCliStdoutHost::interface_name(), wasi_cli_stdout())
+        .register(WasiCliStderrHost::interface_name(), wasi_cli_stderr())
 }
 
 /// Strip the trailing `@x.y.z` version suffix from a WIT interface
@@ -759,7 +908,7 @@ pub fn default_wasi_imports(env: &WasiEnvironment) -> HostImports {
 /// The suffix is the WIT canonical version tag (e.g. `@0.2.6`); the
 /// base is what we match against known WASI interfaces regardless of
 /// the specific preview2 point release.
-fn split_wit_version(iface: &str) -> (&str, Option<&str>) {
+pub(crate) fn split_wit_version(iface: &str) -> (&str, Option<&str>) {
     match iface.rfind('@') {
         Some(idx) => (&iface[..idx], Some(&iface[idx + 1..])),
         None => (iface, None),
@@ -801,6 +950,9 @@ pub fn default_wasi_import_for(
         "wasi:random/insecure" => Some(wasi_random_insecure()),
         "wasi:io/error" => Some(wasi_io_error()),
         "wasi:io/streams" => Some(wasi_io_streams()),
+        "wasi:cli/stdin" => Some(wasi_cli_stdin()),
+        "wasi:cli/stdout" => Some(wasi_cli_stdout()),
+        "wasi:cli/stderr" => Some(wasi_cli_stderr()),
         _ => None,
     }
 }
@@ -943,6 +1095,40 @@ mod tests {
         }
         fn resource_rep(&mut self, _value: &Value) -> RuntimeResult<u32> {
             Ok(self.canned_rep)
+        }
+    }
+
+    /// Slice 4 test ctx — records the last (interface, resource_name,
+    /// rep) triple passed to new_host_resource and hands back a
+    /// canned Value::Resource so the stdio handlers can complete their
+    /// dispatch. Lets us assert on the arguments a handler passes.
+    struct MintingCtx {
+        /// Recorded triple from the most recent new_host_resource call.
+        last: std::cell::RefCell<Option<(String, String, u32)>>,
+        /// Value returned by every new_host_resource call.
+        canned: Value,
+    }
+    impl MintingCtx {
+        fn new(canned: Value) -> Self {
+            Self {
+                last: std::cell::RefCell::new(None),
+                canned,
+            }
+        }
+    }
+    impl wasmos_runtime_api::host_imports::HostCallCtxImpl for MintingCtx {
+        fn new_host_resource(
+            &mut self,
+            interface: &str,
+            resource_name: &str,
+            rep: u32,
+        ) -> RuntimeResult<Value> {
+            *self.last.borrow_mut() =
+                Some((interface.to_string(), resource_name.to_string(), rep));
+            Ok(self.canned.clone())
+        }
+        fn resource_rep(&mut self, _value: &Value) -> RuntimeResult<u32> {
+            Err(RuntimeError::msg("MintingCtx: resource_rep unused"))
         }
     }
 
@@ -1388,6 +1574,104 @@ mod tests {
         assert!(err.to_string().contains("not yet implemented"));
     }
 
+    // ---- wasi:cli/std{in,out,err} (Slice 4) ----
+
+    /// Drive a HostCall against a `MintingCtx` that returns the given
+    /// canned Value from `new_host_resource`. Returns `(result,
+    /// last_recorded_triple)` so tests can assert both what came back
+    /// and what the handler asked the ctx for.
+    fn call_with_minting_ctx<H: HostCall>(
+        host: &H,
+        canned: Value,
+        method: &str,
+        args: Vec<Value>,
+    ) -> (RuntimeResult<Vec<Value>>, Option<(String, String, u32)>) {
+        use tokio::runtime::Builder;
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        let mut backing = MintingCtx::new(canned);
+        let result = rt.block_on(async {
+            let mut ctx = HostCallContext::new(&mut backing);
+            host.call(&mut ctx, method, args).await
+        });
+        let last = backing.last.into_inner();
+        (result, last)
+    }
+
+    #[test]
+    fn cli_stdin_get_stdin_mints_input_stream_via_ctx() {
+        let host = WasiCliStdinHost;
+        let canned = Value::Resource {
+            store_id: 1,
+            handle_id: 0x11,
+        };
+        let (result, last) =
+            call_with_minting_ctx(&host, canned.clone(), "get-stdin", vec![]);
+        let out = result.expect("get-stdin");
+        assert_eq!(out[0], canned);
+        let (iface, res, rep) = last.expect("ctx recorded a call");
+        assert_eq!(iface, "wasi:io/streams");
+        assert_eq!(res, "input-stream");
+        assert_eq!(rep, STDIN_REP);
+    }
+
+    #[test]
+    fn cli_stdout_get_stdout_mints_output_stream_via_ctx() {
+        let host = WasiCliStdoutHost;
+        let canned = Value::Resource {
+            store_id: 1,
+            handle_id: 0x22,
+        };
+        let (result, last) =
+            call_with_minting_ctx(&host, canned.clone(), "get-stdout", vec![]);
+        let out = result.expect("get-stdout");
+        assert_eq!(out[0], canned);
+        let (iface, res, rep) = last.expect("ctx recorded a call");
+        assert_eq!(iface, "wasi:io/streams");
+        assert_eq!(res, "output-stream");
+        assert_eq!(rep, STDOUT_REP);
+    }
+
+    #[test]
+    fn cli_stderr_get_stderr_mints_output_stream_via_ctx() {
+        let host = WasiCliStderrHost;
+        let canned = Value::Resource {
+            store_id: 1,
+            handle_id: 0x33,
+        };
+        let (result, last) =
+            call_with_minting_ctx(&host, canned.clone(), "get-stderr", vec![]);
+        let out = result.expect("get-stderr");
+        assert_eq!(out[0], canned);
+        let (iface, res, rep) = last.expect("ctx recorded a call");
+        assert_eq!(iface, "wasi:io/streams");
+        assert_eq!(res, "output-stream");
+        assert_eq!(rep, STDERR_REP);
+    }
+
+    #[test]
+    fn cli_stdio_interface_names_match_wit_canonical() {
+        assert_eq!(WasiCliStdinHost::interface_name(), "wasi:cli/stdin@0.2.0");
+        assert_eq!(WasiCliStdoutHost::interface_name(), "wasi:cli/stdout@0.2.0");
+        assert_eq!(WasiCliStderrHost::interface_name(), "wasi:cli/stderr@0.2.0");
+    }
+
+    #[test]
+    fn cli_stderr_rejects_unknown_method() {
+        let host = WasiCliStderrHost;
+        let (result, _) = call_with_minting_ctx(
+            &host,
+            Value::Resource {
+                store_id: 1,
+                handle_id: 0,
+            },
+            "not-a-real-method",
+            vec![],
+        );
+        assert!(result.is_err(), "unknown method must fail");
+    }
+
+    // ---- wasi:io/streams split_method continued ----
+
     #[test]
     fn io_streams_split_method_handles_bracketed_and_bare_forms() {
         // Bracketed wit-bindgen convention.
@@ -1451,16 +1735,20 @@ mod tests {
         assert!(default_wasi_import_for("wasi:io/error@0.2.6", &env).is_some());
         // Slice 3 — wasi:io/streams write-side skeleton.
         assert!(default_wasi_import_for("wasi:io/streams@0.2.6", &env).is_some());
+        // Slice 4 — wasi:cli/std{in,out,err}.
+        assert!(default_wasi_import_for("wasi:cli/stdin@0.2.6", &env).is_some());
+        assert!(default_wasi_import_for("wasi:cli/stdout@0.2.6", &env).is_some());
+        assert!(default_wasi_import_for("wasi:cli/stderr@0.2.6", &env).is_some());
     }
 
     #[test]
     fn default_wasi_import_for_returns_none_for_unimplemented_wasi() {
         let env = WasiEnvironment::sandboxed();
         // Not yet natively implemented — larger surfaces beyond
-        // Slice 3's io/streams write-side skeleton.
-        assert!(default_wasi_import_for("wasi:cli/stderr@0.2.6", &env).is_none());
+        // Slices 2/3/4.
         assert!(default_wasi_import_for("wasi:filesystem/types@0.2.6", &env).is_none());
         assert!(default_wasi_import_for("wasi:io/poll@0.2.6", &env).is_none());
+        assert!(default_wasi_import_for("wasi:sockets/tcp@0.2.6", &env).is_none());
     }
 
     #[test]
