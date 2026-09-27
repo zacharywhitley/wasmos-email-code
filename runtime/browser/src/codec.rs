@@ -293,6 +293,67 @@ pub fn decode_value_frame_typed(
     Ok(out)
 }
 
+/// Canonical-ABI flat slot count for a WIT type — how many
+/// slots this type occupies on the wire before padding.
+/// Scalars = 1, `string`/`list<T>` = 2 (ptr, len),
+/// `option<T>` = 1 + flat(T), `result<T,E>` = 1 + max(T, E),
+/// `variant` = 1 + max payload flat. Unknown returns 1 as a
+/// conservative default.
+fn flat_slot_count(ty: &WitType) -> usize {
+    match ty {
+        WitType::Bool
+        | WitType::S8
+        | WitType::S16
+        | WitType::S32
+        | WitType::U8
+        | WitType::U16
+        | WitType::U32
+        | WitType::S64
+        | WitType::U64
+        | WitType::F32
+        | WitType::F64
+        | WitType::Char
+        | WitType::Unknown => 1,
+        WitType::String | WitType::List(_) => 2,
+        WitType::Option(inner) => 1 + flat_slot_count(inner),
+        WitType::Result { ok, err } => {
+            let ok_n = ok.as_deref().map_or(0, flat_slot_count);
+            let err_n = err.as_deref().map_or(0, flat_slot_count);
+            1 + ok_n.max(err_n)
+        }
+        WitType::Tuple(items) => items.iter().map(flat_slot_count).sum(),
+        WitType::Variant(cases) => {
+            let max_payload = cases
+                .iter()
+                .map(|c| c.payload.as_deref().map_or(0, flat_slot_count))
+                .max()
+                .unwrap_or(0);
+            1 + max_payload
+        }
+        WitType::Enum(_) => 1,
+    }
+}
+
+/// Consume `flat_slot_count(ty)` slots from the frame without
+/// producing a Value. Used to skip past unused Option::None
+/// payload slots so the frame cursor stays aligned.
+fn consume_and_discard(
+    ty: &WitType,
+    slots: &[(u32, u64)],
+    cursor: &mut usize,
+) -> Result<(), String> {
+    let n = flat_slot_count(ty);
+    if *cursor + n > slots.len() {
+        return Err(format!(
+            "consume_and_discard: need {n} slots, cursor at {cursor}, \
+             have {}",
+            slots.len()
+        ));
+    }
+    *cursor += n;
+    Ok(())
+}
+
 fn consume_typed(
     ty: &WitType,
     slots: &[(u32, u64)],
@@ -405,32 +466,61 @@ fn consume_typed(
                 }
             }
         }
-        WitType::Option(_) => {
-            // option<T> flat form: 1 discriminant slot. 0=none.
-            // Some(T) reads T's flat slots follow; for
-            // simplicity of Slice-3.9(a), only decode None
-            // reliably. Some(T) returns None + advances the
-            // cursor by T's flat slot count — but we don't
-            // know that count without WIT layout math.
-            // Conservative: consume just the discriminant.
+        WitType::Option(inner) => {
+            // Canonical-ABI flat form for option<T>: 1
+            // discriminant slot (0=none, 1=some) + T's flat
+            // slots (padded to max(T-flat, 0)). For scalar T,
+            // the payload is a single slot; recurse.
             let (_, disc) = take_slot(cursor)?;
             if disc == 0 {
+                // Advance the cursor past T's slot budget to
+                // keep the frame layout consistent for
+                // subsequent params/results.
+                consume_and_discard(inner, slots, cursor)?;
                 Value::Option(None)
             } else {
-                // Slice 3.9(a) doesn't decode Some(T) payloads
-                // — the flat_lift path would; that's the next
-                // Option-1 arc.
-                Value::Option(None)
+                let inner_val = consume_typed(inner, slots, cursor, memory)?;
+                Value::Option(Some(Box::new(inner_val)))
             }
         }
-        WitType::Result { .. } => {
-            // Same conservative shape as Option — discriminant
-            // slot only, no payload decoding yet.
+        WitType::Result { ok, err } => {
+            // Canonical-ABI flat form for result<T, E>: 1
+            // discriminant slot (0=ok, 1=err) + max(T-flat,
+            // E-flat) padded payload slots. We consume the
+            // discriminant then decode the matching arm's
+            // payload; the other arm's slots (if wider than
+            // the matching one) get discarded so the frame
+            // cursor stays aligned for subsequent values.
             let (_, disc) = take_slot(cursor)?;
+            let ok_slots = ok.as_deref().map_or(0, flat_slot_count);
+            let err_slots = err.as_deref().map_or(0, flat_slot_count);
+            let payload_slots = ok_slots.max(err_slots);
             if disc == 0 {
-                Value::Result(Ok(None))
+                // Ok arm — consume ok's payload if any.
+                let payload = match ok.as_deref() {
+                    Some(t) => Some(Box::new(consume_typed(
+                        t, slots, cursor, memory,
+                    )?)),
+                    None => None,
+                };
+                // Discard padding to reach payload_slots consumed.
+                let consumed = ok_slots;
+                for _ in consumed..payload_slots {
+                    let _ = take_slot(cursor)?;
+                }
+                Value::Result(Ok(payload))
             } else {
-                Value::Result(Err(None))
+                let payload = match err.as_deref() {
+                    Some(t) => Some(Box::new(consume_typed(
+                        t, slots, cursor, memory,
+                    )?)),
+                    None => None,
+                };
+                let consumed = err_slots;
+                for _ in consumed..payload_slots {
+                    let _ = take_slot(cursor)?;
+                }
+                Value::Result(Err(payload))
             }
         }
         WitType::Tuple(_) => {
@@ -803,8 +893,9 @@ mod tests {
 
     #[test]
     fn typed_decode_option_none_reads_discriminant_zero() {
-        // option<T> lowers to a discriminant slot; 0 = none.
-        let frame = frame_bytes(&[(HOST_VT_I32, 0)]);
+        // option<T> lowers to disc + payload slots. None
+        // means disc=0 + payload padded to 0.
+        let frame = frame_bytes(&[(HOST_VT_I32, 0), (HOST_VT_I32, 0)]);
         let mem = FakeGuestMemory::new_at(0x500);
         let decoded = decode_value_frame_typed(
             &frame,
@@ -813,6 +904,83 @@ mod tests {
         )
         .unwrap();
         assert_eq!(decoded, vec![Value::Option(None)]);
+    }
+
+    #[test]
+    fn typed_decode_option_some_scalar_reads_payload() {
+        // option<u32> Some(42): disc=1, payload=42.
+        let frame = frame_bytes(&[(HOST_VT_I32, 1), (HOST_VT_I32, 42)]);
+        let mem = FakeGuestMemory::new_at(0x600);
+        let decoded = decode_value_frame_typed(
+            &frame,
+            &[WitType::Option(Box::new(WitType::U32))],
+            &mem,
+        )
+        .unwrap();
+        assert_eq!(
+            decoded,
+            vec![Value::Option(Some(Box::new(Value::U32(42))))]
+        );
+    }
+
+    #[test]
+    fn typed_decode_result_ok_scalar_reads_payload() {
+        // result<u32, u32> Ok(7): disc=0, payload slot = 7.
+        let frame = frame_bytes(&[(HOST_VT_I32, 0), (HOST_VT_I32, 7)]);
+        let mem = FakeGuestMemory::new_at(0x700);
+        let decoded = decode_value_frame_typed(
+            &frame,
+            &[WitType::Result {
+                ok: Some(Box::new(WitType::U32)),
+                err: Some(Box::new(WitType::U32)),
+            }],
+            &mem,
+        )
+        .unwrap();
+        assert_eq!(
+            decoded,
+            vec![Value::Result(Ok(Some(Box::new(Value::U32(7)))))]
+        );
+    }
+
+    #[test]
+    fn typed_decode_result_err_reads_payload() {
+        // result<u32, s32> Err(-3): disc=1, payload -3.
+        let frame = frame_bytes(&[
+            (HOST_VT_I32, 1),
+            (HOST_VT_I32, (-3i32 as u32) as u64),
+        ]);
+        let mem = FakeGuestMemory::new_at(0x800);
+        let decoded = decode_value_frame_typed(
+            &frame,
+            &[WitType::Result {
+                ok: Some(Box::new(WitType::U32)),
+                err: Some(Box::new(WitType::S32)),
+            }],
+            &mem,
+        )
+        .unwrap();
+        assert_eq!(
+            decoded,
+            vec![Value::Result(Err(Some(Box::new(Value::S32(-3)))))]
+        );
+    }
+
+    #[test]
+    fn flat_slot_count_matches_canonical_abi() {
+        assert_eq!(flat_slot_count(&WitType::U32), 1);
+        assert_eq!(flat_slot_count(&WitType::String), 2);
+        assert_eq!(
+            flat_slot_count(&WitType::Option(Box::new(WitType::U32))),
+            2
+        );
+        assert_eq!(
+            flat_slot_count(&WitType::Result {
+                ok: Some(Box::new(WitType::U32)),
+                err: Some(Box::new(WitType::String)),
+            }),
+            3 // disc + max(1, 2)
+        );
     }
 
     #[test]
