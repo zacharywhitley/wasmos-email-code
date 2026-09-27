@@ -31,8 +31,9 @@
 //! |---------------|----------------------------------|------------------|
 //! | `wasmtime-lts`| `wasmos-runtime-wasmtime-v48`    | shipped (2026-08-26) |
 //! | `wasmtime-edge`| `wasmos-runtime-wasmtime-edge`  | Phase 6          |
+//! | `wamr-cm`     | `wasmos-runtime-wamr-cm`         | shipped (2026-09) |
+//! | `browser`     | `wasmos-runtime-browser`         | shipped (2026-09-27, Slice 5) |
 //! | `wamr`        | `wasmos-runtime-wamr`            | Phase 7 (planned)|
-//! | `browser`     | `wasmos-runtime-browser`         | Phase 7 (planned)|
 //! | `endive`      | `wasmos-runtime-endive`          | Phase 7 (planned)|
 //!
 //! See [`docs/design/runtime-abstraction/ADAPTER_GUIDE.md`](../../../../docs/design/runtime-abstraction/ADAPTER_GUIDE.md)
@@ -53,12 +54,13 @@
 #[cfg(not(any(
     feature = "wasmtime-lts",
     feature = "wasmtime-edge",
-    feature = "wamr-cm"
+    feature = "wamr-cm",
+    feature = "browser"
 )))]
 compile_error!(
     "wasmos-runtime-select: at least one adapter feature must be enabled. \
-     Enable exactly one of: `wasmtime-lts` (default), `wasmtime-edge`, `wamr-cm`. \
-     Future: `wamr` (core-Wasm only), `browser`, `endive` — see the \
+     Enable exactly one of: `wasmtime-lts` (default), `wasmtime-edge`, `wamr-cm`, \
+     `browser`. Future: `wamr` (core-Wasm only), `endive` — see the \
      adapter-development guide at docs/design/runtime-abstraction/ADAPTER_GUIDE.md."
 );
 
@@ -84,6 +86,30 @@ compile_error!(
 compile_error!(
     "wasmos-runtime-select: select exactly ONE adapter feature. \
      `wasmtime-edge` and `wamr-cm` are mutually exclusive."
+);
+
+#[cfg(all(feature = "wasmtime-lts", feature = "browser"))]
+compile_error!(
+    "wasmos-runtime-select: select exactly ONE adapter feature. \
+     `wasmtime-lts` and `browser` are mutually exclusive — the browser \
+     adapter targets wasm32-unknown-unknown, wasmtime-lts targets \
+     native hosts."
+);
+
+#[cfg(all(feature = "wasmtime-edge", feature = "browser"))]
+compile_error!(
+    "wasmos-runtime-select: select exactly ONE adapter feature. \
+     `wasmtime-edge` and `browser` are mutually exclusive."
+);
+
+#[cfg(all(feature = "wamr-cm", feature = "browser"))]
+compile_error!(
+    "wasmos-runtime-select: select exactly ONE adapter feature. \
+     `wamr-cm` and `browser` are mutually exclusive — both target \
+     the CM-in-guest surface but wamr-cm ships a native WAMR engine \
+     while browser ships a wasm-cm runtime-guest bootable in-browser \
+     via wasm-bindgen. §25 falsification is proven by BUILDING each \
+     adapter separately, not by enabling both."
 );
 
 // Re-export the runtime-api entry points so consumers only import
@@ -122,6 +148,21 @@ pub type SelectedRuntime = wasmos_runtime_wasmtime_edge::WasmtimeEdgeRuntime;
 #[cfg(feature = "wamr-cm")]
 pub type SelectedRuntime = wasmos_runtime_wamr_cm::WamrCmRuntime;
 
+/// See [`SelectedRuntime`] — the `browser` variant. Component-
+/// model over `wasm-cm`'s runtime-guest driven from Rust-in-
+/// browser via `wasm-bindgen`. Slice 5 landing
+/// (docs/design/runtime-abstraction/second-adapter-path-b-arc.md).
+///
+/// **Native build note.** The concrete type resolves on both
+/// native and `wasm32-unknown-unknown`; on native the crate's
+/// `browser-sdk` feature stays off and every capability-gated
+/// method returns `CapabilityUnavailable`, so
+/// `cargo check --workspace --features browser` on a Linux /
+/// macOS box compiles cleanly to a skeleton. Real bodies fire
+/// only on wasm32.
+#[cfg(feature = "browser")]
+pub type SelectedRuntime = wasmos_runtime_browser::BrowserRuntime;
+
 /// A short label describing which adapter was selected. Consumers
 /// use this only for diagnostics; behaviour is dictated by the
 /// [`Runtime`] trait, not by this string.
@@ -135,6 +176,10 @@ pub const SELECTED_ADAPTER_LABEL: &str = "wasmtime-edge";
 /// See [`SELECTED_ADAPTER_LABEL`].
 #[cfg(feature = "wamr-cm")]
 pub const SELECTED_ADAPTER_LABEL: &str = "wamr-cm";
+
+/// See [`SELECTED_ADAPTER_LABEL`].
+#[cfg(feature = "browser")]
+pub const SELECTED_ADAPTER_LABEL: &str = "browser";
 
 // ------------------------------------------------------------------
 // Sync-facade re-exports (opt-in via the `sync-facade` feature).

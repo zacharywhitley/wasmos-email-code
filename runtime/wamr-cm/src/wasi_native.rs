@@ -4888,41 +4888,47 @@ impl HostCall for WasiHttpOutgoingHandlerHost {
                         inner.bodies.get(&br).map(|b| b.buffer.clone())
                     })
                     .unwrap_or_default();
-                // Slice 30 note: reqwest::blocking spins up its
-                // own tokio runtime internally; dropping that
-                // runtime from an async context panics. Push the
-                // whole send into `spawn_blocking` so the client
-                // lives on a blocking thread and shuts down there.
+                // Slice 35 (2026-09-27) — async HTTP dispatch
+                // via reqwest::Client. Slice 30's blocking
+                // route stayed correct via spawn_blocking, but
+                // dropped the caller's async context on the
+                // floor. reqwest::Client's async surface lives
+                // inside the caller's tokio runtime (which the
+                // wamr-cm worker already provides via the
+                // captured tokio handle), so the whole HTTP
+                // roundtrip is a single .await from the caller's
+                // perspective.
                 let method_bytes = req.method.to_ascii_uppercase();
-                let url_owned = url.clone();
-                let hdrs_snapshot = headers.map.clone();
-                let body_owned = body_bytes.clone();
-                let join = tokio::task::spawn_blocking(move || -> Result<
-                    (u16, FieldsState, Vec<u8>),
-                    &'static str,
-                > {
-                    let client = reqwest::blocking::Client::builder()
-                        .timeout(std::time::Duration::from_secs(30))
-                        .build()
-                        .map_err(|_| "internal-error")?;
-                    let method = reqwest::Method::from_bytes(method_bytes.as_bytes())
+                let client = match reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(30))
+                    .build()
+                {
+                    Ok(c) => c,
+                    Err(_) => {
+                        return Ok(vec![Self::err_variant("internal-error")])
+                    }
+                };
+                let method =
+                    reqwest::Method::from_bytes(method_bytes.as_bytes())
                         .unwrap_or(reqwest::Method::GET);
-                    let mut builder = client.request(method, &url_owned);
-                    for (name, values) in &hdrs_snapshot {
-                        if name.eq_ignore_ascii_case("host") {
-                            continue;
-                        }
-                        for v in values {
-                            if let Ok(vs) = std::str::from_utf8(v) {
-                                builder = builder.header(name.as_str(), vs);
-                            }
+                let mut builder = client.request(method, &url);
+                for (name, values) in &headers.map {
+                    if name.eq_ignore_ascii_case("host") {
+                        continue;
+                    }
+                    for v in values {
+                        if let Ok(vs) = std::str::from_utf8(v) {
+                            builder = builder.header(name.as_str(), vs);
                         }
                     }
-                    if !body_owned.is_empty() {
-                        builder = builder.body(body_owned);
-                    }
-                    let resp = builder.send().map_err(|err| {
-                        if err.is_connect() {
+                }
+                if !body_bytes.is_empty() {
+                    builder = builder.body(body_bytes);
+                }
+                let resp = match builder.send().await {
+                    Ok(r) => r,
+                    Err(err) => {
+                        let disc = if err.is_connect() {
                             "connection-refused"
                         } else if err.is_timeout() {
                             "connection-timeout"
@@ -4930,23 +4936,21 @@ impl HostCall for WasiHttpOutgoingHandlerHost {
                             "HTTP-request-URI-invalid"
                         } else {
                             "connection-terminated"
-                        }
-                    })?;
-                    let status = resp.status().as_u16();
-                    let mut resp_headers = FieldsState::default();
-                    for (name, value) in resp.headers().iter() {
-                        resp_headers.append(
-                            name.as_str().to_string(),
-                            value.as_bytes().to_vec(),
-                        );
+                        };
+                        return Ok(vec![Self::err_variant(disc)]);
                     }
-                    let bytes = resp.bytes().map(|b| b.to_vec()).unwrap_or_default();
-                    Ok((status, resp_headers, bytes))
-                });
-                let (status, resp_headers, resp_body) = match join.await {
-                    Ok(Ok(t)) => t,
-                    Ok(Err(disc)) => return Ok(vec![Self::err_variant(disc)]),
-                    Err(_) => return Ok(vec![Self::err_variant("internal-error")]),
+                };
+                let status = resp.status().as_u16();
+                let mut resp_headers = FieldsState::default();
+                for (name, value) in resp.headers().iter() {
+                    resp_headers.append(
+                        name.as_str().to_string(),
+                        value.as_bytes().to_vec(),
+                    );
+                }
+                let resp_body = match resp.bytes().await {
+                    Ok(b) => b.to_vec(),
+                    Err(_) => Vec::new(),
                 };
                 let headers_rep = http_table.new_fields();
                 http_table

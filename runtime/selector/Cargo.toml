@@ -78,10 +78,29 @@ sync-facade = [
 # alternative (the whole point of §25 falsification).
 wamr-cm = ["dep:wasmos-runtime-wamr-cm", "wasmos-runtime-wamr-cm?/wamr-cm-sdk"]
 
+# Browser adapter — path B second-adapter, component-model over
+# wasm-cm's runtime-guest driven from Rust-in-browser via
+# wasm-bindgen (second-adapter-path-b-arc.md). Slice 3.9 lands
+# scalar + String + Bytes canonical-ABI encode/decode + typed
+# result decoding + introspect wiring. `wasmos-facade-authorized`
+# passthrough matches the wasmtime lanes — the browser adapter's
+# consumer surface is the sanctioned Runtime trait, same
+# contract as the wasmtime + wamr-cm lanes.
+#
+# Only meaningful when built for `wasm32-unknown-unknown`; on
+# native hosts the crate's `browser-sdk` feature is off-by-
+# default and every capability-gated method returns
+# CapabilityUnavailable (so `cargo check --workspace` on a Linux
+# / macOS box with `--features browser` compiles cleanly to a
+# skeleton).
+browser = [
+    "dep:wasmos-runtime-browser",
+    "wasmos-runtime-browser?/browser-sdk",
+]
+
 # Future feature flags corresponding to future adapters:
 #
 # wamr    = ["dep:wasmos-runtime-wamr"]     # WAMR adapter (core-Wasm only)
-# browser = ["dep:wasmos-runtime-browser"]  # browser JS adapter
 # endive  = ["dep:wasmos-runtime-endive"]   # Endive adapter
 
 [dependencies]
@@ -96,6 +115,7 @@ wasmos-runtime-api = { workspace = true }
 wasmos-runtime-wasmtime-v48 = { workspace = true, optional = true }
 wasmos-runtime-wasmtime-edge = { workspace = true, optional = true }
 wasmos-runtime-wamr-cm = { workspace = true, optional = true }
+wasmos-runtime-browser = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The executable specification — same crate every adapter tests

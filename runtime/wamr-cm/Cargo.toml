@@ -107,12 +107,14 @@ tokio = { workspace = true, features = ["sync", "rt"], optional = true }
 bytes = { workspace = true, optional = true }
 # Roadmap §A1b Slice 1 — wasi_native module needs OS RNG.
 getrandom = { workspace = true, optional = true }
-# Slice 30 (2026-09-27) — wasi:http/outgoing-handler.handle real
-# dispatch swaps its plain-TCP HTTP/1.1 formatter for a reqwest
-# blocking client so `https://` requests dispatch with TLS.
-# `blocking` + `rustls-tls` — reqwest's own tokio runtime lives
-# inside the blocking client so we don't need our own here.
-reqwest = { workspace = true, optional = true, features = ["blocking", "rustls-tls"] }
+# Slice 30 → Slice 35 (2026-09-27) — wasi:http/outgoing-handler
+# .handle uses reqwest::Client (async) directly. `rustls-tls` for
+# HTTPS. `blocking` no longer needed — the caller is inside a
+# tokio async fn already, so reqwest's async surface is the
+# natural fit. Drops the spawn_blocking hop Slice 30 needed to
+# avoid the "reqwest::blocking drops its private tokio runtime
+# inside an async context" panic.
+reqwest = { workspace = true, optional = true, features = ["rustls-tls"] }
 # Slice 32 (2026-09-27) — real setsockopt for TCP options
 # beyond the std::net::TcpStream surface (keep-alive tuning,
 # buffer sizes). Optional so consumers without networking needs

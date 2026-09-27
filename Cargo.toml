@@ -806,6 +806,9 @@ wasmos-runtime-wasmtime-edge = { path = "runtime/wasmtime/edge",                
 # builds cleanly on any workstation.
 wasmos-runtime-wamr          = { path = "runtime/wamr",                          version = "0.1.0" }
 wasmos-runtime-wamr-cm       = { path = "runtime/wamr-cm",                       version = "0.1.0" }
+# Path B second-adapter — browser runtime via wasm-cm's runtime-guest
+# driven from Rust-in-browser (second-adapter-path-b-arc.md).
+wasmos-runtime-browser       = { path = "runtime/browser",                       version = "0.1.0" }
 # ADR-0029 §6.5 selector/facade — feature-gated pick between adapters
 # at build time. Consumers depend on this crate + program against
 # wasmos-runtime-api; the adapter choice is a Cargo feature flag.

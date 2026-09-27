@@ -303,6 +303,56 @@ jobs:
         # Total ~1-2 min (wamr C build cached across steps).
         run: just conform-runtime-abstraction-wamr-sdk
 
+  browser-wasm-pack:
+    # Slice 34 (2026-09-27) — runs `runtime/browser`'s
+    # wasm_bindgen_test suite under Node.js's V8 via
+    # `wasm-pack test --node`. Catches Path B regressions
+    # (extern block drift, sdk_mode helper breakage,
+    # BrowserRuntime trait wiring) that would otherwise only
+    # surface when a developer manually ran the tests locally.
+    #
+    # Uses `--node` (not `--headless --firefox/--chrome`) —
+    # Node's V8 is enough to exercise the runtime-guest boot
+    # + parseComponent + introspect pipeline, and it needs
+    # neither geckodriver nor xvfb. Real headless-browser
+    # coverage lands in a follow-on that spans WebGL /
+    # DOM-facing paths (form-recovery.wasm doesn't reach any).
+    name: browser wasm-pack test (Node)
+    if: ${{ github.event.repository.private != true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (stable) with wasm32-unknown-unknown
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: browser-wasm-pack
+      - name: Install cargo-binstall
+        uses: cargo-bins/cargo-binstall@main
+      - name: Install wasm-pack
+        run: cargo binstall --no-confirm --force wasm-pack
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Run wasm-pack test --node
+        # `runtime/browser`'s `browser-sdk` feature pulls the
+        # wasm-bindgen extern block + sdk_mode helpers +
+        # trait-impl wiring. The tests include_bytes! the real
+        # runtime-guest wasm from
+        # wit-js-bindgen/examples/wasmos-browser/runtime-guest/,
+        # so no build step is needed beforehand — the fixtures
+        # are versioned bytes in-tree.
+        #
+        # `--` forwards nothing yet; if a test needs a flag it
+        # lands here. The exit code is authoritative: 0 = all
+        # passed, non-zero = surface the failure.
+        run: |
+          wasm-pack test --node runtime/browser --features browser-sdk
+
   zerofs-composition:
     # 2026-09-16 — exercises `examples/v86-with-zerofs/tests/
     # live_compose.rs`, which composes `zerofs-wasm/guest/` with
