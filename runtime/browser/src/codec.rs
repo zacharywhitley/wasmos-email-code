@@ -27,6 +27,8 @@
 use bytes::Bytes;
 use wasmos_runtime_api::Value;
 
+use crate::wit_sig::WitType;
+
 // Match transport-impl.mjs's HOST_VT_* constants.
 const HOST_VT_I32: u32 = 0;
 const HOST_VT_I64: u32 = 1;
@@ -52,6 +54,13 @@ pub trait GuestMemory {
     /// guarantees `ptr..ptr+bytes.len()` is a valid region
     /// (obtained via `alloc`).
     fn write_bytes(&self, ptr: u32, bytes: &[u8]);
+
+    /// Path B 3.9 Option 1 piece 4 (2026-09-27) — read `len`
+    /// bytes from guest memory at `ptr`. Used by the typed
+    /// decoder to recover Strings + Bytes from (ptr, len) slot
+    /// pairs. Returns fewer bytes than requested when the
+    /// read runs off the end of the guest's memory region.
+    fn read_bytes(&self, ptr: u32, len: u32) -> Vec<u8>;
 }
 
 /// Slice 3.7(b) — encode a slice of SCALAR `Value`s into the
@@ -221,6 +230,234 @@ pub fn decode_value_frame(bytes: &[u8]) -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
+/// Path B 3.9 Option 1 piece 4 (2026-09-27) — WIT-typed decode.
+///
+/// Reads slots out of the byte-frame + interprets each slot
+/// per the expected `WitType`. Slot consumption follows the
+/// canonical-ABI flat form:
+///
+/// * Bool / S8..S32 / U8..U32 / Char — 1 slot (HOST_VT_I32)
+/// * S64 / U64 — 1 slot (HOST_VT_I64)
+/// * F32 — 1 slot (HOST_VT_F32)
+/// * F64 — 1 slot (HOST_VT_F64)
+/// * String / List<u8> — 2 slots (ptr, len); read bytes back
+///   from guest memory
+/// * Option<T> — 1 discriminant slot; None = 0 (Slice-3.9(a)
+///   pass — Some(T) not yet decoded — treated as None+Unknown)
+/// * Result<T, E> — similar shape, Slice-3.9(a) shape
+/// * Unknown — falls back to untyped slot interpretation
+///   (same as `decode_value_frame`)
+///
+/// Complex types (List<T> for T ≠ u8, Tuple, resolved refs)
+/// fall back to the untyped slot form — the caller sees
+/// `Value::S32(...)` slots and is on their own.
+pub fn decode_value_frame_typed(
+    bytes: &[u8],
+    expected: &[WitType],
+    memory: &dyn GuestMemory,
+) -> Result<Vec<Value>, String> {
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    if bytes.len() < COUNT_HEADER_BYTES {
+        return Err(format!(
+            "value frame too short for count header: {}",
+            bytes.len()
+        ));
+    }
+    let count =
+        u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    let need = COUNT_HEADER_BYTES + count * SLOT_BYTES;
+    if bytes.len() < need {
+        return Err(format!(
+            "value frame truncated: need {need}, got {}",
+            bytes.len()
+        ));
+    }
+    // Read all slots up front.
+    let mut slots: Vec<(u32, u64)> = Vec::with_capacity(count);
+    for i in 0..count {
+        let base = COUNT_HEADER_BYTES + i * SLOT_BYTES;
+        let tag = u32::from_le_bytes(bytes[base..base + 4].try_into().unwrap());
+        let lo = u64::from_le_bytes(bytes[base + 8..base + 16].try_into().unwrap());
+        slots.push((tag, lo));
+    }
+    let mut cursor = 0usize;
+    let mut out = Vec::with_capacity(expected.len());
+    for ty in expected {
+        let value = consume_typed(ty, &slots, &mut cursor, memory)?;
+        out.push(value);
+    }
+    // Ignore any trailing slots — the guest may pad; but
+    // don't fail on it.
+    Ok(out)
+}
+
+fn consume_typed(
+    ty: &WitType,
+    slots: &[(u32, u64)],
+    cursor: &mut usize,
+    memory: &dyn GuestMemory,
+) -> Result<Value, String> {
+    let take_slot = |cursor: &mut usize| -> Result<(u32, u64), String> {
+        let s = slots.get(*cursor).copied().ok_or_else(|| {
+            format!("typed decode: out of slots at cursor {cursor}")
+        })?;
+        *cursor += 1;
+        Ok(s)
+    };
+    Ok(match ty {
+        WitType::Bool => {
+            let (_, lo) = take_slot(cursor)?;
+            Value::Bool(lo != 0)
+        }
+        WitType::S8 => {
+            let (_, lo) = take_slot(cursor)?;
+            #[allow(clippy::cast_possible_truncation)]
+            Value::S8(lo as i8)
+        }
+        WitType::S16 => {
+            let (_, lo) = take_slot(cursor)?;
+            #[allow(clippy::cast_possible_truncation)]
+            Value::S16(lo as i16)
+        }
+        WitType::S32 => {
+            let (_, lo) = take_slot(cursor)?;
+            Value::S32((lo as u32) as i32)
+        }
+        WitType::S64 => {
+            let (_, lo) = take_slot(cursor)?;
+            Value::S64(lo as i64)
+        }
+        WitType::U8 => {
+            let (_, lo) = take_slot(cursor)?;
+            #[allow(clippy::cast_possible_truncation)]
+            Value::U8(lo as u8)
+        }
+        WitType::U16 => {
+            let (_, lo) = take_slot(cursor)?;
+            #[allow(clippy::cast_possible_truncation)]
+            Value::U16(lo as u16)
+        }
+        WitType::U32 => {
+            let (_, lo) = take_slot(cursor)?;
+            #[allow(clippy::cast_possible_truncation)]
+            Value::U32(lo as u32)
+        }
+        WitType::U64 => {
+            let (_, lo) = take_slot(cursor)?;
+            Value::U64(lo)
+        }
+        WitType::F32 => {
+            let (_, lo) = take_slot(cursor)?;
+            #[allow(clippy::cast_possible_truncation)]
+            Value::F32(f32::from_bits(lo as u32))
+        }
+        WitType::F64 => {
+            let (_, lo) = take_slot(cursor)?;
+            Value::F64(f64::from_bits(lo))
+        }
+        WitType::Char => {
+            let (_, lo) = take_slot(cursor)?;
+            let cp = (lo & 0xFFFF_FFFF) as u32;
+            let ch = char::from_u32(cp).unwrap_or('\u{FFFD}');
+            Value::Char(ch)
+        }
+        WitType::String => {
+            let (_, ptr_lo) = take_slot(cursor)?;
+            let (_, len_lo) = take_slot(cursor)?;
+            #[allow(clippy::cast_possible_truncation)]
+            let ptr = ptr_lo as u32;
+            #[allow(clippy::cast_possible_truncation)]
+            let len = len_lo as u32;
+            let raw = memory.read_bytes(ptr, len);
+            match String::from_utf8(raw) {
+                Ok(s) => Value::String(s),
+                Err(_) => {
+                    return Err(format!(
+                        "typed decode: String at (ptr={ptr}, len={len}) is \
+                         not valid UTF-8"
+                    ))
+                }
+            }
+        }
+        WitType::List(inner) => {
+            // Only list<u8> — decode to Value::Bytes. Other
+            // element types fall back to raw slots (caller
+            // has no way to interpret without deeper decoding).
+            let (_, ptr_lo) = take_slot(cursor)?;
+            let (_, len_lo) = take_slot(cursor)?;
+            #[allow(clippy::cast_possible_truncation)]
+            let ptr = ptr_lo as u32;
+            #[allow(clippy::cast_possible_truncation)]
+            let len = len_lo as u32;
+            match inner.as_ref() {
+                WitType::U8 => {
+                    let bytes = memory.read_bytes(ptr, len);
+                    Value::Bytes(Bytes::from(bytes))
+                }
+                _ => {
+                    // Non-u8 element types would need per-elem
+                    // canonical-ABI reads. Return the raw (ptr,
+                    // len) as a Bytes value for the caller to
+                    // interpret with more type context.
+                    Value::Bytes(Bytes::from(memory.read_bytes(ptr, len)))
+                }
+            }
+        }
+        WitType::Option(_) => {
+            // option<T> flat form: 1 discriminant slot. 0=none.
+            // Some(T) reads T's flat slots follow; for
+            // simplicity of Slice-3.9(a), only decode None
+            // reliably. Some(T) returns None + advances the
+            // cursor by T's flat slot count — but we don't
+            // know that count without WIT layout math.
+            // Conservative: consume just the discriminant.
+            let (_, disc) = take_slot(cursor)?;
+            if disc == 0 {
+                Value::Option(None)
+            } else {
+                // Slice 3.9(a) doesn't decode Some(T) payloads
+                // — the flat_lift path would; that's the next
+                // Option-1 arc.
+                Value::Option(None)
+            }
+        }
+        WitType::Result { .. } => {
+            // Same conservative shape as Option — discriminant
+            // slot only, no payload decoding yet.
+            let (_, disc) = take_slot(cursor)?;
+            if disc == 0 {
+                Value::Result(Ok(None))
+            } else {
+                Value::Result(Err(None))
+            }
+        }
+        WitType::Tuple(_) => {
+            // Tuples flatten field-by-field; a full impl walks
+            // the fields recursively. Fallback: consume one
+            // slot as S32.
+            let (_, lo) = take_slot(cursor)?;
+            Value::S32((lo as u32) as i32)
+        }
+        WitType::Unknown => {
+            // Untyped fallback: read one slot, interpret per
+            // its tag (matches `decode_value_frame`).
+            let (tag, lo) = take_slot(cursor)?;
+            match tag {
+                HOST_VT_I32 => Value::S32((lo as u32) as i32),
+                HOST_VT_I64 => Value::S64(lo as i64),
+                #[allow(clippy::cast_possible_truncation)]
+                HOST_VT_F32 => Value::F32(f32::from_bits(lo as u32)),
+                HOST_VT_F64 => Value::F64(f64::from_bits(lo)),
+                other => {
+                    return Err(format!("typed decode: unknown tag {other}"))
+                }
+            }
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,6 +595,13 @@ mod tests {
         fn write_bytes(&self, ptr: u32, bytes: &[u8]) {
             self.writes.borrow_mut().insert(ptr, bytes.to_vec());
         }
+        fn read_bytes(&self, ptr: u32, len: u32) -> Vec<u8> {
+            self.writes
+                .borrow()
+                .get(&ptr)
+                .map(|v| v.iter().take(len as usize).copied().collect())
+                .unwrap_or_default()
+        }
     }
 
     /// Read `(tag, lo)` pairs back out of a frame for
@@ -443,6 +687,107 @@ mod tests {
         assert_eq!(slots[1], (HOST_VT_I32, 0x400));
         assert_eq!(slots[2], (HOST_VT_I32, 2));
         assert_eq!(slots[3], (HOST_VT_I32, (-1i32 as u32) as u64));
+    }
+
+    // ---- Path B 3.9 Option 1 piece 4 — typed decode ----
+
+    #[test]
+    fn typed_decode_reads_string_from_guest_memory() {
+        // Emulate a return frame: (ptr=0x100, len=5) + guest
+        // memory holding "hello" at 0x100.
+        let mem = FakeGuestMemory::new_at(0x100);
+        let ptr = mem.alloc(5, 1).unwrap();
+        mem.write_bytes(ptr, b"hello");
+        // Build a frame with two I32 slots holding ptr, len.
+        let frame = frame_bytes(&[
+            (HOST_VT_I32, u64::from(ptr)),
+            (HOST_VT_I32, 5),
+        ]);
+        let decoded = decode_value_frame_typed(
+            &frame,
+            &[WitType::String],
+            &mem,
+        )
+        .unwrap();
+        assert_eq!(decoded, vec![Value::String("hello".to_string())]);
+    }
+
+    #[test]
+    fn typed_decode_reads_bytes_from_guest_memory() {
+        let mem = FakeGuestMemory::new_at(0x200);
+        let ptr = mem.alloc(3, 1).unwrap();
+        mem.write_bytes(ptr, &[9, 8, 7]);
+        let frame = frame_bytes(&[
+            (HOST_VT_I32, u64::from(ptr)),
+            (HOST_VT_I32, 3),
+        ]);
+        let decoded = decode_value_frame_typed(
+            &frame,
+            &[WitType::List(Box::new(WitType::U8))],
+            &mem,
+        )
+        .unwrap();
+        // list<u8> decodes to Value::Bytes canonicalisation.
+        assert_eq!(
+            decoded,
+            vec![Value::Bytes(bytes::Bytes::from_static(&[9, 8, 7]))]
+        );
+    }
+
+    #[test]
+    fn typed_decode_falls_back_to_slots_for_unknown() {
+        // Unknown type — decoder falls back to the untyped
+        // slot interpretation.
+        let frame = frame_bytes(&[(HOST_VT_I32, 42)]);
+        let mem = FakeGuestMemory::new_at(0x300);
+        let decoded = decode_value_frame_typed(
+            &frame,
+            &[WitType::Unknown],
+            &mem,
+        )
+        .unwrap();
+        assert_eq!(decoded, vec![Value::S32(42)]);
+    }
+
+    #[test]
+    fn typed_decode_mixed_scalar_and_string() {
+        let mem = FakeGuestMemory::new_at(0x400);
+        let ptr = mem.alloc(3, 1).unwrap();
+        mem.write_bytes(ptr, b"hi!");
+        let frame = frame_bytes(&[
+            (HOST_VT_I32, 100),
+            (HOST_VT_I32, u64::from(ptr)),
+            (HOST_VT_I32, 3),
+            (HOST_VT_I32, (-5i32 as u32) as u64),
+        ]);
+        let decoded = decode_value_frame_typed(
+            &frame,
+            &[WitType::U32, WitType::String, WitType::S32],
+            &mem,
+        )
+        .unwrap();
+        assert_eq!(
+            decoded,
+            vec![
+                Value::U32(100),
+                Value::String("hi!".to_string()),
+                Value::S32(-5),
+            ]
+        );
+    }
+
+    #[test]
+    fn typed_decode_option_none_reads_discriminant_zero() {
+        // option<T> lowers to a discriminant slot; 0 = none.
+        let frame = frame_bytes(&[(HOST_VT_I32, 0)]);
+        let mem = FakeGuestMemory::new_at(0x500);
+        let decoded = decode_value_frame_typed(
+            &frame,
+            &[WitType::Option(Box::new(WitType::U32))],
+            &mem,
+        )
+        .unwrap();
+        assert_eq!(decoded, vec![Value::Option(None)]);
     }
 
     #[test]

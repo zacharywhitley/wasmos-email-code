@@ -209,6 +209,19 @@ impl SharedDriver {
         let target = view.subarray(ptr, ptr + bytes.len() as u32);
         target.copy_from(bytes);
     }
+
+    /// Path B 3.9 Option 1 piece 4 (2026-09-27) — read `len`
+    /// bytes from guest memory at `ptr`. Used by the typed
+    /// decoder to recover String / Bytes values from
+    /// (ptr, len) slot pairs in a call_export result frame.
+    pub fn read_guest_bytes(&self, ptr: u32, len: u32) -> Vec<u8> {
+        let buffer = self.inner.memory.buffer();
+        let view = js_sys::Uint8Array::new(&buffer);
+        let subview = view.subarray(ptr, ptr + len);
+        let mut out = vec![0u8; len as usize];
+        subview.copy_to(&mut out);
+        out
+    }
 }
 
 impl std::fmt::Debug for SharedDriver {

@@ -120,6 +120,11 @@ mod value_convert;
 #[cfg(all(target_arch = "wasm32", feature = "browser-sdk"))]
 mod manifest;
 
+/// Path B 3.9 Option 1 piece 3 (2026-09-27) — minimal WIT
+/// signature-string parser. Compiled unconditionally; runs
+/// host-side tests without a wasm-bindgen dependency.
+mod wit_sig;
+
 // Slice 3.9(a) (2026-09-27) — implement the codec's
 // `GuestMemory` trait for `SharedDriver`. `driver.alloc`
 // requests dispatch scratch; `write_guest_bytes` copies into
@@ -135,6 +140,9 @@ impl codec::GuestMemory for sdk::SharedDriver {
     }
     fn write_bytes(&self, ptr: u32, bytes: &[u8]) {
         self.write_guest_bytes(ptr, bytes);
+    }
+    fn read_bytes(&self, ptr: u32, len: u32) -> Vec<u8> {
+        self.read_guest_bytes(ptr, len)
     }
 }
 
@@ -223,6 +231,7 @@ mod bridge {
     use super::manifest::ComponentManifest;
     use super::sdk::SharedDriver;
     use super::sdk_mode;
+    use super::wit_sig;
     use std::sync::Mutex;
 
     /// A `CompiledComponent` returned by
@@ -321,14 +330,8 @@ mod bridge {
             name: &str,
             args: &[Value],
         ) -> RuntimeResult<Vec<Value>> {
-            // Slice 3.7(b) — scalar Value ↔ byte-frame codec.
-            // Slice 3.9(a) — String + Bytes lower to (ptr, len)
-            // slot pairs via driver.alloc + guest-memory write
-            // through the codec's GuestMemory trait (impl'd on
-            // SharedDriver above). Other complex types (List,
-            // Record, Variant, Option, Result, Resource) return
-            // "not lowerable" — the canonical-ABI machinery
-            // extends slice-by-slice as workloads justify.
+            // Encode: Slice 3.9(a) memory-aware encoder handles
+            // scalars + String + Bytes.
             let arg_frame = codec::encode_value_frame_with_memory(
                 args,
                 &self.driver,
@@ -341,7 +344,36 @@ mod bridge {
                 arg_frame,
             )
             .map_err(RuntimeError::msg)?;
-            codec::decode_value_frame(&result_bytes).map_err(RuntimeError::msg)
+            // Decode: Slice 3.9 Option 1 piece 4 — if the
+            // manifest has a parseable, fully-known signature
+            // for this export, decode via the typed decoder
+            // (String/Bytes read back from guest memory).
+            // Otherwise fall back to the untyped decoder
+            // (scalar-only interpretation).
+            let expected = self.manifest.as_ref().and_then(|m| {
+                let entry = m.export(name)?;
+                let parsed = wit_sig::parse(&entry.signature)?;
+                if !parsed.is_fully_known() {
+                    return None;
+                }
+                let mut shapes = Vec::new();
+                if let Some(r) = parsed.result {
+                    shapes.push(r);
+                }
+                Some(shapes)
+            });
+            match expected {
+                Some(shapes) if !shapes.is_empty() => {
+                    codec::decode_value_frame_typed(
+                        &result_bytes,
+                        &shapes,
+                        &self.driver,
+                    )
+                    .map_err(RuntimeError::msg)
+                }
+                _ => codec::decode_value_frame(&result_bytes)
+                    .map_err(RuntimeError::msg),
+            }
         }
     }
 }
