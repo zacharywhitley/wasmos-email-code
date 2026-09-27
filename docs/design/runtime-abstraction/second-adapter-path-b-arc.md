@@ -363,24 +363,49 @@ recommendation above says "for now" — the user directed
   lazy cache. Closes Slice 3.7(a) — imported instance names
   now come from the real WIT manifest, not `Vec::new()`.
 
-**Option 1 remaining pieces** (each roughly a session):
+**Option 1 pieces 3+4+6 landed 2026-09-27** (`03e52a2cf`,
+tests extended):
 
-* **Third — thread WIT signatures into call_export.** The
-  manifest's `signature: string` is a printable WIT string
-  (e.g. `"func() -> u32"`). Either parse the WIT syntax to
-  a `wasmcm-ir::FuncType`, or switch the wit-js-bindgen
-  emit_json path to produce structured type info. The
-  parsed signature drives which `Value::X` arms to expect at
-  encode + which to lift back at decode.
-* **Fourth — wire wasmcm-canonical's flat_lift/flat_lower**
-  into `BrowserInstance::call_export`, replacing codec.rs's
-  scalar+String encoder for typed calls. Uses
-  `mem::store_string` / `store_list` / `flat_lower_record`
-  from the wasmcm-canonical crate.
-* **Fifth — `case_index` computation** from the WIT
-  variant/enum type at lower time.
-* **Sixth — in-browser wasm_bindgen_test** exercising a
-  component with a strings-and-records signature end-to-end.
+* **Third — WIT signature parser** (`03e52a2cf`).
+  `runtime/browser/src/wit_sig.rs` — mini WIT syntax parser.
+  ParsedFuncSig + WitType (Bool, S8..S64, U8..U64, F32/F64,
+  Char, String, List<T>, Option<T>, Result<T,E>, Tuple,
+  Unknown). Malformed / opaque refs / records / variants
+  degrade to `Unknown`; callers see `is_fully_known() ==
+  false` and fall back. 12 unit tests.
+
+* **Fourth — typed decode** (`03e52a2cf`).
+  `GuestMemory::read_bytes(ptr, len)`;
+  `SharedDriver::read_guest_bytes` uses js_sys::Uint8Array
+  copy_to. `codec::decode_value_frame_typed` walks a
+  `&[WitType]` return spec + slot list, reads String / Bytes
+  from guest memory. BrowserInstance::call_export routes
+  through typed decode when the manifest's export signature
+  parses cleanly; falls back to untyped otherwise.
+
+* **Sixth — in-browser wasm_bindgen_test** (tests extended).
+  New `instantiate_populates_imported_instance_names_via_
+  introspect` case verifies end-to-end instantiate + introspect
+  wiring against form-recovery.wasm. Shape-only assertion (list
+  may be empty or populated depending on the fixture's imports)
+  — the key signal is instantiate runs clean and introspect
+  doesn't panic.
+
+**Piece 5 (case_index) deferred**: variant/enum WIT parsing +
+type context threading is a rabbit hole. The current parser
+degrades those to `Unknown`, and `value_convert.rs` sets
+`case_index = 0`. wasmcm-canonical treats the case label as
+authoritative for wire generation, so the index=0 mismatch is
+a diagnostic rather than a correctness bug for Slice 3.9(a)-
+level workloads. Piece 5 lands when a workload needs
+variant/enum through Option 1.
+
+**Full complex-type payload decoding remaining**: Option/
+Result payloads (Some(T), Ok(T)/Err(E)) currently decode the
+discriminant only; the T body needs `wasmcm-canonical`'s
+`flat_lift_option` / `flat_lift_result` (which take closure
+callbacks for nested type lookup). Full wiring is the natural
+next arc when a workload exercises the payload path.
 * **Import bindings** — ExecutionContext's imports plumbed
   into the `imports: RuntimeImportBinding[]` array
   `instantiateWithImports` accepts. Requires the host-provider
