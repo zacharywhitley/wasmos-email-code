@@ -508,3 +508,51 @@ categories added only when an entry genuinely does not fit.
   A3 already compile clean under both features (they construct
   through `SelectedSyncRuntime::new` which currently happens to
   align across adapters).
+
+### vtpm-wasm smoke traps with `unreachable` inside libtpms _initialize on wamr-cm
+
+- **Category:** Adapter-level workload gap — surfaces at the
+  WASI-preview1-to-libtpms handoff.
+- **Consumer:** vtpm-wasm smoke on wamr-cm (surfaced 2026-09-26
+  evening, after the wamr-cm-host preview1 short-circuit closed
+  the earlier cross-module blocker).
+- **Location:** libtpms's `_initialize` code path, running
+  through WAMR's built-in libc-wasi. wasmcm-runtime hands
+  execution to the reactor-init function (see
+  `wasm-cm/crates/wasmcm-runtime/src/runtime_impl.rs` around
+  line 1487); the guest hits `unreachable` somewhere inside.
+- **Concept exposed:** WAMR's libc-wasi implementation must
+  disagree with wasi-libc's expectations in some subtle way that
+  libtpms cares about. Wasmtime-wasi's implementation handles
+  the same guest cleanly (the smoke passes on the wasmtime
+  adapter end-to-end); WAMR's returns something libtpms's
+  init assumed away.
+- **Operation attempted:** `runtime.instantiate(component, ctx)`
+  → `engine.call(reactor_init_fh, &[])`.
+- **Result:**
+  `Internal("engine: trap: wasm_runtime_call_wasm: Exception: unreachable")`
+- **Consequence:** vtpm-wasm smoke on wamr-cm cannot reach the
+  first export call. All the A1b resource-plumbing work
+  (Slices 1a/1b/1c + Slices 2/3/4/6) is behind this trap now,
+  and the cross-module preview1 short-circuit closed the
+  earlier blocker; this is the last mile.
+- **Candidate abstraction:** likely one of:
+  (a) WAMR libc-wasi's `environ_sizes_get` / `args_sizes_get`
+      returning something unexpected on empty env/args.
+  (b) WAMR libc-wasi returning EBADF on stdio writes because
+      `WasiCtxBuilder` doesn't set stdin/stdout/stderr fds
+      (`.inherit_stderr()` on `WasiEnvironment` doesn't map
+      to any `WasiCtxBuilder` verb today).
+  (c) A libtpms-specific preinit assumption WAMR breaks
+      (unlikely — libtpms is well-exercised on
+      wasm-vt-runtime + wasmtime paths).
+  Diagnostic approach: enable WAMR's `wasm_runtime_set_log_level`
+  verbose logging (needs a wamrx wrapper) or wrap
+  `wasm_runtime_call_wasm` with a per-instruction traceback
+  hook (needs WAMR debug build).
+- **Frequency:** 1 today; blocks vtpm-wasm E2E which is the
+  only concrete workload driving A1b to a demonstrable smoke.
+- **Date filed:** 2026-09-26 evening (post preview1
+  short-circuit at `4b101ffa6`).
+- **Status:** DOCUMENTED. Blocks A1b Slice 5's end-to-end
+  demonstration but not the plumbing landed by Slices 1a-6.
