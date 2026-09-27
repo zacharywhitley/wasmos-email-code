@@ -1491,6 +1491,148 @@ impl HostCall for WasiIoPollHost {
     }
 }
 
+// ----------------------------------------------------------------
+// wasi:filesystem/types — descriptor / directory-entry-stream
+// resource surface. WIT is large (~40 methods across two
+// resources); Slice 11 (2026-09-27) ships a graceful skeleton:
+//   - Probe operations (get-type / get-flags / stat /
+//     metadata-hash) return canned values so a guest that just
+//     asks "what kind of thing is this?" gets an answer.
+//   - Real file operations (read / write / open-at / read-
+//     directory / etc.) return `Err(error-code::not-permitted)`
+//     — sandboxed by default; consumers who want real fs access
+//     replace this handler with their own.
+//   - The `filesystem-error-code(err: borrow<error>)` free
+//     function returns `option::none` — no filesystem-error is
+//     ever attached to a wasi:io/error, since we don't emit
+//     filesystem errors through the io/error path.
+// ----------------------------------------------------------------
+
+/// Sentinel rep for a descriptor minted by `preopens` (Slice-11
+/// follow-on if preopens grows real descriptor emission). Values
+/// less than this are reserved for future custom-descriptor
+/// classes. Currently unused because Slice 11's preopens still
+/// returns an empty list, but kept as an anchor for the growth
+/// slice.
+#[allow(dead_code)]
+const PREOPEN_DESCRIPTOR_REP_BASE: u32 = 0;
+
+/// `wasi:filesystem/types@0.2.x` HostCall — Slice 11 skeleton
+/// (2026-09-27). Probe returns are useful; real fs operations
+/// return `Err(error-code::not-permitted)`.
+#[derive(Debug, Default)]
+pub struct WasiFilesystemTypesHost;
+
+impl WasiFilesystemTypesHost {
+    /// The WIT interface identity this handler satisfies.
+    #[must_use]
+    pub const fn interface_name() -> &'static str {
+        "wasi:filesystem/types@0.2.0"
+    }
+
+    /// Peel `[method]descriptor.<bare>` prefixes to `(resource, bare)`
+    /// tuples. Falls through to `(""; method)` for non-method
+    /// operations (e.g., `filesystem-error-code`).
+    fn split_method(method: &str) -> (&str, &str) {
+        if let Some(rest) = method.strip_prefix("[method]") {
+            match rest.split_once('.') {
+                Some((resource, bare)) => (resource, bare),
+                None => ("", rest),
+            }
+        } else {
+            ("", method)
+        }
+    }
+
+    /// Wrap an `error-code` enum arm in the `result<T, error-code>`
+    /// Err shape guests expect.
+    fn err_code(code: &str) -> Value {
+        Value::Result(Err(Some(Box::new(Value::Enum(code.to_string())))))
+    }
+}
+
+#[async_trait]
+impl HostCall for WasiFilesystemTypesHost {
+    async fn call(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        method: &str,
+        _args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        let (resource, bare) = Self::split_method(method);
+        match (resource, bare) {
+            // descriptor.get-type() -> result<descriptor-type, error-code>
+            // Returns "directory" as a reasonable default; a real
+            // handler that maps reps to types can override.
+            // descriptor-type is an enum with variants: unknown,
+            // block-device, character-device, directory, fifo,
+            // symbolic-link, regular-file, socket.
+            ("descriptor", "get-type") => Ok(vec![Value::Result(Ok(Some(Box::new(
+                Value::Enum("directory".to_string()),
+            ))))]),
+            // descriptor.get-flags() -> result<descriptor-flags, error-code>
+            // descriptor-flags is a WIT `flags` — Value::Flags(Vec<String>).
+            // Return empty flags (no read / write / file-integrity-
+            // sync / etc. — the descriptor is inert).
+            ("descriptor", "get-flags") => Ok(vec![Value::Result(Ok(Some(Box::new(
+                Value::Flags(Vec::new()),
+            ))))]),
+            // descriptor.stat() -> result<descriptor-stat, error-code>
+            // descriptor-stat is a record with 6 fields:
+            //   type: descriptor-type
+            //   link-count: link-count (u64)
+            //   size: filesize (u64)
+            //   data-access-timestamp: option<datetime>
+            //   data-modification-timestamp: option<datetime>
+            //   status-change-timestamp: option<datetime>
+            ("descriptor", "stat") => Ok(vec![Value::Result(Ok(Some(Box::new(
+                Value::Record(vec![
+                    ("type".into(), Value::Enum("directory".to_string())),
+                    ("link-count".into(), Value::U64(1)),
+                    ("size".into(), Value::U64(0)),
+                    ("data-access-timestamp".into(), Value::Option(None)),
+                    ("data-modification-timestamp".into(), Value::Option(None)),
+                    ("status-change-timestamp".into(), Value::Option(None)),
+                ]),
+            ))))]),
+            // descriptor.metadata-hash() -> result<metadata-hash-value, error-code>
+            // metadata-hash-value is a record { lower: u64, upper: u64 }.
+            // Return zeros — a canned value guests can round-trip.
+            ("descriptor", "metadata-hash") => Ok(vec![Value::Result(Ok(Some(Box::new(
+                Value::Record(vec![
+                    ("lower".into(), Value::U64(0)),
+                    ("upper".into(), Value::U64(0)),
+                ]),
+            ))))]),
+            // descriptor.sync() / .sync-data() -> result<_, error-code>
+            // No real state to sync; return Ok.
+            ("descriptor", "sync") | ("descriptor", "sync-data") => {
+                Ok(vec![Value::Result(Ok(None))])
+            }
+            // filesystem-error-code(err: borrow<error>) -> option<error-code>
+            // Free function (no [method] prefix). Return None: no
+            // wasi:io/error we emit has an attached filesystem code.
+            ("", "filesystem-error-code") => Ok(vec![Value::Option(None)]),
+            // Real file-operation methods return
+            // Err(error-code::not-permitted). Well-behaved guests
+            // that gracefully handle fs failures degrade cleanly.
+            ("descriptor", _) => Ok(vec![Self::err_code("not-permitted")]),
+            ("directory-entry-stream", _) => {
+                Ok(vec![Self::err_code("not-permitted")])
+            }
+            _ => Err(RuntimeError::msg(format!(
+                "wasi:filesystem/types: unknown method '{method}'"
+            ))),
+        }
+    }
+}
+
+/// Boxed-Arc factory for [`WasiFilesystemTypesHost`].
+#[must_use]
+pub fn wasi_filesystem_types() -> Arc<dyn HostCall> {
+    Arc::new(WasiFilesystemTypesHost)
+}
+
 /// Boxed-Arc factory for [`WasiIoPollHost`].
 #[must_use]
 pub fn wasi_io_poll() -> Arc<dyn HostCall> {
@@ -1572,6 +1714,10 @@ pub fn default_wasi_imports(env: &WasiEnvironment) -> HostImports {
             WasiFilesystemPreopensHost::interface_name(),
             wasi_filesystem_preopens(),
         )
+        .register(
+            WasiFilesystemTypesHost::interface_name(),
+            wasi_filesystem_types(),
+        )
         .register(WasiIoPollHost::interface_name(), wasi_io_poll())
 }
 
@@ -1634,6 +1780,7 @@ pub fn default_wasi_import_for(
         "wasi:cli/terminal-stdout" => Some(wasi_cli_terminal_stdout()),
         "wasi:cli/terminal-stderr" => Some(wasi_cli_terminal_stderr()),
         "wasi:filesystem/preopens" => Some(wasi_filesystem_preopens()),
+        "wasi:filesystem/types" => Some(wasi_filesystem_types()),
         "wasi:io/poll" => Some(wasi_io_poll()),
         _ => None,
     }
@@ -2711,6 +2858,172 @@ mod tests {
         assert!(err.to_string().contains("expected list"));
     }
 
+    // ---- wasi:filesystem/types (Slice 11) ----
+
+    #[test]
+    fn filesystem_types_descriptor_get_type_returns_directory_ok() {
+        let host = WasiFilesystemTypesHost;
+        let result = call_generic(
+            &host,
+            "[method]descriptor.get-type",
+            vec![Value::Resource {
+                store_id: 1,
+                handle_id: 0,
+            }],
+        )
+        .expect("get-type");
+        match &result[0] {
+            Value::Result(Ok(Some(payload))) => match payload.as_ref() {
+                Value::Enum(s) => assert_eq!(s, "directory"),
+                other => panic!("expected Enum, got {other:?}"),
+            },
+            other => panic!("expected Ok(Some(Enum)), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn filesystem_types_descriptor_stat_returns_canned_record() {
+        let host = WasiFilesystemTypesHost;
+        let result = call_generic(
+            &host,
+            "[method]descriptor.stat",
+            vec![Value::Resource {
+                store_id: 1,
+                handle_id: 0,
+            }],
+        )
+        .expect("stat");
+        match &result[0] {
+            Value::Result(Ok(Some(payload))) => match payload.as_ref() {
+                Value::Record(fields) => {
+                    assert_eq!(fields.len(), 6);
+                    assert_eq!(fields[0].0, "type");
+                    assert_eq!(fields[1].0, "link-count");
+                }
+                other => panic!("expected Record, got {other:?}"),
+            },
+            other => panic!("expected Ok(Some(Record)), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn filesystem_types_descriptor_get_flags_returns_empty_flags() {
+        let host = WasiFilesystemTypesHost;
+        let result = call_generic(
+            &host,
+            "[method]descriptor.get-flags",
+            vec![Value::Resource {
+                store_id: 1,
+                handle_id: 0,
+            }],
+        )
+        .expect("get-flags");
+        match &result[0] {
+            Value::Result(Ok(Some(payload))) => match payload.as_ref() {
+                Value::Flags(fs) => assert!(fs.is_empty()),
+                other => panic!("expected Flags, got {other:?}"),
+            },
+            other => panic!("expected Ok(Some(Flags)), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn filesystem_types_descriptor_metadata_hash_returns_canned_record() {
+        let host = WasiFilesystemTypesHost;
+        let result = call_generic(
+            &host,
+            "[method]descriptor.metadata-hash",
+            vec![Value::Resource {
+                store_id: 1,
+                handle_id: 0,
+            }],
+        )
+        .expect("metadata-hash");
+        match &result[0] {
+            Value::Result(Ok(Some(payload))) => match payload.as_ref() {
+                Value::Record(fields) => {
+                    assert_eq!(fields.len(), 2);
+                    assert_eq!(fields[0].0, "lower");
+                    assert_eq!(fields[1].0, "upper");
+                }
+                other => panic!("expected Record, got {other:?}"),
+            },
+            other => panic!("expected Ok(Some(Record)), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn filesystem_types_descriptor_sync_returns_ok_unit() {
+        let host = WasiFilesystemTypesHost;
+        let result = call_generic(
+            &host,
+            "[method]descriptor.sync",
+            vec![Value::Resource {
+                store_id: 1,
+                handle_id: 0,
+            }],
+        )
+        .expect("sync");
+        assert!(matches!(&result[0], Value::Result(Ok(None))));
+    }
+
+    #[test]
+    fn filesystem_types_descriptor_open_at_returns_not_permitted() {
+        let host = WasiFilesystemTypesHost;
+        let result = call_generic(
+            &host,
+            "[method]descriptor.open-at",
+            vec![Value::Resource {
+                store_id: 1,
+                handle_id: 0,
+            }],
+        )
+        .expect("open-at");
+        match &result[0] {
+            Value::Result(Err(Some(payload))) => match payload.as_ref() {
+                Value::Enum(s) => assert_eq!(s, "not-permitted"),
+                other => panic!("expected Enum, got {other:?}"),
+            },
+            other => panic!("expected Err(Some(Enum)), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn filesystem_types_read_directory_returns_not_permitted() {
+        let host = WasiFilesystemTypesHost;
+        let result = call_generic(
+            &host,
+            "[method]descriptor.read-directory",
+            vec![Value::Resource {
+                store_id: 1,
+                handle_id: 0,
+            }],
+        )
+        .expect("read-directory");
+        match &result[0] {
+            Value::Result(Err(Some(payload))) => match payload.as_ref() {
+                Value::Enum(s) => assert_eq!(s, "not-permitted"),
+                other => panic!("expected Enum, got {other:?}"),
+            },
+            other => panic!("expected Err(Some(Enum)), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn filesystem_types_filesystem_error_code_returns_none() {
+        let host = WasiFilesystemTypesHost;
+        let result = call_generic(
+            &host,
+            "filesystem-error-code",
+            vec![Value::Resource {
+                store_id: 1,
+                handle_id: 0,
+            }],
+        )
+        .expect("filesystem-error-code");
+        assert!(matches!(&result[0], Value::Option(None)));
+    }
+
     // ---- wasi:io/poll pollable resource methods (Slice 10) ----
 
     #[test]
@@ -2946,10 +3259,20 @@ mod tests {
     fn default_wasi_import_for_returns_none_for_unimplemented_wasi() {
         let env = WasiEnvironment::sandboxed();
         // Not yet natively implemented — larger surfaces beyond
-        // Slices 2/3/4/6.
-        assert!(default_wasi_import_for("wasi:filesystem/types@0.2.6", &env).is_none());
+        // Slices 2/3/4/6/11.
         assert!(default_wasi_import_for("wasi:sockets/tcp@0.2.6", &env).is_none());
         assert!(default_wasi_import_for("wasi:http/types@0.2.6", &env).is_none());
+    }
+
+    #[test]
+    fn default_wasi_import_for_filesystem_types_is_now_wired() {
+        // Slice 11 (2026-09-27) — wasi:filesystem/types moves from
+        // trap-stub to a real skeleton that returns
+        // Err(error-code::not-permitted) for real fs ops and
+        // canned values for probes.
+        let env = WasiEnvironment::sandboxed();
+        assert!(default_wasi_import_for("wasi:filesystem/types@0.2.6", &env).is_some());
+        assert!(default_wasi_import_for("wasi:filesystem/types@0.2.0", &env).is_some());
     }
 
     #[test]
