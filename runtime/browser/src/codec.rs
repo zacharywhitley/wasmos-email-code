@@ -17,10 +17,12 @@
 //!
 //! Slice 3.7 handles the SCALAR subset of `Value` — the
 //! integer/float/bool/char primitives that map directly to a
-//! core-Wasm slot. Complex types (String, List, Record,
-//! Variant, Option, Result, Resource) need canonical-ABI
-//! lowering into guest linear memory + a pointer/length in the
-//! slot, which is the Slice 3.9+ scope.
+//! core-Wasm slot. Slice 3.9(a) (2026-09-27) extends the
+//! ENCODE side to `Value::String` + `Value::Bytes` — these
+//! lower to two `HOST_VT_I32` slots (`ptr`, `len`) with the
+//! bytes copied into guest memory via the `GuestMemory`
+//! trait. Records / Variants / Option / Result / general lists
+//! remain follow-on scope.
 
 use bytes::Bytes;
 use wasmos_runtime_api::Value;
@@ -34,23 +36,119 @@ const HOST_VT_F64: u32 = 3;
 const SLOT_BYTES: usize = 24;
 const COUNT_HEADER_BYTES: usize = 4;
 
-/// Encode a slice of scalar `Value`s into the wire byte-frame.
-/// Returns an error naming the offending value on any complex
-/// type (List, Record, Variant, ...).
+/// Slice 3.9(a) (2026-09-27) — abstraction over the runtime-
+/// guest's dispatch-scratch allocator + memory-write seam.
+/// Implemented by `SharedDriver` on the browser adapter side;
+/// unit tests use a `FakeGuestMemory` in-memory implementation
+/// so the codec's complex-value encode path is host-testable
+/// without a JS runtime.
+pub trait GuestMemory {
+    /// Allocate `size` bytes of dispatch scratch at the given
+    /// alignment. Returns the guest-memory pointer or an error
+    /// (typically "out of dispatch scratch" — cap is 64 KiB).
+    fn alloc(&self, size: u32, align: u32) -> Result<u32, String>;
+
+    /// Copy `bytes` into guest memory starting at `ptr`. Caller
+    /// guarantees `ptr..ptr+bytes.len()` is a valid region
+    /// (obtained via `alloc`).
+    fn write_bytes(&self, ptr: u32, bytes: &[u8]);
+}
+
+/// Slice 3.7(b) — encode a slice of SCALAR `Value`s into the
+/// wire byte-frame. Errors on any complex type. For scalar-
+/// only exports; complex-arg exports use
+/// [`encode_value_frame_with_memory`].
 pub fn encode_value_frame(values: &[Value]) -> Result<Bytes, String> {
-    let mut buf = Vec::with_capacity(COUNT_HEADER_BYTES + values.len() * SLOT_BYTES);
-    #[allow(clippy::cast_possible_truncation)]
-    let count = values.len() as u32;
-    buf.extend_from_slice(&count.to_le_bytes());
+    let mut slots = Vec::with_capacity(values.len());
     for (i, v) in values.iter().enumerate() {
         let (tag, lo) = encode_scalar(v)
             .ok_or_else(|| format!("value at index {i} is not a scalar: {v:?}"))?;
+        slots.push((tag, lo));
+    }
+    Ok(frame_bytes(&slots))
+}
+
+/// Slice 3.9(a) (2026-09-27) — encode a slice of `Value`s
+/// where String + Bytes may be present. String / Bytes lower
+/// to a `(ptr, len)` pair of `HOST_VT_I32` slots — the bytes
+/// are allocated in the guest's dispatch scratch via
+/// [`GuestMemory::alloc`] and copied via
+/// [`GuestMemory::write_bytes`]. Other complex types (List,
+/// Record, Variant, Option, Result, Resource) still error.
+pub fn encode_value_frame_with_memory(
+    values: &[Value],
+    memory: &dyn GuestMemory,
+) -> Result<Bytes, String> {
+    let mut slots = Vec::with_capacity(values.len());
+    for (i, v) in values.iter().enumerate() {
+        match v {
+            Value::String(s) => {
+                let bytes = s.as_bytes();
+                let (ptr, len) = lower_bytes(bytes, memory)
+                    .map_err(|e| format!("value at index {i} (String): {e}"))?;
+                slots.push((HOST_VT_I32, u64::from(ptr)));
+                slots.push((HOST_VT_I32, u64::from(len)));
+            }
+            Value::Bytes(b) => {
+                let (ptr, len) = lower_bytes(b.as_ref(), memory)
+                    .map_err(|e| format!("value at index {i} (Bytes): {e}"))?;
+                slots.push((HOST_VT_I32, u64::from(ptr)));
+                slots.push((HOST_VT_I32, u64::from(len)));
+            }
+            other => {
+                if let Some((tag, lo)) = encode_scalar(other) {
+                    slots.push((tag, lo));
+                } else {
+                    return Err(format!(
+                        "value at index {i} is not lowerable in Slice 3.9(a): {other:?}"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(frame_bytes(&slots))
+}
+
+/// Slice 3.9(a) helper — allocate `bytes.len()` bytes of
+/// dispatch scratch, copy `bytes` there, return `(ptr, len)`.
+/// UTF-8 strings pass their raw bytes; alignment=1 for both
+/// String and Bytes (canonical ABI alignment for `list<u8>`).
+fn lower_bytes(
+    bytes: &[u8],
+    memory: &dyn GuestMemory,
+) -> Result<(u32, u32), String> {
+    #[allow(clippy::cast_possible_truncation)]
+    let len = bytes.len() as u32;
+    if len == 0 {
+        // Canonical-ABI: zero-length lists lower to (0, 0).
+        return Ok((0, 0));
+    }
+    let ptr = memory.alloc(len, 1)?;
+    if ptr == 0 {
+        return Err(format!(
+            "GuestMemory::alloc returned null pointer for {len}-byte allocation \
+             (dispatch scratch exhausted — 64 KiB cap)"
+        ));
+    }
+    memory.write_bytes(ptr, bytes);
+    Ok((ptr, len))
+}
+
+/// Slice 3.9(a) helper — pack the raw slot tuples into the
+/// wire byte-frame. Shared by the scalar-only and memory-aware
+/// encoders.
+fn frame_bytes(slots: &[(u32, u64)]) -> Bytes {
+    let mut buf = Vec::with_capacity(COUNT_HEADER_BYTES + slots.len() * SLOT_BYTES);
+    #[allow(clippy::cast_possible_truncation)]
+    let count = slots.len() as u32;
+    buf.extend_from_slice(&count.to_le_bytes());
+    for (tag, lo) in slots {
         buf.extend_from_slice(&tag.to_le_bytes());
         buf.extend_from_slice(&0u32.to_le_bytes()); // pad
         buf.extend_from_slice(&lo.to_le_bytes());
         buf.extend_from_slice(&0u64.to_le_bytes()); // hi
     }
-    Ok(Bytes::from(buf))
+    Bytes::from(buf)
 }
 
 fn encode_scalar(v: &Value) -> Option<(u32, u64)> {
@@ -224,5 +322,140 @@ mod tests {
         bad.extend_from_slice(&[0u8; 24]);
         let err = decode_value_frame(&bad).expect_err("truncated");
         assert!(err.contains("truncated"), "got: {err}");
+    }
+
+    // ---- Slice 3.9(a) — complex-value lowering ----
+
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    /// Fake guest-memory implementation for host-side codec
+    /// tests. Bump-allocates from an ever-growing buffer;
+    /// `writes` records the (ptr, bytes) log so tests can
+    /// assert the bytes actually landed.
+    #[derive(Default)]
+    struct FakeGuestMemory {
+        next_ptr: RefCell<u32>,
+        writes: RefCell<HashMap<u32, Vec<u8>>>,
+    }
+
+    impl FakeGuestMemory {
+        fn new_at(base: u32) -> Self {
+            Self {
+                next_ptr: RefCell::new(base),
+                writes: RefCell::new(HashMap::new()),
+            }
+        }
+    }
+
+    impl GuestMemory for FakeGuestMemory {
+        fn alloc(&self, size: u32, _align: u32) -> Result<u32, String> {
+            let mut np = self.next_ptr.borrow_mut();
+            let ptr = *np;
+            *np += size;
+            Ok(ptr)
+        }
+        fn write_bytes(&self, ptr: u32, bytes: &[u8]) {
+            self.writes.borrow_mut().insert(ptr, bytes.to_vec());
+        }
+    }
+
+    /// Read `(tag, lo)` pairs back out of a frame for
+    /// assertions.
+    fn parse_slots(bytes: &[u8]) -> Vec<(u32, u64)> {
+        let count =
+            u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            let base = 4 + i * 24;
+            let tag =
+                u32::from_le_bytes(bytes[base..base + 4].try_into().unwrap());
+            let lo =
+                u64::from_le_bytes(bytes[base + 8..base + 16].try_into().unwrap());
+            out.push((tag, lo));
+        }
+        out
+    }
+
+    #[test]
+    fn string_lowers_to_ptr_len_slot_pair() {
+        let mem = FakeGuestMemory::new_at(0x100);
+        let encoded = encode_value_frame_with_memory(
+            &[Value::String("hello".to_string())],
+            &mem,
+        )
+        .unwrap();
+        let slots = parse_slots(&encoded);
+        assert_eq!(slots.len(), 2, "String → 2 slots");
+        assert_eq!(slots[0], (HOST_VT_I32, 0x100));
+        assert_eq!(slots[1], (HOST_VT_I32, 5));
+        let writes = mem.writes.borrow();
+        assert_eq!(writes.get(&0x100), Some(&b"hello".to_vec()));
+    }
+
+    #[test]
+    fn bytes_lowers_to_ptr_len_slot_pair() {
+        let mem = FakeGuestMemory::new_at(0x200);
+        let encoded = encode_value_frame_with_memory(
+            &[Value::Bytes(bytes::Bytes::from_static(&[1, 2, 3, 4]))],
+            &mem,
+        )
+        .unwrap();
+        let slots = parse_slots(&encoded);
+        assert_eq!(slots.len(), 2);
+        assert_eq!(slots[0], (HOST_VT_I32, 0x200));
+        assert_eq!(slots[1], (HOST_VT_I32, 4));
+        assert_eq!(
+            mem.writes.borrow().get(&0x200),
+            Some(&vec![1, 2, 3, 4])
+        );
+    }
+
+    #[test]
+    fn empty_string_lowers_to_null_zero() {
+        let mem = FakeGuestMemory::new_at(0x300);
+        let encoded = encode_value_frame_with_memory(
+            &[Value::String(String::new())],
+            &mem,
+        )
+        .unwrap();
+        let slots = parse_slots(&encoded);
+        assert_eq!(slots, vec![(HOST_VT_I32, 0), (HOST_VT_I32, 0)]);
+        // No write should have happened for a zero-length allocation.
+        assert!(mem.writes.borrow().is_empty());
+    }
+
+    #[test]
+    fn mixed_scalar_and_string_lowers_in_order() {
+        let mem = FakeGuestMemory::new_at(0x400);
+        let encoded = encode_value_frame_with_memory(
+            &[
+                Value::U32(42),
+                Value::String("hi".to_string()),
+                Value::S32(-1),
+            ],
+            &mem,
+        )
+        .unwrap();
+        let slots = parse_slots(&encoded);
+        assert_eq!(slots.len(), 4, "u32 + (ptr, len) + s32 = 4 slots");
+        assert_eq!(slots[0], (HOST_VT_I32, 42));
+        assert_eq!(slots[1], (HOST_VT_I32, 0x400));
+        assert_eq!(slots[2], (HOST_VT_I32, 2));
+        assert_eq!(slots[3], (HOST_VT_I32, (-1i32 as u32) as u64));
+    }
+
+    #[test]
+    fn complex_type_still_errors_in_memory_aware_encode() {
+        let mem = FakeGuestMemory::new_at(0x500);
+        let err = encode_value_frame_with_memory(
+            &[Value::List(vec![Value::S32(1)])],
+            &mem,
+        )
+        .expect_err("List not yet supported");
+        assert!(
+            err.contains("not lowerable"),
+            "expected 'not lowerable', got: {err}"
+        );
     }
 }

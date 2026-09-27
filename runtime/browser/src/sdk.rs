@@ -18,7 +18,7 @@
 
 #![allow(missing_docs)] // wasm-bindgen extern blocks don't accept rustdoc
 
-use js_sys::{Promise, Uint8Array};
+use js_sys::{Promise, Uint8Array, WebAssembly};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(module = "@tegmentum/wasmos-browser")]
@@ -40,6 +40,14 @@ extern "C" {
     /// result.
     #[wasm_bindgen(method, getter, structural)]
     pub fn driver(this: &BootResult) -> JsDriver;
+
+    /// Slice 3.9(a) (2026-09-27) — extract the raw
+    /// `WebAssembly.Memory` from a `bootRuntimeGuest` result.
+    /// Canonical-ABI lowering (String, Bytes, List, ...) needs
+    /// direct access to the guest linear memory to write
+    /// argument bytes at pointers returned by `driver.alloc`.
+    #[wasm_bindgen(method, getter, structural)]
+    pub fn memory(this: &BootResult) -> WebAssembly::Memory;
 
     /// The `RuntimeGuestDriver` object `bootRuntimeGuest`
     /// resolves with. Method bindings below name the surface
@@ -104,6 +112,23 @@ extern "C" {
         hash: &Uint8Array,
         host_module_handle: u32,
     ) -> Result<(), JsValue>;
+
+    /// Slice 3.9(a) (2026-09-27) — allocate `size` bytes of
+    /// dispatch scratch. Returns 0 if the request exceeds the
+    /// 64 KiB cap; the higher-level codec routes larger
+    /// allocations through the exposed lifecycle later.
+    /// `align` defaults to 1 in the JS binding when omitted.
+    #[wasm_bindgen(method, catch, js_name = "alloc")]
+    pub fn alloc(
+        this: &JsDriver,
+        size: u32,
+        align: u32,
+    ) -> Result<u32, JsValue>;
+
+    /// Slice 3.9(a) — free a scratch buffer previously
+    /// returned by `alloc`. Safe with ptr=0.
+    #[wasm_bindgen(method, catch, js_name = "free")]
+    pub fn free(this: &JsDriver, ptr: u32, size: u32) -> Result<(), JsValue>;
 }
 
 impl std::fmt::Debug for JsDriver {
@@ -130,23 +155,59 @@ impl JsDriver {
 // unsafe impls at lib.rs. Slice 3.5 (2026-09-27).
 // ----------------------------------------------------------------
 
-/// Reference-counted, Send+Sync-asserting share of a JsDriver.
-/// Cloned into each `BrowserCompiledComponent` +
-/// `BrowserInstance` so a compile → instantiate → call chain
-/// keeps the driver alive without borrowing back from the
-/// Runtime.
+/// Reference-counted, Send+Sync-asserting share of a JsDriver
+/// + its guest memory. Cloned into each
+/// `BrowserCompiledComponent` + `BrowserInstance` so a compile
+/// → instantiate → call chain keeps both alive without
+/// borrowing back from the Runtime.
+///
+/// Slice 3.9(a) (2026-09-27) — grew to hold the
+/// `WebAssembly.Memory` alongside the driver. Canonical-ABI
+/// lowering writes argument bytes into that memory at pointers
+/// returned by `driver.alloc`.
 #[derive(Clone)]
-pub struct SharedDriver(std::sync::Arc<JsDriver>);
+pub struct SharedDriver {
+    inner: std::sync::Arc<SharedDriverInner>,
+}
+
+struct SharedDriverInner {
+    driver: JsDriver,
+    memory: WebAssembly::Memory,
+}
 
 impl SharedDriver {
-    /// Wrap a `JsDriver` obtained from `boot_runtime_guest`.
-    pub fn new(driver: JsDriver) -> Self {
-        Self(std::sync::Arc::new(driver))
+    /// Wrap a `JsDriver` + memory obtained from
+    /// `boot_runtime_guest`.
+    pub fn new(driver: JsDriver, memory: WebAssembly::Memory) -> Self {
+        Self {
+            inner: std::sync::Arc::new(SharedDriverInner { driver, memory }),
+        }
     }
 
     /// Borrow the underlying driver for a single method call.
     pub fn as_driver(&self) -> &JsDriver {
-        &self.0
+        &self.inner.driver
+    }
+
+    /// Borrow the guest's linear memory. Callers use this with
+    /// `js_sys::Uint8Array::new(memory.buffer(), ptr, len)` to
+    /// write / read guest memory at a specific offset.
+    pub fn memory(&self) -> &WebAssembly::Memory {
+        &self.inner.memory
+    }
+
+    /// Slice 3.9(a) — write `bytes` into guest memory at
+    /// `ptr`. Caller must ensure `ptr + bytes.len()` is within
+    /// a region previously reserved via `driver.alloc` or an
+    /// equivalent guest-side allocation.
+    pub fn write_guest_bytes(&self, ptr: u32, bytes: &[u8]) {
+        let buffer = self.inner.memory.buffer();
+        let view = js_sys::Uint8Array::new(&buffer);
+        // Uint8Array.set(source, targetStart) is the JS bulk
+        // copy. On wasm-bindgen the equivalent is copy_from
+        // with a target offset (via subarray).
+        let target = view.subarray(ptr, ptr + bytes.len() as u32);
+        target.copy_from(bytes);
     }
 }
 

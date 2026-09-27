@@ -102,10 +102,29 @@ use wasmos_runtime_api::{
 mod sdk;
 
 /// Slice 3.7 (2026-09-27) — scalar `Value` ↔ byte-frame codec.
-/// Compiled unconditionally so its unit tests run on native
-/// via `cargo test -p wasmos-runtime-browser` without needing
-/// wasm-pack.
+/// Slice 3.9(a) (2026-09-27) grew a `GuestMemory` trait +
+/// String/Bytes lowering. Compiled unconditionally so its
+/// unit tests run on native via `cargo test -p
+/// wasmos-runtime-browser` without needing wasm-pack.
 mod codec;
+
+// Slice 3.9(a) (2026-09-27) — implement the codec's
+// `GuestMemory` trait for `SharedDriver`. `driver.alloc`
+// requests dispatch scratch; `write_guest_bytes` copies into
+// the guest's linear memory at the returned pointer.
+#[cfg(all(target_arch = "wasm32", feature = "browser-sdk"))]
+impl codec::GuestMemory for sdk::SharedDriver {
+    fn alloc(&self, size: u32, align: u32) -> Result<u32, String> {
+        let ptr = self
+            .as_driver()
+            .alloc(size, align)
+            .map_err(|e| format!("driver.alloc({size},{align}): {e:?}"))?;
+        Ok(ptr)
+    }
+    fn write_bytes(&self, ptr: u32, bytes: &[u8]) {
+        self.write_guest_bytes(ptr, bytes);
+    }
+}
 
 // Slice 3 (2026-09-27) — Slice-3 real-body sdk-mode helpers.
 // Compiled ONLY on wasm32 under browser-sdk; native check
@@ -121,8 +140,9 @@ mod sdk_mode {
 
     use super::sdk::{boot_runtime_guest, BootResult, JsDriver, SharedDriver};
 
-    /// Boot the runtime-guest and hand back the driver. Async
-    /// because `bootRuntimeGuest` returns a Promise.
+    /// Boot the runtime-guest and hand back the driver + its
+    /// guest memory. Async because `bootRuntimeGuest` returns
+    /// a Promise.
     pub(super) async fn boot_driver(bytes: Bytes) -> Result<SharedDriver, String> {
         let arr = Uint8Array::from(bytes.as_ref());
         let promise = boot_runtime_guest(&arr).map_err(|e| format!("boot: {e:?}"))?;
@@ -131,7 +151,7 @@ mod sdk_mode {
         let boot: BootResult = result.dyn_into().map_err(|_| {
             "boot result is not an Object".to_string()
         })?;
-        Ok(SharedDriver::new(boot.driver()))
+        Ok(SharedDriver::new(boot.driver(), boot.memory()))
     }
 
     /// Parse a component blob through the driver. Returns the
@@ -239,15 +259,14 @@ mod bridge {
         }
 
         async fn call_wasi_command(&mut self) -> RuntimeResult<Result<(), ()>> {
-            // Slice 3.7 (2026-09-27): route through call_export
-            // with an empty arg frame. wasi:cli/run's result is
-            // `result<_, _>` — the guest signals success with
-            // a discriminant slot; Slice 3.9's canonical-ABI
-            // decoder decodes it. For Slice 3.7, we treat any
-            // clean return as Ok(()) — trap surfaces via the
-            // sdk_mode::call_export Err path.
-            let arg_frame = codec::encode_value_frame(&[])
-                .map_err(RuntimeError::msg)?;
+            // wasi:cli/run's result is `result<_, _>` — the
+            // guest signals success with a discriminant slot;
+            // full canonical-ABI decoder is a follow-on. For
+            // now treat any clean return as Ok(()) — trap
+            // surfaces via the sdk_mode::call_export Err path.
+            let arg_frame =
+                codec::encode_value_frame_with_memory(&[], &self.driver)
+                    .map_err(RuntimeError::msg)?;
             let _ = sdk_mode::call_export(
                 self.driver.as_driver(),
                 self.instance_handle,
@@ -263,16 +282,19 @@ mod bridge {
             name: &str,
             args: &[Value],
         ) -> RuntimeResult<Vec<Value>> {
-            // Slice 3.7 (2026-09-27): scalar arguments and results
-            // encode/decode through the `codec` module's
-            // Value ↔ byte-frame codec (matches the JS
-            // transport-impl's HOST_VT_* wire). Complex types
-            // (String, List, Record, Variant, Option, Result,
-            // Resource) return an explicit "complex-value not
-            // yet supported" error — canonical-ABI lowering into
-            // guest memory is a Slice 3.9+ arc.
-            let arg_frame = codec::encode_value_frame(args)
-                .map_err(RuntimeError::msg)?;
+            // Slice 3.7(b) — scalar Value ↔ byte-frame codec.
+            // Slice 3.9(a) — String + Bytes lower to (ptr, len)
+            // slot pairs via driver.alloc + guest-memory write
+            // through the codec's GuestMemory trait (impl'd on
+            // SharedDriver above). Other complex types (List,
+            // Record, Variant, Option, Result, Resource) return
+            // "not lowerable" — the canonical-ABI machinery
+            // extends slice-by-slice as workloads justify.
+            let arg_frame = codec::encode_value_frame_with_memory(
+                args,
+                &self.driver,
+            )
+            .map_err(RuntimeError::msg)?;
             let result_bytes = sdk_mode::call_export(
                 self.driver.as_driver(),
                 self.instance_handle,

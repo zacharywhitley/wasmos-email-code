@@ -263,12 +263,36 @@ pass.
   `wasm-pack test --node runtime/browser --features browser-sdk`
   (developer installs wasm-pack; no CI wiring yet).
 
-**Slice 3.9 remaining** (unblocks components with real
-imports + complex types):
+**Slice 3.9(a) landed 2026-09-27** — String + Bytes argument
+lowering:
 
-* **Canonical-ABI lowering** — Value ↔ guest linear memory
-  for String, List, Record, Variant, etc. Needs the wit-js-
-  bindgen runtime-guest's `alloc` / `cabi_realloc` seam.
+* `BootResult` extern block grew a `.memory: WebAssembly.Memory`
+  getter; `SharedDriver` now holds both the driver and the
+  guest memory, exposes `write_guest_bytes(ptr, bytes)` via
+  `js_sys::Uint8Array` on `memory.buffer()`.
+* `sdk::JsDriver` extern binds `alloc(size, align) -> u32` and
+  `free(ptr, size)`.
+* `codec` module gained a `GuestMemory` trait (`alloc` +
+  `write_bytes`) and a memory-aware
+  `encode_value_frame_with_memory` variant. `Value::String`
+  and `Value::Bytes` lower to `(ptr, len)` slot pairs via
+  `driver.alloc` + `write_guest_bytes`. Zero-length lowers to
+  `(0, 0)` per canonical-ABI. Other complex types still
+  return an explicit "not lowerable" error.
+* `SharedDriver` implements `GuestMemory` on wasm32.
+* `BrowserInstance::call_export` + `call_wasi_command` route
+  through the memory-aware encoder.
+* 5 new host-side unit tests using a `FakeGuestMemory` mock:
+  string → (ptr, len), bytes → (ptr, len), empty-string
+  → (0, 0), mixed scalar+string slot ordering, List still
+  errors.
+
+**Slice 3.9 remaining** (unblocks components with real
+imports + list/record/variant args):
+
+* **List<T>, Record, Variant, Option, Result** — canonical-
+  ABI lowering with alignment machinery. Reference impl is
+  `wasmcm-canonical` in-tree — potentially reusable.
 * **Import bindings** — ExecutionContext's imports plumbed
   into the `imports: RuntimeImportBinding[]` array
   `instantiateWithImports` accepts. Requires the host-provider
