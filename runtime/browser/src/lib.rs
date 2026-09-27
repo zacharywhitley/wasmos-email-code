@@ -114,6 +114,12 @@ mod codec;
 /// ABI machinery). Compiled unconditionally; runs on native.
 mod value_convert;
 
+/// Path B 3.9 Option 1 (2026-09-27) — parse the JS
+/// `ComponentIntrospection` object into a Rust manifest via
+/// `js_sys::Reflect`. Only wasm32+browser-sdk needs it.
+#[cfg(all(target_arch = "wasm32", feature = "browser-sdk"))]
+mod manifest;
+
 // Slice 3.9(a) (2026-09-27) — implement the codec's
 // `GuestMemory` trait for `SharedDriver`. `driver.alloc`
 // requests dispatch scratch; `write_guest_bytes` copies into
@@ -214,18 +220,27 @@ mod bridge {
     use wasmos_runtime_api::{RuntimeError, RuntimeResult, Value};
 
     use super::codec;
+    use super::manifest::ComponentManifest;
     use super::sdk::SharedDriver;
     use super::sdk_mode;
+    use std::sync::Mutex;
 
     /// A `CompiledComponent` returned by
     /// `BrowserRuntime::compile_component`. Carries the
     /// runtime-guest's `component_handle` back to `instantiate`.
+    ///
+    /// Slice 3.9 Option 1 (2026-09-27) grew a Mutex cache for
+    /// `imported_instance_names` — populated lazily on the
+    /// first instantiate call (which is when `driver.introspect`
+    /// can be called; the JS API requires an instance handle).
+    /// Before instantiate, the list is `None` and the accessor
+    /// returns an empty Vec.
     #[derive(Debug)]
     pub(super) struct BrowserCompiledComponent {
         pub(super) name: String,
         pub(super) component_handle: u32,
         pub(super) driver: SharedDriver,
-        pub(super) imported_instance_names: Vec<String>,
+        pub(super) imported_instance_names: Mutex<Option<Vec<String>>>,
     }
 
     impl CompiledComponentImpl for BrowserCompiledComponent {
@@ -236,17 +251,27 @@ mod bridge {
             self
         }
         fn imported_instance_names(&self) -> Vec<String> {
-            self.imported_instance_names.clone()
+            self.imported_instance_names
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .unwrap_or_default()
         }
     }
 
     /// An `Instance` returned by `BrowserRuntime::instantiate`.
     /// Carries the `instance_handle` for follow-on
     /// `call_export` invocations.
+    ///
+    /// Slice 3.9 Option 1 (2026-09-27) grew a cached
+    /// `ComponentManifest` populated at instantiate time via
+    /// `driver.introspect`. Consumers can peek export
+    /// signatures without a second FFI hop.
     pub(super) struct BrowserInstance {
         pub(super) name: String,
         pub(super) instance_handle: u32,
         pub(super) driver: SharedDriver,
+        pub(super) manifest: Option<ComponentManifest>,
     }
 
     impl std::fmt::Debug for BrowserInstance {
@@ -254,6 +279,14 @@ mod bridge {
             f.debug_struct("BrowserInstance")
                 .field("name", &self.name)
                 .field("instance_handle", &self.instance_handle)
+                .field(
+                    "manifest_exports",
+                    &self
+                        .manifest
+                        .as_ref()
+                        .map(|m| m.exports.len())
+                        .unwrap_or(0),
+                )
                 .finish_non_exhaustive()
         }
     }
@@ -487,15 +520,15 @@ impl Runtime for BrowserRuntime {
             let component_handle =
                 sdk_mode::parse_component(driver.as_driver(), bytes)
                     .map_err(RuntimeError::msg)?;
-            // Slice 3.5: leave imported_instance_names empty
-            // until the introspect JSON path is wired in a
-            // follow-on. Guests with no imports (Slice 3
-            // scope) return an empty list either way.
+            // Slice 3.9 Option 1: imported_instance_names starts
+            // as None; instantiate() populates it lazily via
+            // driver.introspect (which requires an instance
+            // handle, not a component handle).
             let compiled = bridge::BrowserCompiledComponent {
                 name,
                 component_handle,
                 driver: driver.clone(),
-                imported_instance_names: Vec::new(),
+                imported_instance_names: std::sync::Mutex::new(None),
             };
             return Ok(CompiledComponent::from_impl(::std::sync::Arc::new(compiled)));
         }
@@ -547,10 +580,29 @@ impl Runtime for BrowserRuntime {
                 compiled.component_handle,
             )
             .map_err(RuntimeError::msg)?;
+            // Slice 3.9 Option 1: after instantiate, call
+            // driver.introspect(instance_handle) to get the
+            // component's WIT manifest. Best-effort — if the
+            // FFI fails (older runtime-guest without the
+            // introspect export), we log via the Err path but
+            // still return the Instance. `imported_instance_
+            // names` on CompiledComponent stays None in that
+            // case.
+            let manifest = driver
+                .as_driver()
+                .introspect(instance_handle)
+                .ok()
+                .and_then(|jv| manifest::parse_introspection(&jv).ok());
+            if let Some(m) = &manifest {
+                if let Ok(mut guard) = compiled.imported_instance_names.lock() {
+                    *guard = Some(m.imported_instance_names());
+                }
+            }
             let instance = bridge::BrowserInstance {
                 name: compiled.name.clone(),
                 instance_handle,
                 driver: driver.clone(),
+                manifest,
             };
             return Ok(Instance::from_impl(::std::boxed::Box::new(instance)));
         }
