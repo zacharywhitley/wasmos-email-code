@@ -573,10 +573,14 @@ impl HostEngine for WamrEngine {
             // uses for nested calls.
             let prev_engine =
                 crate::trampoline::ENGINE_TLS.with(|e| e.replace(self as *const WamrEngine));
+            let stack_size = std::env::var("WASMOS_WAMR_STACK_SIZE")
+                .ok()
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(64 * 1024);
             let inst = wamr_rust_sdk::instance::Instance::new_with_args(
                 rt,
                 &fresh,
-                /* stack_size */ 64 * 1024,
+                stack_size,
                 heap_size,
             );
             crate::trampoline::ENGINE_TLS.with(|e| e.set(prev_engine));

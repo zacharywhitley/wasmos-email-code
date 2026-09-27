@@ -549,7 +549,21 @@ categories added only when an entry genuinely does not fit.
   Diagnostic approach: enable WAMR's `wasm_runtime_set_log_level`
   verbose logging (needs a wamrx wrapper) or wrap
   `wasm_runtime_call_wasm` with a per-instruction traceback
-  hook (needs WAMR debug build).
+  hook (needs WAMR debug build with
+  `WAMR_BUILD_DUMP_CALL_STACK=1`).
+- **Diagnostic findings so far (2026-09-26 evening):**
+  - Enabling `WASMOS_WAMR_XMOD_TRACE=1` shows NO trampoline
+    fires before the unreachable — the trap is purely inside
+    WAMR + guest wasm code, no callback into host_ctx.
+  - Enlarging the WAMR stack via `WASMOS_WAMR_STACK_SIZE=1048576`
+    (16x default) doesn't help — not a stack overflow.
+  - The 64 KiB default WAMR stack IS suspicious for libtpms's
+    heavy OpenSSL init but bumping it doesn't advance;
+    something earlier trips.
+  Rules out: cross-module wiring (already SIDESTEPPED),
+  callback plumbing (not exercised), and stack size.
+  Points at: WAMR libc-wasi's internal behavior vs wasi-libc's
+  expectations — the sub-Slice-5 investigation surface.
 - **Frequency:** 1 today; blocks vtpm-wasm E2E which is the
   only concrete workload driving A1b to a demonstrable smoke.
 - **Date filed:** 2026-09-26 evening (post preview1
