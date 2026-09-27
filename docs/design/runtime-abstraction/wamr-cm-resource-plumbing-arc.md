@@ -354,11 +354,30 @@ Slice 1 splits into two sub-slices:
   assert on the new closed-return shape. Vtpm-wasm smoke still
   green.
 
-- **Slice 9+ (remaining) — `wasi:filesystem/types`,
-  `wasi:sockets/*`, `wasi:http/*`.** Land as consumer workloads
-  exercise them. Each interface is 1-3 days of dispatcher work +
-  smallish surface. Order-of-attack heuristic: whichever unblocks
-  the highest-value consumer smoke first.
+- **Slice 10 — `wasi:io/streams.subscribe` + pollable methods.**
+  **LANDED 2026-09-27.** subscribe mints a pollable via
+  `ctx.new_host_resource("wasi:io/poll", "pollable", rep)`;
+  `pollable.ready()` stubs to `true`, `pollable.block()` no-ops.
+
+- **Slice 11 — `wasi:filesystem/types` skeleton.** **LANDED
+  2026-09-27.** Probe ops (get-type / stat / get-flags /
+  metadata-hash / sync) return canned useful values; file ops
+  return `Err(error-code::not-permitted)`.
+
+- **Slice 12 — `wasi:sockets/*` skeleton.** **LANDED 2026-09-27.**
+  `instance-network` mints canned network; tcp/udp create-socket
+  + ip-name-lookup.resolve-addresses return
+  `Err(error-code::access-denied)`.
+
+- **Slice 13 — `wasi:http/outgoing-handler` skeleton.** **LANDED
+  2026-09-27.** `handle(req, opts)` returns
+  `Err(error-code::HTTP-request-denied)`. wasi:http/types still
+  trap-stub (constructors need real state).
+
+- **Slice 14+ (remaining) — real filesystem read/write, real
+  socket bind/connect, real HTTP capture (wasi:http/types),
+  background-thread stdin bridge for `InheritStdin` non-blocking
+  reads.** Each opens on workload demand.
 
 ## What's NOT in this arc
 
