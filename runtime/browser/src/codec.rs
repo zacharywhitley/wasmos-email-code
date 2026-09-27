@@ -440,6 +440,31 @@ fn consume_typed(
             let (_, lo) = take_slot(cursor)?;
             Value::S32((lo as u32) as i32)
         }
+        WitType::Variant(cases) => {
+            // Variant flat form: discriminant slot + payload
+            // slots. Slice 3.9(a) — decode the discriminant
+            // only; payload decoding needs
+            // wasmcm-canonical's flat_lift_variant.
+            let (_, disc) = take_slot(cursor)?;
+            let idx = disc as usize;
+            let case = cases
+                .get(idx)
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| format!("unknown-case-{idx}"));
+            Value::Variant {
+                discriminant: case,
+                payload: None,
+            }
+        }
+        WitType::Enum(cases) => {
+            let (_, disc) = take_slot(cursor)?;
+            let idx = disc as usize;
+            let case = cases
+                .get(idx)
+                .cloned()
+                .unwrap_or_else(|| format!("unknown-case-{idx}"));
+            Value::Enum(case)
+        }
         WitType::Unknown => {
             // Untyped fallback: read one slot, interpret per
             // its tag (matches `decode_value_frame`).

@@ -45,6 +45,8 @@ use alloc::sync::Arc;
 use wasmcm_canonical::value::ComponentValue;
 use wasmos_runtime_api::Value;
 
+use crate::wit_sig::WitType;
+
 extern crate alloc;
 
 /// Lower a `wasmos-runtime-api::Value` to
@@ -126,6 +128,10 @@ pub fn value_to_component(v: &Value) -> Result<ComponentValue, String> {
             let handle = (*handle_id & 0xFFFF_FFFF) as u32;
             ComponentValue::Own(wasmcm_canonical::resource::ResourceHandle::new(handle))
         }
+        // Path B Option 1 piece 5 note: the below Enum + Variant
+        // arms set case_index=0. Callers with WIT type context
+        // should route through `value_to_component_with_type`
+        // instead, which computes the actual index.
         // Runtime-API variants not yet mapped to
         // ComponentValue. Map, FixedLengthList, ErrorContext,
         // Future, Stream — all wait for a workload before we
@@ -157,6 +163,105 @@ pub fn value_to_component(v: &Value) -> Result<ComponentValue, String> {
                 .to_string())
         }
     })
+}
+
+/// Path B Option 1 piece 5 (2026-09-27) — WIT-aware
+/// value-to-component lowering. When the WIT type is
+/// `Variant` or `Enum`, uses the parsed case list to compute
+/// the correct `case_index` (0-based position of the case
+/// label). For every other shape, defers to
+/// [`value_to_component`]; passing `None` for the type is
+/// equivalent to calling it directly.
+pub fn value_to_component_with_type(
+    v: &Value,
+    ty: Option<&WitType>,
+) -> Result<ComponentValue, String> {
+    match (v, ty) {
+        (Value::Variant { discriminant, payload }, Some(WitType::Variant(_))) => {
+            let case_index = ty
+                .and_then(|t| t.variant_case_index(discriminant))
+                .unwrap_or(0);
+            // For the payload, recurse with the matching case
+            // payload type if we can find one.
+            let payload_ty = match ty {
+                Some(WitType::Variant(cases)) => cases
+                    .iter()
+                    .find(|c| &c.name == discriminant)
+                    .and_then(|c| c.payload.as_deref()),
+                _ => None,
+            };
+            Ok(ComponentValue::Variant {
+                case: discriminant.clone(),
+                case_index,
+                payload: match payload {
+                    Some(inner) => Some(Box::new(value_to_component_with_type(
+                        inner,
+                        payload_ty,
+                    )?)),
+                    None => None,
+                },
+            })
+        }
+        (Value::Enum(label), Some(WitType::Enum(_))) => {
+            let case_index = ty
+                .and_then(|t| t.enum_case_index(label))
+                .unwrap_or(0);
+            Ok(ComponentValue::Enum {
+                case: label.clone(),
+                case_index,
+            })
+        }
+        // Recursion — descend through container shapes so a
+        // nested variant/enum still picks up the right index.
+        (Value::List(items), Some(WitType::List(inner_ty))) => {
+            let mut out = Vec::with_capacity(items.len());
+            for it in items {
+                out.push(value_to_component_with_type(it, Some(inner_ty))?);
+            }
+            Ok(ComponentValue::List(out))
+        }
+        (Value::Option(opt), Some(WitType::Option(inner_ty))) => {
+            Ok(ComponentValue::Option(match opt {
+                Some(inner) => Some(Box::new(value_to_component_with_type(
+                    inner,
+                    Some(inner_ty),
+                )?)),
+                None => None,
+            }))
+        }
+        (
+            Value::Result(res),
+            Some(WitType::Result {
+                ok: ok_ty,
+                err: err_ty,
+            }),
+        ) => Ok(ComponentValue::Result(match res {
+            Ok(opt) => Ok(match opt {
+                Some(inner) => Some(Box::new(value_to_component_with_type(
+                    inner,
+                    ok_ty.as_deref(),
+                )?)),
+                None => None,
+            }),
+            Err(opt) => Err(match opt {
+                Some(inner) => Some(Box::new(value_to_component_with_type(
+                    inner,
+                    err_ty.as_deref(),
+                )?)),
+                None => None,
+            }),
+        })),
+        (Value::Tuple(items), Some(WitType::Tuple(tys))) => {
+            let mut out = Vec::with_capacity(items.len());
+            for (i, it) in items.iter().enumerate() {
+                out.push(value_to_component_with_type(it, tys.get(i))?);
+            }
+            Ok(ComponentValue::Tuple(out))
+        }
+        // Fall through — no meaningful WIT context, or the
+        // Value shape doesn't need it — go the type-less path.
+        (v, _) => value_to_component(v),
+    }
 }
 
 /// Lift a `wasmcm-canonical::ComponentValue` to
@@ -364,6 +469,126 @@ mod tests {
         let cv = value_to_component(&v).unwrap();
         assert!(matches!(&cv, ComponentValue::Enum { case, .. } if case == "green"));
         assert_eq!(component_to_value(&cv).unwrap(), v);
+    }
+
+    // ---- Path B Option 1 piece 5 — WIT-typed case_index ----
+
+    #[test]
+    fn variant_lower_with_type_computes_case_index() {
+        use crate::wit_sig::{VariantCase, WitType};
+        let ty = WitType::Variant(vec![
+            VariantCase {
+                name: "alpha".into(),
+                payload: None,
+            },
+            VariantCase {
+                name: "beta".into(),
+                payload: Some(Box::new(WitType::U32)),
+            },
+            VariantCase {
+                name: "gamma".into(),
+                payload: None,
+            },
+        ]);
+        let v = Value::Variant {
+            discriminant: "beta".into(),
+            payload: Some(Box::new(Value::U32(42))),
+        };
+        let cv = value_to_component_with_type(&v, Some(&ty)).unwrap();
+        match cv {
+            ComponentValue::Variant {
+                case,
+                case_index,
+                payload,
+            } => {
+                assert_eq!(case, "beta");
+                assert_eq!(case_index, 1, "beta is index 1 (alpha=0, beta=1)");
+                assert!(matches!(*payload.unwrap(), ComponentValue::U32(42)));
+            }
+            other => panic!("expected Variant, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn enum_lower_with_type_computes_case_index() {
+        use crate::wit_sig::WitType;
+        let ty = WitType::Enum(vec!["red".into(), "green".into(), "blue".into()]);
+        let cv =
+            value_to_component_with_type(&Value::Enum("green".into()), Some(&ty))
+                .unwrap();
+        match cv {
+            ComponentValue::Enum { case, case_index } => {
+                assert_eq!(case, "green");
+                assert_eq!(case_index, 1);
+            }
+            other => panic!("expected Enum, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn variant_lower_without_type_falls_back_to_zero_index() {
+        // Old code path — no WIT type context, case_index = 0.
+        // Documented gap: the label is authoritative for wire
+        // generation in wasmcm-canonical, so this is a
+        // diagnostic mismatch rather than a correctness bug.
+        let v = Value::Variant {
+            discriminant: "whatever".into(),
+            payload: None,
+        };
+        let cv = value_to_component_with_type(&v, None).unwrap();
+        match cv {
+            ComponentValue::Variant { case_index, .. } => {
+                assert_eq!(case_index, 0);
+            }
+            _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn nested_variant_in_list_gets_case_index() {
+        use crate::wit_sig::{VariantCase, WitType};
+        let variant_ty = WitType::Variant(vec![
+            VariantCase {
+                name: "x".into(),
+                payload: None,
+            },
+            VariantCase {
+                name: "y".into(),
+                payload: None,
+            },
+        ]);
+        let list_ty = WitType::List(Box::new(variant_ty));
+        let v = Value::List(vec![
+            Value::Variant {
+                discriminant: "y".into(),
+                payload: None,
+            },
+            Value::Variant {
+                discriminant: "x".into(),
+                payload: None,
+            },
+        ]);
+        let cv = value_to_component_with_type(&v, Some(&list_ty)).unwrap();
+        match cv {
+            ComponentValue::List(items) => {
+                assert_eq!(items.len(), 2);
+                match &items[0] {
+                    ComponentValue::Variant { case_index, case, .. } => {
+                        assert_eq!(case, "y");
+                        assert_eq!(*case_index, 1);
+                    }
+                    _ => panic!(),
+                }
+                match &items[1] {
+                    ComponentValue::Variant { case_index, case, .. } => {
+                        assert_eq!(case, "x");
+                        assert_eq!(*case_index, 0);
+                    }
+                    _ => panic!(),
+                }
+            }
+            _ => panic!(),
+        }
     }
 
     #[test]

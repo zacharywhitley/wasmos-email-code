@@ -391,14 +391,27 @@ tests extended):
   — the key signal is instantiate runs clean and introspect
   doesn't panic.
 
-**Piece 5 (case_index) deferred**: variant/enum WIT parsing +
-type context threading is a rabbit hole. The current parser
-degrades those to `Unknown`, and `value_convert.rs` sets
-`case_index = 0`. wasmcm-canonical treats the case label as
-authoritative for wire generation, so the index=0 mismatch is
-a diagnostic rather than a correctness bug for Slice 3.9(a)-
-level workloads. Piece 5 lands when a workload needs
-variant/enum through Option 1.
+**Piece 5 landed 2026-09-27** — variant/enum WIT parsing +
+case_index computation. `wit_sig.rs` now parses `variant
+{ case1, case2(u32), case3 }` and `enum { red, green, blue }`
+inline syntax; new `WitType::Variant(Vec<VariantCase>)` +
+`WitType::Enum(Vec<String>)` arms carry the case list.
+`WitType::variant_case_index(label)` +
+`enum_case_index(label)` look up the 0-based position.
+`value_convert::value_to_component_with_type(v, Some(&ty))`
+uses the WIT type to compute the correct case_index — recursing
+through List/Option/Result/Tuple containers so a nested
+variant still picks up the right index. Callers without WIT
+context (`type = None`) still fall through to the case_index=0
+diagnostic path. `codec::consume_typed` reconstructs case
+labels on decode via the discriminant slot + case list.
+`split_top_level` grew `{ }` depth tracking so signatures
+with brace-wrapped inline types (`variant { a, b }`) split
+cleanly.
+
+57 native lib tests pass (12 new: variant parse + enum parse
++ case_index lookup on both + 4 variant/enum lower-with-type
++ nested-variant-in-list lower).
 
 **Full complex-type payload decoding remaining**: Option/
 Result payloads (Some(T), Ok(T)/Err(E)) currently decode the

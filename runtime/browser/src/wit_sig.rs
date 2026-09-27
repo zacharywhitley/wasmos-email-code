@@ -61,11 +61,56 @@ pub enum WitType {
         err: Option<Box<WitType>>,
     },
     Tuple(Vec<WitType>),
+    /// Path B Option 1 piece 5 (2026-09-27) — a WIT `variant`
+    /// with its case list. Ordered — case_index at
+    /// value-to-component lower time is the position of the
+    /// matching case label. Payload is Some for cases that
+    /// carry data, None for payloadless cases.
+    Variant(Vec<VariantCase>),
+    /// A WIT `enum` with its case labels, ordered. case_index
+    /// at lower time is the position of the matching label.
+    Enum(Vec<String>),
     /// Any WIT shape this parser doesn't know how to decode —
-    /// resolved type refs (`type-<idx>`), records, variants,
-    /// resources, streams, futures. Callers fall back to the
-    /// scalar-only path when they see this arm.
+    /// resolved type refs (`type-<idx>`), records, resources,
+    /// streams, futures. Callers fall back to the scalar-only
+    /// path when they see this arm.
     Unknown,
+}
+
+/// Path B Option 1 piece 5 — one arm of a WIT `variant`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VariantCase {
+    /// The case label (e.g. `"some"`, `"ok"`, `"connection-refused"`).
+    pub name: String,
+    /// The case's payload type, or `None` for a payloadless case.
+    pub payload: Option<Box<WitType>>,
+}
+
+impl WitType {
+    /// If this type is a `Variant`, return the case index for
+    /// `label`. Returns `None` for a non-variant type or an
+    /// unknown label. `case_index` is 0-based per the WIT
+    /// canonical ABI.
+    #[must_use]
+    pub fn variant_case_index(&self, label: &str) -> Option<u32> {
+        if let WitType::Variant(cases) = self {
+            cases.iter().position(|c| c.name == label).map(|i| i as u32)
+        } else {
+            None
+        }
+    }
+
+    /// If this type is an `Enum`, return the case index for
+    /// `label`. Returns `None` for a non-enum type or unknown
+    /// label.
+    #[must_use]
+    pub fn enum_case_index(&self, label: &str) -> Option<u32> {
+        if let WitType::Enum(cases) = self {
+            cases.iter().position(|c| c == label).map(|i| i as u32)
+        } else {
+            None
+        }
+    }
 }
 
 impl WitType {
@@ -83,6 +128,9 @@ impl WitType {
                     && err.as_deref().map_or(true, WitType::is_fully_known)
             }
             WitType::Tuple(items) => items.iter().all(WitType::is_fully_known),
+            WitType::Variant(cases) => cases.iter().all(|c| {
+                c.payload.as_deref().map_or(true, WitType::is_fully_known)
+            }),
             _ => true,
         }
     }
@@ -174,13 +222,14 @@ fn parse_params(s: &str) -> Option<Vec<WitType>> {
 }
 
 /// Split `s` at the top-level delimiter `delim` — occurrences
-/// inside matched `<...>` or `(...)` are ignored. Empty tail
-/// after a trailing delim is dropped.
+/// inside matched `<...>`, `(...)`, or `{...}` are ignored.
+/// Empty tail after a trailing delim is dropped.
 fn split_top_level(s: &str, delim: char) -> Vec<String> {
     let mut out = Vec::new();
     let mut buf = String::new();
     let mut depth_angle: i32 = 0;
     let mut depth_paren: i32 = 0;
+    let mut depth_brace: i32 = 0;
     for ch in s.chars() {
         match ch {
             '<' => {
@@ -199,7 +248,19 @@ fn split_top_level(s: &str, delim: char) -> Vec<String> {
                 depth_paren -= 1;
                 buf.push(ch);
             }
-            c if c == delim && depth_angle == 0 && depth_paren == 0 => {
+            '{' => {
+                depth_brace += 1;
+                buf.push(ch);
+            }
+            '}' => {
+                depth_brace -= 1;
+                buf.push(ch);
+            }
+            c if c == delim
+                && depth_angle == 0
+                && depth_paren == 0
+                && depth_brace == 0 =>
+            {
                 out.push(buf.trim().to_string());
                 buf.clear();
             }
@@ -254,10 +315,69 @@ fn parse_type(s: &str) -> Option<WitType> {
             split_top_level(inner, ',').into_iter().map(|t| parse_type(&t)).collect();
         return items.map(WitType::Tuple);
     }
-    // Everything else — resolved refs, records, variants,
-    // resources, streams, futures — degrades to Unknown so
-    // callers can fall back gracefully.
+    // Path B Option 1 piece 5 — variant + enum inline syntax.
+    // `variant { case1, case2(u32), case3 }` and
+    // `enum { a, b, c }`. Case order is significant — the
+    // canonical-ABI discriminant is the position within the
+    // brace-delimited list.
+    if let Some(inner) =
+        s.strip_prefix("variant").and_then(|r| trim_braces(r.trim_start()))
+    {
+        return parse_variant_body(inner);
+    }
+    if let Some(inner) =
+        s.strip_prefix("enum").and_then(|r| trim_braces(r.trim_start()))
+    {
+        return parse_enum_body(inner);
+    }
+    // Everything else — resolved refs, records, resources,
+    // streams, futures — degrades to Unknown so callers can
+    // fall back gracefully.
     Some(WitType::Unknown)
+}
+
+/// Strip a `{ ... }` wrapping — returns the inner text.
+fn trim_braces(s: &str) -> Option<&str> {
+    let s = s.trim();
+    let inner = s.strip_prefix('{')?.strip_suffix('}')?;
+    Some(inner.trim())
+}
+
+fn parse_variant_body(inner: &str) -> Option<WitType> {
+    let mut cases = Vec::new();
+    for part in split_top_level(inner, ',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        // Case is either `name` (payloadless) or `name(T)`.
+        if let Some(open) = part.find('(') {
+            let name = part[..open].trim().to_string();
+            let after_open = &part[open + 1..];
+            let payload_str = after_open.strip_suffix(')')?.trim();
+            let payload = if payload_str.is_empty() {
+                None
+            } else {
+                Some(Box::new(parse_type(payload_str)?))
+            };
+            cases.push(VariantCase { name, payload });
+        } else {
+            cases.push(VariantCase {
+                name: part.to_string(),
+                payload: None,
+            });
+        }
+    }
+    Some(WitType::Variant(cases))
+}
+
+fn parse_enum_body(inner: &str) -> Option<WitType> {
+    let cases: Vec<String> = split_top_level(inner, ',')
+        .into_iter()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_string())
+        .collect();
+    Some(WitType::Enum(cases))
 }
 
 fn parse_result_body(inner: &str) -> Option<WitType> {
@@ -411,5 +531,83 @@ mod tests {
         assert!(parse("func(a: u32").is_none());
         // Bad param — no `:` in `name: type`.
         assert!(parse("func(bare)").is_none());
+    }
+
+    // ---- Path B Option 1 piece 5: variant + enum parsing ----
+
+    #[test]
+    fn variant_no_payloads_parses() {
+        let sig = parse(
+            "func(a: variant { one, two, three }) -> u32",
+        )
+        .unwrap();
+        match &sig.params[0] {
+            WitType::Variant(cases) => {
+                assert_eq!(cases.len(), 3);
+                assert_eq!(cases[0].name, "one");
+                assert_eq!(cases[1].name, "two");
+                assert_eq!(cases[2].name, "three");
+                assert!(cases.iter().all(|c| c.payload.is_none()));
+            }
+            other => panic!("expected Variant, got {other:?}"),
+        }
+        assert!(sig.is_fully_known());
+    }
+
+    #[test]
+    fn variant_with_payloads_parses() {
+        let sig = parse(
+            "func(a: variant { none, some(u32), err(string) }) -> u32",
+        )
+        .unwrap();
+        match &sig.params[0] {
+            WitType::Variant(cases) => {
+                assert_eq!(cases.len(), 3);
+                assert_eq!(cases[0].name, "none");
+                assert!(cases[0].payload.is_none());
+                assert_eq!(cases[1].name, "some");
+                assert_eq!(*cases[1].payload.as_deref().unwrap(), WitType::U32);
+                assert_eq!(cases[2].name, "err");
+                assert_eq!(
+                    *cases[2].payload.as_deref().unwrap(),
+                    WitType::String
+                );
+            }
+            other => panic!("expected Variant, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn variant_case_index_lookup() {
+        let sig =
+            parse("func(a: variant { alpha, beta, gamma }) -> u32").unwrap();
+        let ty = &sig.params[0];
+        assert_eq!(ty.variant_case_index("alpha"), Some(0));
+        assert_eq!(ty.variant_case_index("beta"), Some(1));
+        assert_eq!(ty.variant_case_index("gamma"), Some(2));
+        assert_eq!(ty.variant_case_index("delta"), None);
+        // Non-variant types return None.
+        assert_eq!(WitType::U32.variant_case_index("alpha"), None);
+    }
+
+    #[test]
+    fn enum_parses() {
+        let sig = parse("func(a: enum { red, green, blue }) -> u32").unwrap();
+        match &sig.params[0] {
+            WitType::Enum(cases) => {
+                assert_eq!(cases, &["red", "green", "blue"]);
+            }
+            other => panic!("expected Enum, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn enum_case_index_lookup() {
+        let sig = parse("func(a: enum { red, green, blue }) -> u32").unwrap();
+        let ty = &sig.params[0];
+        assert_eq!(ty.enum_case_index("red"), Some(0));
+        assert_eq!(ty.enum_case_index("green"), Some(1));
+        assert_eq!(ty.enum_case_index("blue"), Some(2));
+        assert_eq!(ty.enum_case_index("purple"), None);
     }
 }
