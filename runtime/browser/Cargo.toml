@@ -54,7 +54,6 @@ browser-sdk = [
     "dep:wasm-bindgen",
     "dep:wasm-bindgen-futures",
     "dep:js-sys",
-    "dep:bytes",
 ]
 
 [dependencies]
@@ -70,10 +69,13 @@ async-trait = "0.1"
 wasm-bindgen = { version = "0.2", optional = true }
 wasm-bindgen-futures = { version = "0.4", optional = true }
 js-sys = { version = "0.3", optional = true }
-# Slice 3 (2026-09-27) — sdk_mode helpers accept + return
-# `bytes::Bytes` at the crate boundary to match the wasmos
-# runtime API's ComponentSource / value plumbing.
-bytes = { workspace = true, optional = true }
+
+# Slice 3.7 (2026-09-27) — the Value ↔ byte-frame codec uses
+# `bytes::Bytes` at its boundary; unconditional so its unit
+# tests run on native (wasm-bindgen-test isn't required for
+# the codec to exercise correctly).
+[dependencies.bytes]
+workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }

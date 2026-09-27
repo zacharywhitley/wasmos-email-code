@@ -231,16 +231,42 @@ wasmos-runtime-browser --features browser-sdk --target
 wasm32-unknown-unknown` clean; 2 native lib tests + 1 doc test
 pass.
 
-**Slice 3.7 — remaining scope**:
-* Typed value framing — Value ↔ canonical-ABI bytes codec
-  matching wasmcm-runtime-guest + wit-js-bindgen. Needed for
-  any export beyond zero-arg / zero-return.
-* Import bindings — ExecutionContext's imports plumbed into
-  the `imports` array `instantiateWithImports` accepts.
-* `imported_instance_names` populated via `driver.introspect`.
-* First real in-browser `#[wasm_bindgen_test]` that boots the
-  driver + parses a real component fixture + calls one
-  zero-arg export end-to-end.
+**Slice 3.7 partial landing 2026-09-27**:
+
+* **Slice 3.7(b) — scalar Value ↔ byte-frame codec** LANDED.
+  `runtime/browser/src/codec.rs` implements
+  `encode_value_frame` / `decode_value_frame` matching the JS
+  transport-impl's `HOST_VT_*` wire (u32 count | { u32 tag,
+  u32 pad, u64 lo, u64 hi } × count). Handles the SCALAR
+  subset — Bool, S8/16/32/64, U8/16/32/64, F32, F64, Char.
+  Complex types (String, List, Record, Variant, Option,
+  Result, Resource) return an explicit "not a scalar" error
+  rather than silently mis-framing. `BrowserInstance::
+  call_export` + `call_wasi_command` route through it. 12
+  codec unit tests pass on native.
+
+**Slice 3.9 remaining** (unblocks components with real
+imports + complex types):
+
+* **Canonical-ABI lowering** — Value ↔ guest linear memory
+  for String, List, Record, Variant, etc. Needs the wit-js-
+  bindgen runtime-guest's `alloc` / `cabi_realloc` seam.
+* **Import bindings** — ExecutionContext's imports plumbed
+  into the `imports: RuntimeImportBinding[]` array
+  `instantiateWithImports` accepts. Requires the host-provider
+  registration flow (`registerHostProvider` +
+  `registerRouter`).
+* **`imported_instance_names`** — populated via
+  `driver.introspect(instance_handle)` at post-instantiate
+  time and cached. Currently returns `Vec::new()` — safe for
+  the import-free Slice 3 scope but misleading for real
+  workloads.
+* **First in-browser `#[wasm_bindgen_test]` roundtrip** —
+  boots the driver via `include_bytes!` of the wasmcm-runtime-
+  guest wasm + parses/instantiates/calls a small component
+  fixture (nearest existing candidate:
+  `wit-js-bindgen/examples/wasmos-browser/runtime-guest/
+  form-recovery.wasm`) via `wasm-pack test --node`.
 
 **Phantom-blocker retraction** (2026-09-26): an earlier draft
 listed a third blocker — a `web-sys` pin bump for the

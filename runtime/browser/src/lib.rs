@@ -101,6 +101,12 @@ use wasmos_runtime_api::{
 #[cfg(all(target_arch = "wasm32", feature = "browser-sdk"))]
 mod sdk;
 
+/// Slice 3.7 (2026-09-27) — scalar `Value` ↔ byte-frame codec.
+/// Compiled unconditionally so its unit tests run on native
+/// via `cargo test -p wasmos-runtime-browser` without needing
+/// wasm-pack.
+mod codec;
+
 // Slice 3 (2026-09-27) — Slice-3 real-body sdk-mode helpers.
 // Compiled ONLY on wasm32 under browser-sdk; native check
 // paths skip it. Slice 3.5 wires these into the Runtime trait
@@ -177,11 +183,11 @@ mod bridge {
     use std::any::Any;
 
     use async_trait::async_trait;
-    use bytes::Bytes;
     use wasmos_runtime_api::component::CompiledComponentImpl;
     use wasmos_runtime_api::runtime::InstanceImpl;
     use wasmos_runtime_api::{RuntimeError, RuntimeResult, Value};
 
+    use super::codec;
     use super::sdk::SharedDriver;
     use super::sdk_mode;
 
@@ -233,15 +239,20 @@ mod bridge {
         }
 
         async fn call_wasi_command(&mut self) -> RuntimeResult<Result<(), ()>> {
-            // Slice 3.5 (2026-09-27): route through call_export
-            // with an empty arg frame, ignore the result frame
-            // shape. Real wasip2 Command result decoding needs
-            // canonical-ABI framing (Slice 3.7 arc).
+            // Slice 3.7 (2026-09-27): route through call_export
+            // with an empty arg frame. wasi:cli/run's result is
+            // `result<_, _>` — the guest signals success with
+            // a discriminant slot; Slice 3.9's canonical-ABI
+            // decoder decodes it. For Slice 3.7, we treat any
+            // clean return as Ok(()) — trap surfaces via the
+            // sdk_mode::call_export Err path.
+            let arg_frame = codec::encode_value_frame(&[])
+                .map_err(RuntimeError::msg)?;
             let _ = sdk_mode::call_export(
                 self.driver.as_driver(),
                 self.instance_handle,
                 "wasi:cli/run@0.2.0#run",
-                Bytes::new(),
+                arg_frame,
             )
             .map_err(RuntimeError::msg)?;
             Ok(Ok(()))
@@ -252,37 +263,24 @@ mod bridge {
             name: &str,
             args: &[Value],
         ) -> RuntimeResult<Vec<Value>> {
-            // Slice 3.5 (2026-09-27): only the zero-arg /
-            // zero-return case is exercised. The canonical-ABI
-            // value-frame codec (Value ↔ bytes) is the Slice 3.7
-            // arc — it needs to mirror the wit-js-bindgen
-            // runtime-guest bridge's encoding + wasmcm-runtime's
-            // Value shape. Until then, non-empty args return
-            // an explicit "not-implemented-for-typed-values"
-            // error rather than silently mis-framing.
-            if !args.is_empty() {
-                return Err(RuntimeError::msg(
-                    "wasmos-runtime-browser: typed value framing for \
-                     call_export is a Slice 3.7 follow-on; only \
-                     zero-arg exports are exercised in Slice 3.5",
-                ));
-            }
+            // Slice 3.7 (2026-09-27): scalar arguments and results
+            // encode/decode through the `codec` module's
+            // Value ↔ byte-frame codec (matches the JS
+            // transport-impl's HOST_VT_* wire). Complex types
+            // (String, List, Record, Variant, Option, Result,
+            // Resource) return an explicit "complex-value not
+            // yet supported" error — canonical-ABI lowering into
+            // guest memory is a Slice 3.9+ arc.
+            let arg_frame = codec::encode_value_frame(args)
+                .map_err(RuntimeError::msg)?;
             let result_bytes = sdk_mode::call_export(
                 self.driver.as_driver(),
                 self.instance_handle,
                 name,
-                Bytes::new(),
+                arg_frame,
             )
             .map_err(RuntimeError::msg)?;
-            // Slice 3.5 returns raw result-frame bytes wrapped as
-            // Value::Bytes for the (rare) caller that wants to
-            // inspect the frame directly. Slice 3.7 decodes into
-            // real Value shapes once the codec lands.
-            if result_bytes.is_empty() {
-                Ok(Vec::new())
-            } else {
-                Ok(vec![Value::Bytes(result_bytes.into())])
-            }
+            codec::decode_value_frame(&result_bytes).map_err(RuntimeError::msg)
         }
     }
 }
