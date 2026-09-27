@@ -841,6 +841,251 @@ pub fn wasi_cli_stderr() -> Arc<dyn HostCall> {
 }
 
 // ----------------------------------------------------------------
+// wasi:cli/terminal-{stdin,stdout,stderr} — probe whether stdio is
+// attached to a real terminal. WIT:
+//     get-terminal-stdin: func() -> option<terminal-input>
+//     get-terminal-stdout: func() -> option<terminal-output>
+//     get-terminal-stderr: func() -> option<terminal-output>
+// wamr-cm's stdio is a /dev/null sink today; None is the honest
+// answer. A future slice can grow this to detect real ttys once
+// the Slice-3 streams handler grows real stdio backing.
+// ----------------------------------------------------------------
+
+/// `wasi:cli/terminal-stdin@0.2.x` HostCall — returns `option::none`
+/// (no terminal attached).
+#[derive(Debug, Default)]
+pub struct WasiCliTerminalStdinHost;
+
+impl WasiCliTerminalStdinHost {
+    /// The WIT interface identity this handler satisfies.
+    #[must_use]
+    pub const fn interface_name() -> &'static str {
+        "wasi:cli/terminal-stdin@0.2.0"
+    }
+}
+
+#[async_trait]
+impl HostCall for WasiCliTerminalStdinHost {
+    async fn call(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        method: &str,
+        _args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        match method {
+            "get-terminal-stdin" => Ok(vec![Value::Option(None)]),
+            other => Err(RuntimeError::msg(format!(
+                "wasi:cli/terminal-stdin: unknown method '{other}' \
+                 (known: get-terminal-stdin)"
+            ))),
+        }
+    }
+}
+
+/// `wasi:cli/terminal-stdout@0.2.x` HostCall — returns `option::none`.
+#[derive(Debug, Default)]
+pub struct WasiCliTerminalStdoutHost;
+
+impl WasiCliTerminalStdoutHost {
+    /// The WIT interface identity this handler satisfies.
+    #[must_use]
+    pub const fn interface_name() -> &'static str {
+        "wasi:cli/terminal-stdout@0.2.0"
+    }
+}
+
+#[async_trait]
+impl HostCall for WasiCliTerminalStdoutHost {
+    async fn call(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        method: &str,
+        _args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        match method {
+            "get-terminal-stdout" => Ok(vec![Value::Option(None)]),
+            other => Err(RuntimeError::msg(format!(
+                "wasi:cli/terminal-stdout: unknown method '{other}' \
+                 (known: get-terminal-stdout)"
+            ))),
+        }
+    }
+}
+
+/// `wasi:cli/terminal-stderr@0.2.x` HostCall — returns `option::none`.
+#[derive(Debug, Default)]
+pub struct WasiCliTerminalStderrHost;
+
+impl WasiCliTerminalStderrHost {
+    /// The WIT interface identity this handler satisfies.
+    #[must_use]
+    pub const fn interface_name() -> &'static str {
+        "wasi:cli/terminal-stderr@0.2.0"
+    }
+}
+
+#[async_trait]
+impl HostCall for WasiCliTerminalStderrHost {
+    async fn call(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        method: &str,
+        _args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        match method {
+            "get-terminal-stderr" => Ok(vec![Value::Option(None)]),
+            other => Err(RuntimeError::msg(format!(
+                "wasi:cli/terminal-stderr: unknown method '{other}' \
+                 (known: get-terminal-stderr)"
+            ))),
+        }
+    }
+}
+
+/// Boxed-Arc factory for [`WasiCliTerminalStdinHost`].
+#[must_use]
+pub fn wasi_cli_terminal_stdin() -> Arc<dyn HostCall> {
+    Arc::new(WasiCliTerminalStdinHost)
+}
+
+/// Boxed-Arc factory for [`WasiCliTerminalStdoutHost`].
+#[must_use]
+pub fn wasi_cli_terminal_stdout() -> Arc<dyn HostCall> {
+    Arc::new(WasiCliTerminalStdoutHost)
+}
+
+/// Boxed-Arc factory for [`WasiCliTerminalStderrHost`].
+#[must_use]
+pub fn wasi_cli_terminal_stderr() -> Arc<dyn HostCall> {
+    Arc::new(WasiCliTerminalStderrHost)
+}
+
+// ----------------------------------------------------------------
+// wasi:filesystem/preopens — the guest asks for the initial
+// directory preopens. WIT:
+//     get-directories: func() -> list<tuple<descriptor, string>>
+// wamr-cm's `WasiEnvironment` carries `preopens` but the actual
+// filesystem/types::descriptor resource isn't wired yet — return
+// an empty list so a guest that only PROBES for preopens
+// (common pattern in wasi-preview1-adapter's initialize path)
+// gets a clean answer. A future slice can grow this once
+// filesystem/types is real.
+// ----------------------------------------------------------------
+
+/// `wasi:filesystem/preopens@0.2.x` HostCall — returns an empty
+/// preopen list. Sufficient for `wasi-preview1-adapter` guests
+/// whose `_initialize` path just probes for FDs.
+#[derive(Debug, Default)]
+pub struct WasiFilesystemPreopensHost;
+
+impl WasiFilesystemPreopensHost {
+    /// The WIT interface identity this handler satisfies.
+    #[must_use]
+    pub const fn interface_name() -> &'static str {
+        "wasi:filesystem/preopens@0.2.0"
+    }
+}
+
+#[async_trait]
+impl HostCall for WasiFilesystemPreopensHost {
+    async fn call(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        method: &str,
+        _args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        match method {
+            "get-directories" => Ok(vec![Value::List(Vec::new())]),
+            other => Err(RuntimeError::msg(format!(
+                "wasi:filesystem/preopens: unknown method '{other}' \
+                 (known: get-directories)"
+            ))),
+        }
+    }
+}
+
+/// Boxed-Arc factory for [`WasiFilesystemPreopensHost`].
+#[must_use]
+pub fn wasi_filesystem_preopens() -> Arc<dyn HostCall> {
+    Arc::new(WasiFilesystemPreopensHost)
+}
+
+// ----------------------------------------------------------------
+// wasi:io/poll — poll a list of pollables. WIT:
+//     poll: func(pollables: list<borrow<pollable>>) -> list<u32>
+// Returns the indices (into the input list) of pollables that
+// are ready. Slice 6 body: report ALL pollables as ready
+// (indices 0..N), so a guest that polls once and dispatches on
+// ready pollables always makes progress. This matches wamrx's
+// non-blocking posture; a future slice can integrate real event
+// signaling once a workload needs it.
+// ----------------------------------------------------------------
+
+/// `wasi:io/poll@0.2.x` HostCall — reports every pollable as ready.
+///
+/// The pollable resource itself is not minted by this handler — a
+/// guest obtains pollables from `output-stream.subscribe` etc.
+/// (currently trapped by the Slice-3 streams handler). Slice 6's
+/// `poll` implementation is only reachable when a caller supplies
+/// pollables from a different source.
+#[derive(Debug, Default)]
+pub struct WasiIoPollHost;
+
+impl WasiIoPollHost {
+    /// The WIT interface identity this handler satisfies.
+    #[must_use]
+    pub const fn interface_name() -> &'static str {
+        "wasi:io/poll@0.2.0"
+    }
+}
+
+#[async_trait]
+impl HostCall for WasiIoPollHost {
+    async fn call(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        method: &str,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        match method {
+            "poll" => {
+                let n = match args.first() {
+                    Some(Value::List(items)) => items.len(),
+                    Some(other) => {
+                        return Err(RuntimeError::msg(format!(
+                            "wasi:io/poll.poll: arg #0 expected list<borrow<pollable>>, \
+                             got {other:?}"
+                        )));
+                    }
+                    None => {
+                        return Err(RuntimeError::msg(
+                            "wasi:io/poll.poll: expected 1 arg (list of pollables), got 0",
+                        ));
+                    }
+                };
+                // Report every pollable as ready. Guest can then
+                // dispatch on all of them; if none actually is,
+                // the guest's read attempt still traps in the
+                // underlying stream handler.
+                let ready: Vec<Value> = (0u32..u32::try_from(n).unwrap_or(u32::MAX))
+                    .map(Value::U32)
+                    .collect();
+                Ok(vec![Value::List(ready)])
+            }
+            other => Err(RuntimeError::msg(format!(
+                "wasi:io/poll: unknown method '{other}' (known: poll)"
+            ))),
+        }
+    }
+}
+
+/// Boxed-Arc factory for [`WasiIoPollHost`].
+#[must_use]
+pub fn wasi_io_poll() -> Arc<dyn HostCall> {
+    Arc::new(WasiIoPollHost)
+}
+
+// ----------------------------------------------------------------
 // default_wasi_imports — one-call convenience that bundles every
 // Slice 1/2 handler into a HostImports bag ready to pass to
 // ExecutionContext::with_host_imports.
@@ -862,11 +1107,14 @@ pub fn wasi_cli_stderr() -> Arc<dyn HostCall> {
 /// (§A1b Slice 3 — read side + subscribe trap),
 /// `wasi:cli/{stdin,stdout,stderr}` (§A1b Slice 4 — mint stream
 /// resources via ctx.new_host_resource that flow into the Slice-3
-/// streams handler).
+/// streams handler), `wasi:cli/{terminal-stdin,terminal-stdout,
+/// terminal-stderr}` + `wasi:filesystem/preopens` +
+/// `wasi:io/poll` (§A1b Slice 6 — no-terminal probe + empty-
+/// preopen-list + report-all-ready poll body).
 ///
 /// Not yet included (added slice-by-slice as consumer workloads
-/// exercise them): `wasi:filesystem/*`, `wasi:sockets/*`,
-/// `wasi:http/*`, `wasi:io/poll`.
+/// exercise them): `wasi:filesystem/types` (real descriptor
+/// resource with 30+ methods), `wasi:sockets/*`, `wasi:http/*`.
 #[must_use]
 pub fn default_wasi_imports(env: &WasiEnvironment) -> HostImports {
     HostImports::new()
@@ -896,6 +1144,23 @@ pub fn default_wasi_imports(env: &WasiEnvironment) -> HostImports {
         .register(WasiCliStdinHost::interface_name(), wasi_cli_stdin())
         .register(WasiCliStdoutHost::interface_name(), wasi_cli_stdout())
         .register(WasiCliStderrHost::interface_name(), wasi_cli_stderr())
+        .register(
+            WasiCliTerminalStdinHost::interface_name(),
+            wasi_cli_terminal_stdin(),
+        )
+        .register(
+            WasiCliTerminalStdoutHost::interface_name(),
+            wasi_cli_terminal_stdout(),
+        )
+        .register(
+            WasiCliTerminalStderrHost::interface_name(),
+            wasi_cli_terminal_stderr(),
+        )
+        .register(
+            WasiFilesystemPreopensHost::interface_name(),
+            wasi_filesystem_preopens(),
+        )
+        .register(WasiIoPollHost::interface_name(), wasi_io_poll())
 }
 
 /// Strip the trailing `@x.y.z` version suffix from a WIT interface
@@ -953,6 +1218,11 @@ pub fn default_wasi_import_for(
         "wasi:cli/stdin" => Some(wasi_cli_stdin()),
         "wasi:cli/stdout" => Some(wasi_cli_stdout()),
         "wasi:cli/stderr" => Some(wasi_cli_stderr()),
+        "wasi:cli/terminal-stdin" => Some(wasi_cli_terminal_stdin()),
+        "wasi:cli/terminal-stdout" => Some(wasi_cli_terminal_stdout()),
+        "wasi:cli/terminal-stderr" => Some(wasi_cli_terminal_stderr()),
+        "wasi:filesystem/preopens" => Some(wasi_filesystem_preopens()),
+        "wasi:io/poll" => Some(wasi_io_poll()),
         _ => None,
     }
 }
@@ -1670,6 +1940,123 @@ mod tests {
         assert!(result.is_err(), "unknown method must fail");
     }
 
+    // ---- wasi:cli/terminal-* (Slice 6) ----
+
+    #[test]
+    fn terminal_stdin_returns_none_option() {
+        let host = WasiCliTerminalStdinHost;
+        let result =
+            call_generic(&host, "get-terminal-stdin", vec![]).expect("get-terminal-stdin");
+        assert!(matches!(&result[0], Value::Option(None)));
+    }
+
+    #[test]
+    fn terminal_stdout_returns_none_option() {
+        let host = WasiCliTerminalStdoutHost;
+        let result =
+            call_generic(&host, "get-terminal-stdout", vec![]).expect("get-terminal-stdout");
+        assert!(matches!(&result[0], Value::Option(None)));
+    }
+
+    #[test]
+    fn terminal_stderr_returns_none_option() {
+        let host = WasiCliTerminalStderrHost;
+        let result =
+            call_generic(&host, "get-terminal-stderr", vec![]).expect("get-terminal-stderr");
+        assert!(matches!(&result[0], Value::Option(None)));
+    }
+
+    #[test]
+    fn terminal_interface_names_match_wit_canonical() {
+        assert_eq!(
+            WasiCliTerminalStdinHost::interface_name(),
+            "wasi:cli/terminal-stdin@0.2.0"
+        );
+        assert_eq!(
+            WasiCliTerminalStdoutHost::interface_name(),
+            "wasi:cli/terminal-stdout@0.2.0"
+        );
+        assert_eq!(
+            WasiCliTerminalStderrHost::interface_name(),
+            "wasi:cli/terminal-stderr@0.2.0"
+        );
+    }
+
+    // ---- wasi:filesystem/preopens (Slice 6) ----
+
+    #[test]
+    fn filesystem_preopens_returns_empty_list() {
+        let host = WasiFilesystemPreopensHost;
+        let result =
+            call_generic(&host, "get-directories", vec![]).expect("get-directories");
+        match &result[0] {
+            Value::List(items) => assert!(items.is_empty()),
+            other => panic!("expected List, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn filesystem_preopens_rejects_unknown_method() {
+        let host = WasiFilesystemPreopensHost;
+        let err = call_generic(&host, "not-real", vec![]).expect_err("unknown method");
+        assert!(err.to_string().contains("unknown method"));
+    }
+
+    // ---- wasi:io/poll (Slice 6) ----
+
+    #[test]
+    fn io_poll_empty_input_returns_empty_ready_list() {
+        let host = WasiIoPollHost;
+        let result =
+            call_generic(&host, "poll", vec![Value::List(Vec::new())]).expect("poll");
+        match &result[0] {
+            Value::List(items) => assert!(items.is_empty()),
+            other => panic!("expected List, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn io_poll_reports_all_pollables_ready() {
+        let host = WasiIoPollHost;
+        // 3 pollables (Resource values as stubs).
+        let pollables = Value::List(vec![
+            Value::Resource {
+                store_id: 1,
+                handle_id: 0,
+            },
+            Value::Resource {
+                store_id: 1,
+                handle_id: 1,
+            },
+            Value::Resource {
+                store_id: 1,
+                handle_id: 2,
+            },
+        ]);
+        let result = call_generic(&host, "poll", vec![pollables]).expect("poll");
+        match &result[0] {
+            Value::List(items) => {
+                let indices: Vec<u32> = items
+                    .iter()
+                    .map(|v| match v {
+                        Value::U32(n) => *n,
+                        other => panic!("expected U32, got {other:?}"),
+                    })
+                    .collect();
+                assert_eq!(indices, vec![0, 1, 2]);
+            }
+            other => panic!("expected List, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn io_poll_rejects_non_list_arg() {
+        let host = WasiIoPollHost;
+        let err = call_generic(&host, "poll", vec![Value::U32(3)])
+            .expect_err("non-list arg must fail");
+        assert!(err.to_string().contains("expected list"));
+    }
+
     // ---- wasi:io/streams split_method continued ----
 
     #[test]
@@ -1739,16 +2126,23 @@ mod tests {
         assert!(default_wasi_import_for("wasi:cli/stdin@0.2.6", &env).is_some());
         assert!(default_wasi_import_for("wasi:cli/stdout@0.2.6", &env).is_some());
         assert!(default_wasi_import_for("wasi:cli/stderr@0.2.6", &env).is_some());
+        // Slice 6 — wasi:cli/terminal-*, wasi:filesystem/preopens,
+        // wasi:io/poll.
+        assert!(default_wasi_import_for("wasi:cli/terminal-stdin@0.2.6", &env).is_some());
+        assert!(default_wasi_import_for("wasi:cli/terminal-stdout@0.2.6", &env).is_some());
+        assert!(default_wasi_import_for("wasi:cli/terminal-stderr@0.2.6", &env).is_some());
+        assert!(default_wasi_import_for("wasi:filesystem/preopens@0.2.6", &env).is_some());
+        assert!(default_wasi_import_for("wasi:io/poll@0.2.6", &env).is_some());
     }
 
     #[test]
     fn default_wasi_import_for_returns_none_for_unimplemented_wasi() {
         let env = WasiEnvironment::sandboxed();
         // Not yet natively implemented — larger surfaces beyond
-        // Slices 2/3/4.
+        // Slices 2/3/4/6.
         assert!(default_wasi_import_for("wasi:filesystem/types@0.2.6", &env).is_none());
-        assert!(default_wasi_import_for("wasi:io/poll@0.2.6", &env).is_none());
         assert!(default_wasi_import_for("wasi:sockets/tcp@0.2.6", &env).is_none());
+        assert!(default_wasi_import_for("wasi:http/types@0.2.6", &env).is_none());
     }
 
     #[test]

@@ -292,8 +292,19 @@ Slice 1 splits into two sub-slices:
   translate memory across the boundary) is its own arc; this
   slice reactivates when it lands.
 
-- **Slice 6+ — `wasi:filesystem/*`, `wasi:sockets/*`, `wasi:http/*`,
-  `wasi:io/poll`.** Land as consumer workloads exercise them. Each
+- **Slice 6 — trap-stub replacements landed 2026-09-26 (`?`).**
+  Filled in `wasi:cli/terminal-{stdin,stdout,stderr}` (three
+  `get-terminal-*: func() -> option<terminal-*>` handlers that
+  return `option::none` — no terminal attached),
+  `wasi:filesystem/preopens` (`get-directories: func() -> list<...>`
+  returns empty list), and `wasi:io/poll` (`poll: func(list<...>) -> list<u32>`
+  returns 0..N for all pollables ready). These replace the
+  A1a-Slice-3a auto-inject trap-stubs for the vtpm-wasm import
+  set. 9 unit tests. Registered in `default_wasi_imports` and
+  `default_wasi_import_for`.
+
+- **Slice 6+ (remaining) — `wasi:filesystem/types`, `wasi:sockets/*`,
+  `wasi:http/*`.** Land as consumer workloads exercise them. Each
   interface is 1-3 days of dispatcher work + smallish surface.
   Order-of-attack heuristic: whichever unblocks the highest-value
   consumer smoke first.
