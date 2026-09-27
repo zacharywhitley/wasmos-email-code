@@ -338,6 +338,49 @@ what a simple HTTP/JSON workload needs. When a workload
 does justify more, Option 1 (full reuse) is the right
 long-term direction — reimplementing in codec.rs would
 duplicate wasmcm-canonical's tested logic.
+
+**Path B 3.9 Option 1 started 2026-09-27** (though the
+recommendation above says "for now" — the user directed
+"do #1", so the arc is in motion). Two pieces landed:
+
+* **First piece — Value ↔ ComponentValue converter**
+  (`0382ccbc6`). `runtime/browser/src/value_convert.rs`
+  bidirectionally maps all 12 scalar arms + String / Bytes /
+  Unit / List / Record / Tuple / Variant / Enum / Option /
+  Result / Flags / Resource between `wasmos-runtime-api::Value`
+  and `wasmcm-canonical::ComponentValue`. Gaps flagged loudly
+  (Map, FixedLengthList, ErrorContext, Future, Stream return
+  explicit errors). `case_index` on Enum/Variant set to 0
+  awaiting WIT type context. 12 host-side unit tests.
+
+* **Second piece — introspect manifest wiring** (`d3f565ede`).
+  `runtime/browser/src/manifest.rs` parses the JS
+  `ComponentIntrospection` object via `js_sys::Reflect` into
+  Rust structs. `BrowserRuntime::instantiate` now calls
+  `driver.introspect(instance_handle)`, caches the full
+  `ComponentManifest` on the resulting `BrowserInstance`, and
+  populates the `CompiledComponent::imported_instance_names`
+  lazy cache. Closes Slice 3.7(a) — imported instance names
+  now come from the real WIT manifest, not `Vec::new()`.
+
+**Option 1 remaining pieces** (each roughly a session):
+
+* **Third — thread WIT signatures into call_export.** The
+  manifest's `signature: string` is a printable WIT string
+  (e.g. `"func() -> u32"`). Either parse the WIT syntax to
+  a `wasmcm-ir::FuncType`, or switch the wit-js-bindgen
+  emit_json path to produce structured type info. The
+  parsed signature drives which `Value::X` arms to expect at
+  encode + which to lift back at decode.
+* **Fourth — wire wasmcm-canonical's flat_lift/flat_lower**
+  into `BrowserInstance::call_export`, replacing codec.rs's
+  scalar+String encoder for typed calls. Uses
+  `mem::store_string` / `store_list` / `flat_lower_record`
+  from the wasmcm-canonical crate.
+* **Fifth — `case_index` computation** from the WIT
+  variant/enum type at lower time.
+* **Sixth — in-browser wasm_bindgen_test** exercising a
+  component with a strings-and-records signature end-to-end.
 * **Import bindings** — ExecutionContext's imports plumbed
   into the `imports: RuntimeImportBinding[]` array
   `instantiateWithImports` accepts. Requires the host-provider
