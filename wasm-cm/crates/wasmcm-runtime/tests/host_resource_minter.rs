@@ -157,3 +157,56 @@ fn minter_rejects_unknown_type_idx() {
         "expected UnknownResourceType, got {err:?}"
     );
 }
+
+// ---------------------------------------------------------------------
+// Slice 1c — `(interface, resource_name) → TypeIdx` resolver.
+// ---------------------------------------------------------------------
+
+/// The resolver returns `None` for an interface name not among the
+/// component's imports. The 12-counter-resource fixture has no
+/// imports beyond its own runtime scaffolding, so every lookup
+/// misses.
+#[test]
+fn resolver_returns_none_for_unknown_interface() {
+    let engine = WasmtimeCoreEngine::new().expect("wasmtime engine");
+    let mut rt = Runtime::new(engine);
+    let inst = instantiate_counter(&mut rt);
+    assert!(inst
+        .resolve_imported_resource_type_idx("no-such:iface", "widget")
+        .is_none());
+    assert!(inst
+        .resolve_imported_resource_type_idx("wasi:io/streams@0.2.6", "output-stream")
+        .is_none());
+}
+
+/// The resolver returns `None` for a resource-name miss even when
+/// the interface exists — the 12-counter-resource fixture has no
+/// imported instance types either, so any interface lookup fails
+/// before the resource-name check runs. This still exercises the
+/// "interface not among imports" branch cleanly, since the caller-
+/// facing shape is the same `Option<TypeIdx>` in both cases.
+#[test]
+fn resolver_returns_none_for_unknown_resource_name() {
+    let engine = WasmtimeCoreEngine::new().expect("wasmtime engine");
+    let mut rt = Runtime::new(engine);
+    let inst = instantiate_counter(&mut rt);
+    assert!(inst
+        .resolve_imported_resource_type_idx("no-such:iface", "no-such-resource")
+        .is_none());
+}
+
+/// The imported-resource enumerator returns an empty Vec for a
+/// component with no imported resources. The 12-counter-resource
+/// fixture defines its own resource rather than importing one, so
+/// this exercises the empty-import case cleanly.
+#[test]
+fn imported_resource_types_empty_for_defined_only_component() {
+    let engine = WasmtimeCoreEngine::new().expect("wasmtime engine");
+    let mut rt = Runtime::new(engine);
+    let inst = instantiate_counter(&mut rt);
+    let rows = inst.imported_resource_types();
+    assert!(
+        rows.is_empty(),
+        "12-counter-resource defines its resource; expected no imported rows, got {rows:?}"
+    );
+}

@@ -176,19 +176,39 @@ Slice 1 splits into two sub-slices:
   build `WamrCmHostCallCtx::with_minter(m)` (falling back to
   `WamrCmHostCallCtx::stateless()` for the empty-imports fast
   path).
-  **Deferred to Slice 1c** (the follow-on that unblocks the
-  `HostCallCtxImpl::new_host_resource` trait method): resolve
-  `(interface_name, resource_name)` → `TypeIdx` at
-  instantiate-time by walking the component IR's imported
-  interfaces. Currently `new_host_resource` still surfaces
-  `CapabilityUnavailable` but with a `wamr-cm:host-resource-
-  by-name:*` capability tag (rather than the pre-Slice-1b
-  `wamr-cm:host-resource:*` tag) so a consumer that hits it can
-  see the plumbing IS in place but the name-lookup is the
-  remaining last-mile piece. The minter itself is fully wired
-  and callable via its own public methods; a HostCall handler
-  with a pre-resolved TypeIdx CAN mint through it today (Slice
-  1a's public API + Slice 1b's minter threading are both live).
+
+- **Slice 1c — end-to-end wiring of the ctx trait methods.**
+  **LANDED 2026-09-26** in two parts.
+  **Part 1 (wasmcm-runtime):**
+  `RuntimeInstance::resolve_imported_resource_type_idx(iface,
+  res)` → `Option<TypeIdx>` walks `types_by_idx` for entries
+  resolving to `ResourceSlot::Imported { source_import,
+  source_name }` that match the caller's names.
+  `RuntimeInstance::imported_resource_types()` →
+  `Vec<(String, String, TypeIdx)>` enumerates every imported
+  resource once, dedupes multi-alias imports of the same host
+  resource, and hands consumers a BTreeMap-ready enumeration.
+  **Part 2 (wamr-cm):** a `ResourceCtx` bundle
+  (`HostResourceMinter` + `Arc<BTreeMap<(String,String),TypeIdx>>`
+  + `store_id: u64`) replaces the raw `MinterSlot` in the SDK.
+  `Cmd::Instantiate` builds the name→TypeIdx map from
+  `inst.imported_resource_types()` once at instantiate-time and
+  stashes the bundle in the slot; each dispatch closure clones
+  the bundle at guest-call time to build
+  `WamrCmHostCallCtx::with_resources(rc)`.
+  `WamrCmHostCallCtx::new_host_resource` now resolves the
+  `(interface, resource)` tuple, mints via
+  `minter.new_own(type_idx, rep as u64)`, and encodes the
+  resulting `(TypeIdx, ResourceHandle)` pair into the
+  `handle_id: u64` slot of `Value::Resource { store_id, handle_id }`
+  (high 32 bits = TypeIdx, low 32 bits = handle). `resource_rep`
+  decodes back, checks `store_id` matches THIS ctx's (rejecting
+  cross-store handles), and queries the rep via the minter —
+  clean round-trip end-to-end for scalar u32 reps.
+  Not in Slice 1c: u64 reps that don't fit in u32 (the trait
+  shape's `resource_rep -> RuntimeResult<u32>` caps to u32).
+  A caller that needs full u64 reps can still call
+  `HostResourceMinter::rep` directly on a pre-resolved TypeIdx.
 
 - **Slice 2 — `wasi:io/error@0.2.x`.** Smallest resource-carrying
   WASI interface. WIT:
@@ -265,7 +285,7 @@ Slice 1 splits into two sub-slices:
 - Slice 1b: 1-2 days (wamr-cm side wiring; the ctx has to
   survive the mpsc hop). **LANDED 2026-09-26.**
 - Slice 1c: half a day (name → TypeIdx resolver + wire trait
-  methods to it).
+  methods to it). **LANDED 2026-09-26.**
 - Slice 2: half a day (small).
 - Slice 3: 2-3 days (io/streams is the biggest single interface).
 - Slice 4: 1-2 days (three thin wrappers over Slice 3).

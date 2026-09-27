@@ -12,6 +12,9 @@
 //! shared registry — that Session-14 invariant is preserved
 //! unchanged by the split.
 
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
 use wasmcm_canonical::ResourceHandle;
 use wasmcm_host_api::{HostEngine, Value};
 use wasmcm_ir::TypeIdx;
@@ -300,5 +303,137 @@ impl RuntimeInstance {
     #[must_use]
     pub fn host_resource_minter(&self) -> crate::HostResourceMinter {
         self.resources.to_minter()
+    }
+
+    /// Roadmap-post-second-adapter §A1b resource-plumbing arc Slice
+    /// 1c (2026-09-26) — resolve `(interface_name, resource_name)`
+    /// to the component-level [`TypeIdx`] the runtime's resource
+    /// tables key on.
+    ///
+    /// Walks this instance's `component.imports` for the interface
+    /// whose extern name matches `interface_name`, then scans
+    /// `component.types_by_idx` for an entry that resolves to
+    /// [`crate::resource_slot::ResourceSlot::Imported`] with a
+    /// matching `(source_import, source_name)` — that entry's
+    /// ordinal is the answer.
+    ///
+    /// Returns `None` when:
+    /// - no import has the given name;
+    /// - the import isn't an [`wasmcm_ir::ExternType::Instance`]
+    ///   whose instance-type body exports a resource with the
+    ///   given name;
+    /// - or when the interface's resource is a `Defined` (in-
+    ///   component) resource rather than an imported one — this
+    ///   resolver targets the classic host-imported-resource shape
+    ///   (WASI stdio / io / filesystem).
+    ///
+    /// # Usage
+    ///
+    /// Consumers pair this with [`crate::HostResourceMinter`] to
+    /// service `HostCallCtxImpl::new_host_resource(interface,
+    /// resource_name, rep)` end-to-end:
+    ///
+    /// ```ignore
+    /// let type_idx = instance
+    ///     .resolve_imported_resource_type_idx("wasi:io/streams@0.2.6", "output-stream")
+    ///     .ok_or_else(|| /* CapabilityUnavailable */)?;
+    /// let handle = minter.new_own(type_idx, rep as u64)?;
+    /// ```
+    #[must_use]
+    pub fn resolve_imported_resource_type_idx(
+        &self,
+        interface_name: &str,
+        resource_name: &str,
+    ) -> Option<TypeIdx> {
+        use crate::resource_slot::{resolve_resource_slot, ResourceSlot};
+        let target_import_idx = self
+            .component
+            .imports
+            .iter()
+            .position(|imp| imp.name.name.as_ref() == interface_name)?;
+        #[allow(clippy::cast_possible_truncation)]
+        let target_import_idx = target_import_idx as u32;
+        for i in 0..self.component.types_by_idx.len() {
+            #[allow(clippy::cast_possible_truncation)]
+            let ty_idx = TypeIdx(i as u32);
+            let Some(ResourceSlot::Imported {
+                source_import,
+                source_name,
+            }) = resolve_resource_slot(&self.component, ty_idx)
+            else {
+                continue;
+            };
+            if source_import != target_import_idx {
+                continue;
+            }
+            let Some(name_str) = self.component.strings.get(source_name) else {
+                continue;
+            };
+            if name_str == resource_name {
+                return Some(ty_idx);
+            }
+        }
+        None
+    }
+
+    /// Roadmap-post-second-adapter §A1b resource-plumbing arc Slice
+    /// 1c — enumerate every imported resource this component names
+    /// as `(interface_name, resource_name, TypeIdx)` triples.
+    ///
+    /// Consumers use this at instantiate-time to pre-build a
+    /// `BTreeMap<(String, String), TypeIdx>` so a
+    /// `HostCallCtxImpl::new_host_resource(interface, resource_name,
+    /// rep)` call can look up the TypeIdx in O(log n) without
+    /// re-walking `types_by_idx` per invocation. wamr-cm's dispatch
+    /// closure captures the pre-built map + a
+    /// [`crate::HostResourceMinter`] clone and uses both to service
+    /// the trait method.
+    ///
+    /// Only [`crate::resource_slot::ResourceSlot::Imported`] entries
+    /// are returned — the `Defined` case (component-declared
+    /// resources) isn't relevant to the host-imported-resource
+    /// shape this resolver targets. Multiple `types_by_idx` entries
+    /// that alias the same host resource yield distinct triples
+    /// with the same `(interface_name, resource_name)` pair; the
+    /// caller's BTreeMap will collapse them because
+    /// `resolve_imported_resource_type_idx` returns the FIRST match
+    /// in wire order and both aliases resolve to the same underlying
+    /// [`crate::resource_slot::ResourceSlot::Imported`] key.
+    #[must_use]
+    pub fn imported_resource_types(
+        &self,
+    ) -> Vec<(String, String, TypeIdx)> {
+        use crate::resource_slot::{resolve_resource_slot, ResourceSlot};
+        let mut out: Vec<(String, String, TypeIdx)> = Vec::new();
+        let mut seen: alloc::collections::BTreeSet<(u32, u32)> =
+            alloc::collections::BTreeSet::new();
+        for i in 0..self.component.types_by_idx.len() {
+            #[allow(clippy::cast_possible_truncation)]
+            let ty_idx = TypeIdx(i as u32);
+            let Some(ResourceSlot::Imported {
+                source_import,
+                source_name,
+            }) = resolve_resource_slot(&self.component, ty_idx)
+            else {
+                continue;
+            };
+            // Dedupe by (source_import, source_name.0) — multiple
+            // aliases to the same host resource collapse to one row.
+            if !seen.insert((source_import, source_name.0)) {
+                continue;
+            }
+            let Some(imp) = self.component.imports.get(source_import as usize) else {
+                continue;
+            };
+            let Some(name_str) = self.component.strings.get(source_name) else {
+                continue;
+            };
+            out.push((
+                imp.name.name.to_string(),
+                name_str.to_string(),
+                ty_idx,
+            ));
+        }
+        out
     }
 }

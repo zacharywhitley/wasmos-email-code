@@ -487,16 +487,58 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
                                     inner
                                         .instantiate_with_imports(ir, imports_map)
                                         .map(|inst| {
-                                            // Slice 1b: minter is
-                                            // now knowable — install
-                                            // into the slot so
-                                            // dispatch closures see
-                                            // it at first
-                                            // guest-call time.
+                                            // Slice 1b + 1c: build
+                                            // the ResourceCtx and
+                                            // install into the slot
+                                            // so dispatch closures
+                                            // see it at first
+                                            // guest-call time. The
+                                            // name→TypeIdx map is
+                                            // built once here by
+                                            // walking the component's
+                                            // imported resource
+                                            // types; dispatch
+                                            // closures then look up
+                                            // by (interface,
+                                            // resource_name) tuple in
+                                            // O(log n) per call.
+                                            let mut type_idx_map:
+                                                std::collections::BTreeMap<
+                                                    (String, String),
+                                                    wasmcm_ir::TypeIdx,
+                                                > = std::collections::BTreeMap::new();
+                                            for (iface, res, ty) in inst.imported_resource_types() {
+                                                type_idx_map.insert((iface, res), ty);
+                                            }
+                                            let id = next_instance_id;
+                                            next_instance_id += 1;
+                                            let resource_ctx =
+                                                crate::host_ctx::ResourceCtx {
+                                                    minter: inst.host_resource_minter(),
+                                                    type_idx_map: Arc::new(type_idx_map),
+                                                    // Stable per-
+                                                    // instance store id
+                                                    // = instance id +
+                                                    // 1 (avoid 0 which
+                                                    // is the "unset"
+                                                    // sentinel a
+                                                    // future adapter
+                                                    // might collide
+                                                    // against). Any
+                                                    // Value::Resource
+                                                    // this ctx emits
+                                                    // carries this id;
+                                                    // resource_rep on
+                                                    // return-path
+                                                    // rejects
+                                                    // cross-store
+                                                    // handles.
+                                                    store_id: u64::from(id) + 1,
+                                                };
                                             *minter_slot
                                                 .lock()
                                                 .expect("minter_slot lock (install)")
-                                                = Some(inst.host_resource_minter());
+                                                = Some(resource_ctx);
                                             // Wrap the raw
                                             // RuntimeInstance in the
                                             // provider's
@@ -507,8 +549,6 @@ fn worker_loop(mut runtime: WamrPortableRuntime, rx: mpsc::Receiver<Cmd>) {
                                             // path as the empty-bag
                                             // route.
                                             let handle = wrap_runtime_instance(inst);
-                                            let id = next_instance_id;
-                                            next_instance_id += 1;
                                             instances.insert(id, handle);
                                             id
                                         })
@@ -767,17 +807,18 @@ pub(crate) fn translate_wasi_env(env: &WasiEnvironment) -> WasiCtx {
 /// `HostProviderId` newtypes in favour of the internal
 /// `wasmcm_runtime::{HostCallbackDispatch, HostProviderId,
 /// ImportedInstance}` shapes.
-/// Roadmap-post-second-adapter §A1b Slice 1b — the shared slot that
-/// carries the enclosing `RuntimeInstance`'s
-/// [`wasmcm_runtime::HostResourceMinter`] through the dispatch
-/// closures. The Cmd::Instantiate handler creates a fresh slot per
-/// instance, hands a clone to each dispatch closure, then installs
-/// the minter into the slot after `instantiate_with_imports`
-/// returns (the RuntimeInstance whose minter goes in the slot doesn't
-/// exist yet at closure-construction time — the slot bridges the
+/// Roadmap-post-second-adapter §A1b Slice 1b + 1c — the shared slot
+/// that carries the enclosing `RuntimeInstance`'s
+/// [`crate::host_ctx::ResourceCtx`] bundle (minter + name→TypeIdx
+/// map + store_id) through the dispatch closures. The
+/// Cmd::Instantiate handler creates a fresh slot per instance, hands
+/// a clone to each dispatch closure, then installs the bundle into
+/// the slot after `instantiate_with_imports` returns (the
+/// RuntimeInstance whose minter/map go in the slot doesn't exist
+/// yet at closure-construction time — the slot bridges the
 /// chicken-and-egg).
 pub(crate) type MinterSlot =
-    Arc<std::sync::Mutex<Option<wasmcm_runtime::HostResourceMinter>>>;
+    Arc<std::sync::Mutex<Option<crate::host_ctx::ResourceCtx>>>;
 
 fn build_wasmcm_import_map(
     host_imports: &[(String, Arc<dyn HostCall>)],
@@ -919,7 +960,7 @@ fn build_wasmcm_dispatch(
             let handle_ref = tokio_handle.clone();
             let call_result: RuntimeResult<Vec<Value>> = handle_ref.block_on(async move {
                 let mut ctx_impl = match minter_snapshot {
-                    Some(m) => WamrCmHostCallCtx::with_minter(m),
+                    Some(rc) => WamrCmHostCallCtx::with_resources(rc),
                     None => WamrCmHostCallCtx::stateless(),
                 };
                 let mut ctx = HostCallContext::new(&mut ctx_impl);
