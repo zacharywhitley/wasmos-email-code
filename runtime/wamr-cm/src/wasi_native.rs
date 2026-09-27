@@ -175,20 +175,29 @@ impl HostCall for WasiCliExitHost {
     ) -> RuntimeResult<Vec<Value>> {
         match method {
             "exit" => {
-                // The WIT sig is `exit(status: result)`. The guest
-                // passes Value::Result(Ok/Err). Interpret the arm as
-                // the exit code.
-                let status_msg = match args.first() {
-                    Some(Value::Result(Ok(_))) => "wasi:cli/exit(Ok)",
-                    Some(Value::Result(Err(_))) => "wasi:cli/exit(Err)",
+                // The WIT sig is `exit(status: result<_, _>)`. The
+                // guest passes `Value::Result(Ok(_))` for a clean
+                // exit and `Value::Result(Err(_))` for a failure
+                // exit — the standard wasi:cli convention.
+                //
+                // Slice 9 (2026-09-27): surface as
+                // `RuntimeError::WasiExit(code)` so consumers can
+                // pattern-match on the clean-exit taxonomy (matches
+                // the wasmtime-wasi surface). Exit code convention:
+                // Ok → 0, Err → 1. `RuntimeError::WasiExit(0)` is a
+                // NORMAL termination, distinguishable from a real
+                // trap.
+                let code: i32 = match args.first() {
+                    Some(Value::Result(Ok(_))) => 0,
+                    Some(Value::Result(Err(_))) => 1,
+                    None => 0, // no-arg exit — treat as clean
                     Some(other) => {
                         return Err(RuntimeError::msg(format!(
                             "wasi:cli/exit: expected Result arg, got {other:?}"
                         )));
                     }
-                    None => "wasi:cli/exit()",
                 };
-                Err(RuntimeError::msg(status_msg))
+                Err(RuntimeError::WasiExit(code))
             }
             other => Err(RuntimeError::msg(format!(
                 "wasi:cli/exit: unknown method '{other}' (known: exit)"
@@ -1828,7 +1837,7 @@ mod tests {
     // ---- wasi:cli/exit ----
 
     #[test]
-    fn exit_ok_result_yields_error_tagged_ok() {
+    fn exit_ok_result_yields_wasi_exit_zero() {
         let host = WasiCliExitHost;
         let result = call_generic(
             &host,
@@ -1836,11 +1845,14 @@ mod tests {
             vec![Value::Result(Ok(None))],
         );
         let err = result.expect_err("exit must always error");
-        assert!(err.to_string().contains("Ok"), "message: {err}");
+        assert!(
+            matches!(err, RuntimeError::WasiExit(0)),
+            "expected WasiExit(0), got {err:?}"
+        );
     }
 
     #[test]
-    fn exit_err_result_yields_error_tagged_err() {
+    fn exit_err_result_yields_wasi_exit_one() {
         let host = WasiCliExitHost;
         let result = call_generic(
             &host,
@@ -1848,7 +1860,21 @@ mod tests {
             vec![Value::Result(Err(None))],
         );
         let err = result.expect_err("exit must always error");
-        assert!(err.to_string().contains("Err"), "message: {err}");
+        assert!(
+            matches!(err, RuntimeError::WasiExit(1)),
+            "expected WasiExit(1), got {err:?}"
+        );
+    }
+
+    #[test]
+    fn exit_no_arg_yields_wasi_exit_zero() {
+        let host = WasiCliExitHost;
+        let result = call_generic(&host, "exit", vec![]);
+        let err = result.expect_err("exit must always error");
+        assert!(
+            matches!(err, RuntimeError::WasiExit(0)),
+            "expected WasiExit(0) for no-arg call, got {err:?}"
+        );
     }
 
     // ---- wasi:clocks/wall-clock ----
