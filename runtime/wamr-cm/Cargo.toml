@@ -55,6 +55,8 @@ wamr-cm-sdk = [
     "dep:getrandom",
     # Slice 30 (2026-09-27) — HTTPS-capable outgoing-handler.
     "dep:reqwest",
+    # Slice 32 (2026-09-27) — real setsockopt for TCP options.
+    "dep:socket2",
 ]
 
 
@@ -111,6 +113,11 @@ getrandom = { workspace = true, optional = true }
 # `blocking` + `rustls-tls` — reqwest's own tokio runtime lives
 # inside the blocking client so we don't need our own here.
 reqwest = { workspace = true, optional = true, features = ["blocking", "rustls-tls"] }
+# Slice 32 (2026-09-27) — real setsockopt for TCP options
+# beyond the std::net::TcpStream surface (keep-alive tuning,
+# buffer sizes). Optional so consumers without networking needs
+# don't drag socket2 into their dep graph.
+socket2 = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }

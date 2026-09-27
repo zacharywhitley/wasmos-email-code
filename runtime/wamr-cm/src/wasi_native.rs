@@ -3117,13 +3117,23 @@ impl SocketTable {
 
     /// Slice 25 (2026-09-27) — mutate the options bag on a
     /// socket entry. No-op if rep unknown.
+    ///
+    /// Slice 32 (2026-09-27) — after mutating the options bag,
+    /// snapshot the updated options + state and apply real
+    /// setsockopt via socket2 outside the lock.
     pub(crate) fn with_options_mut<R>(
         &self,
         rep: u32,
         f: impl FnOnce(&mut SocketOptions) -> R,
     ) -> Option<R> {
-        let mut inner = self.inner.lock().unwrap();
-        inner.entries.get_mut(&rep).map(|e| f(&mut e.options))
+        let (result, opts, state) = {
+            let mut inner = self.inner.lock().unwrap();
+            let entry = inner.entries.get_mut(&rep)?;
+            let r = f(&mut entry.options);
+            (r, entry.options.clone(), entry.state.clone())
+        };
+        apply_options_to_state(&state, &opts);
+        Some(result)
     }
 
     /// Slice 25 (2026-09-27) — snapshot the options bag on a
@@ -3200,6 +3210,67 @@ impl SocketTable {
             .udp_stream_backings
             .get(&rep)
             .cloned()
+    }
+}
+
+/// Slice 32 (2026-09-27) — apply the SocketOptions bag to a
+/// live TcpStream via socket2::SockRef (borrows the fd,
+/// doesn't take ownership so the Arc's still alive after).
+/// Best-effort — each setsockopt failure stays silent because
+/// the SocketOptions state is authoritative for the guest's
+/// getter view; setsockopt is a hint to the OS.
+fn apply_options_to_tcp_stream(
+    stream: &std::net::TcpStream,
+    opts: &SocketOptions,
+) {
+    let sock = socket2::SockRef::from(stream);
+    let _ = sock.set_keepalive(opts.keep_alive_enabled);
+    if opts.receive_buffer_size > 0 {
+        let _ = sock.set_recv_buffer_size(opts.receive_buffer_size as usize);
+    }
+    if opts.send_buffer_size > 0 {
+        let _ = sock.set_send_buffer_size(opts.send_buffer_size as usize);
+    }
+    if opts.keep_alive_enabled && opts.keep_alive_idle_ns > 0 {
+        let dur = std::time::Duration::from_nanos(opts.keep_alive_idle_ns);
+        let ka = socket2::TcpKeepalive::new().with_time(dur);
+        let _ = sock.set_tcp_keepalive(&ka);
+    }
+}
+
+/// Slice 32 — mirror of `apply_options_to_tcp_stream` for a
+/// TcpListener. Listener sockets accept the same keep-alive
+/// + buffer-size options; the OS propagates them to
+/// accept()ed children where applicable.
+fn apply_options_to_tcp_listener(
+    listener: &std::net::TcpListener,
+    opts: &SocketOptions,
+) {
+    let sock = socket2::SockRef::from(listener);
+    if opts.receive_buffer_size > 0 {
+        let _ = sock.set_recv_buffer_size(opts.receive_buffer_size as usize);
+    }
+    if opts.send_buffer_size > 0 {
+        let _ = sock.set_send_buffer_size(opts.send_buffer_size as usize);
+    }
+}
+
+/// Slice 32 — apply the SocketOptions bag to whatever live
+/// socket the SocketState currently holds. Called after every
+/// setter arm so setsockopt lands on the real fd.
+fn apply_options_to_state(state: &SocketState, opts: &SocketOptions) {
+    match state {
+        SocketState::Connected { stream, .. } => {
+            if let Ok(g) = stream.lock() {
+                apply_options_to_tcp_stream(&g, opts);
+            }
+        }
+        SocketState::Listening { listener, .. } => {
+            if let Ok(g) = listener.lock() {
+                apply_options_to_tcp_listener(&g, opts);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -5946,13 +6017,15 @@ impl HostCall for WasiHttpTypesHost {
                 }
             }
             // incoming-body.finish() -> future-trailers.
-            // Slice 29 has no trailers state; mint a
-            // future-trailers Resource that resolves to an empty
-            // headers set. Guest that never calls .get() sees
-            // a well-shaped Resource.
+            // Slice 29 mints a future-trailers Resource; Slice 33
+            // (2026-09-27) gives it a real .get() arm that
+            // returns "ready, no trailers" — reqwest's blocking
+            // client doesn't expose HTTP/1.1 trailer headers
+            // cleanly, and most non-gRPC responses have none
+            // anyway. When a workload needs real trailers, wire
+            // reqwest's async client (Slice 34+) and populate
+            // FutureResponseState from `Response::trailers()`.
             ("static", "incoming-body", "finish") => {
-                // Mint an empty fields for the future-trailers to
-                // point at.
                 let empty_fields = self.table.new_fields();
                 let future_rep =
                     self.table.new_future_response(FutureResponseState::Ready {
@@ -5964,6 +6037,40 @@ impl HostCall for WasiHttpTypesHost {
                     future_rep,
                 )?;
                 Ok(vec![handle])
+            }
+
+            // ---- future-trailers (Slice 33) ----
+
+            // [method]future-trailers.get() ->
+            //   option<result<option<trailers>, error-code>>
+            // Slice 33 always returns Some(Ok(None)) — "future is
+            // ready, no trailers". Second call returns None
+            // (Consumed).
+            ("method", "future-trailers", "get") => {
+                let rep = Self::self_rep(ctx, &args)?;
+                let state = match self.table.take_future_response(rep) {
+                    Some(s) => s,
+                    None => return Ok(vec![Value::Option(None)]),
+                };
+                match state {
+                    FutureResponseState::Ready { .. } => {
+                        // outer: Option(Some(...))
+                        // middle: Result(Ok(Some(...)))
+                        // inner: Option(None) — no trailers
+                        let inner = Value::Option(None);
+                        let middle = Value::Result(Ok(Some(Box::new(inner))));
+                        Ok(vec![Value::Option(Some(Box::new(middle)))])
+                    }
+                    FutureResponseState::Failed(disc) => {
+                        let err = Value::Variant {
+                            discriminant: disc,
+                            payload: None,
+                        };
+                        let middle = Value::Result(Err(Some(Box::new(err))));
+                        Ok(vec![Value::Option(Some(Box::new(middle)))])
+                    }
+                    FutureResponseState::Consumed => Ok(vec![Value::Option(None)]),
+                }
             }
 
             // Every OTHER resource's constructor + method routes to
