@@ -7710,6 +7710,8 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
+ "wasmcm-canonical",
+ "wasmcm-ir",
  "wasmos-runtime-api",
 ]
 
@@ -7792,6 +7794,7 @@ dependencies = [
  "bytes",
  "tokio",
  "wasmos-runtime-api",
+ "wasmos-runtime-browser",
  "wasmos-runtime-conformance",
  "wasmos-runtime-wamr-cm",
  "wasmos-runtime-wasmtime-edge",
@@ -7820,6 +7823,7 @@ dependencies = [
  "bytes",
  "getrandom 0.3.4",
  "reqwest 0.12.28",
+ "socket2",
  "tempfile",
  "tokio",
  "wasmcm-canonical",
