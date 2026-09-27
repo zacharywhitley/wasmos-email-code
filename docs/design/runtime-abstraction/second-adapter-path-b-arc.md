@@ -245,6 +245,24 @@ pass.
   call_export` + `call_wasi_command` route through it. 12
   codec unit tests pass on native.
 
+* **Slice 3.7(d) — in-browser test harness** LANDED.
+  `runtime/browser/tests/wasm_bindgen_smoke.rs` now runs three
+  `#[wasm_bindgen_test]` cases against the real
+  `wit-js-bindgen/examples/wasmos-browser/runtime-guest/`
+  fixtures (both `include_bytes!`d for zero-runtime-fetch):
+  * `skeleton_reports_browser_implementation` — Slice 2 signal.
+  * `try_new_boots_and_advertises_component_model_capability`
+    — end-to-end boot signal (extern block + JsFuture +
+    `bootRuntimeGuest` all reach through).
+  * `compile_component_parses_import_free_fixture` — parses
+    the real `form-recovery.wasm` component and asserts the
+    resulting `CompiledComponent` carries the expected name.
+  Compiles cleanly under `cargo check -p wasmos-runtime-
+  browser --features browser-sdk --target wasm32-unknown-
+  unknown --tests`; running the tests needs
+  `wasm-pack test --node runtime/browser --features browser-sdk`
+  (developer installs wasm-pack; no CI wiring yet).
+
 **Slice 3.9 remaining** (unblocks components with real
 imports + complex types):
 
