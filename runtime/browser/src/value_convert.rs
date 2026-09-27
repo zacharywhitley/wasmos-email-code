@@ -177,19 +177,26 @@ pub fn value_to_component_with_type(
     ty: Option<&WitType>,
 ) -> Result<ComponentValue, String> {
     match (v, ty) {
-        (Value::Variant { discriminant, payload }, Some(WitType::Variant(_))) => {
+        (Value::Variant { discriminant, payload }, Some(WitType::Variant(cases))) => {
+            // Landmine-sweep 2026-09-27: unknown discriminant
+            // used to silently default to case_index=0. Now an
+            // explicit error — the WIT type was provided
+            // precisely so we could compute the right index.
             let case_index = ty
                 .and_then(|t| t.variant_case_index(discriminant))
-                .unwrap_or(0);
-            // For the payload, recurse with the matching case
-            // payload type if we can find one.
-            let payload_ty = match ty {
-                Some(WitType::Variant(cases)) => cases
-                    .iter()
-                    .find(|c| &c.name == discriminant)
-                    .and_then(|c| c.payload.as_deref()),
-                _ => None,
-            };
+                .ok_or_else(|| {
+                    let known: Vec<&str> =
+                        cases.iter().map(|c| c.name.as_str()).collect();
+                    format!(
+                        "value_to_component_with_type: variant discriminant \
+                         '{discriminant}' not found in WIT type (known: \
+                         {known:?})"
+                    )
+                })?;
+            let payload_ty = cases
+                .iter()
+                .find(|c| &c.name == discriminant)
+                .and_then(|c| c.payload.as_deref());
             Ok(ComponentValue::Variant {
                 case: discriminant.clone(),
                 case_index,
@@ -202,10 +209,15 @@ pub fn value_to_component_with_type(
                 },
             })
         }
-        (Value::Enum(label), Some(WitType::Enum(_))) => {
+        (Value::Enum(label), Some(WitType::Enum(cases))) => {
             let case_index = ty
                 .and_then(|t| t.enum_case_index(label))
-                .unwrap_or(0);
+                .ok_or_else(|| {
+                    format!(
+                        "value_to_component_with_type: enum label '{label}' \
+                         not found in WIT type (known: {cases:?})"
+                    )
+                })?;
             Ok(ComponentValue::Enum {
                 case: label.clone(),
                 case_index,

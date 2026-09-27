@@ -171,9 +171,27 @@ mod sdk_mode {
     /// Boot the runtime-guest and hand back the driver + its
     /// guest memory. Async because `bootRuntimeGuest` returns
     /// a Promise.
+    ///
+    /// Landmine-sweep 2026-09-27: forces `{jspi: false}` so the
+    /// returned driver's method returns are sync `u32` /
+    /// `Uint8Array` (matching our extern block's types). Under
+    /// `{jspi: "auto"}` — the JS-side default on modern hosts —
+    /// those methods would return `Promise<u32>` /
+    /// `Promise<Uint8Array>`, and our sync extern would coerce
+    /// the Promise to a numeric handle silently. Real async
+    /// dispatch is a follow-on that adds JSPI-aware extern
+    /// variants + async router bodies.
     pub(super) async fn boot_driver(bytes: Bytes) -> Result<SharedDriver, String> {
         let arr = Uint8Array::from(bytes.as_ref());
-        let promise = boot_runtime_guest(&arr).map_err(|e| format!("boot: {e:?}"))?;
+        let options = js_sys::Object::new();
+        js_sys::Reflect::set(
+            &options,
+            &wasm_bindgen::JsValue::from_str("jspi"),
+            &wasm_bindgen::JsValue::from_bool(false),
+        )
+        .map_err(|e| format!("boot: setting options.jspi=false: {e:?}"))?;
+        let promise = boot_runtime_guest(&arr, options.as_ref())
+            .map_err(|e| format!("boot: {e:?}"))?;
         let result =
             JsFuture::from(promise).await.map_err(|e| format!("boot-await: {e:?}"))?;
         let boot: BootResult = result.dyn_into().map_err(|_| {
@@ -659,17 +677,25 @@ impl Runtime for BrowserRuntime {
         component: &CompiledComponent,
         context: ExecutionContext,
     ) -> RuntimeResult<Instance> {
-        // Slice 3.5 (2026-09-27) — real body via the driver.
-        // Slice 3.7(c) (2026-09-27) — walk context.host_imports
-        // and install a trap-router provider per interface so
-        // components with imports at least reach the instantiate
-        // point cleanly. Guests that don't invoke any imported
-        // function run through end-to-end; guests that DO
-        // invoke them hit the console.warn diagnostic in the
-        // trap-router (see install_import_provider). Real
-        // router bodies land per-interface via
-        // BrowserRuntime::with_driver +
-        // install_import_provider_with_router.
+        // Landmine-sweep 2026-09-27: the Slice 3.7(c) auto-wire
+        // path was reverted after audit — it had two silent-
+        // wrong failure modes:
+        //   1. `num_funcs=0` in registerHostProvider: any guest
+        //      call trips an out-of-range funcIdx error. HostCall
+        //      doesn't expose func_count, so we can't set
+        //      num_funcs correctly.
+        //   2. Provider handle ordering: instantiateWithImports
+        //      expects handles in WIT-declared import order, but
+        //      HostImports's iteration order isn't guaranteed to
+        //      match. Silent-wrong provider binding.
+        //
+        // When host_imports is non-empty, return an explicit
+        // error pointing at the manual wiring path
+        // (`with_driver` + `install_import_provider_with_router`,
+        // consumer builds the handles Vec in correct WIT order).
+        // When the runtime-api grows `func_count` on HostCall +
+        // a way to expose WIT import order, this path can
+        // auto-wire safely.
         #[cfg(all(target_arch = "wasm32", feature = "browser-sdk"))]
         {
             let driver = self
@@ -685,34 +711,26 @@ impl Runtime for BrowserRuntime {
                          produced by this adapter (as_any downcast failed)",
                     )
                 })?;
-            // Auto-wire host_imports as trap-routers.
-            // num_funcs is 0 in the scaffold; the runtime-guest
-            // tolerates undersized providers because the guest
-            // errors out only when it INVOKES an out-of-range
-            // funcIdx. A workload that needs the correct count
-            // uses with_driver + install_import_provider_with_router
-            // explicitly.
-            let mut provider_handles: Vec<u32> = Vec::new();
-            for (iface, _host_call) in context.host_imports.iter() {
-                let h = driver
-                    .install_import_provider(iface, 0)
-                    .map_err(RuntimeError::msg)?;
-                provider_handles.push(h);
+            if !context.host_imports.is_empty() {
+                return Err(RuntimeError::msg(
+                    "wasmos-runtime-browser: ExecutionContext.host_imports \
+                     auto-wiring is not yet supported. The trap-router \
+                     path was reverted after audit — num_funcs cannot be \
+                     inferred from HostCall today, and provider handle \
+                     ordering isn't guaranteed to match the WIT-declared \
+                     import order. Use `BrowserRuntime::with_driver` + \
+                     `SharedDriver::install_import_provider_with_router` \
+                     before calling instantiate, building the \
+                     provider_handles Vec yourself in WIT import order. \
+                     See docs/design/runtime-abstraction/state-of-path-b.md \
+                     for the pattern.",
+                ));
             }
-            let instance_handle = if provider_handles.is_empty() {
-                sdk_mode::instantiate_no_imports(
-                    driver.as_driver(),
-                    compiled.component_handle,
-                )
-                .map_err(RuntimeError::msg)?
-            } else {
-                sdk_mode::instantiate_with_provider_handles(
-                    driver.as_driver(),
-                    compiled.component_handle,
-                    &provider_handles,
-                )
-                .map_err(RuntimeError::msg)?
-            };
+            let instance_handle = sdk_mode::instantiate_no_imports(
+                driver.as_driver(),
+                compiled.component_handle,
+            )
+            .map_err(RuntimeError::msg)?;
             // Slice 3.9 Option 1: after instantiate, call
             // driver.introspect(instance_handle) to get the
             // component's WIT manifest. Best-effort — if the

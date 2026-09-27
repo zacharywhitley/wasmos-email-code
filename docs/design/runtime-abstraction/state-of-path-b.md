@@ -1,9 +1,9 @@
-# State of Path B (2026-09-27)
+# State of Path B (2026-09-27, post-landmine-sweep)
 
 Snapshot of the browser-adapter arc's landing state after the
-Slice 3 through Slice 3.9 Option 1 push. Sibling to
-`state-of-the-abstraction.md` (which covers the runtime
-abstraction as a whole).
+Slice 3 through Slice 3.9 Option 1 push AND the 2026-09-27
+landmine sweep. Sibling to `state-of-the-abstraction.md`
+(which covers the runtime abstraction as a whole).
 
 **Parent arc:** `second-adapter-path-b-arc.md`
 **Runtime crate:** `runtime/browser/`
@@ -19,13 +19,11 @@ WIT-typed workloads in a browser or Node.js host**, including:
   surface within canonical-ABI flat form: scalars, `string`,
   `list<u8>`, `option<T>`, `result<T,E>`, `variant`, `enum`,
   `tuple`, `record`.
-- Import bindings via `ExecutionContext.host_imports` —
-  automatically installs trap-routers per interface, so
-  components with imports instantiate cleanly. Consumers who
-  need real router bodies wire them via
-  `BrowserRuntime::with_driver` +
-  `SharedDriver::install_import_provider_with_router` before
-  calling `Runtime::instantiate`.
+- Consumer-driven host imports via `BrowserRuntime::with_driver`
+  + `SharedDriver::install_import_provider_with_router` (see
+  the "With real router bodies" example below). The
+  `ExecutionContext.host_imports` auto-wire path was REMOVED in
+  the landmine sweep — see "Landmine sweep" below.
 - Both `wasm-pack test --node` and `wasm-pack test --headless
   --firefox` run against this in CI (see `.github/workflows/
   ci.yml`'s `browser-wasm-pack` job).
@@ -109,27 +107,20 @@ let mut instance = rt.instantiate(&compiled, ExecutionContext::default()).await?
 let result = instance.call_export("hello", &[]).await?;
 ```
 
-**With imports (trap-routers via auto-wire):**
+**With real router bodies (the only supported import path today):**
 
-```rust
-use wasmos_runtime_api::host_imports::HostImports;
-
-let ctx = ExecutionContext::default().with_host_imports(
-    HostImports::new().register("wasi:cli/environment@0.2.0", my_host_call)
-);
-// BrowserRuntime::instantiate walks context.host_imports +
-// installs a trap-router provider per interface. Guests that
-// don't invoke any imported function run through cleanly.
-let mut instance = rt.instantiate(&compiled, ctx).await?;
-```
-
-**With real router bodies (per-interface):**
+The 2026-09-27 landmine sweep removed the
+`ExecutionContext.host_imports` auto-wire path — it had two
+silent-wrong failure modes (num_funcs=0 out-of-range invocations
++ provider handle ordering not guaranteed to match WIT import
+order). Consumers with host imports go through `SharedDriver`
+directly:
 
 ```rust
 rt.with_driver(|d| {
     d.install_import_provider_with_router(
         "my:iface/name",
-        3, // num_funcs
+        3, // num_funcs — supply the real count from your WIT
         |func_idx, args_bytes| {
             // Rust closure — decode args, dispatch,
             // encode result. Sync only (Promise<Uint8Array>
@@ -138,13 +129,22 @@ rt.with_driver(|d| {
         },
     )
 });
-// Then Runtime::instantiate. Note: the trap-router auto-wire
-// path still runs, so a consumer that wants an interface
-// handled ONLY by the pre-installed real router needs to NOT
-// register that interface on ExecutionContext.host_imports.
-// TODO(follow-on): reconcile pre-installed vs. auto-installed
-// providers for the same interface.
+// Then Runtime::instantiate — but pass an EMPTY
+// ExecutionContext.host_imports. Non-empty host_imports now
+// returns an explicit error pointing here.
+let ctx = ExecutionContext::default();
+let mut instance = rt.instantiate(&compiled, ctx).await?;
 ```
+
+**Note**: `Runtime::instantiate` calls
+`instantiate_with_imports(component_handle, [])` — it does not
+yet surface a way to pass pre-registered provider handles.
+Consumers who need to wire pre-registered providers to a
+specific instance today must reach through the raw
+`SharedDriver::as_driver()` + call
+`instantiate_with_imports(component_handle, [handles...])`
+themselves. This is a real design gap called out in the
+follow-ons list.
 
 ## What was landed in the 2026-09-27 session
 
@@ -173,19 +173,62 @@ Commits under `origin/main`:
 - **`159e8b8f3`** — expose SharedDriver + auto-wire host_imports
 - **`830d2c264`** — wasm_bindgen_test for host_imports auto-wire
 
+### Landmine sweep (post-830d2c264)
+
+Foundational-code cleanup — every silent-wrong behavior in
+Path B is now an explicit diagnostic error, so consumers can't
+step on landmines by accident. All five landmines documented
+in the sweep:
+
+1. **JSPI mode default silently returned Promises into sync
+   externs** (Node 26+, Chrome 137+). Fixed by forcing
+   `{jspi: false}` at `bootRuntimeGuest` — the sdk options
+   parameter forces sync-mode, matching the extern block's
+   sync return type. See `sdk.rs::boot_runtime_guest` extern
+   binding + `lib.rs::sdk_mode::boot_driver`.
+2. **Frame encode exceeded `MAX_FLAT_PARAMS=16` silently.**
+   `codec.rs::encode_value_frame_typed` now errors when the
+   sum of flat slot counts exceeds 16. Decode-side guard
+   was NOT added — the JS driver's `#callExportSync`
+   normalizes return frames to flat form on our behalf, so
+   the decode-side stays permissive.
+3. **`ExecutionContext.host_imports` auto-wire installed
+   `num_funcs=0` trap-routers with unordered provider
+   handles.** Removed. `Runtime::instantiate` now returns an
+   explicit error when `host_imports` is non-empty, pointing
+   consumers at `with_driver` +
+   `install_import_provider_with_router`.
+4. **`case_index=0` fallback on unknown variant/enum
+   labels.** `codec.rs::encode_typed_into` now errors on
+   unknown discriminant with the known-case list. Decode
+   side similarly rejects out-of-range case indices instead
+   of synthesizing `unknown-case-N` labels. Also fixed:
+   `Char` decode used to silently replace invalid code
+   points with U+FFFD — now errors.
+   `value_convert.rs::value_to_component_with_type` inherits
+   the same guardrail when a WIT type is supplied.
+5. **UTF-8 string surface audit.** `String` decode already
+   errored on invalid UTF-8; the Char landmine (#4) closes
+   the remaining silent-replacement path. The JS driver
+   uses WHATWG `TextEncoder`/`TextDecoder` which are
+   spec-guaranteed UTF-8, so no boot-time driver-encoding
+   check is needed.
+
 ## Test coverage
 
 - **76 native lib tests** (`cargo test -p wasmos-runtime-browser
   --lib`) — codec + wit_sig + value_convert coverage runs
   host-side without any browser dependency.
-- **4 `#[wasm_bindgen_test]` cases** exercised via `wasm-pack
+- **5 `#[wasm_bindgen_test]` cases** exercised via `wasm-pack
   test --node runtime/browser --features browser-sdk` + the
   headless-firefox variant:
   - `skeleton_reports_browser_implementation`
   - `try_new_boots_and_advertises_component_model_capability`
   - `compile_component_parses_import_free_fixture`
   - `instantiate_populates_imported_instance_names_via_introspect`
-  - `instantiate_with_host_imports_auto_wires_trap_routers`
+  - `instantiate_with_non_empty_host_imports_returns_explicit_error`
+    (post-landmine-sweep; asserts the auto-wire removal is
+    load-bearing rather than accidental)
 
 ## Follow-on work (all workload-triggered)
 
@@ -225,18 +268,32 @@ Commits under `origin/main`:
    directly, not through wasmos-runtime-api's Runtime
    trait).
 
-5. **`num_funcs` per interface in HostImports**. The auto-
-   wire path passes `num_funcs=0` to `registerHostProvider`.
-   If a guest invokes function index `>= num_funcs` the
-   driver may refuse (or return an undefined-behavior
-   result depending on the version). Needs a runtime-api
-   change to expose `HostCall::func_count()` or similar.
+5. **`num_funcs` + WIT-import-order on HostCall**. Two runtime-
+   api gaps that must close together before `host_imports`
+   auto-wire can safely return:
+   - `HostCall` doesn't expose `func_count()`, so we can't
+     pass a correct `num_funcs` to `registerHostProvider`.
+     Any guest invocation of an out-of-range funcIdx would
+     surface an ambiguous error today.
+   - `HostImports` iteration order isn't guaranteed to match
+     the component's WIT-declared import order.
+     `instantiate_with_imports` binds providers by array
+     position, so a mismatched order silently binds the
+     wrong interface to the wrong handle. Would need a
+     way to look up handles by interface name.
 
-6. **Reconcile pre-installed vs. auto-installed providers**.
-   If a consumer pre-installs a real router for interface X
-   via `with_driver` + `install_import_provider_with_router`
-   AND registers a HostCall for X on
-   `ExecutionContext.host_imports`, the auto-wire path
-   installs a SECOND provider on the same interface. Follow-
-   on: teach `instantiate` to skip auto-install for
-   interfaces the consumer already handled.
+   Landmine-sweep 2026-09-27 turned the auto-wire path into
+   an explicit error until both of these gaps close.
+
+6. **Instance-scoped provider registration through
+   `Runtime::instantiate`**. The current
+   `Runtime::instantiate` calls
+   `instantiate_with_imports(component_handle, [])` — no way
+   to attach pre-registered provider handles to a specific
+   instance. Consumers with host imports use
+   `SharedDriver::as_driver()` +
+   `instantiate_with_imports([handles...])` themselves,
+   bypassing the `Runtime` trait. A `Runtime`-level API
+   that carries provider handles (or a builder that binds
+   them at instantiate time) is the follow-on to close
+   this properly, most likely alongside #5.

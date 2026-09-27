@@ -170,28 +170,26 @@ async fn instantiate_populates_imported_instance_names_via_introspect() {
                    // and introspect didn't panic.
 }
 
-/// Slice 3.7(c) (2026-09-27) — verify the host_imports
-/// auto-wire path runs end-to-end. Registers a host import
-/// entry on the ExecutionContext + calls instantiate; asserts
-/// the trap-router provider was installed by BrowserRuntime
-/// (no panic, instantiate returns clean).
+/// Landmine-sweep 2026-09-27 — verifies the removal of the
+/// Slice 3.7(c) auto-wire path. When
+/// `ExecutionContext.host_imports` is non-empty, instantiate
+/// must return an explicit diagnostic error pointing the
+/// consumer at the manual wiring surface
+/// (`BrowserRuntime::with_driver` +
+/// `SharedDriver::install_import_provider_with_router`).
 ///
-/// This test doesn't exercise router INVOCATION — that
-/// requires a component fixture whose imports actually get
-/// called. form-recovery.wasm may or may not invoke its
-/// imports; the assertion here is just "the auto-wire path
-/// doesn't panic when host_imports is non-empty".
+/// The old auto-wire path was reverted because it installed
+/// trap-routers with `num_funcs=0` and no guarantee that
+/// provider handle ordering matched the WIT-declared import
+/// order — both silent-wrong failure modes. See lib.rs
+/// `instantiate` landmine-sweep comment for the full rationale.
 #[wasm_bindgen_test]
-async fn instantiate_with_host_imports_auto_wires_trap_routers() {
+async fn instantiate_with_non_empty_host_imports_returns_explicit_error() {
     use async_trait::async_trait;
     use std::sync::Arc;
     use wasmos_runtime_api::host_imports::{HostCall, HostCallContext, HostImports};
     use wasmos_runtime_api::{ExecutionContext, RuntimeResult, Value};
 
-    // Minimal HostCall stub — never gets invoked in this
-    // test (form-recovery.wasm doesn't call this interface),
-    // but registered on host_imports so the auto-wire path
-    // walks a non-empty iterator.
     #[derive(Debug)]
     struct NoopHost;
     #[async_trait]
@@ -204,7 +202,7 @@ async fn instantiate_with_host_imports_auto_wires_trap_routers() {
         ) -> RuntimeResult<Vec<Value>> {
             panic!(
                 "NoopHost invoked with method '{method}' — this test \
-                 assumes the fixture doesn't reach the router",
+                 never reaches the router (instantiate errors first)",
             )
         }
     }
@@ -220,19 +218,24 @@ async fn instantiate_with_host_imports_auto_wires_trap_routers() {
         .compile_component(source, Default::default())
         .await
         .expect("compile_component failed");
-    // Build an ExecutionContext with a dummy host_imports
-    // entry. The auto-wire path walks context.host_imports.
     let host_imports = HostImports::new()
         .register("test:custom/iface@1.0.0", Arc::new(NoopHost));
     let ctx = ExecutionContext::default().with_host_imports(host_imports);
-    // instantiate should not panic even though the fixture
-    // may or may not import this specific interface. The
-    // driver's registerHostProvider allocates a fresh handle
-    // regardless.
-    let _instance = rt.instantiate(&compiled, ctx).await;
-    // Note: `instantiate` may Err with a MissingImport-style
-    // error if the fixture imports something we DIDN'T
-    // register (form-recovery might import wasi:cli or
-    // similar). What we care about here is the auto-wire
-    // path not PANICKING — a well-shaped Err is fine.
+    let err = rt
+        .instantiate(&compiled, ctx)
+        .await
+        .expect_err(
+            "instantiate must Err when host_imports is non-empty \
+             (auto-wire was removed in the 2026-09-27 landmine sweep)",
+        );
+    let msg = format!("{err}");
+    assert!(
+        msg.contains("auto-wiring is not yet supported"),
+        "error message must diagnose the landmine explicitly; got: {msg}",
+    );
+    assert!(
+        msg.contains("install_import_provider_with_router"),
+        "error message must point the consumer at the manual wiring \
+         surface; got: {msg}",
+    );
 }

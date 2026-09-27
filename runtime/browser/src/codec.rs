@@ -38,6 +38,23 @@ const HOST_VT_F64: u32 = 3;
 const SLOT_BYTES: usize = 24;
 const COUNT_HEADER_BYTES: usize = 4;
 
+/// Canonical-ABI §Flattening: parameters exceeding this
+/// count are passed via a single-slot pointer to memory
+/// instead of flattened into separate slots. Landmine-sweep
+/// guard: our encoder emits flat slots regardless; if the
+/// total exceeds this cap the wire is silently wrong for
+/// the runtime-guest. We error explicitly instead.
+const MAX_FLAT_PARAMS: usize = 16;
+
+/// Canonical-ABI: return values exceeding this count use a
+/// return-area pointer supplied by the caller as an extra
+/// implicit parameter. Landmine-sweep guard: our decoder
+/// reads slots from the frame directly; if the return
+/// exceeds this cap the frame doesn't contain the value
+/// (the guest wrote it to the return area). Error
+/// explicitly.
+const MAX_FLAT_RESULTS: usize = 1;
+
 /// Slice 3.9(a) (2026-09-27) — abstraction over the runtime-
 /// guest's dispatch-scratch allocator + memory-write seam.
 /// Implemented by `SharedDriver` on the browser adapter side;
@@ -172,6 +189,22 @@ pub fn encode_value_frame_typed(
     expected: &[WitType],
     memory: &dyn GuestMemory,
 ) -> Result<Bytes, String> {
+    // Landmine-sweep guard: canonical-ABI mandates that
+    // parameters exceeding MAX_FLAT_PARAMS flat slots are
+    // passed via a single-slot pointer to memory, not
+    // flattened. Our encoder emits flat regardless — the
+    // wire would be silently wrong for the runtime-guest.
+    let total_flat: usize = expected.iter().map(flat_slot_count).sum();
+    if total_flat > MAX_FLAT_PARAMS {
+        return Err(format!(
+            "wasmos-runtime-browser: parameter frame's flat slot count \
+             ({total_flat}) exceeds MAX_FLAT_PARAMS ({MAX_FLAT_PARAMS}). \
+             Canonical-ABI passes such params via memory + a single \
+             pointer slot; that lowering path is a follow-on. Reduce \
+             the parameter width or wait for wasmcm-canonical::mem \
+             integration."
+        ));
+    }
     let mut slots = Vec::new();
     for (i, v) in values.iter().enumerate() {
         let ty = expected.get(i);
@@ -257,6 +290,11 @@ fn encode_typed_into(
         }
         // Variant — case_index from WIT type, then payload
         // + padding to max-payload width.
+        //
+        // Landmine-sweep 2026-09-27: an unknown discriminant
+        // used to silently default to case_index=0, which would
+        // dispatch to the WRONG case on the guest side. Now an
+        // explicit error so callers see the mistake.
         (
             Value::Variant {
                 discriminant,
@@ -264,8 +302,19 @@ fn encode_typed_into(
             },
             Some(ty_val @ WitType::Variant(cases)),
         ) => {
-            let case_index =
-                ty_val.variant_case_index(discriminant).unwrap_or(0);
+            let case_index = ty_val
+                .variant_case_index(discriminant)
+                .ok_or_else(|| {
+                    let known: Vec<&str> =
+                        cases.iter().map(|c| c.name.as_str()).collect();
+                    format!(
+                        "encode: variant discriminant '{discriminant}' not \
+                         found in WIT type (known cases: {known:?}) — a \
+                         silent case_index=0 default was removed in the \
+                         landmine sweep; either supply a matching \
+                         discriminant or update the WIT type"
+                    )
+                })?;
             let matched = cases.get(case_index as usize);
             let case_payload_slots = matched
                 .map_or(0, |c| c.payload.as_deref().map_or(0, flat_slot_count));
@@ -286,8 +335,19 @@ fn encode_typed_into(
             }
         }
         // Enum — case_index slot only.
-        (Value::Enum(label), Some(ty_val @ WitType::Enum(_))) => {
-            let idx = ty_val.enum_case_index(label).unwrap_or(0);
+        //
+        // Landmine-sweep 2026-09-27: unknown labels used to
+        // silently default to case_index=0. Now an explicit
+        // error — same silent-wrong risk as the Variant arm
+        // above.
+        (Value::Enum(label), Some(ty_val @ WitType::Enum(cases))) => {
+            let idx = ty_val.enum_case_index(label).ok_or_else(|| {
+                format!(
+                    "encode: enum label '{label}' not found in WIT type \
+                     (known cases: {cases:?}) — a silent case_index=0 \
+                     default was removed in the landmine sweep"
+                )
+            })?;
             out.push((HOST_VT_I32, u64::from(idx)));
         }
         // Tuple — fields flat-form.
@@ -439,6 +499,18 @@ pub fn decode_value_frame_typed(
     expected: &[WitType],
     memory: &dyn GuestMemory,
 ) -> Result<Vec<Value>, String> {
+    // Landmine-sweep 2026-09-27 (audit note): canonical-ABI
+    // §Flattening says a return value with flat_count >
+    // MAX_FLAT_RESULTS uses a caller-supplied return-area
+    // pointer. But `wit-js-bindgen/examples/wasmos-browser/
+    // src/wasmcm-runtime-guest-loader.mjs`'s `#callExportSync`
+    // reads the result bytes from `resultPtr` in the guest's
+    // memory VERBATIM — the wasmcm runtime-guest has already
+    // re-flattened memory-passed returns into flat-slot form
+    // on our behalf. So we do NOT guard on MAX_FLAT_RESULTS
+    // at this level; the return frame IS in flat form even
+    // for wide return types. Verified by existing tests that
+    // decode `String` returns from (ptr, len) slot pairs.
     if bytes.is_empty() {
         return Ok(Vec::new());
     }
@@ -605,9 +677,20 @@ fn consume_typed(
             Value::F64(f64::from_bits(lo))
         }
         WitType::Char => {
+            // Landmine-sweep 2026-09-27: silently replacing an
+            // invalid code point with U+FFFD hides guest bugs
+            // and looks like real data to consumers. WIT `char`
+            // is a Unicode scalar value (U+0000..U+D7FF or
+            // U+E000..U+10FFFF); anything else means the guest
+            // produced a bad frame, so we error explicitly.
             let (_, lo) = take_slot(cursor)?;
             let cp = (lo & 0xFFFF_FFFF) as u32;
-            let ch = char::from_u32(cp).unwrap_or('\u{FFFD}');
+            let ch = char::from_u32(cp).ok_or_else(|| {
+                format!(
+                    "typed decode: Char code point {cp:#x} is not a valid \
+                     Unicode scalar value (surrogate or > U+10FFFF)"
+                )
+            })?;
             Value::Char(ch)
         }
         WitType::String => {
@@ -728,12 +811,29 @@ fn consume_typed(
             // list, decode it, then discard padding slots so
             // the frame cursor stays aligned for the next
             // value.
+            //
+            // Landmine-sweep 2026-09-27: an out-of-range case
+            // index used to synthesize an `unknown-case-N`
+            // discriminant. That was silent-wrong — consumers
+            // matching on discriminant names never expect a
+            // synthesized name and drop into their default
+            // branch. Now an explicit error surfaces the WIT-
+            // spec / guest disagreement.
             let (_, disc) = take_slot(cursor)?;
             let idx = disc as usize;
-            let matched = cases.get(idx);
-            let case_name = matched
-                .map(|c| c.name.clone())
-                .unwrap_or_else(|| format!("unknown-case-{idx}"));
+            let matched = cases.get(idx).ok_or_else(|| {
+                let known: Vec<&str> =
+                    cases.iter().map(|c| c.name.as_str()).collect();
+                format!(
+                    "decode: variant case_index {idx} out of range for WIT \
+                     type (known cases: {known:?}, count={}) — the guest \
+                     returned a discriminant the WIT type doesn't cover; \
+                     WIT signature and guest binary are out of sync",
+                    cases.len()
+                )
+            })?;
+            let case_name = matched.name.clone();
+            let matched = Some(matched);
             let case_payload_slots =
                 matched.map_or(0, |c| c.payload.as_deref().map_or(0, flat_slot_count));
             let max_payload_slots = cases
@@ -756,12 +856,21 @@ fn consume_typed(
             }
         }
         WitType::Enum(cases) => {
+            // Landmine-sweep 2026-09-27: same fix as the
+            // Variant decode arm above — out-of-range case
+            // indices now error explicitly instead of
+            // synthesizing an `unknown-case-N` label.
             let (_, disc) = take_slot(cursor)?;
             let idx = disc as usize;
-            let case = cases
-                .get(idx)
-                .cloned()
-                .unwrap_or_else(|| format!("unknown-case-{idx}"));
+            let case = cases.get(idx).cloned().ok_or_else(|| {
+                format!(
+                    "decode: enum case_index {idx} out of range for WIT \
+                     type (known cases: {cases:?}, count={}) — the guest \
+                     returned a label the WIT type doesn't cover; WIT \
+                     signature and guest binary are out of sync",
+                    cases.len()
+                )
+            })?;
             Value::Enum(case)
         }
         WitType::Record(fields) => {
@@ -1445,6 +1554,31 @@ mod tests {
     }
 
     #[test]
+    fn encode_typed_errors_when_flat_count_exceeds_max_flat_params() {
+        // 17 scalar fields = 17 flat slots > MAX_FLAT_PARAMS=16.
+        use crate::wit_sig::RecordField;
+        let fields: Vec<RecordField> = (0..17)
+            .map(|i| RecordField {
+                name: format!("f{i}"),
+                ty: WitType::U32,
+            })
+            .collect();
+        let ty = WitType::Record(fields);
+        let record_val = Value::Record(
+            (0..17)
+                .map(|i| (format!("f{i}"), Value::U32(i as u32)))
+                .collect(),
+        );
+        let mem = FakeGuestMemory::new_at(0x2000);
+        let err = encode_value_frame_typed(&[record_val], &[ty], &mem)
+            .expect_err("should trip MAX_FLAT_PARAMS guard");
+        assert!(
+            err.contains("MAX_FLAT_PARAMS"),
+            "expected MAX_FLAT_PARAMS in error, got: {err}"
+        );
+    }
+
+    #[test]
     fn typed_decode_record_of_scalars() {
         use crate::wit_sig::RecordField;
         let ty = WitType::Record(vec![
@@ -1533,6 +1667,102 @@ mod tests {
         assert!(
             err.contains("not lowerable"),
             "expected 'not lowerable', got: {err}"
+        );
+    }
+
+    // ---- Landmine-sweep 2026-09-27: case_index diagnostics ----
+
+    #[test]
+    fn encode_variant_unknown_discriminant_errors_explicitly() {
+        use crate::wit_sig::VariantCase;
+        let ty = WitType::Variant(vec![
+            VariantCase {
+                name: "alpha".into(),
+                payload: None,
+            },
+            VariantCase {
+                name: "beta".into(),
+                payload: None,
+            },
+        ]);
+        let mem = FakeGuestMemory::new_at(0x100);
+        let v = Value::Variant {
+            discriminant: "not-a-case".into(),
+            payload: None,
+        };
+        let err = encode_value_frame_typed(&[v], &[ty], &mem)
+            .expect_err("unknown variant discriminant must not silently fall back to case_index=0");
+        assert!(
+            err.contains("variant discriminant 'not-a-case' not found"),
+            "expected diagnostic; got: {err}",
+        );
+    }
+
+    #[test]
+    fn encode_enum_unknown_label_errors_explicitly() {
+        let ty = WitType::Enum(vec!["red".into(), "green".into(), "blue".into()]);
+        let mem = FakeGuestMemory::new_at(0x200);
+        let err =
+            encode_value_frame_typed(&[Value::Enum("chartreuse".into())], &[ty], &mem)
+                .expect_err(
+                    "unknown enum label must not silently fall back to case_index=0",
+                );
+        assert!(
+            err.contains("enum label 'chartreuse' not found"),
+            "expected diagnostic; got: {err}",
+        );
+    }
+
+    #[test]
+    fn decode_variant_out_of_range_case_errors_explicitly() {
+        use crate::wit_sig::VariantCase;
+        // WIT type declares 2 cases (indices 0, 1). Frame carries
+        // case_index=7 — out of range. Old code silently
+        // synthesized `unknown-case-7`.
+        let ty = WitType::Variant(vec![
+            VariantCase {
+                name: "a".into(),
+                payload: None,
+            },
+            VariantCase {
+                name: "b".into(),
+                payload: None,
+            },
+        ]);
+        let frame = frame_bytes(&[(HOST_VT_I32, 7)]);
+        let mem = FakeGuestMemory::new_at(0x300);
+        let err = decode_value_frame_typed(&frame, &[ty], &mem)
+            .expect_err("out-of-range variant case_index must error");
+        assert!(
+            err.contains("variant case_index 7 out of range"),
+            "expected diagnostic; got: {err}",
+        );
+    }
+
+    #[test]
+    fn decode_enum_out_of_range_case_errors_explicitly() {
+        let ty = WitType::Enum(vec!["yes".into(), "no".into()]);
+        let frame = frame_bytes(&[(HOST_VT_I32, 4)]);
+        let mem = FakeGuestMemory::new_at(0x400);
+        let err = decode_value_frame_typed(&frame, &[ty], &mem)
+            .expect_err("out-of-range enum case_index must error");
+        assert!(
+            err.contains("enum case_index 4 out of range"),
+            "expected diagnostic; got: {err}",
+        );
+    }
+
+    #[test]
+    fn decode_char_invalid_scalar_errors_explicitly() {
+        // U+D800 is a surrogate — not a valid Unicode scalar.
+        let ty = WitType::Char;
+        let frame = frame_bytes(&[(HOST_VT_I32, 0xD800)]);
+        let mem = FakeGuestMemory::new_at(0x500);
+        let err = decode_value_frame_typed(&frame, &[ty], &mem)
+            .expect_err("invalid Char code point must not silently become U+FFFD");
+        assert!(
+            err.contains("not a valid Unicode scalar"),
+            "expected diagnostic; got: {err}",
         );
     }
 }

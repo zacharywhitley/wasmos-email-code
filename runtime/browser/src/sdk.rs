@@ -27,8 +27,22 @@ extern "C" {
     /// Promise<{ driver, transport, backend, ... }> object. The
     /// caller `await`s it (in Rust via `wasm-bindgen-futures`)
     /// then reads `.driver` off the result.
+    ///
+    /// Landmine-sweep 2026-09-27: two-argument variant so the
+    /// Rust caller can pass an options bag. The wrapper in
+    /// `sdk_mode::boot_driver` passes `{jspi: false}` to keep
+    /// the driver in sync mode; JSPI-mode returns
+    /// `Promise<u32>` / `Promise<Uint8Array>` from methods our
+    /// extern binds as sync `u32` / `Uint8Array`, silently
+    /// producing garbage handles. Node 26+ default and Chrome
+    /// 137+ ship JSPI, so `{jspi: "auto"}` (the JS-side
+    /// default) trips this on those hosts. Forcing sync is
+    /// correct; adding JSPI-aware variants is a follow-on.
     #[wasm_bindgen(js_name = "bootRuntimeGuest", catch)]
-    pub fn boot_runtime_guest(bytes: &Uint8Array) -> Result<Promise, JsValue>;
+    pub fn boot_runtime_guest(
+        bytes: &Uint8Array,
+        options: &JsValue,
+    ) -> Result<Promise, JsValue>;
 
     /// The boot result — a JS object with `.driver`,
     /// `.transport`, `.backend`, `.jspi`. Structurally-typed via
