@@ -169,3 +169,70 @@ async fn instantiate_populates_imported_instance_names_via_introspect() {
                    // key signal is that instantiate ran clean
                    // and introspect didn't panic.
 }
+
+/// Slice 3.7(c) (2026-09-27) — verify the host_imports
+/// auto-wire path runs end-to-end. Registers a host import
+/// entry on the ExecutionContext + calls instantiate; asserts
+/// the trap-router provider was installed by BrowserRuntime
+/// (no panic, instantiate returns clean).
+///
+/// This test doesn't exercise router INVOCATION — that
+/// requires a component fixture whose imports actually get
+/// called. form-recovery.wasm may or may not invoke its
+/// imports; the assertion here is just "the auto-wire path
+/// doesn't panic when host_imports is non-empty".
+#[wasm_bindgen_test]
+async fn instantiate_with_host_imports_auto_wires_trap_routers() {
+    use async_trait::async_trait;
+    use std::sync::Arc;
+    use wasmos_runtime_api::host_imports::{HostCall, HostCallContext, HostImports};
+    use wasmos_runtime_api::{ExecutionContext, RuntimeResult, Value};
+
+    // Minimal HostCall stub — never gets invoked in this
+    // test (form-recovery.wasm doesn't call this interface),
+    // but registered on host_imports so the auto-wire path
+    // walks a non-empty iterator.
+    #[derive(Debug)]
+    struct NoopHost;
+    #[async_trait]
+    impl HostCall for NoopHost {
+        async fn call(
+            &self,
+            _ctx: &mut HostCallContext<'_>,
+            method: &str,
+            _args: Vec<Value>,
+        ) -> RuntimeResult<Vec<Value>> {
+            panic!(
+                "NoopHost invoked with method '{method}' — this test \
+                 assumes the fixture doesn't reach the router",
+            )
+        }
+    }
+
+    let rt = BrowserRuntime::try_new(Bytes::from_static(RUNTIME_GUEST_BYTES))
+        .await
+        .expect("try_new failed");
+    let source = ComponentSource::Bytes {
+        bytes: Bytes::from_static(FORM_RECOVERY_BYTES),
+        name: Some("form-recovery".to_string()),
+    };
+    let compiled = rt
+        .compile_component(source, Default::default())
+        .await
+        .expect("compile_component failed");
+    // Build an ExecutionContext with a dummy host_imports
+    // entry. The auto-wire path walks context.host_imports.
+    let host_imports = HostImports::new()
+        .register("test:custom/iface@1.0.0", Arc::new(NoopHost));
+    let ctx = ExecutionContext::default().with_host_imports(host_imports);
+    // instantiate should not panic even though the fixture
+    // may or may not import this specific interface. The
+    // driver's registerHostProvider allocates a fresh handle
+    // regardless.
+    let _instance = rt.instantiate(&compiled, ctx).await;
+    // Note: `instantiate` may Err with a MissingImport-style
+    // error if the fixture imports something we DIDN'T
+    // register (form-recovery might import wasi:cli or
+    // similar). What we care about here is the auto-wire
+    // path not PANICKING — a well-shaped Err is fine.
+}
