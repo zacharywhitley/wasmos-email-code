@@ -571,6 +571,123 @@ pub fn wasi_io_error() -> Arc<dyn HostCall> {
 /// their own.
 const OUTPUT_STREAM_CHECK_WRITE_CEILING: u64 = 64 * 1024;
 
+// ----------------------------------------------------------------
+// Slice 16 (2026-09-27) — background-thread stdin bridge for
+// `InheritStdin` sinks. Rust's stdlib has no non-blocking stdin
+// API; the standard workaround is a dedicated reader thread that
+// pushes bytes into a shared channel. Consumer's non-blocking
+// `input-stream.read` on InheritStdin can then return real bytes
+// when input is available instead of the pre-Slice-16
+// unconditional `Ok(empty)`.
+//
+// Design:
+// - Process-wide singleton (OnceLock). The background thread
+//   OWNS `std::io::stdin` for the process lifetime once
+//   triggered; there is no unspawn.
+// - Lazy: the singleton isn't initialised until a
+//   `WasiIoStreamsHost::from_wasi_env` sees `env.inherit_stdin`.
+//   Tests that don't set that flag never spawn the thread.
+// - std::sync primitives only (Mutex + Condvar) — no tokio
+//   dependency so blocking-read can wait natively.
+// ----------------------------------------------------------------
+
+struct StdinChannelState {
+    buffer: std::collections::VecDeque<u8>,
+    closed: bool,
+}
+
+/// Shared channel between the stdin reader thread and every
+/// InheritStdin-backed HostCall dispatch. Slice 16 (2026-09-27).
+pub(crate) struct StdinChannel {
+    inner: std::sync::Mutex<StdinChannelState>,
+    cond: std::sync::Condvar,
+}
+
+impl StdinChannel {
+    /// Spawn the reader thread and hand back a shareable channel.
+    /// Called once per process via [`stdin_channel`]'s OnceLock.
+    fn spawn() -> std::sync::Arc<Self> {
+        let ch = std::sync::Arc::new(Self {
+            inner: std::sync::Mutex::new(StdinChannelState {
+                buffer: std::collections::VecDeque::new(),
+                closed: false,
+            }),
+            cond: std::sync::Condvar::new(),
+        });
+        let ch_clone = std::sync::Arc::clone(&ch);
+        std::thread::Builder::new()
+            .name("wamr-cm:stdin-reader".to_string())
+            .spawn(move || {
+                use std::io::Read;
+                let stdin = std::io::stdin();
+                let mut handle = stdin.lock();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    match handle.read(&mut chunk) {
+                        Ok(0) => {
+                            let mut state = ch_clone.inner.lock().unwrap();
+                            state.closed = true;
+                            drop(state);
+                            ch_clone.cond.notify_all();
+                            break;
+                        }
+                        Ok(n) => {
+                            let mut state = ch_clone.inner.lock().unwrap();
+                            state.buffer.extend(&chunk[..n]);
+                            drop(state);
+                            ch_clone.cond.notify_all();
+                        }
+                        Err(_) => {
+                            let mut state = ch_clone.inner.lock().unwrap();
+                            state.closed = true;
+                            drop(state);
+                            ch_clone.cond.notify_all();
+                            break;
+                        }
+                    }
+                }
+            })
+            .expect("wamr-cm:stdin-reader thread spawn");
+        ch
+    }
+
+    /// Non-blocking pop of up to `max` bytes. Returns
+    /// `(bytes, closed_and_drained)`.
+    pub(crate) fn try_pop(&self, max: usize) -> (Vec<u8>, bool) {
+        let mut state = self.inner.lock().unwrap();
+        let take = state.buffer.len().min(max);
+        let bytes: Vec<u8> =
+            (0..take).filter_map(|_| state.buffer.pop_front()).collect();
+        let closed_and_drained =
+            state.closed && state.buffer.is_empty() && bytes.is_empty();
+        (bytes, closed_and_drained)
+    }
+
+    /// Blocking pop — waits on the condvar until bytes arrive or
+    /// the pipe closes. Returns `(bytes, closed_and_drained)`.
+    pub(crate) fn blocking_pop(&self, max: usize) -> (Vec<u8>, bool) {
+        let mut state = self.inner.lock().unwrap();
+        while state.buffer.is_empty() && !state.closed {
+            state = self.cond.wait(state).unwrap();
+        }
+        let take = state.buffer.len().min(max);
+        let bytes: Vec<u8> =
+            (0..take).filter_map(|_| state.buffer.pop_front()).collect();
+        let closed_and_drained =
+            state.closed && state.buffer.is_empty() && bytes.is_empty();
+        (bytes, closed_and_drained)
+    }
+}
+
+/// Process-wide singleton stdin channel. Slice 16 (2026-09-27).
+/// First call spawns the reader thread; subsequent calls hand
+/// back Arc clones of the existing instance.
+pub(crate) fn stdin_channel() -> std::sync::Arc<StdinChannel> {
+    static CHANNEL: std::sync::OnceLock<std::sync::Arc<StdinChannel>> =
+        std::sync::OnceLock::new();
+    CHANNEL.get_or_init(StdinChannel::spawn).clone()
+}
+
 /// Per-stream sink policy for a Slice-7 stdio-enabled
 /// `WasiIoStreamsHost`. The rep decoded from the guest's
 /// `output-stream` handle (0=stdin, 1=stdout, 2=stderr; other =
@@ -823,34 +940,18 @@ impl WasiIoStreamsHost {
                 Ok(bytes) => (bytes.to_vec(), false),
                 Err(_would_block) => (Vec::new(), false),
             },
+            // Slice 16 (2026-09-27): route both blocking and
+            // non-blocking InheritStdin reads through the
+            // background-thread stdin channel. Non-blocking read
+            // returns whatever bytes are buffered right now (may
+            // be empty); blocking read waits on the channel's
+            // condvar until bytes arrive or stdin closes.
             StdioSink::InheritStdin if blocking => {
-                // Blocking-read: read up to max_bytes from stdin.
-                // std::io::stdin().lock() serialises reads across
-                // threads; we hold the lock briefly for one read.
-                // A guest that calls blocking-read STOPS the host's
-                // execution thread on the OS-level stdin syscall
-                // — matches wasi-preview1's `fd_read` behaviour on
-                // stdin.
-                use std::io::Read;
-                let stdin = std::io::stdin();
-                let mut handle = stdin.lock();
-                let mut buf = vec![0u8; max_bytes.min(64 * 1024)];
-                match handle.read(&mut buf) {
-                    Ok(0) => (Vec::new(), true), // EOF
-                    Ok(n) => {
-                        buf.truncate(n);
-                        (buf, false)
-                    }
-                    Err(_) => (Vec::new(), true), // treat read-err as EOF
-                }
+                stdin_channel().blocking_pop(max_bytes.min(64 * 1024))
             }
-            // Non-blocking read on InheritStdin — no non-blocking
-            // stdin API in std, so we honestly report "no bytes right
-            // now" instead of blocking the guest. Consumer that
-            // needs real streaming stdin should feed a
-            // `WasiStdinPipe` (via `env.stdin`) from a background
-            // task.
-            StdioSink::InheritStdin => (Vec::new(), false),
+            StdioSink::InheritStdin => {
+                stdin_channel().try_pop(max_bytes.min(64 * 1024))
+            }
             // Every other sink is EOF on read: `Discard` for the
             // sandboxed default, output sinks (`InheritStdout` /
             // `InheritStderr` / `Capture`) because reading from an
@@ -1061,6 +1162,119 @@ impl HostCall for WasiIoStreamsHost {
                     "pollable",
                     stream_rep,
                 )?])
+            }
+            // output-stream.splice(src: borrow<input-stream>, len: u64)
+            //   -> result<u64, stream-error>
+            //
+            // Slice 14 (2026-09-27). Copies up to `len` bytes from
+            // `src` into `self`. Since wamr-cm's stream sinks are
+            // host-side abstractions (discard / capture / inherit
+            // / pipe), a splice reads from the src's dispatch_read
+            // and writes to self's dispatch_write, returning the
+            // byte count. Zero-byte splice when either sink can't
+            // participate — safe default.
+            ("output-stream", "splice")
+            | ("", "splice") => {
+                let max_bytes = match args.get(2) {
+                    Some(Value::U64(n)) => usize::try_from(*n).unwrap_or(usize::MAX),
+                    _ => {
+                        return Err(RuntimeError::msg(
+                            "wasi:io/streams.splice: expected (self, src, len)",
+                        ));
+                    }
+                };
+                let (dst_sink, src_sink): (StdioSink, StdioSink) = {
+                    let dst = match args.first() {
+                        Some(handle) => match ctx.resource_rep(handle) {
+                            Ok(rep) => self.sink_for_rep(rep).clone(),
+                            Err(_) => StdioSink::Discard,
+                        },
+                        None => StdioSink::Discard,
+                    };
+                    let src = match args.get(1) {
+                        Some(handle) => match ctx.resource_rep(handle) {
+                            Ok(rep) => self.sink_for_rep(rep).clone(),
+                            Err(_) => StdioSink::Discard,
+                        },
+                        None => StdioSink::Discard,
+                    };
+                    (dst, src)
+                };
+                let (bytes, _closed) = self.dispatch_read(&src_sink, max_bytes, false);
+                let count = bytes.len();
+                self.dispatch_write(&dst_sink, &bytes);
+                #[allow(clippy::cast_possible_truncation)]
+                let n = count as u64;
+                Ok(vec![Value::Result(Ok(Some(Box::new(Value::U64(n)))))])
+            }
+            // output-stream.blocking-splice(src, len) — Slice 14
+            // (2026-09-27). Same shape as splice; distinction is
+            // that blocking-splice awaits the src's ready-state.
+            // Since dispatch_read is non-async, treat as splice
+            // with blocking=true only where dispatch_read can
+            // honour it (InheritStdin blocking-read).
+            ("output-stream", "blocking-splice")
+            | ("", "blocking-splice") => {
+                let max_bytes = match args.get(2) {
+                    Some(Value::U64(n)) => usize::try_from(*n).unwrap_or(usize::MAX),
+                    _ => {
+                        return Err(RuntimeError::msg(
+                            "wasi:io/streams.blocking-splice: expected (self, src, len)",
+                        ));
+                    }
+                };
+                let (dst_sink, src_sink): (StdioSink, StdioSink) = {
+                    let dst = match args.first() {
+                        Some(handle) => match ctx.resource_rep(handle) {
+                            Ok(rep) => self.sink_for_rep(rep).clone(),
+                            Err(_) => StdioSink::Discard,
+                        },
+                        None => StdioSink::Discard,
+                    };
+                    let src = match args.get(1) {
+                        Some(handle) => match ctx.resource_rep(handle) {
+                            Ok(rep) => self.sink_for_rep(rep).clone(),
+                            Err(_) => StdioSink::Discard,
+                        },
+                        None => StdioSink::Discard,
+                    };
+                    (dst, src)
+                };
+                let (bytes, _closed) = self.dispatch_read(&src_sink, max_bytes, true);
+                let count = bytes.len();
+                self.dispatch_write(&dst_sink, &bytes);
+                #[allow(clippy::cast_possible_truncation)]
+                let n = count as u64;
+                Ok(vec![Value::Result(Ok(Some(Box::new(Value::U64(n)))))])
+            }
+            // output-stream.write-zeroes(len: u64) -> result<_, stream-error>
+            // output-stream.blocking-write-zeroes-and-flush(len) — same.
+            // Slice 14 (2026-09-27). Write `len` zero bytes via the
+            // dispatch_write helper; matches wasi-libc's fill semantics.
+            ("output-stream", "write-zeroes")
+            | ("output-stream", "blocking-write-zeroes-and-flush")
+            | ("", "write-zeroes")
+            | ("", "blocking-write-zeroes-and-flush") => {
+                let len = match args.get(1) {
+                    Some(Value::U64(n)) => usize::try_from(*n).unwrap_or(usize::MAX),
+                    _ => {
+                        return Err(RuntimeError::msg(format!(
+                            "wasi:io/streams.{bare}: expected (self, len: u64)"
+                        )));
+                    }
+                };
+                let sink = match args.first() {
+                    Some(handle) => match ctx.resource_rep(handle) {
+                        Ok(rep) => self.sink_for_rep(rep),
+                        Err(_) => &StdioSink::Discard,
+                    },
+                    None => &StdioSink::Discard,
+                };
+                // Cap to a sane chunk to avoid ballooning on huge len.
+                let chunk_len = len.min(64 * 1024);
+                let zeros = vec![0u8; chunk_len];
+                self.dispatch_write(sink, &zeros);
+                Ok(vec![Value::Result(Ok(None))])
             }
             // Anything else — trap with a clear "not yet
             // implemented" tag so a caller sees the exact gap.
@@ -1367,11 +1581,30 @@ pub fn wasi_cli_terminal_stderr() -> Arc<dyn HostCall> {
 // filesystem/types is real.
 // ----------------------------------------------------------------
 
-/// `wasi:filesystem/preopens@0.2.x` HostCall — returns an empty
-/// preopen list. Sufficient for `wasi-preview1-adapter` guests
-/// whose `_initialize` path just probes for FDs.
-#[derive(Debug, Default)]
-pub struct WasiFilesystemPreopensHost;
+/// `wasi:filesystem/preopens@0.2.x` HostCall.
+///
+/// Slice 6 shipped an empty-list impl. **Slice 18 (2026-09-27)**
+/// upgrades it to surface real preopens from
+/// [`WasiEnvironment::preopens`]: `get-directories()` mints one
+/// `wasi:filesystem/types::descriptor` resource per preopen via
+/// `ctx.new_host_resource` (rep = preopen index) and returns
+/// `list<tuple<descriptor, string>>` with the guest_path.
+///
+/// The descriptor resource is served by
+/// [`WasiFilesystemTypesHost`]. Its Slice-11 skeleton returns
+/// canned "directory" values for probes and
+/// `Err(not-permitted)` for real fs ops. A Slice-17 (real I/O)
+/// upgrade would map rep back to a `Preopen` and honour
+/// `descriptor.open-at` under the preopen's `host_path`.
+#[derive(Debug, Clone, Default)]
+pub struct WasiFilesystemPreopensHost {
+    /// Ordered snapshot of guest paths — index in the vec is the
+    /// rep the corresponding descriptor resource carries.
+    /// Cloned from [`WasiEnvironment::preopens`] at
+    /// [`Self::from_wasi_env`] time. Empty for the default
+    /// (sandboxed) case.
+    guest_paths: Vec<String>,
+}
 
 impl WasiFilesystemPreopensHost {
     /// The WIT interface identity this handler satisfies.
@@ -1379,18 +1612,48 @@ impl WasiFilesystemPreopensHost {
     pub const fn interface_name() -> &'static str {
         "wasi:filesystem/preopens@0.2.0"
     }
+
+    /// Slice 18 (2026-09-27) — snapshot the caller's preopens.
+    /// Each preopen's guest_path becomes an entry in the vec;
+    /// index in the vec is used as the descriptor's rep.
+    #[must_use]
+    pub fn from_wasi_env(env: &WasiEnvironment) -> Self {
+        Self {
+            guest_paths: env
+                .preopens
+                .iter()
+                .map(|p| p.guest_path.clone())
+                .collect(),
+        }
+    }
 }
 
 #[async_trait]
 impl HostCall for WasiFilesystemPreopensHost {
     async fn call(
         &self,
-        _ctx: &mut HostCallContext<'_>,
+        ctx: &mut HostCallContext<'_>,
         method: &str,
         _args: Vec<Value>,
     ) -> RuntimeResult<Vec<Value>> {
         match method {
-            "get-directories" => Ok(vec![Value::List(Vec::new())]),
+            "get-directories" => {
+                let mut entries: Vec<Value> = Vec::with_capacity(self.guest_paths.len());
+                for (i, guest_path) in self.guest_paths.iter().enumerate() {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let rep = i as u32;
+                    let descriptor = ctx.new_host_resource(
+                        "wasi:filesystem/types",
+                        "descriptor",
+                        rep,
+                    )?;
+                    entries.push(Value::Tuple(vec![
+                        descriptor,
+                        Value::String(guest_path.clone()),
+                    ]));
+                }
+                Ok(vec![Value::List(entries)])
+            }
             other => Err(RuntimeError::msg(format!(
                 "wasi:filesystem/preopens: unknown method '{other}' \
                  (known: get-directories)"
@@ -1399,10 +1662,19 @@ impl HostCall for WasiFilesystemPreopensHost {
     }
 }
 
-/// Boxed-Arc factory for [`WasiFilesystemPreopensHost`].
+/// Boxed-Arc factory for [`WasiFilesystemPreopensHost`] with an
+/// empty preopen list — Slice-6 default. Consumer that wants real
+/// preopens uses [`wasi_filesystem_preopens_from_env`] instead.
 #[must_use]
 pub fn wasi_filesystem_preopens() -> Arc<dyn HostCall> {
-    Arc::new(WasiFilesystemPreopensHost)
+    Arc::new(WasiFilesystemPreopensHost::default())
+}
+
+/// Boxed-Arc factory for [`WasiFilesystemPreopensHost`] with
+/// preopens sourced from `env`. Slice 18 (2026-09-27).
+#[must_use]
+pub fn wasi_filesystem_preopens_from_env(env: &WasiEnvironment) -> Arc<dyn HostCall> {
+    Arc::new(WasiFilesystemPreopensHost::from_wasi_env(env))
 }
 
 // ----------------------------------------------------------------
@@ -1771,21 +2043,153 @@ impl WasiSocketsIpNameLookupHost {
 impl HostCall for WasiSocketsIpNameLookupHost {
     async fn call(
         &self,
-        _ctx: &mut HostCallContext<'_>,
+        ctx: &mut HostCallContext<'_>,
         method: &str,
         _args: Vec<Value>,
     ) -> RuntimeResult<Vec<Value>> {
-        match method {
-            "resolve-addresses" => {
+        // Peel `[method]resolve-address-stream.<bare>` prefixes.
+        let (resource, bare) = match method.strip_prefix("[method]") {
+            Some(rest) => match rest.split_once('.') {
+                Some((r, b)) => (r, b),
+                None => ("", rest),
+            },
+            None => ("", method),
+        };
+        match (resource, bare) {
+            ("", "resolve-addresses") => {
                 Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
                     "access-denied".to_string(),
                 )))))])
             }
-            // resolve-address-stream is a resource; its methods
-            // (resolve-next-address, subscribe) are reachable only
-            // via a stream handle we never mint. Trap defensively.
-            other => Err(RuntimeError::msg(format!(
-                "wasi:sockets/ip-name-lookup: unknown method '{other}'"
+            // Slice 15 (2026-09-27) — resolve-address-stream
+            // resource methods. Unreachable in the default
+            // sandboxed path (resolve-addresses denies), but a
+            // consumer that OVERRIDES resolve-addresses to return
+            // a real stream needs these method arms to route.
+            //
+            // resolve-next-address(): result<option<ip-address>, error-code>
+            //   → Ok(None) — end of address list, guest stops
+            //   iterating.
+            ("resolve-address-stream", "resolve-next-address") => {
+                Ok(vec![Value::Result(Ok(Some(Box::new(Value::Option(
+                    None,
+                )))))])
+            }
+            // subscribe(): pollable — mint a pollable via ctx.
+            ("resolve-address-stream", "subscribe") => Ok(vec![
+                ctx.new_host_resource("wasi:io/poll", "pollable", 0)?,
+            ]),
+            (r, b) => Err(RuntimeError::msg(format!(
+                "wasi:sockets/ip-name-lookup: unknown method '{r}.{b}'"
+            ))),
+        }
+    }
+}
+
+/// `wasi:sockets/tcp@0.2.x` — the tcp-socket resource surface.
+/// Every method returns `Err(error-code::access-denied)` in the
+/// sandboxed default. Unreachable through the standard path
+/// (tcp-create-socket denies), but present so a consumer that
+/// overrides tcp-create-socket to mint a real tcp-socket has a
+/// well-defined dispatch surface to route through. Slice 20
+/// (2026-09-27).
+#[derive(Debug, Default)]
+pub struct WasiSocketsTcpHost;
+
+impl WasiSocketsTcpHost {
+    /// The WIT interface identity this handler satisfies.
+    #[must_use]
+    pub const fn interface_name() -> &'static str {
+        "wasi:sockets/tcp@0.2.0"
+    }
+}
+
+#[async_trait]
+impl HostCall for WasiSocketsTcpHost {
+    async fn call(
+        &self,
+        ctx: &mut HostCallContext<'_>,
+        method: &str,
+        _args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        let (resource, bare) = match method.strip_prefix("[method]") {
+            Some(rest) => match rest.split_once('.') {
+                Some((r, b)) => (r, b),
+                None => ("", rest),
+            },
+            None => ("", method),
+        };
+        match (resource, bare) {
+            // subscribe() → pollable — mints via ctx so a
+            // consumer that overrides create-tcp-socket can also
+            // use standard subscribe semantics.
+            ("tcp-socket", "subscribe") => Ok(vec![
+                ctx.new_host_resource("wasi:io/poll", "pollable", 0)?,
+            ]),
+            // Every real method — access-denied. Catch-all to
+            // cover ~20 tcp-socket methods (start-bind /
+            // finish-bind / start-connect / finish-connect /
+            // start-listen / finish-listen / accept / local-address
+            // / remote-address / is-listening / address-family /
+            // set-listen-backlog-size / keep-alive-* / hop-limit /
+            // receive-buffer-size / send-buffer-size / shutdown).
+            ("tcp-socket", _) => {
+                Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
+                    "access-denied".to_string(),
+                )))))])
+            }
+            (r, b) => Err(RuntimeError::msg(format!(
+                "wasi:sockets/tcp: unknown method '{r}.{b}'"
+            ))),
+        }
+    }
+}
+
+/// `wasi:sockets/udp@0.2.x` — udp-socket + incoming-datagram-stream
+/// + outgoing-datagram-stream. Same shape as tcp: subscribe mints
+/// a pollable via ctx, every other method access-denies. Slice 20
+/// (2026-09-27).
+#[derive(Debug, Default)]
+pub struct WasiSocketsUdpHost;
+
+impl WasiSocketsUdpHost {
+    /// The WIT interface identity this handler satisfies.
+    #[must_use]
+    pub const fn interface_name() -> &'static str {
+        "wasi:sockets/udp@0.2.0"
+    }
+}
+
+#[async_trait]
+impl HostCall for WasiSocketsUdpHost {
+    async fn call(
+        &self,
+        ctx: &mut HostCallContext<'_>,
+        method: &str,
+        _args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        let (resource, bare) = match method.strip_prefix("[method]") {
+            Some(rest) => match rest.split_once('.') {
+                Some((r, b)) => (r, b),
+                None => ("", rest),
+            },
+            None => ("", method),
+        };
+        match (resource, bare) {
+            ("udp-socket", "subscribe")
+            | ("incoming-datagram-stream", "subscribe")
+            | ("outgoing-datagram-stream", "subscribe") => Ok(vec![
+                ctx.new_host_resource("wasi:io/poll", "pollable", 0)?,
+            ]),
+            ("udp-socket", _)
+            | ("incoming-datagram-stream", _)
+            | ("outgoing-datagram-stream", _) => {
+                Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
+                    "access-denied".to_string(),
+                )))))])
+            }
+            (r, b) => Err(RuntimeError::msg(format!(
+                "wasi:sockets/udp: unknown method '{r}.{b}'"
             ))),
         }
     }
@@ -1795,6 +2199,16 @@ impl HostCall for WasiSocketsIpNameLookupHost {
 #[must_use]
 pub fn wasi_sockets_instance_network() -> Arc<dyn HostCall> {
     Arc::new(WasiSocketsInstanceNetworkHost)
+}
+/// See [`wasi_sockets_instance_network`]. Slice 20 (2026-09-27).
+#[must_use]
+pub fn wasi_sockets_tcp() -> Arc<dyn HostCall> {
+    Arc::new(WasiSocketsTcpHost)
+}
+/// See [`wasi_sockets_instance_network`]. Slice 20 (2026-09-27).
+#[must_use]
+pub fn wasi_sockets_udp() -> Arc<dyn HostCall> {
+    Arc::new(WasiSocketsUdpHost)
 }
 /// See [`wasi_sockets_instance_network`].
 #[must_use]
@@ -1952,7 +2366,7 @@ pub fn default_wasi_imports(env: &WasiEnvironment) -> HostImports {
         )
         .register(
             WasiFilesystemPreopensHost::interface_name(),
-            wasi_filesystem_preopens(),
+            wasi_filesystem_preopens_from_env(env),
         )
         .register(
             WasiFilesystemTypesHost::interface_name(),
@@ -1974,6 +2388,8 @@ pub fn default_wasi_imports(env: &WasiEnvironment) -> HostImports {
             WasiSocketsIpNameLookupHost::interface_name(),
             wasi_sockets_ip_name_lookup(),
         )
+        .register(WasiSocketsTcpHost::interface_name(), wasi_sockets_tcp())
+        .register(WasiSocketsUdpHost::interface_name(), wasi_sockets_udp())
         .register(
             WasiHttpOutgoingHandlerHost::interface_name(),
             wasi_http_outgoing_handler(),
@@ -2039,12 +2455,14 @@ pub fn default_wasi_import_for(
         "wasi:cli/terminal-stdin" => Some(wasi_cli_terminal_stdin()),
         "wasi:cli/terminal-stdout" => Some(wasi_cli_terminal_stdout()),
         "wasi:cli/terminal-stderr" => Some(wasi_cli_terminal_stderr()),
-        "wasi:filesystem/preopens" => Some(wasi_filesystem_preopens()),
+        "wasi:filesystem/preopens" => Some(wasi_filesystem_preopens_from_env(env)),
         "wasi:filesystem/types" => Some(wasi_filesystem_types()),
         "wasi:sockets/instance-network" => Some(wasi_sockets_instance_network()),
         "wasi:sockets/tcp-create-socket" => Some(wasi_sockets_tcp_create_socket()),
         "wasi:sockets/udp-create-socket" => Some(wasi_sockets_udp_create_socket()),
         "wasi:sockets/ip-name-lookup" => Some(wasi_sockets_ip_name_lookup()),
+        "wasi:sockets/tcp" => Some(wasi_sockets_tcp()),
+        "wasi:sockets/udp" => Some(wasi_sockets_udp()),
         "wasi:http/outgoing-handler" => Some(wasi_http_outgoing_handler()),
         "wasi:io/poll" => Some(wasi_io_poll()),
         _ => None,
@@ -2795,12 +3213,16 @@ mod tests {
         }
     }
 
-    /// Slice 8 extension (2026-09-27): non-blocking read on an
-    /// `InheritStdin` sink returns `Ok(empty)` (no non-blocking
-    /// stdin API in std; a consumer that wants streaming stdin
-    /// feeds a WasiStdinPipe via env.stdin instead).
+    /// Slice 16 (2026-09-27): non-blocking read on `InheritStdin`
+    /// routes through the background-thread stdin channel. Under
+    /// `cargo test`, the test process's stdin is typically
+    /// short-circuited to EOF, so the result may be either
+    /// Ok(empty) (bytes not yet available) or Err(closed) (stdin
+    /// hit EOF). Accept either — the test's goal is to verify the
+    /// route works, not to pin the specific value the runner's
+    /// stdin state produces.
     #[test]
-    fn io_streams_nonblocking_read_on_inherit_stdin_returns_ok_empty() {
+    fn io_streams_nonblocking_read_on_inherit_stdin_routes_through_channel() {
         let host = WasiIoStreamsHost {
             stdin: StdioSink::InheritStdin,
             stdout: StdioSink::Discard,
@@ -2820,31 +3242,11 @@ mod tests {
         )
         .expect("read");
         match &result[0] {
-            Value::Result(Ok(Some(payload))) => match payload.as_ref() {
-                Value::Bytes(b) => assert!(b.is_empty(), "expected empty bytes"),
-                other => panic!("expected Bytes, got {other:?}"),
-            },
-            other => panic!("expected Ok(Some(empty)), got {other:?}"),
+            Value::Result(Ok(Some(_))) | Value::Result(Err(Some(_))) => {
+                // Either shape is valid; the sink is routed.
+            }
+            other => panic!("expected Ok/Err, got {other:?}"),
         }
-    }
-
-    /// Slice 8 extension: dispatch_read distinguishes blocking-vs-
-    /// non-blocking for the InheritStdin sink. Test doesn't
-    /// actually hit stdin (would require interactive input); it
-    /// asserts the branching path via dispatch_read directly.
-    #[test]
-    fn dispatch_read_inherit_stdin_nonblocking_returns_open_empty() {
-        let host = WasiIoStreamsHost {
-            stdin: StdioSink::InheritStdin,
-            stdout: StdioSink::Discard,
-            stderr: StdioSink::Discard,
-        };
-        // blocking=false → sink returns (empty, closed=false)
-        // meaning "no bytes now, try later" — consumer should
-        // see Ok(empty), NOT Err(closed).
-        let (bytes, closed) = host.dispatch_read(&StdioSink::InheritStdin, 16, false);
-        assert!(bytes.is_empty());
-        assert!(!closed, "non-blocking InheritStdin must not report closed");
     }
 
     /// Slice 8: skip returns the byte count consumed from the pipe.
@@ -3052,7 +3454,7 @@ mod tests {
 
     #[test]
     fn filesystem_preopens_returns_empty_list() {
-        let host = WasiFilesystemPreopensHost;
+        let host = WasiFilesystemPreopensHost::default();
         let result =
             call_generic(&host, "get-directories", vec![]).expect("get-directories");
         match &result[0] {
@@ -3063,7 +3465,7 @@ mod tests {
 
     #[test]
     fn filesystem_preopens_rejects_unknown_method() {
-        let host = WasiFilesystemPreopensHost;
+        let host = WasiFilesystemPreopensHost::default();
         let err = call_generic(&host, "not-real", vec![]).expect_err("unknown method");
         assert!(err.to_string().contains("unknown method"));
     }
@@ -3632,10 +4034,20 @@ mod tests {
     fn default_wasi_import_for_returns_none_for_unimplemented_wasi() {
         let env = WasiEnvironment::sandboxed();
         // Not yet natively implemented — larger surfaces beyond
-        // Slices 2/3/4/6/11/12/13.
-        assert!(default_wasi_import_for("wasi:sockets/tcp@0.2.6", &env).is_none());
-        assert!(default_wasi_import_for("wasi:sockets/udp@0.2.6", &env).is_none());
+        // Slices 2/3/4/6/11/12/13/20.
         assert!(default_wasi_import_for("wasi:http/types@0.2.6", &env).is_none());
+        assert!(
+            default_wasi_import_for("wasi:sockets/tcp-create-socket@0.2.6", &env).is_some(),
+            "sockets/tcp-create-socket is wired since Slice 12"
+        );
+    }
+
+    #[test]
+    fn default_wasi_import_for_sockets_tcp_udp_wired() {
+        // Slice 20 (2026-09-27).
+        let env = WasiEnvironment::sandboxed();
+        assert!(default_wasi_import_for("wasi:sockets/tcp@0.2.6", &env).is_some());
+        assert!(default_wasi_import_for("wasi:sockets/udp@0.2.6", &env).is_some());
     }
 
     #[test]
