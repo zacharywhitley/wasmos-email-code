@@ -683,9 +683,15 @@ async fn aggregate_workload_runs<R: wasmos_runtime_api::Runtime>(
     let mut compute_samples: Vec<Duration> = Vec::with_capacity(runs);
     let mut marshal_samples: Vec<Duration> = Vec::with_capacity(runs);
     let mut startup_samples: Vec<Duration> = Vec::with_capacity(runs);
+    let mut compute_cm_samples: Vec<Duration> = Vec::with_capacity(runs);
+    let mut marshal_cm_samples: Vec<Duration> = Vec::with_capacity(runs);
+    let mut startup_cm_samples: Vec<Duration> = Vec::with_capacity(runs);
     let mut any_compute_supported = false;
     let mut any_marshal_supported = false;
     let mut any_startup_supported = false;
+    let mut any_compute_cm_supported = false;
+    let mut any_marshal_cm_supported = false;
+    let mut any_startup_cm_supported = false;
     for _ in 0..runs {
         let t = time_all_workloads(runtime).await?;
         if let Some(c) = t.compute {
@@ -700,6 +706,18 @@ async fn aggregate_workload_runs<R: wasmos_runtime_api::Runtime>(
             startup_samples.push(s.total);
             any_startup_supported = true;
         }
+        if let Some(c) = t.compute_cm {
+            compute_cm_samples.push(c.total);
+            any_compute_cm_supported = true;
+        }
+        if let Some(m) = t.marshal_cm {
+            marshal_cm_samples.push(m.total);
+            any_marshal_cm_supported = true;
+        }
+        if let Some(s) = t.startup_cm {
+            startup_cm_samples.push(s.total);
+            any_startup_cm_supported = true;
+        }
     }
     Ok(WorkloadTimings {
         compute: any_compute_supported.then(|| workloads::WorkloadTiming {
@@ -710,6 +728,15 @@ async fn aggregate_workload_runs<R: wasmos_runtime_api::Runtime>(
         }),
         startup: any_startup_supported.then(|| workloads::WorkloadTiming {
             total: mean(&startup_samples),
+        }),
+        compute_cm: any_compute_cm_supported.then(|| workloads::WorkloadTiming {
+            total: mean(&compute_cm_samples),
+        }),
+        marshal_cm: any_marshal_cm_supported.then(|| workloads::WorkloadTiming {
+            total: mean(&marshal_cm_samples),
+        }),
+        startup_cm: any_startup_cm_supported.then(|| workloads::WorkloadTiming {
+            total: mean(&startup_cm_samples),
         }),
     })
 }

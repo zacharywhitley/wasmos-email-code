@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 
 use wasmos_runtime_api::{
     CompileOptions, ComponentSource, CoreValue, ExecutionContext, Runtime, RuntimeResult,
+    Value,
 };
 
 /// How many arithmetic iterations the compute-heavy workload runs
@@ -200,20 +201,154 @@ pub(crate) async fn time_startup_workload<R: Runtime>(
     Ok(WorkloadTiming { total })
 }
 
-/// One adapter's timings across all three workloads. Missing
-/// entries (`None`) mean the adapter's `compile_module` or
-/// `instantiate_module` returned `CapabilityUnavailable` — the
-/// adapter simply doesn't support core-Wasm, which is a legitimate
-/// answer we surface as an absence in the report rather than a
-/// zero timing (a zero would compare unfavourably).
+// ---------------------------------------------------------------------
+// Component-model-shaped mirrors of the three core-Wasm workloads.
+// Same profiles (compute-heavy / marshal-heavy / startup-cost) but
+// driven through `compile_component` + `instantiate` + `call_export`
+// so a CM-only adapter (wamr-cm) can be timed too. Each fixture
+// wraps a minimal core module in a canon-lift export.
+// ---------------------------------------------------------------------
+
+/// Component wrapping [`compute_wat`]'s inner core module in a
+/// `canon lift` over `compute(u32) -> u32`.
+fn compute_component_wat() -> String {
+    r#"
+        (component
+          (core module $m
+            (func (export "compute") (param $iters i32) (result i32)
+              (local $i i32)
+              (local $sum i32)
+              (local.set $i (i32.const 0))
+              (local.set $sum (i32.const 0))
+              (block $break
+                (loop $continue
+                  (br_if $break (i32.ge_s (local.get $i) (local.get $iters)))
+                  (local.set $sum (i32.add (local.get $sum) (local.get $i)))
+                  (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                  (br $continue)))
+              (local.get $sum)))
+          (core instance $i (instantiate $m))
+          (func (export "compute") (param "iters" u32) (result u32)
+            (canon lift (core func $i "compute"))))
+    "#
+    .to_string()
+}
+
+/// Component wrapping a scalar `add(u32, u32) -> u32` for the
+/// marshal-heavy driver.
+fn marshal_component_wat() -> String {
+    r#"
+        (component
+          (core module $m
+            (func (export "add") (param i32 i32) (result i32)
+              local.get 0
+              local.get 1
+              i32.add))
+          (core instance $i (instantiate $m))
+          (func (export "add") (param "a" u32) (param "b" u32) (result u32)
+            (canon lift (core func $i "add"))))
+    "#
+    .to_string()
+}
+
+/// Component wrapping a no-op `noop() -> u32` for the startup
+/// (instantiate+call+drop) cycle driver.
+fn startup_component_wat() -> String {
+    r#"
+        (component
+          (core module $m
+            (func (export "noop") (result i32)
+              i32.const 0))
+          (core instance $i (instantiate $m))
+          (func (export "noop") (result u32)
+            (canon lift (core func $i "noop"))))
+    "#
+    .to_string()
+}
+
+/// Compute-heavy workload on the component-model surface.
+///
+/// Sibling of [`time_compute_workload`]. Uses
+/// `compile_component` + `instantiate` + `call_export` so a CM-only
+/// adapter (wamr-cm) exercises the same profile. `Value::U32(iters)`
+/// vs `CoreValue::I32(iters)` on the core-only path.
+pub(crate) async fn time_compute_workload_cm<R: Runtime>(
+    runtime: &R,
+) -> RuntimeResult<WorkloadTiming> {
+    let bytes = parse_wat(&compute_component_wat(), "compute-cm");
+    let component = runtime
+        .compile_component(source_from_bytes(bytes), CompileOptions::default())
+        .await?;
+    let mut instance = runtime
+        .instantiate(&component, ExecutionContext::new())
+        .await?;
+    #[allow(clippy::cast_sign_loss)]
+    let args = [Value::U32(COMPUTE_ITERATIONS as u32)];
+    let start = Instant::now();
+    let _out = instance.call_export("compute", &args).await?;
+    let total = start.elapsed();
+    Ok(WorkloadTiming { total })
+}
+
+/// Marshal-heavy workload on the component-model surface.
+pub(crate) async fn time_marshal_workload_cm<R: Runtime>(
+    runtime: &R,
+) -> RuntimeResult<WorkloadTiming> {
+    let bytes = parse_wat(&marshal_component_wat(), "marshal-cm");
+    let component = runtime
+        .compile_component(source_from_bytes(bytes), CompileOptions::default())
+        .await?;
+    let mut instance = runtime
+        .instantiate(&component, ExecutionContext::new())
+        .await?;
+    let start = Instant::now();
+    for i in 0..MARSHAL_CALLS {
+        #[allow(clippy::cast_possible_truncation)]
+        let args = [Value::U32(i as u32), Value::U32(1)];
+        let _out = instance.call_export("add", &args).await?;
+    }
+    let total = start.elapsed();
+    Ok(WorkloadTiming { total })
+}
+
+/// Startup-cost workload on the component-model surface.
+pub(crate) async fn time_startup_workload_cm<R: Runtime>(
+    runtime: &R,
+) -> RuntimeResult<WorkloadTiming> {
+    let bytes = parse_wat(&startup_component_wat(), "startup-cm");
+    let component = runtime
+        .compile_component(source_from_bytes(bytes), CompileOptions::default())
+        .await?;
+    let start = Instant::now();
+    for _ in 0..STARTUP_CYCLES {
+        let mut instance = runtime
+            .instantiate(&component, ExecutionContext::new())
+            .await?;
+        let _out = instance.call_export("noop", &[]).await?;
+        drop(instance);
+    }
+    let total = start.elapsed();
+    Ok(WorkloadTiming { total })
+}
+
+/// One adapter's timings across every workload — core-Wasm profiles
+/// plus their component-model mirrors. Missing entries (`None`)
+/// mean the adapter returned `CapabilityUnavailable` for that
+/// workload's primitive (typically wamr-cm on the `_module` core
+/// path, or an adapter that doesn't support the CM canon lift on
+/// the `_cm` component path). Reported as `n/a` in the table
+/// rather than confused with a zero timing.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct WorkloadTimings {
     pub compute: Option<WorkloadTiming>,
     pub marshal: Option<WorkloadTiming>,
     pub startup: Option<WorkloadTiming>,
+    pub compute_cm: Option<WorkloadTiming>,
+    pub marshal_cm: Option<WorkloadTiming>,
+    pub startup_cm: Option<WorkloadTiming>,
 }
 
-/// Run all three workloads on `runtime`, tolerating
+/// Run all six workloads on `runtime`, tolerating
 /// `CapabilityUnavailable` on any single workload by leaving that
 /// slot as `None`. Other errors propagate — a real failure inside
 /// a workload run indicates a regression we want to see, not
@@ -224,10 +359,16 @@ pub(crate) async fn time_all_workloads<R: Runtime>(
     let compute = maybe_time(time_compute_workload(runtime).await)?;
     let marshal = maybe_time(time_marshal_workload(runtime).await)?;
     let startup = maybe_time(time_startup_workload(runtime).await)?;
+    let compute_cm = maybe_time(time_compute_workload_cm(runtime).await)?;
+    let marshal_cm = maybe_time(time_marshal_workload_cm(runtime).await)?;
+    let startup_cm = maybe_time(time_startup_workload_cm(runtime).await)?;
     Ok(WorkloadTimings {
         compute,
         marshal,
         startup,
+        compute_cm,
+        marshal_cm,
+        startup_cm,
     })
 }
 
@@ -254,16 +395,28 @@ fn maybe_time(
 
 /// Workload identifier used in report tables. Kept as a plain
 /// discriminant so the reporter can pattern-match without pulling
-/// in serde.
+/// in serde. Each core-Wasm profile has a matching `_Cm`
+/// component-model variant added in D2's CM-shaped mirror slice
+/// (2026-09-26).
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum WorkloadKind {
     Compute,
     Marshal,
     Startup,
+    ComputeCm,
+    MarshalCm,
+    StartupCm,
 }
 
 impl WorkloadKind {
-    pub const ALL: &'static [Self] = &[Self::Compute, Self::Marshal, Self::Startup];
+    pub const ALL: &'static [Self] = &[
+        Self::Compute,
+        Self::Marshal,
+        Self::Startup,
+        Self::ComputeCm,
+        Self::MarshalCm,
+        Self::StartupCm,
+    ];
 
     /// Short human-readable label for report tables.
     pub const fn label(self) -> &'static str {
@@ -271,6 +424,9 @@ impl WorkloadKind {
             Self::Compute => "compute",
             Self::Marshal => "marshal",
             Self::Startup => "startup",
+            Self::ComputeCm => "compute-cm",
+            Self::MarshalCm => "marshal-cm",
+            Self::StartupCm => "startup-cm",
         }
     }
 
@@ -281,6 +437,13 @@ impl WorkloadKind {
             Self::Compute => "tight i32.add loop x5M iterations (interp vs JIT dispatch)",
             Self::Marshal => "10K host→guest add(i32,i32) calls (per-call marshalling)",
             Self::Startup => "10 instantiate+call+drop cycles (per-instance setup cost)",
+            Self::ComputeCm => {
+                "same compute loop, exercised through canon lift + component boundary"
+            }
+            Self::MarshalCm => {
+                "10K CM-boundary add(u32,u32) calls (canon lift/lower marshalling)"
+            }
+            Self::StartupCm => "10 component instantiate+call+drop cycles",
         }
     }
 
@@ -290,6 +453,9 @@ impl WorkloadKind {
             Self::Compute => t.compute,
             Self::Marshal => t.marshal,
             Self::Startup => t.startup,
+            Self::ComputeCm => t.compute_cm,
+            Self::MarshalCm => t.marshal_cm,
+            Self::StartupCm => t.startup_cm,
         }
     }
 }

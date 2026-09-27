@@ -51,11 +51,27 @@ runtime/wamr (core-Wasm-only). Shape:
   line naming the winning adapter per workload. Feed the output
   back into `state-of-the-abstraction.md` as a perf-comparison
   section.
+- **Slice 2b — CM-shaped mirror.** **LANDED 2026-09-26.** The
+  original Slice 2 shipped three core-Wasm workloads
+  (compute/marshal/startup); wamr-cm (CM-only) showed `n/a`
+  across all three because it doesn't do core-Wasm. Slice 2b
+  adds `compute_component_wat` / `marshal_component_wat` /
+  `startup_component_wat` — the same profiles wrapped in a
+  `canon lift` over a core module — so wamr-cm exercises the
+  same shape via `compile_component` + `instantiate` +
+  `call_export`. Report now has 6 workload rows; wamr-cm shows
+  real numbers on the `-cm` variants. First measurement:
+  **wamr-cm wins on `startup-cm`** (~0.33ms vs wasmtime ~0.83ms)
+  because wasmtime's LinkerBuilder amortises across many
+  instances but pays a hefty fixed cost per-instance; wamrx's
+  simpler instance construction wins when the workload is many
+  short-lived instances.
 
 ## Estimated size
 
 Slice 1: ~half day. Slice 2: ~1-2 days per workload. Slice 3:
-~half day. Total: ~1 week.
+~half day. Slice 2b (CM mirror): half a day.
+Total: ~1 week.
 
 ## Not in scope
 

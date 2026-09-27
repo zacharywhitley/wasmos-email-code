@@ -2238,10 +2238,24 @@ Reading the table:
   where instance-count = 1).
 
 **wamr-cm** appears in the perf table as `n/a` on all three core-
-Wasm workloads: it's Component-Model only. A CM-shaped mirror of
-these workloads is a follow-on to §D2 — waits on a small set of
-CM fixtures the perf harness can drive directly (not through the
-conformance suite).
+Wasm workloads: it's Component-Model only. The CM-shaped mirror
+(D2 Slice 2b, 2026-09-26) adds three component-shaped workloads
+(`compute-cm`, `marshal-cm`, `startup-cm`) that wamr-cm CAN run:
+
+| Workload | v48 (LTS) | edge | wamr-cm | Winner |
+|---|---|---|---|---|
+| compute-cm | ~5.2ms | ~4.6ms | ~46ms | edge (wamr-cm ~9x slower) |
+| marshal-cm | ~12.3ms | ~10.4ms | ~65ms | edge (wamr-cm ~6x slower) |
+| startup-cm | ~0.82ms | ~0.83ms | ~0.33ms | **wamr-cm (~2.5x faster)** |
+
+`startup-cm` is the interesting finding: wamr-cm's per-instance
+setup for component-model workloads is materially faster than
+either wasmtime adapter. wasmtime's LinkerBuilder machinery
+amortises across many instances but pays a hefty fixed cost
+per-instance; wamr-cm's simpler wamrx-based instance construction
+wins when the workload creates many short-lived instances. The
+compute + marshal costs are dominated by wamr's interpreter loop
++ per-call marshalling and are the expected ~5-10x slower.
 
 **How to run:**
 
@@ -2253,7 +2267,8 @@ cargo run --release -p wasmos-runtime-perf
 source scripts/wamr-env.sh
 cargo run --release -p wasmos-runtime-perf --features wamr
 
-# + WAMR-CM (same toolchain gate; wamr-cm shows n/a today):
+# + WAMR-CM (same toolchain gate; wamr-cm now shows real numbers
+# on the `-cm` workload variants added by D2 Slice 2b):
 cargo run --release -p wasmos-runtime-perf --features wamr-cm
 ```
 
