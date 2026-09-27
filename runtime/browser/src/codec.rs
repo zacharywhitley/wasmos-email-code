@@ -143,6 +143,189 @@ fn lower_bytes(
     Ok((ptr, len))
 }
 
+/// Path B Option 1 follow-on (2026-09-27) — WIT-typed encode.
+///
+/// Symmetric with [`decode_value_frame_typed`]: walks a
+/// `&[WitType]` param spec + a `&[Value]` list, produces the
+/// canonical-ABI flat-form byte-frame. Handles the full
+/// container surface (scalars + String + Bytes + Option +
+/// Result + Variant + Enum + Tuple + Record + List<u8>)
+/// symmetrically with the decode side.
+///
+/// Encoding rules (canonical-ABI flat form):
+/// * `option<T>`: 1 discriminant slot (0=none, 1=some) + T's
+///   flat slots. None writes T's slots as zeros to keep frame
+///   aligned.
+/// * `result<T, E>`: 1 discriminant slot (0=ok, 1=err) +
+///   max(T-slots, E-slots) padded slots; unused side's
+///   slots written as zeros.
+/// * `variant`: 1 discriminant slot (case_index from type)
+///   + max-payload-slots.
+/// * `enum`: 1 discriminant slot (case_index).
+/// * `tuple`/`record`: fields flat-form, no padding.
+///
+/// Types that outrun our knowledge (Unknown, or scalar Value
+/// paired with a container WitType) fall back to scalar
+/// encoding of the Value.
+pub fn encode_value_frame_typed(
+    values: &[Value],
+    expected: &[WitType],
+    memory: &dyn GuestMemory,
+) -> Result<Bytes, String> {
+    let mut slots = Vec::new();
+    for (i, v) in values.iter().enumerate() {
+        let ty = expected.get(i);
+        encode_typed_into(v, ty, memory, &mut slots)?;
+    }
+    Ok(frame_bytes(&slots))
+}
+
+fn encode_typed_into(
+    v: &Value,
+    ty: Option<&WitType>,
+    memory: &dyn GuestMemory,
+    out: &mut Vec<(u32, u64)>,
+) -> Result<(), String> {
+    match (v, ty) {
+        // String / Bytes lower to (ptr, len) via memory
+        // regardless of type context.
+        (Value::String(s), _) => {
+            let (ptr, len) = lower_bytes(s.as_bytes(), memory)?;
+            out.push((HOST_VT_I32, u64::from(ptr)));
+            out.push((HOST_VT_I32, u64::from(len)));
+        }
+        (Value::Bytes(b), _) => {
+            let (ptr, len) = lower_bytes(b.as_ref(), memory)?;
+            out.push((HOST_VT_I32, u64::from(ptr)));
+            out.push((HOST_VT_I32, u64::from(len)));
+        }
+        // Option<T> — 1 discriminant + T's slots.
+        (Value::Option(inner), Some(WitType::Option(inner_ty))) => {
+            let width = flat_slot_count(inner_ty);
+            match inner {
+                Some(value) => {
+                    out.push((HOST_VT_I32, 1));
+                    encode_typed_into(value, Some(inner_ty), memory, out)?;
+                }
+                None => {
+                    out.push((HOST_VT_I32, 0));
+                    for _ in 0..width {
+                        out.push((HOST_VT_I32, 0));
+                    }
+                }
+            }
+        }
+        // Result<T, E> — 1 discriminant + max-payload slots.
+        (
+            Value::Result(res),
+            Some(WitType::Result {
+                ok: ok_ty,
+                err: err_ty,
+            }),
+        ) => {
+            let ok_slots = ok_ty.as_deref().map_or(0, flat_slot_count);
+            let err_slots = err_ty.as_deref().map_or(0, flat_slot_count);
+            let payload_slots = ok_slots.max(err_slots);
+            match res {
+                Ok(inner) => {
+                    out.push((HOST_VT_I32, 0));
+                    let consumed = match (inner, ok_ty.as_deref()) {
+                        (Some(v), Some(t)) => {
+                            encode_typed_into(v, Some(t), memory, out)?;
+                            ok_slots
+                        }
+                        _ => 0,
+                    };
+                    for _ in consumed..payload_slots {
+                        out.push((HOST_VT_I32, 0));
+                    }
+                }
+                Err(inner) => {
+                    out.push((HOST_VT_I32, 1));
+                    let consumed = match (inner, err_ty.as_deref()) {
+                        (Some(v), Some(t)) => {
+                            encode_typed_into(v, Some(t), memory, out)?;
+                            err_slots
+                        }
+                        _ => 0,
+                    };
+                    for _ in consumed..payload_slots {
+                        out.push((HOST_VT_I32, 0));
+                    }
+                }
+            }
+        }
+        // Variant — case_index from WIT type, then payload
+        // + padding to max-payload width.
+        (
+            Value::Variant {
+                discriminant,
+                payload,
+            },
+            Some(ty_val @ WitType::Variant(cases)),
+        ) => {
+            let case_index =
+                ty_val.variant_case_index(discriminant).unwrap_or(0);
+            let matched = cases.get(case_index as usize);
+            let case_payload_slots = matched
+                .map_or(0, |c| c.payload.as_deref().map_or(0, flat_slot_count));
+            let max_payload = cases
+                .iter()
+                .map(|c| c.payload.as_deref().map_or(0, flat_slot_count))
+                .max()
+                .unwrap_or(0);
+            out.push((HOST_VT_I32, u64::from(case_index)));
+            match (payload, matched.and_then(|c| c.payload.as_deref())) {
+                (Some(pv), Some(pt)) => {
+                    encode_typed_into(pv, Some(pt), memory, out)?;
+                }
+                _ => {}
+            }
+            for _ in case_payload_slots..max_payload {
+                out.push((HOST_VT_I32, 0));
+            }
+        }
+        // Enum — case_index slot only.
+        (Value::Enum(label), Some(ty_val @ WitType::Enum(_))) => {
+            let idx = ty_val.enum_case_index(label).unwrap_or(0);
+            out.push((HOST_VT_I32, u64::from(idx)));
+        }
+        // Tuple — fields flat-form.
+        (Value::Tuple(items), Some(WitType::Tuple(tys))) => {
+            for (i, it) in items.iter().enumerate() {
+                encode_typed_into(it, tys.get(i), memory, out)?;
+            }
+        }
+        // Record — fields flat-form, ordered per WIT type.
+        (Value::Record(pairs), Some(WitType::Record(field_tys))) => {
+            // Emit in WIT declaration order; each field found
+            // by name.
+            for f in field_tys {
+                let val = pairs
+                    .iter()
+                    .find(|(n, _)| n == &f.name)
+                    .map(|(_, v)| v)
+                    .ok_or_else(|| {
+                        format!(
+                            "encode: record missing field '{}' (declared in \
+                             WIT type)",
+                            f.name
+                        )
+                    })?;
+                encode_typed_into(val, Some(&f.ty), memory, out)?;
+            }
+        }
+        // Fallback — scalar Value shape carries enough info.
+        (v, _) => {
+            let (tag, lo) = encode_scalar(v).ok_or_else(|| {
+                format!("encode: value {v:?} is not scalar-lowerable")
+            })?;
+            out.push((tag, lo));
+        }
+    }
+    Ok(())
+}
+
 /// Slice 3.9(a) helper — pack the raw slot tuples into the
 /// wire byte-frame. Shared by the scalar-only and memory-aware
 /// encoders.
@@ -1147,6 +1330,118 @@ mod tests {
                 payload: Some(Box::new(Value::String("hello".to_string()))),
             }]
         );
+    }
+
+    // ---- Encode-decode roundtrip via typed both-sides ----
+
+    #[test]
+    fn roundtrip_option_some_u32() {
+        let ty = WitType::Option(Box::new(WitType::U32));
+        let orig = Value::Option(Some(Box::new(Value::U32(99))));
+        let mem = FakeGuestMemory::new_at(0x1000);
+        let frame =
+            encode_value_frame_typed(&[orig.clone()], &[ty.clone()], &mem)
+                .unwrap();
+        let decoded = decode_value_frame_typed(&frame, &[ty], &mem).unwrap();
+        assert_eq!(decoded, vec![orig]);
+    }
+
+    #[test]
+    fn roundtrip_result_err_negative() {
+        let ty = WitType::Result {
+            ok: Some(Box::new(WitType::U32)),
+            err: Some(Box::new(WitType::S32)),
+        };
+        let orig = Value::Result(Err(Some(Box::new(Value::S32(-42)))));
+        let mem = FakeGuestMemory::new_at(0x1100);
+        let frame =
+            encode_value_frame_typed(&[orig.clone()], &[ty.clone()], &mem)
+                .unwrap();
+        let decoded = decode_value_frame_typed(&frame, &[ty], &mem).unwrap();
+        assert_eq!(decoded, vec![orig]);
+    }
+
+    #[test]
+    fn roundtrip_variant_with_string_payload() {
+        use crate::wit_sig::VariantCase;
+        let ty = WitType::Variant(vec![
+            VariantCase {
+                name: "code".into(),
+                payload: Some(Box::new(WitType::U32)),
+            },
+            VariantCase {
+                name: "msg".into(),
+                payload: Some(Box::new(WitType::String)),
+            },
+        ]);
+        let orig = Value::Variant {
+            discriminant: "msg".into(),
+            payload: Some(Box::new(Value::String("hi".to_string()))),
+        };
+        let mem = FakeGuestMemory::new_at(0x1200);
+        let frame =
+            encode_value_frame_typed(&[orig.clone()], &[ty.clone()], &mem)
+                .unwrap();
+        let decoded = decode_value_frame_typed(&frame, &[ty], &mem).unwrap();
+        assert_eq!(decoded, vec![orig]);
+    }
+
+    #[test]
+    fn roundtrip_enum() {
+        let ty = WitType::Enum(vec!["a".into(), "b".into(), "c".into()]);
+        let mem = FakeGuestMemory::new_at(0x1300);
+        for label in ["a", "b", "c"] {
+            let orig = Value::Enum(label.into());
+            let frame = encode_value_frame_typed(
+                &[orig.clone()],
+                &[ty.clone()],
+                &mem,
+            )
+            .unwrap();
+            let decoded =
+                decode_value_frame_typed(&frame, &[ty.clone()], &mem).unwrap();
+            assert_eq!(decoded, vec![orig]);
+        }
+    }
+
+    #[test]
+    fn roundtrip_tuple_scalar_and_string() {
+        let ty = WitType::Tuple(vec![WitType::U32, WitType::String]);
+        let orig = Value::Tuple(vec![
+            Value::U32(42),
+            Value::String("tup".into()),
+        ]);
+        let mem = FakeGuestMemory::new_at(0x1400);
+        let frame =
+            encode_value_frame_typed(&[orig.clone()], &[ty.clone()], &mem)
+                .unwrap();
+        let decoded = decode_value_frame_typed(&frame, &[ty], &mem).unwrap();
+        assert_eq!(decoded, vec![orig]);
+    }
+
+    #[test]
+    fn roundtrip_record_scalar_and_string() {
+        use crate::wit_sig::RecordField;
+        let ty = WitType::Record(vec![
+            RecordField {
+                name: "code".into(),
+                ty: WitType::S32,
+            },
+            RecordField {
+                name: "msg".into(),
+                ty: WitType::String,
+            },
+        ]);
+        let orig = Value::Record(vec![
+            ("code".into(), Value::S32(-1)),
+            ("msg".into(), Value::String("bad".into())),
+        ]);
+        let mem = FakeGuestMemory::new_at(0x1500);
+        let frame =
+            encode_value_frame_typed(&[orig.clone()], &[ty.clone()], &mem)
+                .unwrap();
+        let decoded = decode_value_frame_typed(&frame, &[ty], &mem).unwrap();
+        assert_eq!(decoded, vec![orig]);
     }
 
     #[test]

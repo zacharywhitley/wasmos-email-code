@@ -330,13 +330,35 @@ mod bridge {
             name: &str,
             args: &[Value],
         ) -> RuntimeResult<Vec<Value>> {
-            // Encode: Slice 3.9(a) memory-aware encoder handles
-            // scalars + String + Bytes.
-            let arg_frame = codec::encode_value_frame_with_memory(
-                args,
-                &self.driver,
-            )
-            .map_err(RuntimeError::msg)?;
+            // Look up the WIT signature from the manifest once
+            // — used on both encode + decode when parseable.
+            let signature = self.manifest.as_ref().and_then(|m| {
+                let entry = m.export(name)?;
+                let parsed = wit_sig::parse(&entry.signature)?;
+                if parsed.is_fully_known() {
+                    Some(parsed)
+                } else {
+                    None
+                }
+            });
+            // Encode: use typed encoder when we have a full
+            // WIT signature, so all container shapes (Option,
+            // Result, Variant, Enum, Tuple, Record) encode
+            // canonical-ABI-correctly. Falls back to the
+            // scalar+String+Bytes-only encoder without.
+            let arg_frame = match &signature {
+                Some(sig) => codec::encode_value_frame_typed(
+                    args,
+                    &sig.params,
+                    &self.driver,
+                )
+                .map_err(RuntimeError::msg)?,
+                None => codec::encode_value_frame_with_memory(
+                    args,
+                    &self.driver,
+                )
+                .map_err(RuntimeError::msg)?,
+            };
             let result_bytes = sdk_mode::call_export(
                 self.driver.as_driver(),
                 self.instance_handle,
@@ -344,34 +366,17 @@ mod bridge {
                 arg_frame,
             )
             .map_err(RuntimeError::msg)?;
-            // Decode: Slice 3.9 Option 1 piece 4 — if the
-            // manifest has a parseable, fully-known signature
-            // for this export, decode via the typed decoder
-            // (String/Bytes read back from guest memory).
-            // Otherwise fall back to the untyped decoder
-            // (scalar-only interpretation).
-            let expected = self.manifest.as_ref().and_then(|m| {
-                let entry = m.export(name)?;
-                let parsed = wit_sig::parse(&entry.signature)?;
-                if !parsed.is_fully_known() {
-                    return None;
-                }
-                let mut shapes = Vec::new();
-                if let Some(r) = parsed.result {
-                    shapes.push(r);
-                }
-                Some(shapes)
-            });
-            match expected {
-                Some(shapes) if !shapes.is_empty() => {
-                    codec::decode_value_frame_typed(
-                        &result_bytes,
-                        &shapes,
-                        &self.driver,
-                    )
-                    .map_err(RuntimeError::msg)
-                }
-                _ => codec::decode_value_frame(&result_bytes)
+            // Decode: use typed decoder when the signature has
+            // a fully-known result type; otherwise fall back
+            // to the untyped decoder (scalar-only).
+            match signature.and_then(|s| s.result) {
+                Some(result_ty) => codec::decode_value_frame_typed(
+                    &result_bytes,
+                    &[result_ty],
+                    &self.driver,
+                )
+                .map_err(RuntimeError::msg),
+                None => codec::decode_value_frame(&result_bytes)
                     .map_err(RuntimeError::msg),
             }
         }
