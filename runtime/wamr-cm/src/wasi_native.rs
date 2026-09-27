@@ -1633,6 +1633,185 @@ pub fn wasi_filesystem_types() -> Arc<dyn HostCall> {
     Arc::new(WasiFilesystemTypesHost)
 }
 
+// ----------------------------------------------------------------
+// wasi:sockets/* — network primitives. Slice 12 (2026-09-27) ships
+// a graceful `Err(error-code::access-denied)` skeleton for the
+// common create-socket / resolve-addresses / bind / connect
+// surface, plus a canned `network` resource from
+// `instance-network()`. Consumers who want real networking
+// replace these handlers with their own.
+// ----------------------------------------------------------------
+
+/// Rep for the canned `wasi:sockets/network::network` resource
+/// minted by `instance-network()`. Value is opaque to the guest —
+/// it just holds the handle. `0` chosen as a stable sentinel.
+const NETWORK_INSTANCE_REP: u32 = 0;
+
+/// `wasi:sockets/instance-network@0.2.x` — one free function:
+///   `instance-network: func() -> network`
+/// Mints a `network` resource via `ctx.new_host_resource`.
+#[derive(Debug, Default)]
+pub struct WasiSocketsInstanceNetworkHost;
+
+impl WasiSocketsInstanceNetworkHost {
+    /// The WIT interface identity this handler satisfies.
+    #[must_use]
+    pub const fn interface_name() -> &'static str {
+        "wasi:sockets/instance-network@0.2.0"
+    }
+}
+
+#[async_trait]
+impl HostCall for WasiSocketsInstanceNetworkHost {
+    async fn call(
+        &self,
+        ctx: &mut HostCallContext<'_>,
+        method: &str,
+        _args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        match method {
+            "instance-network" => Ok(vec![ctx.new_host_resource(
+                "wasi:sockets/network",
+                "network",
+                NETWORK_INSTANCE_REP,
+            )?]),
+            other => Err(RuntimeError::msg(format!(
+                "wasi:sockets/instance-network: unknown method '{other}' \
+                 (known: instance-network)"
+            ))),
+        }
+    }
+}
+
+/// `wasi:sockets/tcp-create-socket@0.2.x`:
+///   `create-tcp-socket(address-family: ip-address-family) -> result<tcp-socket, error-code>`
+/// Sandboxed default returns `Err(error-code::access-denied)`.
+#[derive(Debug, Default)]
+pub struct WasiSocketsTcpCreateSocketHost;
+
+impl WasiSocketsTcpCreateSocketHost {
+    /// The WIT interface identity this handler satisfies.
+    #[must_use]
+    pub const fn interface_name() -> &'static str {
+        "wasi:sockets/tcp-create-socket@0.2.0"
+    }
+}
+
+#[async_trait]
+impl HostCall for WasiSocketsTcpCreateSocketHost {
+    async fn call(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        method: &str,
+        _args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        match method {
+            "create-tcp-socket" => {
+                Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
+                    "access-denied".to_string(),
+                )))))])
+            }
+            other => Err(RuntimeError::msg(format!(
+                "wasi:sockets/tcp-create-socket: unknown method '{other}'"
+            ))),
+        }
+    }
+}
+
+/// `wasi:sockets/udp-create-socket@0.2.x` — same shape as
+/// `tcp-create-socket`. Sandboxed default returns
+/// `Err(error-code::access-denied)`.
+#[derive(Debug, Default)]
+pub struct WasiSocketsUdpCreateSocketHost;
+
+impl WasiSocketsUdpCreateSocketHost {
+    /// The WIT interface identity this handler satisfies.
+    #[must_use]
+    pub const fn interface_name() -> &'static str {
+        "wasi:sockets/udp-create-socket@0.2.0"
+    }
+}
+
+#[async_trait]
+impl HostCall for WasiSocketsUdpCreateSocketHost {
+    async fn call(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        method: &str,
+        _args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        match method {
+            "create-udp-socket" => {
+                Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
+                    "access-denied".to_string(),
+                )))))])
+            }
+            other => Err(RuntimeError::msg(format!(
+                "wasi:sockets/udp-create-socket: unknown method '{other}'"
+            ))),
+        }
+    }
+}
+
+/// `wasi:sockets/ip-name-lookup@0.2.x`:
+///   `resolve-addresses(network: borrow<network>, name: string) -> result<resolve-address-stream, error-code>`
+/// Sandboxed default returns `Err(error-code::access-denied)`.
+#[derive(Debug, Default)]
+pub struct WasiSocketsIpNameLookupHost;
+
+impl WasiSocketsIpNameLookupHost {
+    /// The WIT interface identity this handler satisfies.
+    #[must_use]
+    pub const fn interface_name() -> &'static str {
+        "wasi:sockets/ip-name-lookup@0.2.0"
+    }
+}
+
+#[async_trait]
+impl HostCall for WasiSocketsIpNameLookupHost {
+    async fn call(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        method: &str,
+        _args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        match method {
+            "resolve-addresses" => {
+                Ok(vec![Value::Result(Err(Some(Box::new(Value::Enum(
+                    "access-denied".to_string(),
+                )))))])
+            }
+            // resolve-address-stream is a resource; its methods
+            // (resolve-next-address, subscribe) are reachable only
+            // via a stream handle we never mint. Trap defensively.
+            other => Err(RuntimeError::msg(format!(
+                "wasi:sockets/ip-name-lookup: unknown method '{other}'"
+            ))),
+        }
+    }
+}
+
+/// Boxed-Arc factories for the Slice-12 sockets handlers.
+#[must_use]
+pub fn wasi_sockets_instance_network() -> Arc<dyn HostCall> {
+    Arc::new(WasiSocketsInstanceNetworkHost)
+}
+/// See [`wasi_sockets_instance_network`].
+#[must_use]
+pub fn wasi_sockets_tcp_create_socket() -> Arc<dyn HostCall> {
+    Arc::new(WasiSocketsTcpCreateSocketHost)
+}
+/// See [`wasi_sockets_instance_network`].
+#[must_use]
+pub fn wasi_sockets_udp_create_socket() -> Arc<dyn HostCall> {
+    Arc::new(WasiSocketsUdpCreateSocketHost)
+}
+/// See [`wasi_sockets_instance_network`].
+#[must_use]
+pub fn wasi_sockets_ip_name_lookup() -> Arc<dyn HostCall> {
+    Arc::new(WasiSocketsIpNameLookupHost)
+}
+
 /// Boxed-Arc factory for [`WasiIoPollHost`].
 #[must_use]
 pub fn wasi_io_poll() -> Arc<dyn HostCall> {
@@ -1718,6 +1897,22 @@ pub fn default_wasi_imports(env: &WasiEnvironment) -> HostImports {
             WasiFilesystemTypesHost::interface_name(),
             wasi_filesystem_types(),
         )
+        .register(
+            WasiSocketsInstanceNetworkHost::interface_name(),
+            wasi_sockets_instance_network(),
+        )
+        .register(
+            WasiSocketsTcpCreateSocketHost::interface_name(),
+            wasi_sockets_tcp_create_socket(),
+        )
+        .register(
+            WasiSocketsUdpCreateSocketHost::interface_name(),
+            wasi_sockets_udp_create_socket(),
+        )
+        .register(
+            WasiSocketsIpNameLookupHost::interface_name(),
+            wasi_sockets_ip_name_lookup(),
+        )
         .register(WasiIoPollHost::interface_name(), wasi_io_poll())
 }
 
@@ -1781,6 +1976,10 @@ pub fn default_wasi_import_for(
         "wasi:cli/terminal-stderr" => Some(wasi_cli_terminal_stderr()),
         "wasi:filesystem/preopens" => Some(wasi_filesystem_preopens()),
         "wasi:filesystem/types" => Some(wasi_filesystem_types()),
+        "wasi:sockets/instance-network" => Some(wasi_sockets_instance_network()),
+        "wasi:sockets/tcp-create-socket" => Some(wasi_sockets_tcp_create_socket()),
+        "wasi:sockets/udp-create-socket" => Some(wasi_sockets_udp_create_socket()),
+        "wasi:sockets/ip-name-lookup" => Some(wasi_sockets_ip_name_lookup()),
         "wasi:io/poll" => Some(wasi_io_poll()),
         _ => None,
     }
@@ -3024,6 +3223,85 @@ mod tests {
         assert!(matches!(&result[0], Value::Option(None)));
     }
 
+    // ---- wasi:sockets/* (Slice 12) ----
+
+    #[test]
+    fn sockets_instance_network_mints_network_resource() {
+        let host = WasiSocketsInstanceNetworkHost;
+        let canned = Value::Resource {
+            store_id: 1,
+            handle_id: 0xBEEF,
+        };
+        let (result, last) =
+            call_with_minting_ctx(&host, canned.clone(), "instance-network", vec![]);
+        let out = result.expect("instance-network");
+        assert_eq!(out[0], canned);
+        let (iface, res, rep) = last.expect("ctx recorded a call");
+        assert_eq!(iface, "wasi:sockets/network");
+        assert_eq!(res, "network");
+        assert_eq!(rep, NETWORK_INSTANCE_REP);
+    }
+
+    #[test]
+    fn sockets_tcp_create_socket_returns_access_denied() {
+        let host = WasiSocketsTcpCreateSocketHost;
+        let result = call_generic(
+            &host,
+            "create-tcp-socket",
+            vec![Value::Enum("ipv4".to_string())],
+        )
+        .expect("create-tcp-socket");
+        match &result[0] {
+            Value::Result(Err(Some(payload))) => match payload.as_ref() {
+                Value::Enum(s) => assert_eq!(s, "access-denied"),
+                other => panic!("expected Enum, got {other:?}"),
+            },
+            other => panic!("expected Err(Some(Enum)), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sockets_udp_create_socket_returns_access_denied() {
+        let host = WasiSocketsUdpCreateSocketHost;
+        let result = call_generic(
+            &host,
+            "create-udp-socket",
+            vec![Value::Enum("ipv6".to_string())],
+        )
+        .expect("create-udp-socket");
+        match &result[0] {
+            Value::Result(Err(Some(payload))) => match payload.as_ref() {
+                Value::Enum(s) => assert_eq!(s, "access-denied"),
+                other => panic!("expected Enum, got {other:?}"),
+            },
+            other => panic!("expected Err(Some(Enum)), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sockets_ip_name_lookup_resolve_addresses_returns_access_denied() {
+        let host = WasiSocketsIpNameLookupHost;
+        let result = call_generic(
+            &host,
+            "resolve-addresses",
+            vec![
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: 0,
+                },
+                Value::String("example.com".to_string()),
+            ],
+        )
+        .expect("resolve-addresses");
+        match &result[0] {
+            Value::Result(Err(Some(payload))) => match payload.as_ref() {
+                Value::Enum(s) => assert_eq!(s, "access-denied"),
+                other => panic!("expected Enum, got {other:?}"),
+            },
+            other => panic!("expected Err(Some(Enum)), got {other:?}"),
+        }
+    }
+
     // ---- wasi:io/poll pollable resource methods (Slice 10) ----
 
     #[test]
@@ -3259,9 +3537,23 @@ mod tests {
     fn default_wasi_import_for_returns_none_for_unimplemented_wasi() {
         let env = WasiEnvironment::sandboxed();
         // Not yet natively implemented — larger surfaces beyond
-        // Slices 2/3/4/6/11.
+        // Slices 2/3/4/6/11/12.
         assert!(default_wasi_import_for("wasi:sockets/tcp@0.2.6", &env).is_none());
+        assert!(default_wasi_import_for("wasi:sockets/udp@0.2.6", &env).is_none());
         assert!(default_wasi_import_for("wasi:http/types@0.2.6", &env).is_none());
+    }
+
+    #[test]
+    fn default_wasi_import_for_sockets_skeleton_wired() {
+        // Slice 12 (2026-09-27) — wasi:sockets/{instance-network,
+        // tcp-create-socket, udp-create-socket, ip-name-lookup}
+        // move from trap-stub to a real skeleton that returns
+        // Err(error-code::access-denied) for real network ops.
+        let env = WasiEnvironment::sandboxed();
+        assert!(default_wasi_import_for("wasi:sockets/instance-network@0.2.6", &env).is_some());
+        assert!(default_wasi_import_for("wasi:sockets/tcp-create-socket@0.2.6", &env).is_some());
+        assert!(default_wasi_import_for("wasi:sockets/udp-create-socket@0.2.6", &env).is_some());
+        assert!(default_wasi_import_for("wasi:sockets/ip-name-lookup@0.2.6", &env).is_some());
     }
 
     #[test]
