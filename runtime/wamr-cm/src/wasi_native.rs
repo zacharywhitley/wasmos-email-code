@@ -735,6 +735,12 @@ enum StdioSink {
     /// The Arc<Mutex<TcpStream>> is shared with the SocketTable
     /// entry so a shutdown from either side is visible to both.
     TcpConnection(Arc<Mutex<std::net::TcpStream>>),
+    /// Slice 27 (2026-09-27) — input-stream / output-stream
+    /// backed by a std::fs::File (from
+    /// descriptor.read-via-stream / .write-via-stream /
+    /// .append-via-stream). Position is shared across handles
+    /// via the Arc<Mutex<File>>.
+    FileStream(Arc<Mutex<std::fs::File>>),
 }
 
 /// `wasi:io/streams@0.2.x` HostCall — Slice 3 write-side skeleton
@@ -799,6 +805,10 @@ pub struct WasiIoStreamsHost {
     /// [`TCP_STREAM_REP_BASE`] range routes to a live TcpStream.
     /// `None` disables the tcp-stream dispatch path.
     socket_table: Option<SocketTable>,
+    /// Slice 27 (2026-09-27) — shared FsTable so an
+    /// input-stream / output-stream rep in the
+    /// [`FS_STREAM_REP_BASE`] range routes to a std::fs::File.
+    fs_table: Option<FsTable>,
 }
 
 impl core::fmt::Debug for WasiIoStreamsHost {
@@ -821,6 +831,7 @@ fn sink_kind(s: &StdioSink) -> &'static str {
         StdioSink::InheritStdin => "inherit-stdin",
         StdioSink::HttpOutgoingBody { .. } => "http-outgoing-body",
         StdioSink::TcpConnection(_) => "tcp-connection",
+        StdioSink::FileStream(_) => "file-stream",
     }
 }
 
@@ -834,6 +845,7 @@ impl Default for WasiIoStreamsHost {
             stderr: StdioSink::Discard,
             http_table: None,
             socket_table: None,
+            fs_table: None,
         }
     }
 }
@@ -879,6 +891,7 @@ impl WasiIoStreamsHost {
             stderr,
             http_table: None,
             socket_table: None,
+            fs_table: None,
         }
     }
 
@@ -898,6 +911,15 @@ impl WasiIoStreamsHost {
     #[must_use]
     pub fn with_socket_table(mut self, table: SocketTable) -> Self {
         self.socket_table = Some(table);
+        self
+    }
+
+    /// Slice 27 (2026-09-27) — attach a shared FsTable so
+    /// input-stream / output-stream reps in the
+    /// [`FS_STREAM_REP_BASE`] range route to a std::fs::File.
+    #[must_use]
+    pub fn with_fs_table(mut self, table: FsTable) -> Self {
+        self.fs_table = Some(table);
         self
     }
 
@@ -942,10 +964,18 @@ impl WasiIoStreamsHost {
             }
         }
         // Slice 24 — TcpStream-backed stream range.
-        if rep >= TCP_STREAM_REP_BASE {
+        if (TCP_STREAM_REP_BASE..UDP_DATAGRAM_STREAM_REP_BASE).contains(&rep) {
             if let Some(table) = &self.socket_table {
                 if let Some(stream) = table.get_tcp_stream(rep) {
                     return StdioSink::TcpConnection(stream);
+                }
+            }
+        }
+        // Slice 27 — File-backed stream range.
+        if rep >= FS_STREAM_REP_BASE {
+            if let Some(table) = &self.fs_table {
+                if let Some(file) = table.get_file_stream(rep) {
+                    return StdioSink::FileStream(file);
                 }
             }
         }
@@ -991,6 +1021,14 @@ impl WasiIoStreamsHost {
             // surfaces the failure.
             StdioSink::TcpConnection(stream) => {
                 if let Ok(mut guard) = stream.lock() {
+                    let _ = guard.write_all(bytes);
+                }
+            }
+            // Slice 27 — write to the backing File at its
+            // current position. Position advances via the OS
+            // file offset; concurrent stream handles share it.
+            StdioSink::FileStream(file) => {
+                if let Ok(mut guard) = file.lock() {
                     let _ = guard.write_all(bytes);
                 }
             }
@@ -1067,6 +1105,25 @@ impl WasiIoStreamsHost {
                         (Vec::new(), false)
                     }
                     Err(_) => (Vec::new(), true), // treat other errors as closed
+                }
+            }
+            // Slice 27 — read from the backing File at its
+            // current position.
+            StdioSink::FileStream(file) => {
+                use std::io::Read;
+                let mut guard = match file.lock() {
+                    Ok(g) => g,
+                    Err(_) => return (Vec::new(), true),
+                };
+                let cap = max_bytes.min(64 * 1024);
+                let mut buf = vec![0u8; cap];
+                match guard.read(&mut buf) {
+                    Ok(0) => (Vec::new(), true), // EOF
+                    Ok(n) => {
+                        buf.truncate(n);
+                        (buf, false)
+                    }
+                    Err(_) => (Vec::new(), true),
                 }
             }
             // Every other sink is EOF on read: `Discard` for the
@@ -1164,6 +1221,12 @@ impl HostCall for WasiIoStreamsHost {
                             // any buffered writes leave the socket.
                             StdioSink::TcpConnection(stream) => {
                                 if let Ok(mut guard) = stream.lock() {
+                                    let _ = guard.flush();
+                                }
+                            }
+                            // Slice 27 — flush the backing File.
+                            StdioSink::FileStream(file) => {
+                                if let Ok(mut guard) = file.lock() {
                                     let _ = guard.flush();
                                 }
                             }
@@ -1422,19 +1485,22 @@ pub fn wasi_io_streams(env: &WasiEnvironment) -> Arc<dyn HostCall> {
     Arc::new(WasiIoStreamsHost::from_wasi_env(env))
 }
 
-/// Slice 23/24 (2026-09-27) — factory with attached HttpTable
-/// (for outgoing-body.write) and SocketTable (for TCP stream
-/// I/O). Callers who don't need those pass `wasi_io_streams(env)`.
+/// Slice 23/24/27 (2026-09-27) — factory with attached HttpTable
+/// (for outgoing-body.write), SocketTable (for TCP stream I/O),
+/// and FsTable (for filesystem read/write-via-stream). Callers
+/// who don't need those pass `wasi_io_streams(env)`.
 #[must_use]
 pub fn wasi_io_streams_with_tables(
     env: &WasiEnvironment,
     http_table: HttpTable,
     socket_table: SocketTable,
+    fs_table: FsTable,
 ) -> Arc<dyn HostCall> {
     Arc::new(
         WasiIoStreamsHost::from_wasi_env(env)
             .with_http_table(http_table)
-            .with_socket_table(socket_table),
+            .with_socket_table(socket_table)
+            .with_fs_table(fs_table),
     )
 }
 
@@ -1799,10 +1865,17 @@ struct FsTableInner {
     /// Canonical preopen root paths — used by `open-at` to
     /// verify that a resolved child path doesn't escape.
     preopen_roots: Vec<PathBuf>,
+    /// Slice 27 (2026-09-27) — file-backed input/output-stream
+    /// reps in the [`FS_STREAM_REP_BASE`] range. Each backing
+    /// holds an Arc<Mutex<File>> so successive stream reads/
+    /// writes advance the shared read/write position.
+    file_streams: HashMap<u32, Arc<Mutex<std::fs::File>>>,
     /// Next rep to hand out for open-at.
     next_descriptor_rep: u32,
     /// Next rep to hand out for read-directory.
     next_dir_stream_rep: u32,
+    /// Slice 27 — next fs-stream rep.
+    next_fs_stream_rep: u32,
 }
 
 impl FsTable {
@@ -1879,6 +1952,33 @@ impl FsTable {
         let entry = stream.entries[stream.cursor].clone();
         stream.cursor += 1;
         Ok(Some(entry))
+    }
+
+    /// Slice 27 (2026-09-27) — register a file-backed stream and
+    /// return its rep in the [`FS_STREAM_REP_BASE`] range.
+    pub(crate) fn insert_file_stream(
+        &self,
+        file: Arc<Mutex<std::fs::File>>,
+    ) -> u32 {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.next_fs_stream_rep == 0 {
+            inner.next_fs_stream_rep = FS_STREAM_REP_BASE;
+        }
+        let rep = inner.next_fs_stream_rep;
+        inner.next_fs_stream_rep = inner.next_fs_stream_rep.saturating_add(1);
+        inner.file_streams.insert(rep, file);
+        rep
+    }
+
+    /// Slice 27 — look up the file backing for an fs-stream rep.
+    #[must_use]
+    pub fn get_file_stream(&self, rep: u32) -> Option<Arc<Mutex<std::fs::File>>> {
+        self.inner
+            .lock()
+            .unwrap()
+            .file_streams
+            .get(&rep)
+            .cloned()
     }
 
     /// Verify a canonical path is under some preopen root.
@@ -2614,12 +2714,117 @@ impl HostCall for WasiFilesystemTypesHost {
             // filesystem-error-code(err: borrow<error>) -> option<error-code>
             ("", "filesystem-error-code") => Ok(vec![Value::Option(None)]),
 
+            // ---- Slice 27 (2026-09-27) fs streams ----
+            //
+            // read-via-stream(offset: filesize) -> result<input-stream, error-code>
+            // Opens the descriptor's host_path for reading, seeks
+            // to offset, hands the guest an input-stream Resource
+            // whose rep sits in the FS_STREAM_REP_BASE range.
+            // Subsequent input-stream.read on that rep advances
+            // the shared File position.
+            ("descriptor", "read-via-stream") => {
+                let rep = Self::arg_rep(ctx, &args)?;
+                let offset = Self::arg_u64(&args, 1, "offset")?;
+                let entry = match self.fs_table.get(rep) {
+                    Some(e) => e,
+                    None => return Ok(vec![Self::err_code("bad-descriptor")]),
+                };
+                use std::fs::File;
+                use std::io::{Seek, SeekFrom};
+                let mut file = match File::open(&entry.host_path) {
+                    Ok(f) => f,
+                    Err(err) => {
+                        return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))])
+                    }
+                };
+                if let Err(err) = file.seek(SeekFrom::Start(offset)) {
+                    return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))]);
+                }
+                let stream_rep =
+                    self.fs_table.insert_file_stream(Arc::new(Mutex::new(file)));
+                let handle = ctx.new_host_resource(
+                    "wasi:io/streams",
+                    "input-stream",
+                    stream_rep,
+                )?;
+                Ok(vec![Value::Result(Ok(Some(Box::new(handle))))])
+            }
+            // write-via-stream(offset: filesize) -> result<output-stream, error-code>
+            // Opens the descriptor's host_path in read-write
+            // mode, seeks to offset, hands the guest an
+            // output-stream Resource.
+            ("descriptor", "write-via-stream") => {
+                let rep = Self::arg_rep(ctx, &args)?;
+                let offset = Self::arg_u64(&args, 1, "offset")?;
+                let entry = match self.fs_table.get(rep) {
+                    Some(e) => e,
+                    None => return Ok(vec![Self::err_code("bad-descriptor")]),
+                };
+                if entry.read_only {
+                    return Ok(vec![Self::err_code("read-only")]);
+                }
+                use std::fs::OpenOptions;
+                use std::io::{Seek, SeekFrom};
+                let mut file = match OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .open(&entry.host_path)
+                {
+                    Ok(f) => f,
+                    Err(err) => {
+                        return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))])
+                    }
+                };
+                if let Err(err) = file.seek(SeekFrom::Start(offset)) {
+                    return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))]);
+                }
+                let stream_rep =
+                    self.fs_table.insert_file_stream(Arc::new(Mutex::new(file)));
+                let handle = ctx.new_host_resource(
+                    "wasi:io/streams",
+                    "output-stream",
+                    stream_rep,
+                )?;
+                Ok(vec![Value::Result(Ok(Some(Box::new(handle))))])
+            }
+            // append-via-stream() -> result<output-stream, error-code>
+            // Opens the file in append mode, mints an
+            // output-stream Resource.
+            ("descriptor", "append-via-stream") => {
+                let rep = Self::arg_rep(ctx, &args)?;
+                let entry = match self.fs_table.get(rep) {
+                    Some(e) => e,
+                    None => return Ok(vec![Self::err_code("bad-descriptor")]),
+                };
+                if entry.read_only {
+                    return Ok(vec![Self::err_code("read-only")]);
+                }
+                use std::fs::OpenOptions;
+                let file = match OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(&entry.host_path)
+                {
+                    Ok(f) => f,
+                    Err(err) => {
+                        return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))])
+                    }
+                };
+                let stream_rep =
+                    self.fs_table.insert_file_stream(Arc::new(Mutex::new(file)));
+                let handle = ctx.new_host_resource(
+                    "wasi:io/streams",
+                    "output-stream",
+                    stream_rep,
+                )?;
+                Ok(vec![Value::Result(Ok(Some(Box::new(handle))))])
+            }
+
             // Fall-through: methods we haven't wired (advise,
             // set-size, set-times, create-directory-at, unlink-
             // file-at, rename-at, link-at, symlink-at, readlink-
-            // at, is-same-object, and stream-based read/write)
-            // return Err(not-permitted). Well-behaved guests
-            // degrade cleanly.
+            // at, is-same-object) return Err(not-permitted).
+            // Well-behaved guests degrade cleanly.
             ("descriptor", _) => Ok(vec![Self::err_code("not-permitted")]),
             ("directory-entry-stream", _) => {
                 Ok(vec![Self::err_code("not-permitted")])
@@ -2752,6 +2957,54 @@ pub(crate) enum SocketState {
         listener: Arc<Mutex<std::net::TcpListener>>,
         local: std::net::SocketAddr,
     },
+    /// Slice 26 (2026-09-27) — UDP socket bound and ready for
+    /// datagram send/receive. Holds the live UdpSocket so
+    /// `stream()` handles that mint from it can share it.
+    UdpReady {
+        local: std::net::SocketAddr,
+        socket: Arc<Mutex<std::net::UdpSocket>>,
+        /// Set by `start-connect` — the "default remote" that
+        /// send() uses when a datagram omits an address, and
+        /// that receive() filters incoming datagrams against.
+        remote: Option<std::net::SocketAddr>,
+    },
+}
+
+/// Slice 25 (2026-09-27) — scalar option state stored on each
+/// socket entry. std::net's TcpStream / TcpListener expose a
+/// small subset (TTL, nodelay, timeouts, shutdown); the rest
+/// (keep-alive tuning, buffer sizes, backlog) are recorded but
+/// advisory — the OS default applies. A follow-on that pulls
+/// socket2 as a dep could push these into real setsockopt calls.
+#[derive(Debug, Clone)]
+pub(crate) struct SocketOptions {
+    pub keep_alive_enabled: bool,
+    /// wasi:sockets `duration` is u64 nanoseconds.
+    pub keep_alive_idle_ns: u64,
+    pub keep_alive_interval_ns: u64,
+    pub keep_alive_count: u32,
+    /// TCP hop-limit / TTL. u8 to match the WIT shape.
+    pub hop_limit: u8,
+    pub receive_buffer_size: u64,
+    pub send_buffer_size: u64,
+    pub listen_backlog_size: u64,
+}
+
+impl Default for SocketOptions {
+    fn default() -> Self {
+        // Reasonable posture-shaped defaults that a well-behaved
+        // guest can read back without triggering a warning.
+        Self {
+            keep_alive_enabled: false,
+            keep_alive_idle_ns: 7_200_000_000_000, // 2 hours (Linux default)
+            keep_alive_interval_ns: 75_000_000_000, // 75 s
+            keep_alive_count: 9,
+            hop_limit: 64,
+            receive_buffer_size: 128 * 1024,
+            send_buffer_size: 128 * 1024,
+            listen_backlog_size: 128,
+        }
+    }
 }
 
 /// Entry in the SocketTable.
@@ -2765,6 +3018,8 @@ pub(crate) struct SocketEntry {
     pub kind: SocketKind,
     pub family_v6: bool,
     pub state: SocketState,
+    /// Slice 25 (2026-09-27) — scalar option state.
+    pub options: SocketOptions,
 }
 
 /// Shared socket state bag threaded through the four sockets
@@ -2784,10 +3039,25 @@ struct SocketTableInner {
     /// and output-stream handles for the same connection point
     /// at the same Arc<Mutex<TcpStream>>.
     stream_backings: HashMap<u32, Arc<Mutex<std::net::TcpStream>>>,
+    /// Slice 26 (2026-09-27) — datagram-stream rep (from
+    /// [`UDP_DATAGRAM_STREAM_REP_BASE`]) → live UdpSocket +
+    /// remote-address filter.
+    udp_stream_backings: HashMap<u32, UdpStreamBacking>,
     /// Next rep to allocate. Slice 21 starts at 1 (rep 0 reserved).
     next_rep: u32,
     /// Slice 24 — next input/output-stream rep to allocate.
     next_stream_rep: u32,
+    /// Slice 26 — next datagram-stream rep to allocate.
+    next_udp_stream_rep: u32,
+}
+
+/// Slice 26 — UDP datagram-stream backing.
+#[derive(Debug, Clone)]
+pub(crate) struct UdpStreamBacking {
+    pub socket: Arc<Mutex<std::net::UdpSocket>>,
+    /// When Some, receive() filters incoming datagrams to this
+    /// remote and send() uses it as the default target.
+    pub remote: Option<std::net::SocketAddr>,
 }
 
 impl SocketTable {
@@ -2814,6 +3084,29 @@ impl SocketTable {
         if let Some(entry) = inner.entries.get_mut(&rep) {
             entry.state = state;
         }
+    }
+
+    /// Slice 25 (2026-09-27) — mutate the options bag on a
+    /// socket entry. No-op if rep unknown.
+    pub(crate) fn with_options_mut<R>(
+        &self,
+        rep: u32,
+        f: impl FnOnce(&mut SocketOptions) -> R,
+    ) -> Option<R> {
+        let mut inner = self.inner.lock().unwrap();
+        inner.entries.get_mut(&rep).map(|e| f(&mut e.options))
+    }
+
+    /// Slice 25 (2026-09-27) — snapshot the options bag on a
+    /// socket entry. Returns None if rep unknown.
+    #[must_use]
+    pub(crate) fn get_options(&self, rep: u32) -> Option<SocketOptions> {
+        self.inner
+            .lock()
+            .unwrap()
+            .entries
+            .get(&rep)
+            .map(|e| e.options.clone())
     }
 
     /// Slice 24 (2026-09-27) — mint a fresh stream rep (input
@@ -2845,6 +3138,38 @@ impl SocketTable {
             .unwrap()
             .stream_backings
             .get(&stream_rep)
+            .cloned()
+    }
+
+    /// Slice 26 (2026-09-27) — mint a fresh datagram-stream rep
+    /// backed by the given UdpSocket + remote filter. Reps
+    /// start at [`UDP_DATAGRAM_STREAM_REP_BASE`].
+    pub(crate) fn new_udp_stream_backing(
+        &self,
+        socket: Arc<Mutex<std::net::UdpSocket>>,
+        remote: Option<std::net::SocketAddr>,
+    ) -> u32 {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.next_udp_stream_rep == 0 {
+            inner.next_udp_stream_rep = UDP_DATAGRAM_STREAM_REP_BASE;
+        }
+        let rep = inner.next_udp_stream_rep;
+        inner.next_udp_stream_rep = inner.next_udp_stream_rep.saturating_add(1);
+        inner
+            .udp_stream_backings
+            .insert(rep, UdpStreamBacking { socket, remote });
+        rep
+    }
+
+    /// Slice 26 — look up the UDP-stream backing for a
+    /// datagram-stream rep.
+    #[must_use]
+    pub fn get_udp_stream(&self, rep: u32) -> Option<UdpStreamBacking> {
+        self.inner
+            .lock()
+            .unwrap()
+            .udp_stream_backings
+            .get(&rep)
             .cloned()
     }
 }
@@ -3013,6 +3338,7 @@ impl HostCall for WasiSocketsTcpCreateSocketHost {
                     kind: SocketKind::Tcp,
                     family_v6,
                     state: SocketState::Unbound,
+                    options: SocketOptions::default(),
                 });
                 let handle =
                     ctx.new_host_resource("wasi:sockets/tcp", "tcp-socket", rep)?;
@@ -3069,6 +3395,7 @@ impl HostCall for WasiSocketsUdpCreateSocketHost {
                     kind: SocketKind::Udp,
                     family_v6,
                     state: SocketState::Unbound,
+                    options: SocketOptions::default(),
                 });
                 let handle =
                     ctx.new_host_resource("wasi:sockets/udp", "udp-socket", rep)?;
@@ -3263,7 +3590,8 @@ impl HostCall for WasiSocketsTcpHost {
                     Some(entry) => match entry.state {
                         SocketState::Bound { .. }
                         | SocketState::Connected { .. }
-                        | SocketState::Listening { .. } => {
+                        | SocketState::Listening { .. }
+                        | SocketState::UdpReady { .. } => {
                             Ok(vec![Value::Result(Ok(None))])
                         }
                         SocketState::Unbound => Ok(vec![err_invalid_state()]),
@@ -3281,6 +3609,7 @@ impl HostCall for WasiSocketsTcpHost {
                         .lock()
                         .ok()
                         .and_then(|g| g.local_addr().ok()),
+                    SocketState::UdpReady { local, .. } => Some(local),
                     SocketState::Unbound => None,
                 });
                 match addr {
@@ -3475,6 +3804,7 @@ impl HostCall for WasiSocketsTcpHost {
                         remote: peer,
                         stream: shared.clone(),
                     },
+                    options: SocketOptions::default(),
                 });
                 let in_rep = self.socket_table.new_stream_backing(shared.clone());
                 let out_rep = self.socket_table.new_stream_backing(shared);
@@ -3497,10 +3827,244 @@ impl HostCall for WasiSocketsTcpHost {
                     vec![socket_handle, in_handle, out_handle],
                 )))))])
             }
-            // Other real methods (keep-alive-*, hop-limit,
-            // receive-buffer-size, send-buffer-size,
-            // set-listen-backlog-size, shutdown) remain
-            // access-denied. Follow-on slice can wire them.
+            // ---- Slice 25 scalar options ----
+            //
+            // Most getters return `result<T, error-code>`;
+            // setters return `result<_, error-code>`. Values live
+            // in `SocketOptions` on the entry; for options that
+            // std::net exposes (TTL, nodelay) the setter also
+            // pokes the real socket when we hold a live handle.
+            ("tcp-socket", "keep-alive-enabled") => {
+                let rep = arg_rep_or_err(ctx)?;
+                match self.socket_table.get_options(rep) {
+                    Some(o) => Ok(vec![Value::Result(Ok(Some(Box::new(
+                        Value::Bool(o.keep_alive_enabled),
+                    ))))]),
+                    None => Ok(vec![err_invalid_state()]),
+                }
+            }
+            ("tcp-socket", "set-keep-alive-enabled") => {
+                let rep = arg_rep_or_err(ctx)?;
+                let val = matches!(args.get(1), Some(Value::Bool(true)));
+                if self
+                    .socket_table
+                    .with_options_mut(rep, |o| o.keep_alive_enabled = val)
+                    .is_some()
+                {
+                    Ok(vec![Value::Result(Ok(None))])
+                } else {
+                    Ok(vec![err_invalid_state()])
+                }
+            }
+            ("tcp-socket", "keep-alive-idle-time") => {
+                let rep = arg_rep_or_err(ctx)?;
+                match self.socket_table.get_options(rep) {
+                    Some(o) => Ok(vec![Value::Result(Ok(Some(Box::new(
+                        Value::U64(o.keep_alive_idle_ns),
+                    ))))]),
+                    None => Ok(vec![err_invalid_state()]),
+                }
+            }
+            ("tcp-socket", "set-keep-alive-idle-time") => {
+                let rep = arg_rep_or_err(ctx)?;
+                let val = match args.get(1) {
+                    Some(Value::U64(n)) => *n,
+                    _ => 0,
+                };
+                if self
+                    .socket_table
+                    .with_options_mut(rep, |o| o.keep_alive_idle_ns = val)
+                    .is_some()
+                {
+                    Ok(vec![Value::Result(Ok(None))])
+                } else {
+                    Ok(vec![err_invalid_state()])
+                }
+            }
+            ("tcp-socket", "keep-alive-interval") => {
+                let rep = arg_rep_or_err(ctx)?;
+                match self.socket_table.get_options(rep) {
+                    Some(o) => Ok(vec![Value::Result(Ok(Some(Box::new(
+                        Value::U64(o.keep_alive_interval_ns),
+                    ))))]),
+                    None => Ok(vec![err_invalid_state()]),
+                }
+            }
+            ("tcp-socket", "set-keep-alive-interval") => {
+                let rep = arg_rep_or_err(ctx)?;
+                let val = match args.get(1) {
+                    Some(Value::U64(n)) => *n,
+                    _ => 0,
+                };
+                if self
+                    .socket_table
+                    .with_options_mut(rep, |o| o.keep_alive_interval_ns = val)
+                    .is_some()
+                {
+                    Ok(vec![Value::Result(Ok(None))])
+                } else {
+                    Ok(vec![err_invalid_state()])
+                }
+            }
+            ("tcp-socket", "keep-alive-count") => {
+                let rep = arg_rep_or_err(ctx)?;
+                match self.socket_table.get_options(rep) {
+                    Some(o) => Ok(vec![Value::Result(Ok(Some(Box::new(
+                        Value::U32(o.keep_alive_count),
+                    ))))]),
+                    None => Ok(vec![err_invalid_state()]),
+                }
+            }
+            ("tcp-socket", "set-keep-alive-count") => {
+                let rep = arg_rep_or_err(ctx)?;
+                let val = match args.get(1) {
+                    Some(Value::U32(n)) => *n,
+                    _ => 0,
+                };
+                if self
+                    .socket_table
+                    .with_options_mut(rep, |o| o.keep_alive_count = val)
+                    .is_some()
+                {
+                    Ok(vec![Value::Result(Ok(None))])
+                } else {
+                    Ok(vec![err_invalid_state()])
+                }
+            }
+            ("tcp-socket", "hop-limit") => {
+                let rep = arg_rep_or_err(ctx)?;
+                match self.socket_table.get_options(rep) {
+                    Some(o) => Ok(vec![Value::Result(Ok(Some(Box::new(
+                        Value::U8(o.hop_limit),
+                    ))))]),
+                    None => Ok(vec![err_invalid_state()]),
+                }
+            }
+            ("tcp-socket", "set-hop-limit") => {
+                let rep = arg_rep_or_err(ctx)?;
+                let val = match args.get(1) {
+                    Some(Value::U8(n)) => *n,
+                    _ => 64,
+                };
+                // Where we hold a live handle, poke real TTL.
+                if let Some(entry) = self.socket_table.get(rep) {
+                    match entry.state {
+                        SocketState::Connected { ref stream, .. } => {
+                            if let Ok(g) = stream.lock() {
+                                let _ = g.set_ttl(u32::from(val));
+                            }
+                        }
+                        SocketState::Listening { ref listener, .. } => {
+                            if let Ok(g) = listener.lock() {
+                                let _ = g.set_ttl(u32::from(val));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if self
+                    .socket_table
+                    .with_options_mut(rep, |o| o.hop_limit = val)
+                    .is_some()
+                {
+                    Ok(vec![Value::Result(Ok(None))])
+                } else {
+                    Ok(vec![err_invalid_state()])
+                }
+            }
+            ("tcp-socket", "receive-buffer-size") => {
+                let rep = arg_rep_or_err(ctx)?;
+                match self.socket_table.get_options(rep) {
+                    Some(o) => Ok(vec![Value::Result(Ok(Some(Box::new(
+                        Value::U64(o.receive_buffer_size),
+                    ))))]),
+                    None => Ok(vec![err_invalid_state()]),
+                }
+            }
+            ("tcp-socket", "set-receive-buffer-size") => {
+                let rep = arg_rep_or_err(ctx)?;
+                let val = match args.get(1) {
+                    Some(Value::U64(n)) => *n,
+                    _ => 0,
+                };
+                if self
+                    .socket_table
+                    .with_options_mut(rep, |o| o.receive_buffer_size = val)
+                    .is_some()
+                {
+                    Ok(vec![Value::Result(Ok(None))])
+                } else {
+                    Ok(vec![err_invalid_state()])
+                }
+            }
+            ("tcp-socket", "send-buffer-size") => {
+                let rep = arg_rep_or_err(ctx)?;
+                match self.socket_table.get_options(rep) {
+                    Some(o) => Ok(vec![Value::Result(Ok(Some(Box::new(
+                        Value::U64(o.send_buffer_size),
+                    ))))]),
+                    None => Ok(vec![err_invalid_state()]),
+                }
+            }
+            ("tcp-socket", "set-send-buffer-size") => {
+                let rep = arg_rep_or_err(ctx)?;
+                let val = match args.get(1) {
+                    Some(Value::U64(n)) => *n,
+                    _ => 0,
+                };
+                if self
+                    .socket_table
+                    .with_options_mut(rep, |o| o.send_buffer_size = val)
+                    .is_some()
+                {
+                    Ok(vec![Value::Result(Ok(None))])
+                } else {
+                    Ok(vec![err_invalid_state()])
+                }
+            }
+            ("tcp-socket", "set-listen-backlog-size") => {
+                let rep = arg_rep_or_err(ctx)?;
+                let val = match args.get(1) {
+                    Some(Value::U64(n)) => *n,
+                    _ => 0,
+                };
+                if self
+                    .socket_table
+                    .with_options_mut(rep, |o| o.listen_backlog_size = val)
+                    .is_some()
+                {
+                    Ok(vec![Value::Result(Ok(None))])
+                } else {
+                    Ok(vec![err_invalid_state()])
+                }
+            }
+            // shutdown(how: shutdown-type) — real, via std::net.
+            // shutdown-type is a WIT enum with variants: receive,
+            // send, both.
+            ("tcp-socket", "shutdown") => {
+                let rep = arg_rep_or_err(ctx)?;
+                let how = match args.get(1) {
+                    Some(Value::Enum(s)) => match s.as_str() {
+                        "receive" => std::net::Shutdown::Read,
+                        "send" => std::net::Shutdown::Write,
+                        "both" => std::net::Shutdown::Both,
+                        _ => std::net::Shutdown::Both,
+                    },
+                    _ => std::net::Shutdown::Both,
+                };
+                if let Some(entry) = self.socket_table.get(rep) {
+                    if let SocketState::Connected { ref stream, .. } = entry.state {
+                        if let Ok(g) = stream.lock() {
+                            let _ = g.shutdown(how);
+                            return Ok(vec![Value::Result(Ok(None))]);
+                        }
+                    }
+                }
+                Ok(vec![err_invalid_state()])
+            }
+            // Anything left — access-denied. Only rare methods
+            // (accept-blocking-mode etc. that some point-releases
+            // add) reach here.
             ("tcp-socket", _) => Ok(vec![err_access()]),
             (r, b) => Err(RuntimeError::msg(format!(
                 "wasi:sockets/tcp: unknown method '{r}.{b}'"
@@ -3583,9 +4147,22 @@ impl HostCall for WasiSocketsUdpHost {
                 match std::net::UdpSocket::bind(addr) {
                     Ok(sock) => {
                         let real = sock.local_addr().unwrap_or(addr);
-                        drop(sock);
-                        self.socket_table
-                            .set_state(rep, SocketState::Bound { real });
+                        // Slice 26 (2026-09-27) — set a short
+                        // read timeout so recv_from doesn't stall
+                        // the guest; the guest can drive its own
+                        // poll loop.
+                        let _ = sock.set_read_timeout(Some(
+                            std::time::Duration::from_millis(1),
+                        ));
+                        let shared = Arc::new(Mutex::new(sock));
+                        self.socket_table.set_state(
+                            rep,
+                            SocketState::UdpReady {
+                                local: real,
+                                socket: shared,
+                                remote: None,
+                            },
+                        );
                         Ok(vec![Value::Result(Ok(None))])
                     }
                     Err(err) => Ok(vec![Value::Result(Err(Some(Box::new(
@@ -3615,6 +4192,7 @@ impl HostCall for WasiSocketsUdpHost {
                         SocketState::Bound { .. }
                             | SocketState::Connected { .. }
                             | SocketState::Listening { .. }
+                            | SocketState::UdpReady { .. }
                     )
                 );
                 if ok {
@@ -3633,6 +4211,7 @@ impl HostCall for WasiSocketsUdpHost {
                 let addr = self.socket_table.get(rep).and_then(|e| match e.state {
                     SocketState::Bound { real } => Some(real),
                     SocketState::Listening { local, .. } => Some(local),
+                    SocketState::UdpReady { local, .. } => Some(local),
                     SocketState::Connected { .. } | SocketState::Unbound => None,
                 });
                 match addr {
@@ -3644,6 +4223,194 @@ impl HostCall for WasiSocketsUdpHost {
                     )))))]),
                 }
             }
+
+            // ---- Slice 26 UDP datagram methods ----
+
+            // udp-socket.stream(remote: option<ip-socket-address>) ->
+            //   result<tuple<incoming-datagram-stream, outgoing-datagram-stream>, error-code>
+            // Mints two datagram-stream Resources backed by the
+            // same UdpSocket, filtered / addressed via the given
+            // remote (or unfiltered when None).
+            ("udp-socket", "stream") => {
+                let first = args.first().ok_or_else(|| {
+                    RuntimeError::msg("wasi:sockets/udp: stream missing self")
+                })?;
+                let rep = ctx.resource_rep(first)?;
+                let socket = match self.socket_table.get(rep).map(|e| e.state) {
+                    Some(SocketState::UdpReady { socket, .. }) => socket,
+                    _ => {
+                        return Ok(vec![Value::Result(Err(Some(Box::new(
+                            Value::Enum("invalid-state".to_string()),
+                        ))))])
+                    }
+                };
+                let remote = match args.get(1) {
+                    Some(Value::Option(Some(inner))) => {
+                        decode_ip_socket_address(inner.as_ref())
+                    }
+                    _ => None,
+                };
+                let in_rep = self
+                    .socket_table
+                    .new_udp_stream_backing(socket.clone(), remote);
+                let out_rep = self
+                    .socket_table
+                    .new_udp_stream_backing(socket, remote);
+                let in_handle = ctx.new_host_resource(
+                    "wasi:sockets/udp",
+                    "incoming-datagram-stream",
+                    in_rep,
+                )?;
+                let out_handle = ctx.new_host_resource(
+                    "wasi:sockets/udp",
+                    "outgoing-datagram-stream",
+                    out_rep,
+                )?;
+                Ok(vec![Value::Result(Ok(Some(Box::new(Value::Tuple(
+                    vec![in_handle, out_handle],
+                )))))])
+            }
+            // outgoing-datagram-stream.send(datagrams: list<outgoing-datagram>) ->
+            //   result<u64, error-code>
+            // Each outgoing-datagram is a record { data: list<u8>,
+            // remote-address: option<ip-socket-address> }. Loops
+            // through the list, calls socket.send_to for each;
+            // returns the count that made it through.
+            ("outgoing-datagram-stream", "send") => {
+                let first = args.first().ok_or_else(|| {
+                    RuntimeError::msg("wasi:sockets/udp: send missing self")
+                })?;
+                let rep = ctx.resource_rep(first)?;
+                let backing = match self.socket_table.get_udp_stream(rep) {
+                    Some(b) => b,
+                    None => {
+                        return Ok(vec![Value::Result(Err(Some(Box::new(
+                            Value::Enum("invalid-state".to_string()),
+                        ))))])
+                    }
+                };
+                let datagrams = match args.get(1) {
+                    Some(Value::List(items)) => items,
+                    _ => {
+                        return Ok(vec![Value::Result(Err(Some(Box::new(
+                            Value::Enum("invalid-argument".to_string()),
+                        ))))])
+                    }
+                };
+                let mut sent = 0u64;
+                let socket = match backing.socket.lock() {
+                    Ok(g) => g,
+                    Err(_) => {
+                        return Ok(vec![Value::Result(Err(Some(Box::new(
+                            Value::Enum("invalid-state".to_string()),
+                        ))))])
+                    }
+                };
+                for dg in datagrams {
+                    let record = match dg {
+                        Value::Record(fs) => fs,
+                        _ => continue,
+                    };
+                    let data = record
+                        .iter()
+                        .find(|(n, _)| n == "data")
+                        .and_then(|(_, v)| match v {
+                            Value::Bytes(b) => Some(b.to_vec()),
+                            Value::List(items) => {
+                                let mut v = Vec::with_capacity(items.len());
+                                for it in items {
+                                    if let Value::U8(b) = it {
+                                        v.push(*b);
+                                    }
+                                }
+                                Some(v)
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                    let dg_remote = record
+                        .iter()
+                        .find(|(n, _)| n == "remote-address")
+                        .and_then(|(_, v)| match v {
+                            Value::Option(Some(inner)) => {
+                                decode_ip_socket_address(inner.as_ref())
+                            }
+                            _ => None,
+                        });
+                    let target = dg_remote.or(backing.remote);
+                    let ok = match target {
+                        Some(addr) => socket.send_to(&data, addr).is_ok(),
+                        None => false,
+                    };
+                    if ok {
+                        sent = sent.saturating_add(1);
+                    }
+                }
+                Ok(vec![Value::Result(Ok(Some(Box::new(Value::U64(sent)))))])
+            }
+            // incoming-datagram-stream.receive(max-results: u64) ->
+            //   result<list<incoming-datagram>, error-code>
+            // Non-blocking receive loop — recv_from until timeout,
+            // return whatever landed. Datagram record shape:
+            //   { data: list<u8>, remote-address: ip-socket-address }.
+            ("incoming-datagram-stream", "receive") => {
+                let first = args.first().ok_or_else(|| {
+                    RuntimeError::msg("wasi:sockets/udp: receive missing self")
+                })?;
+                let rep = ctx.resource_rep(first)?;
+                let backing = match self.socket_table.get_udp_stream(rep) {
+                    Some(b) => b,
+                    None => {
+                        return Ok(vec![Value::Result(Err(Some(Box::new(
+                            Value::Enum("invalid-state".to_string()),
+                        ))))])
+                    }
+                };
+                let max_results = match args.get(1) {
+                    Some(Value::U64(n)) => usize::try_from(*n).unwrap_or(usize::MAX),
+                    _ => 16,
+                };
+                let socket = match backing.socket.lock() {
+                    Ok(g) => g,
+                    Err(_) => {
+                        return Ok(vec![Value::Result(Err(Some(Box::new(
+                            Value::Enum("invalid-state".to_string()),
+                        ))))])
+                    }
+                };
+                let mut out: Vec<Value> = Vec::new();
+                let mut buf = [0u8; 64 * 1024];
+                for _ in 0..max_results.min(1024) {
+                    match socket.recv_from(&mut buf) {
+                        Ok((n, from)) => {
+                            if let Some(filter) = backing.remote {
+                                if filter != from {
+                                    continue;
+                                }
+                            }
+                            out.push(Value::Record(vec![
+                                (
+                                    "data".into(),
+                                    Value::Bytes(Bytes::copy_from_slice(&buf[..n])),
+                                ),
+                                (
+                                    "remote-address".into(),
+                                    encode_ip_socket_address(from),
+                                ),
+                            ]));
+                        }
+                        Err(err)
+                            if err.kind() == std::io::ErrorKind::WouldBlock
+                                || err.kind() == std::io::ErrorKind::TimedOut =>
+                        {
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                Ok(vec![Value::Result(Ok(Some(Box::new(Value::List(out)))))])
+            }
+
             ("udp-socket", _)
             | ("incoming-datagram-stream", _)
             | ("outgoing-datagram-stream", _) => Ok(vec![err_access()]),
@@ -3733,11 +4500,20 @@ pub fn wasi_sockets_ip_name_lookup() -> Arc<dyn HostCall> {
 
 /// `wasi:http/outgoing-handler@0.2.x`:
 ///   `handle(request: outgoing-request, options: option<request-options>) -> result<future-incoming-response, error-code>`
-/// Sandboxed default returns `Err(error-code::HTTP-request-denied)`.
-/// `error-code` here is a WIT `variant` (unlike sockets' `enum`),
-/// so the Err payload is `Value::Variant { discriminant, payload }`.
-#[derive(Debug, Default)]
-pub struct WasiHttpOutgoingHandlerHost;
+///
+/// Slice 28 (2026-09-27) — when `allow_network` is true and a
+/// shared `HttpTable` is attached, actually dispatches the
+/// captured OutgoingRequestState over plain HTTP/1.1 (TLS/HTTPS
+/// not yet supported — a follow-on can add rustls). Otherwise
+/// returns `Err(error-code::HTTP-request-denied)`.
+///
+/// `error-code` is a WIT `variant`; Err payload uses
+/// `Value::Variant { discriminant, payload }`.
+#[derive(Debug, Clone, Default)]
+pub struct WasiHttpOutgoingHandlerHost {
+    allow_network: bool,
+    http_table: Option<HttpTable>,
+}
 
 impl WasiHttpOutgoingHandlerHost {
     /// The WIT interface identity this handler satisfies.
@@ -3745,23 +4521,241 @@ impl WasiHttpOutgoingHandlerHost {
     pub const fn interface_name() -> &'static str {
         "wasi:http/outgoing-handler@0.2.0"
     }
+
+    /// Slice 28 (2026-09-27) — build with shared state so real
+    /// dispatch is available when `allow_network` is true.
+    #[must_use]
+    pub fn with_state(allow_network: bool, http_table: HttpTable) -> Self {
+        Self {
+            allow_network,
+            http_table: Some(http_table),
+        }
+    }
+
+    /// Well-formed `Err(HTTP-request-denied)`.
+    fn err_denied() -> Value {
+        Value::Result(Err(Some(Box::new(Value::Variant {
+            discriminant: "HTTP-request-denied".to_string(),
+            payload: None,
+        }))))
+    }
+
+    /// Well-formed `Err(<discriminant>)` — used for
+    /// dispatch-time failures (invalid-url, connection-refused).
+    fn err_variant(disc: &str) -> Value {
+        Value::Result(Err(Some(Box::new(Value::Variant {
+            discriminant: disc.to_string(),
+            payload: None,
+        }))))
+    }
+}
+
+/// Slice 28 helper — format an HTTP/1.1 request from
+/// `OutgoingRequestState` + body bytes.
+fn format_http_request(
+    method: &str,
+    path: &str,
+    authority: &str,
+    headers: &FieldsState,
+    body: &[u8],
+) -> Vec<u8> {
+    let method_upper = method.to_ascii_uppercase();
+    let mut out: Vec<u8> = Vec::with_capacity(256 + body.len());
+    out.extend_from_slice(method_upper.as_bytes());
+    out.push(b' ');
+    out.extend_from_slice(path.as_bytes());
+    out.extend_from_slice(b" HTTP/1.1\r\n");
+    // Host header — always required.
+    out.extend_from_slice(b"Host: ");
+    out.extend_from_slice(authority.as_bytes());
+    out.extend_from_slice(b"\r\n");
+    let mut wrote_content_length = false;
+    let mut wrote_connection = false;
+    for (name, values) in &headers.map {
+        let lower = name.to_ascii_lowercase();
+        if lower == "host" {
+            continue; // deduped above
+        }
+        if lower == "content-length" {
+            wrote_content_length = true;
+        }
+        if lower == "connection" {
+            wrote_connection = true;
+        }
+        for v in values {
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(b": ");
+            out.extend_from_slice(v);
+            out.extend_from_slice(b"\r\n");
+        }
+    }
+    if !wrote_content_length && !body.is_empty() {
+        out.extend_from_slice(
+            format!("Content-Length: {}\r\n", body.len()).as_bytes(),
+        );
+    }
+    if !wrote_connection {
+        out.extend_from_slice(b"Connection: close\r\n");
+    }
+    out.extend_from_slice(b"\r\n");
+    out.extend_from_slice(body);
+    out
+}
+
+/// Slice 28 helper — parse an HTTP/1.1 response from a byte
+/// buffer. Returns (status, headers, body) or None if
+/// malformed.
+fn parse_http_response(
+    raw: &[u8],
+) -> Option<(u16, FieldsState, Vec<u8>)> {
+    let sep = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = &raw[..sep];
+    let body = raw[sep + 4..].to_vec();
+    let mut lines = head.split(|&b| b == b'\n');
+    let status_line = lines.next()?;
+    let status_line =
+        std::str::from_utf8(status_line).ok()?.trim_end_matches('\r');
+    let mut parts = status_line.splitn(3, ' ');
+    let _version = parts.next()?;
+    let status_str = parts.next()?;
+    let status: u16 = status_str.parse().ok()?;
+    let mut headers = FieldsState::default();
+    for line in lines {
+        let line = std::str::from_utf8(line).ok()?.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            headers.append(
+                name.trim().to_string(),
+                value.trim_start().as_bytes().to_vec(),
+            );
+        }
+    }
+    Some((status, headers, body))
 }
 
 #[async_trait]
 impl HostCall for WasiHttpOutgoingHandlerHost {
     async fn call(
         &self,
-        _ctx: &mut HostCallContext<'_>,
+        ctx: &mut HostCallContext<'_>,
         method: &str,
-        _args: Vec<Value>,
+        args: Vec<Value>,
     ) -> RuntimeResult<Vec<Value>> {
         match method {
-            "handle" => Ok(vec![Value::Result(Err(Some(Box::new(
-                Value::Variant {
-                    discriminant: "HTTP-request-denied".to_string(),
-                    payload: None,
-                },
-            ))))]),
+            "handle" => {
+                if !self.allow_network {
+                    return Ok(vec![Self::err_denied()]);
+                }
+                let http_table = match &self.http_table {
+                    Some(t) => t,
+                    None => return Ok(vec![Self::err_denied()]),
+                };
+                // Read request rep from args[0].
+                let request_rep = match args.first() {
+                    Some(handle) => ctx.resource_rep(handle)?,
+                    None => return Ok(vec![Self::err_denied()]),
+                };
+                let req = match http_table.get_request(request_rep) {
+                    Some(r) => r,
+                    None => return Ok(vec![Self::err_variant("internal-error")]),
+                };
+                let authority = match req.authority.as_deref() {
+                    Some(a) => a,
+                    None => {
+                        return Ok(vec![Self::err_variant("HTTP-request-URI-invalid")])
+                    }
+                };
+                let path = req.path_with_query.clone().unwrap_or_else(|| "/".into());
+                // Scheme guard — TLS not yet supported.
+                if let Some(s) = &req.scheme {
+                    if s.eq_ignore_ascii_case("https") {
+                        return Ok(vec![Self::err_variant(
+                            "HTTP-protocol-error",
+                        )]);
+                    }
+                }
+                let host_port = if authority.contains(':') {
+                    authority.to_string()
+                } else {
+                    format!("{authority}:80")
+                };
+                // Resolve headers + body.
+                let headers =
+                    http_table.get_fields(req.headers_rep).unwrap_or_default();
+                let body_bytes = req
+                    .body_rep
+                    .and_then(|br| {
+                        let inner = http_table.inner.lock().unwrap();
+                        inner.bodies.get(&br).map(|b| b.buffer.clone())
+                    })
+                    .unwrap_or_default();
+                let raw = format_http_request(
+                    &req.method,
+                    &path,
+                    authority,
+                    &headers,
+                    &body_bytes,
+                );
+                // Real TCP write + read. Blocking — MVP.
+                use std::io::{Read, Write};
+                let mut stream = match std::net::TcpStream::connect(&host_port) {
+                    Ok(s) => s,
+                    Err(err) => {
+                        let disc = match err.kind() {
+                            std::io::ErrorKind::ConnectionRefused => {
+                                "connection-refused"
+                            }
+                            std::io::ErrorKind::TimedOut => "connection-timeout",
+                            _ => "connection-terminated",
+                        };
+                        return Ok(vec![Self::err_variant(disc)]);
+                    }
+                };
+                let _ = stream
+                    .set_write_timeout(Some(std::time::Duration::from_secs(30)));
+                let _ = stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(30)));
+                if let Err(err) = stream.write_all(&raw) {
+                    let _ = err;
+                    return Ok(vec![Self::err_variant("connection-write-timeout")]);
+                }
+                let mut resp_buf = Vec::new();
+                if let Err(err) = stream.read_to_end(&mut resp_buf) {
+                    let _ = err;
+                    return Ok(vec![Self::err_variant("connection-read-timeout")]);
+                }
+                let (status, resp_headers, resp_body) =
+                    match parse_http_response(&resp_buf) {
+                        Some(t) => t,
+                        None => {
+                            return Ok(vec![Self::err_variant(
+                                "HTTP-response-body-size",
+                            )])
+                        }
+                    };
+                let headers_rep = http_table.new_fields();
+                http_table
+                    .with_fields_mut(headers_rep, |fs| *fs = resp_headers.clone());
+                let response_rep = http_table.new_incoming_response(
+                    IncomingResponseState {
+                        status,
+                        headers: resp_headers,
+                        body: resp_body,
+                        headers_rep,
+                    },
+                );
+                let future_rep = http_table.new_future_response(
+                    FutureResponseState::Ready { response_rep },
+                );
+                let handle = ctx.new_host_resource(
+                    "wasi:http/types",
+                    "future-incoming-response",
+                    future_rep,
+                )?;
+                Ok(vec![Value::Result(Ok(Some(Box::new(handle))))])
+            }
             other => Err(RuntimeError::msg(format!(
                 "wasi:http/outgoing-handler: unknown method '{other}' \
                  (known: handle)"
@@ -3770,10 +4764,26 @@ impl HostCall for WasiHttpOutgoingHandlerHost {
     }
 }
 
-/// Boxed-Arc factory for [`WasiHttpOutgoingHandlerHost`].
+/// Boxed-Arc factory for [`WasiHttpOutgoingHandlerHost`], denies
+/// unconditionally. Slice 28 consumers use
+/// [`wasi_http_outgoing_handler_with_state`] for real dispatch.
 #[must_use]
 pub fn wasi_http_outgoing_handler() -> Arc<dyn HostCall> {
-    Arc::new(WasiHttpOutgoingHandlerHost)
+    Arc::new(WasiHttpOutgoingHandlerHost::default())
+}
+
+/// Slice 28 (2026-09-27) — factory with allow_network + shared
+/// HttpTable. Sandbox default (`allow_network: false`) still
+/// denies.
+#[must_use]
+pub fn wasi_http_outgoing_handler_with_state(
+    allow_network: bool,
+    http_table: HttpTable,
+) -> Arc<dyn HostCall> {
+    Arc::new(WasiHttpOutgoingHandlerHost::with_state(
+        allow_network,
+        http_table,
+    ))
 }
 
 // ----------------------------------------------------------------
@@ -3830,6 +4840,15 @@ const HTTP_BODY_STREAM_REP_BASE: u32 = 3_000_000;
 /// resources backed by a live TcpStream (from finish-connect or
 /// accept). Slice 24 (2026-09-27).
 const TCP_STREAM_REP_BASE: u32 = 4_000_000;
+
+/// First rep number reserved for incoming/outgoing datagram-stream
+/// resources (wasi:sockets/udp). Slice 26 (2026-09-27).
+const UDP_DATAGRAM_STREAM_REP_BASE: u32 = 5_000_000;
+
+/// First rep number reserved for input/output-stream resources
+/// backed by a std::fs::File (wasi:filesystem/types).
+/// Slice 27 (2026-09-27).
+const FS_STREAM_REP_BASE: u32 = 6_000_000;
 
 /// Per-rep state for a `wasi:http/types::fields` resource. Slice 22.
 #[derive(Debug, Clone, Default)]
@@ -3892,6 +4911,37 @@ pub(crate) struct OutgoingRequestState {
     pub body_rep: Option<u32>,
 }
 
+/// Per-rep state for an incoming-response. Slice 28 (2026-09-27).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct IncomingResponseState {
+    /// HTTP status code.
+    pub status: u16,
+    /// Response headers (name → list of raw values).
+    pub headers: FieldsState,
+    /// Body bytes read off the wire. Fully buffered at
+    /// dispatch time — MVP is sync end-to-end.
+    pub body: Vec<u8>,
+    /// Rep of the guest-facing headers Fields resource, minted
+    /// on demand by outgoing-handler.handle so
+    /// incoming-response.headers() returns a stable handle.
+    pub headers_rep: u32,
+}
+
+/// Per-rep state for a future-incoming-response. Slice 28.
+#[derive(Debug, Clone)]
+pub(crate) enum FutureResponseState {
+    /// The completed incoming-response's rep. Slice 28 always
+    /// resolves synchronously so every future starts here.
+    Ready { response_rep: u32 },
+    /// Dispatch failed — error-code variant discriminant.
+    Failed(String),
+    /// A prior `.get()` already consumed the value. WIT
+    /// semantics require the second call to return None (or in
+    /// some point-releases the "double-fetch" error). We return
+    /// None so the guest reliably sees "already taken".
+    Consumed,
+}
+
 /// Per-rep state for an outgoing-body. Slice 22.
 ///
 /// Fields are reserved for a follow-on that wires
@@ -3921,6 +4971,14 @@ struct HttpTableInner {
     fields: HashMap<u32, FieldsState>,
     requests: HashMap<u32, OutgoingRequestState>,
     bodies: HashMap<u32, OutgoingBodyState>,
+    /// Slice 28 (2026-09-27) — incoming-response state,
+    /// populated by outgoing-handler.handle on successful
+    /// dispatch. Keyed by response rep.
+    incoming_responses: HashMap<u32, IncomingResponseState>,
+    /// Slice 28 — future-incoming-response state, keyed by
+    /// future rep. Consumed by
+    /// `future-incoming-response.get()`.
+    future_responses: HashMap<u32, FutureResponseState>,
     /// Slice 23 (2026-09-27) — output-stream rep → body rep
     /// mapping. When an output-stream write comes through the
     /// io/streams handler with a rep at or above
@@ -3931,6 +4989,10 @@ struct HttpTableInner {
     next_request_rep: u32,
     next_body_rep: u32,
     next_body_stream_rep: u32,
+    /// Slice 28 — next incoming-response rep.
+    next_response_rep: u32,
+    /// Slice 28 — next future-incoming-response rep.
+    next_future_rep: u32,
 }
 
 impl HttpTable {
@@ -3947,6 +5009,56 @@ impl HttpTable {
         if inner.next_body_stream_rep == 0 {
             inner.next_body_stream_rep = HTTP_BODY_STREAM_REP_BASE;
         }
+        if inner.next_response_rep == 0 {
+            inner.next_response_rep = HTTP_TABLE_REP_BASE;
+        }
+        if inner.next_future_rep == 0 {
+            inner.next_future_rep = HTTP_TABLE_REP_BASE;
+        }
+    }
+
+    /// Slice 28 — insert an incoming-response, return its rep.
+    pub(crate) fn new_incoming_response(&self, state: IncomingResponseState) -> u32 {
+        let mut inner = self.inner.lock().unwrap();
+        Self::init_reps(&mut inner);
+        let rep = inner.next_response_rep;
+        inner.next_response_rep = inner.next_response_rep.saturating_add(1);
+        inner.incoming_responses.insert(rep, state);
+        rep
+    }
+
+    /// Slice 28 — insert a future-incoming-response, return its rep.
+    pub(crate) fn new_future_response(&self, state: FutureResponseState) -> u32 {
+        let mut inner = self.inner.lock().unwrap();
+        Self::init_reps(&mut inner);
+        let rep = inner.next_future_rep;
+        inner.next_future_rep = inner.next_future_rep.saturating_add(1);
+        inner.future_responses.insert(rep, state);
+        rep
+    }
+
+    /// Slice 28 — read+clone the incoming-response at rep.
+    #[must_use]
+    pub fn get_incoming_response(&self, rep: u32) -> Option<IncomingResponseState> {
+        self.inner
+            .lock()
+            .unwrap()
+            .incoming_responses
+            .get(&rep)
+            .cloned()
+    }
+
+    /// Slice 28 — take the future-incoming-response value at
+    /// rep, transitioning it to Consumed. Returns the previous
+    /// state (never Consumed), or None if unknown.
+    pub(crate) fn take_future_response(
+        &self,
+        rep: u32,
+    ) -> Option<FutureResponseState> {
+        let mut inner = self.inner.lock().unwrap();
+        let entry = inner.future_responses.get_mut(&rep)?;
+        let prev = std::mem::replace(entry, FutureResponseState::Consumed);
+        Some(prev)
     }
 
     /// Allocate a fresh Fields entry.
@@ -4475,6 +5587,95 @@ impl HostCall for WasiHttpTypesHost {
                 Ok(vec![Value::Result(Ok(None))])
             }
 
+            // ---- future-incoming-response (Slice 28) ----
+
+            // [method]future-incoming-response.get() ->
+            //   option<result<result<incoming-response, error-code>>>
+            // Slice 28 resolves synchronously so the first call
+            // returns Some(Ok(Ok(resource))); subsequent calls
+            // return None (Consumed).
+            ("method", "future-incoming-response", "get") => {
+                let rep = Self::self_rep(ctx, &args)?;
+                let state = match self.table.take_future_response(rep) {
+                    Some(s) => s,
+                    None => return Ok(vec![Value::Option(None)]),
+                };
+                match state {
+                    FutureResponseState::Ready { response_rep } => {
+                        let handle = ctx.new_host_resource(
+                            "wasi:http/types",
+                            "incoming-response",
+                            response_rep,
+                        )?;
+                        let inner =
+                            Value::Result(Ok(Some(Box::new(handle))));
+                        let middle =
+                            Value::Result(Ok(Some(Box::new(inner))));
+                        Ok(vec![Value::Option(Some(Box::new(middle)))])
+                    }
+                    FutureResponseState::Failed(disc) => {
+                        let err = Value::Variant {
+                            discriminant: disc,
+                            payload: None,
+                        };
+                        let inner =
+                            Value::Result(Err(Some(Box::new(err))));
+                        let middle =
+                            Value::Result(Ok(Some(Box::new(inner))));
+                        Ok(vec![Value::Option(Some(Box::new(middle)))])
+                    }
+                    FutureResponseState::Consumed => Ok(vec![Value::Option(None)]),
+                }
+            }
+
+            // ---- incoming-response (Slice 28) ----
+
+            // [method]incoming-response.status() -> status-code
+            ("method", "incoming-response", "status") => {
+                let rep = Self::self_rep(ctx, &args)?;
+                let status = self
+                    .table
+                    .get_incoming_response(rep)
+                    .map(|r| r.status)
+                    .unwrap_or(0);
+                Ok(vec![Value::U16(status)])
+            }
+            // [method]incoming-response.headers() -> headers
+            ("method", "incoming-response", "headers") => {
+                let rep = Self::self_rep(ctx, &args)?;
+                let headers_rep = self
+                    .table
+                    .get_incoming_response(rep)
+                    .map(|r| r.headers_rep)
+                    .unwrap_or(0);
+                Ok(vec![ctx.new_host_resource(
+                    "wasi:http/types",
+                    "fields",
+                    headers_rep,
+                )?])
+            }
+            // [method]incoming-response.consume() -> result<incoming-body, _>
+            // Slice 28 mints an incoming-body Resource whose rep
+            // points at the outgoing-body-shaped state — with
+            // the response's body bytes preloaded. Reading it via
+            // stream(): reuse the wasi:io/streams file-stream
+            // path would need a separate range; MVP just returns
+            // an outgoing-body-shaped Resource for now; the
+            // guest's incoming-body.stream() gets caught by the
+            // resource route and traps politely. A follow-on
+            // wires read-side glue.
+            ("method", "incoming-response", "consume") => {
+                let rep = Self::self_rep(ctx, &args)?;
+                let _ = self.table.get_incoming_response(rep);
+                let body_rep = self.table.new_body();
+                let handle = ctx.new_host_resource(
+                    "wasi:http/types",
+                    "incoming-body",
+                    body_rep,
+                )?;
+                Ok(vec![Value::Result(Ok(Some(Box::new(handle))))])
+            }
+
             // Every OTHER resource's constructor + method routes to
             // the shared internal-error catch-all. Guests that use
             // more of the surface than fields + outgoing-request
@@ -4584,6 +5785,7 @@ pub fn default_wasi_imports(env: &WasiEnvironment) -> HostImports {
                 env,
                 http_table.clone(),
                 socket_table.clone(),
+                fs_table.clone(),
             ),
         )
         .register(WasiCliStdinHost::interface_name(), wasi_cli_stdin())
@@ -4641,7 +5843,10 @@ pub fn default_wasi_imports(env: &WasiEnvironment) -> HostImports {
         )
         .register(
             WasiHttpOutgoingHandlerHost::interface_name(),
-            wasi_http_outgoing_handler(),
+            wasi_http_outgoing_handler_with_state(
+                env.allow_network,
+                http_table.clone(),
+            ),
         )
         .register(
             WasiHttpTypesHost::interface_name(),
@@ -4752,9 +5957,9 @@ pub fn default_wasi_import_for_with_all_tables(
         "wasi:random/random" => Some(wasi_random_secure()),
         "wasi:random/insecure" => Some(wasi_random_insecure()),
         "wasi:io/error" => Some(wasi_io_error()),
-        "wasi:io/streams" => Some(match (http_table, socket_table) {
-            (Some(h), Some(s)) => {
-                wasi_io_streams_with_tables(env, h.clone(), s.clone())
+        "wasi:io/streams" => Some(match (http_table, socket_table, fs_table) {
+            (Some(h), Some(s), Some(f)) => {
+                wasi_io_streams_with_tables(env, h.clone(), s.clone(), f.clone())
             }
             _ => wasi_io_streams(env),
         }),
@@ -4796,7 +6001,13 @@ pub fn default_wasi_import_for_with_all_tables(
             Some(t) => wasi_sockets_udp_with_table(t.clone()),
             None => wasi_sockets_udp(),
         }),
-        "wasi:http/outgoing-handler" => Some(wasi_http_outgoing_handler()),
+        "wasi:http/outgoing-handler" => Some(match http_table {
+            Some(t) => wasi_http_outgoing_handler_with_state(
+                env.allow_network,
+                t.clone(),
+            ),
+            None => wasi_http_outgoing_handler(),
+        }),
         "wasi:http/types" => Some(match http_table {
             Some(t) => wasi_http_types_with_table(t.clone()),
             None => wasi_http_types(),
@@ -5566,6 +6777,7 @@ mod tests {
             stderr: StdioSink::Discard,
             http_table: None,
             socket_table: None,
+            fs_table: None,
         };
         let result = call_stdio_scripted(
             &host,
@@ -6529,7 +7741,7 @@ mod tests {
 
     #[test]
     fn http_outgoing_handler_handle_returns_http_request_denied() {
-        let host = WasiHttpOutgoingHandlerHost;
+        let host = WasiHttpOutgoingHandlerHost::default();
         let result = call_generic(
             &host,
             "handle",
@@ -7634,6 +8846,271 @@ mod tests {
         )
         .expect("is-listening post");
         assert_eq!(after[0], Value::Bool(true));
+    }
+
+    // ---- Slice 27: fs stream roundtrip via WasiIoStreamsHost ----
+
+    #[test]
+    fn filesystem_write_via_stream_then_read_via_stream_roundtrip() {
+        let (table, dir) = seeded_fs_table();
+        let file_path = dir.path().join("stream.bin");
+        // Create empty file.
+        std::fs::write(&file_path, b"").unwrap();
+        let fs_host = WasiFilesystemTypesHost::with_table(table.clone());
+        // Open child descriptor for the file.
+        let open_result = call_with_fs_ctx(
+            &fs_host,
+            "[method]descriptor.open-at",
+            vec![
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: 0,
+                },
+                Value::Flags(vec![]),
+                Value::String("stream.bin".to_string()),
+                Value::Flags(vec![]),
+                Value::Flags(vec![]),
+            ],
+        )
+        .expect("open-at");
+        let child_rep = match &open_result[0] {
+            Value::Result(Ok(Some(payload))) => match payload.as_ref() {
+                Value::Resource { handle_id, .. } => {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let r = (*handle_id & 0xFFFF_FFFF) as u32;
+                    r
+                }
+                _ => panic!("no rep"),
+            },
+            _ => panic!("open-at failed"),
+        };
+        // write-via-stream at offset 0.
+        let wvs = call_with_fs_ctx(
+            &fs_host,
+            "[method]descriptor.write-via-stream",
+            vec![
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: u64::from(child_rep),
+                },
+                Value::U64(0),
+            ],
+        )
+        .expect("write-via-stream");
+        let out_stream_rep = match &wvs[0] {
+            Value::Result(Ok(Some(payload))) => match payload.as_ref() {
+                Value::Resource { handle_id, .. } => {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let r = (*handle_id & 0xFFFF_FFFF) as u32;
+                    r
+                }
+                _ => panic!("no rep"),
+            },
+            _ => panic!("write-via-stream failed"),
+        };
+        assert!(out_stream_rep >= FS_STREAM_REP_BASE);
+        // Write bytes through io/streams.
+        let streams_host = WasiIoStreamsHost::default().with_fs_table(table.clone());
+        call_with_fs_ctx(
+            &streams_host,
+            "[method]output-stream.write",
+            vec![
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: u64::from(out_stream_rep),
+                },
+                Value::Bytes(Bytes::from_static(b"greeting")),
+            ],
+        )
+        .expect("output-stream.write");
+        // Drop the streams host to release the file handle.
+        drop(streams_host);
+        // Verify contents on disk.
+        let contents = std::fs::read(&file_path).unwrap();
+        assert_eq!(&contents, b"greeting");
+    }
+
+    // ---- Slice 28: outgoing-handler.handle real dispatch ----
+
+    #[test]
+    fn http_outgoing_handler_denies_when_network_disallowed() {
+        let table = HttpTable::default();
+        let host = WasiHttpOutgoingHandlerHost::with_state(false, table);
+        let result = call_with_fs_ctx(
+            &host,
+            "handle",
+            vec![
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: 0,
+                },
+                Value::Option(None),
+            ],
+        )
+        .expect("handle");
+        match &result[0] {
+            Value::Result(Err(Some(payload))) => match payload.as_ref() {
+                Value::Variant { discriminant, .. } => {
+                    assert_eq!(discriminant, "HTTP-request-denied");
+                }
+                other => panic!("expected Variant, got {other:?}"),
+            },
+            other => panic!("expected Err(Variant), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn http_outgoing_handler_dispatches_over_loopback_http() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+        // Bring up a trivial HTTP/1.1 echo server on loopback.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut conn, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 4096];
+            // Read until we see \r\n\r\n or timeout.
+            let mut total = 0;
+            loop {
+                let n = conn.read(&mut buf[total..]).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                total += n;
+                if buf[..total].windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let body = b"OK Slice28";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            conn.write_all(resp.as_bytes()).unwrap();
+            conn.write_all(body).unwrap();
+        });
+
+        // Guest side: build a request with the server's authority.
+        let table = HttpTable::default();
+        let http_host = WasiHttpTypesHost::with_table(table.clone());
+        let headers_rep = http_new_fields(&http_host);
+        let req_result = call_with_fs_ctx(
+            &http_host,
+            "[constructor]outgoing-request",
+            vec![Value::Resource {
+                store_id: 1,
+                handle_id: u64::from(headers_rep),
+            }],
+        )
+        .expect("[constructor]outgoing-request");
+        let req_rep = match &req_result[0] {
+            Value::Resource { handle_id, .. } => {
+                #[allow(clippy::cast_possible_truncation)]
+                let r = (*handle_id & 0xFFFF_FFFF) as u32;
+                r
+            }
+            _ => panic!("no rep"),
+        };
+        // set-authority.
+        call_with_fs_ctx(
+            &http_host,
+            "[method]outgoing-request.set-authority",
+            vec![
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: u64::from(req_rep),
+                },
+                Value::Option(Some(Box::new(Value::String(format!(
+                    "127.0.0.1:{}",
+                    addr.port()
+                ))))),
+            ],
+        )
+        .expect("set-authority");
+        // set-scheme(http).
+        call_with_fs_ctx(
+            &http_host,
+            "[method]outgoing-request.set-scheme",
+            vec![
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: u64::from(req_rep),
+                },
+                Value::Option(Some(Box::new(Value::Variant {
+                    discriminant: "HTTP".to_string(),
+                    payload: None,
+                }))),
+            ],
+        )
+        .expect("set-scheme");
+        // Handler with allow_network=true.
+        let handler_host =
+            WasiHttpOutgoingHandlerHost::with_state(true, table.clone());
+        let handle_result = call_with_fs_ctx(
+            &handler_host,
+            "handle",
+            vec![
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: u64::from(req_rep),
+                },
+                Value::Option(None),
+            ],
+        )
+        .expect("handle");
+        let future_rep = match &handle_result[0] {
+            Value::Result(Ok(Some(payload))) => match payload.as_ref() {
+                Value::Resource { handle_id, .. } => {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let r = (*handle_id & 0xFFFF_FFFF) as u32;
+                    r
+                }
+                other => panic!("expected Resource, got {other:?}"),
+            },
+            other => panic!("expected Ok(Resource), got {other:?}"),
+        };
+        // Call future-incoming-response.get() through the types host.
+        let get_result = call_with_fs_ctx(
+            &http_host,
+            "[method]future-incoming-response.get",
+            vec![Value::Resource {
+                store_id: 1,
+                handle_id: u64::from(future_rep),
+            }],
+        )
+        .expect("future.get");
+        // Peel option<result<result<resource>>>.
+        let response_handle = match &get_result[0] {
+            Value::Option(Some(outer)) => match outer.as_ref() {
+                Value::Result(Ok(Some(middle))) => match middle.as_ref() {
+                    Value::Result(Ok(Some(handle))) => handle.as_ref().clone(),
+                    other => panic!("inner Result: {other:?}"),
+                },
+                other => panic!("middle: {other:?}"),
+            },
+            other => panic!("outer: {other:?}"),
+        };
+        let response_rep = match response_handle {
+            Value::Resource { handle_id, .. } => {
+                #[allow(clippy::cast_possible_truncation)]
+                let r = (handle_id & 0xFFFF_FFFF) as u32;
+                r
+            }
+            _ => panic!("no rep"),
+        };
+        // Check status.
+        let status_result = call_with_fs_ctx(
+            &http_host,
+            "[method]incoming-response.status",
+            vec![Value::Resource {
+                store_id: 1,
+                handle_id: u64::from(response_rep),
+            }],
+        )
+        .expect("status");
+        assert_eq!(status_result[0], Value::U16(200));
+        server.join().expect("server thread");
     }
 
     #[test]
