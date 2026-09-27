@@ -1340,16 +1340,25 @@ pub(crate) async fn instantiate(
         // so wasi:filesystem/preopens + wasi:filesystem/types
         // handlers share a consistent descriptor table.
         let fs_table = crate::wasi_native::FsTable::from_wasi_env(env_ref);
+        // Slice 21 (2026-09-27): build ONE SocketTable per
+        // instantiate so the four sockets handlers share state.
+        let socket_table = crate::wasi_native::SocketTable::default();
+        // Slice 22 (2026-09-27): build ONE HttpTable so
+        // wasi:http/types fields/outgoing-request state persists
+        // across method calls on the same instance.
+        let http_table = crate::wasi_native::HttpTable::default();
         for guest_iface in &wc.imported_instance_names {
             if already_registered.contains(guest_iface) {
                 continue;
             }
             // Real native handler wins where we have one.
             if let Some(handler) =
-                crate::wasi_native::default_wasi_import_for_with_table(
+                crate::wasi_native::default_wasi_import_for_with_all_tables(
                     guest_iface,
                     env_ref,
                     Some(&fs_table),
+                    Some(&socket_table),
+                    Some(&http_table),
                 )
             {
                 host_imports.push((guest_iface.clone(), handler));
