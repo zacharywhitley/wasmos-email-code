@@ -291,8 +291,53 @@ lowering:
 imports + list/record/variant args):
 
 * **List<T>, Record, Variant, Option, Result** — canonical-
-  ABI lowering with alignment machinery. Reference impl is
-  `wasmcm-canonical` in-tree — potentially reusable.
+  ABI lowering with alignment machinery.
+
+**Direction memo — `wasmcm-canonical` reuse vs. reimplement**
+(2026-09-27):
+
+`wasmcm-canonical` in-tree already implements the full
+canonical ABI (lift/lower/load/store for scalar/list/record/
+tuple/variant/option/result/flags/enum) as a `no_std` crate
+depending only on `wasmcm-ir` + `thiserror`. Public surface
+in `wasmcm-canonical/src/{flat,mem}.rs`:
+
+- `flat_lift` / `flat_lower` (scalars)
+- `flat_lift_record` / `_variant` / `_tuple` / `_flags` /
+  `_enum` / `_option` (aggregates, higher-order — take
+  closures)
+- `store_string` / `load_string` / `store_list` in `mem`
+
+The catch: `wasmcm-canonical` operates on its own
+`ComponentValue` type — NOT `wasmos-runtime-api::Value`. A
+converter layer (`Value ↔ ComponentValue`) is needed for
+reuse. That's ~1-2 days for a complete bidirectional
+converter covering all Value variants.
+
+**Second architectural gap**: canonical-ABI codec needs WIT
+type info at encode/decode time (to know "these 2 slots are
+a (ptr, len) String" vs. "two u32s"). Today the browser
+adapter has NO WIT type info flowing into `call_export`.
+Options:
+
+1. **Reuse wasmcm-canonical + thread WIT types** — full
+   compliance, ~3-5 days. Needs API change to
+   `Instance::call_export` (add expected signature param), or
+   in-adapter lookup via `driver.introspect`.
+2. **Extend codec.rs incrementally** — handle common cases
+   (List<u8/u16/u32/etc>, Record with only-scalar fields)
+   without needing full WIT typing. Faster but less
+   complete; workloads with strings-in-records still fail.
+3. **Freeze at Slice 3.9(a)** — String/Bytes lower work;
+   documented "complex types not yet supported" for List/
+   Record/Variant/etc. Wait until a real Path B workload
+   asks for more.
+
+**Recommendation**: Option 3 for now. Slice 3.9(a) covers
+what a simple HTTP/JSON workload needs. When a workload
+does justify more, Option 1 (full reuse) is the right
+long-term direction — reimplementing in codec.rs would
+duplicate wasmcm-canonical's tested logic.
 * **Import bindings** — ExecutionContext's imports plumbed
   into the `imports: RuntimeImportBinding[]` array
   `instantiateWithImports` accepts. Requires the host-provider
