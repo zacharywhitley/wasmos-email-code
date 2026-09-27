@@ -210,19 +210,27 @@ Slice 1 splits into two sub-slices:
   A caller that needs full u64 reps can still call
   `HostResourceMinter::rep` directly on a pre-resolved TypeIdx.
 
-- **Slice 2 — `wasi:io/error@0.2.x`.** Smallest resource-carrying
-  WASI interface. WIT:
+- **Slice 2 — `wasi:io/error@0.2.x`.** **LANDED 2026-09-26**.
+  Smallest resource-carrying WASI interface — first user of the
+  Slice-1c plumbing. WIT:
     ```wit
     interface error {
         resource error;
         to-debug-string: func(err: borrow<error>) -> string;
     }
     ```
-  Add a wasmos-native `WasiIoErrorHost` handler. `to-debug-string`
-  looks up the rep from the borrowed handle and formats a debug
-  string (Slice 2 body: return a canned string; a future slice
-  wires it to `std::io::Error` when we have somewhere to stash
-  the source). Register via `default_wasi_import_for`.
+  Added `WasiIoErrorHost` in `runtime/wamr-cm/src/wasi_native.rs`
+  with a `to-debug-string` body that recovers the rep via
+  `HostCallContext::resource_rep` and formats
+  `"wamr-cm wasi:io/error rep={rep}"`. Registered in
+  `default_wasi_imports` and `default_wasi_import_for` so it
+  auto-injects alongside the Slice-1/2 scalar interfaces.
+  4 unit tests: interface-name canonical, to-debug-string rep
+  formatting via scripted ctx, wrong-arg-count rejection,
+  unknown-method rejection.
+  Not in Slice 2: real `std::io::Error` payload lookup. Rep is
+  returned as bare number for now; a future slice can attach a
+  per-instance error table when a workload asks.
 
 - **Slice 3 — `wasi:io/streams@0.2.x` skeleton.** WIT is large but
   most method surfaces are stubbable. Prioritise:
@@ -286,7 +294,7 @@ Slice 1 splits into two sub-slices:
   survive the mpsc hop). **LANDED 2026-09-26.**
 - Slice 1c: half a day (name → TypeIdx resolver + wire trait
   methods to it). **LANDED 2026-09-26.**
-- Slice 2: half a day (small).
+- Slice 2: half a day (small). **LANDED 2026-09-26.**
 - Slice 3: 2-3 days (io/streams is the biggest single interface).
 - Slice 4: 1-2 days (three thin wrappers over Slice 3).
 - Slice 5: 1 day (mostly running the smoke and closing

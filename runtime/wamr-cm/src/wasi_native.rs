@@ -461,6 +461,90 @@ pub fn wasi_random_insecure() -> Arc<dyn HostCall> {
 }
 
 // ----------------------------------------------------------------
+// wasi:io/error — the smallest resource-carrying WASI interface.
+// One method: `to-debug-string: func(err: borrow<error>) -> string`.
+// The `error` resource has no other operations; guests obtain
+// handles from stream / poll operations that return errors and use
+// this method to render them as human text. First user of the
+// A1b Slice 1c resource-plumbing surface.
+// ----------------------------------------------------------------
+
+/// `wasi:io/error@0.2.x` HostCall — canned `to-debug-string`.
+///
+/// Roadmap-post-second-adapter §A1b Slice 2 (2026-09-26): first
+/// wasmos-native handler exercising the Slice-1c resource plumbing.
+/// The `error` resource carries a `rep` value the host chose at
+/// `new_host_resource` time; `to-debug-string` recovers the rep via
+/// [`HostCallContext::resource_rep`] and renders a short debug
+/// string.
+///
+/// # Slice 2 body — canned text
+///
+/// The handler formats `wamr-cm wasi:io/error rep={rep}` and hands
+/// it back. A future slice can attach a real `std::io::Error` or
+/// similar structured payload once a workload asks — the rep is
+/// then a lookup key into a per-instance error table the caller
+/// maintains alongside the ctx.
+///
+/// # What it doesn't do
+///
+/// - The interface's `resource error` has no drop hook on the host
+///   side today. Handles minted through `new_host_resource` stay
+///   alive in the shared registry until the surrounding
+///   RuntimeInstance drops. A workload that leaks many errors would
+///   grow the table unboundedly; guard when a real workload asks.
+#[derive(Debug, Default)]
+pub struct WasiIoErrorHost;
+
+impl WasiIoErrorHost {
+    /// The WIT interface identity this handler satisfies.
+    #[must_use]
+    pub const fn interface_name() -> &'static str {
+        "wasi:io/error@0.2.0"
+    }
+}
+
+#[async_trait]
+impl HostCall for WasiIoErrorHost {
+    async fn call(
+        &self,
+        ctx: &mut HostCallContext<'_>,
+        method: &str,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        match method {
+            "to-debug-string" => {
+                let value = args.first().ok_or_else(|| {
+                    RuntimeError::msg(
+                        "wasi:io/error.to-debug-string: expected 1 arg (borrow<error>), \
+                         got 0",
+                    )
+                })?;
+                if args.len() != 1 {
+                    return Err(RuntimeError::msg(format!(
+                        "wasi:io/error.to-debug-string: expected 1 arg, got {}",
+                        args.len()
+                    )));
+                }
+                let rep = ctx.resource_rep(value)?;
+                Ok(vec![Value::String(format!(
+                    "wamr-cm wasi:io/error rep={rep}"
+                ))])
+            }
+            other => Err(RuntimeError::msg(format!(
+                "wasi:io/error: unknown method '{other}' (known: to-debug-string)"
+            ))),
+        }
+    }
+}
+
+/// Boxed-Arc factory for [`WasiIoErrorHost`].
+#[must_use]
+pub fn wasi_io_error() -> Arc<dyn HostCall> {
+    Arc::new(WasiIoErrorHost)
+}
+
+// ----------------------------------------------------------------
 // default_wasi_imports — one-call convenience that bundles every
 // Slice 1/2 handler into a HostImports bag ready to pass to
 // ExecutionContext::with_host_imports.
@@ -477,14 +561,15 @@ pub fn wasi_random_insecure() -> Arc<dyn HostCall> {
 ///
 /// Included today: `wasi:cli/environment`, `wasi:cli/exit`,
 /// `wasi:clocks/wall-clock`, `wasi:clocks/monotonic-clock`,
-/// `wasi:random/random`, `wasi:random/insecure`.
+/// `wasi:random/random`, `wasi:random/insecure`, `wasi:io/error`
+/// (§A1b Slice 2).
 ///
 /// Not yet included (added slice-by-slice as consumer workloads
 /// exercise them): `wasi:cli/stdin`, `wasi:cli/stdout`,
 /// `wasi:cli/stderr`, `wasi:filesystem/*`, `wasi:sockets/*`,
-/// `wasi:http/*`, `wasi:io/*`. These need resource-handle plumbing
-/// via [`HostCallContext::new_host_resource`] which each interface
-/// wires distinctly.
+/// `wasi:http/*`, `wasi:io/streams`, `wasi:io/poll`. These need
+/// larger resource + poll plumbing than `wasi:io/error`'s single
+/// `to-debug-string` method.
 #[must_use]
 pub fn default_wasi_imports(env: &WasiEnvironment) -> HostImports {
     HostImports::new()
@@ -509,6 +594,7 @@ pub fn default_wasi_imports(env: &WasiEnvironment) -> HostImports {
             WasiRandomHost::insecure_interface_name(),
             wasi_random_insecure(),
         )
+        .register(WasiIoErrorHost::interface_name(), wasi_io_error())
 }
 
 /// Strip the trailing `@x.y.z` version suffix from a WIT interface
@@ -561,6 +647,7 @@ pub fn default_wasi_import_for(
         "wasi:clocks/monotonic-clock" => Some(wasi_clocks_monotonic_clock()),
         "wasi:random/random" => Some(wasi_random_secure()),
         "wasi:random/insecure" => Some(wasi_random_insecure()),
+        "wasi:io/error" => Some(wasi_io_error()),
         _ => None,
     }
 }
@@ -683,6 +770,26 @@ mod tests {
         }
         fn resource_rep(&mut self, _value: &Value) -> RuntimeResult<u32> {
             Err(RuntimeError::msg("NoopCtx: resource_rep unimplemented"))
+        }
+    }
+
+    /// Slice 2 test ctx — canned `resource_rep` that returns the
+    /// value's `handle_id` low-32 bits so a WasiIoErrorHost invocation
+    /// can be driven end-to-end without wiring a real minter.
+    struct ScriptedResourceCtx {
+        canned_rep: u32,
+    }
+    impl wasmos_runtime_api::host_imports::HostCallCtxImpl for ScriptedResourceCtx {
+        fn new_host_resource(
+            &mut self,
+            _interface: &str,
+            _resource_name: &str,
+            _rep: u32,
+        ) -> RuntimeResult<Value> {
+            Err(RuntimeError::msg("ScriptedResourceCtx: new_host_resource unused"))
+        }
+        fn resource_rep(&mut self, _value: &Value) -> RuntimeResult<u32> {
+            Ok(self.canned_rep)
         }
     }
 
@@ -915,6 +1022,84 @@ mod tests {
         }
     }
 
+    // ---- wasi:io/error (Slice 2 first resource-carrying handler) ----
+
+    /// Helper that runs a HostCall against a scripted ctx which
+    /// returns a canned rep from `resource_rep`. Lets us drive the
+    /// wasi:io/error handler end-to-end without a real minter.
+    fn call_with_scripted_rep<H: HostCall>(
+        host: &H,
+        canned_rep: u32,
+        method: &str,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        use tokio::runtime::Builder;
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let mut backing = ScriptedResourceCtx { canned_rep };
+            let mut ctx = HostCallContext::new(&mut backing);
+            host.call(&mut ctx, method, args).await
+        })
+    }
+
+    #[test]
+    fn io_error_interface_name_matches_wit_canonical() {
+        assert_eq!(WasiIoErrorHost::interface_name(), "wasi:io/error@0.2.0");
+    }
+
+    #[test]
+    fn io_error_to_debug_string_formats_rep() {
+        let host = WasiIoErrorHost;
+        let result = call_with_scripted_rep(
+            &host,
+            0x42,
+            "to-debug-string",
+            vec![Value::Resource {
+                store_id: 1,
+                handle_id: 0x0000_0001_0000_0042,
+            }],
+        )
+        .expect("to-debug-string");
+        match &result[0] {
+            Value::String(s) => {
+                assert!(s.contains("wasi:io/error"), "message: {s}");
+                assert!(s.contains("rep=66"), "message: {s}");
+            }
+            other => panic!("expected String, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn io_error_rejects_wrong_arg_count() {
+        let host = WasiIoErrorHost;
+        // Zero args.
+        assert!(call_with_scripted_rep(&host, 0, "to-debug-string", vec![]).is_err());
+        // Two args.
+        assert!(call_with_scripted_rep(
+            &host,
+            0,
+            "to-debug-string",
+            vec![
+                Value::Resource { store_id: 1, handle_id: 0 },
+                Value::Resource { store_id: 1, handle_id: 0 },
+            ],
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn io_error_rejects_unknown_method() {
+        let host = WasiIoErrorHost;
+        let err = call_with_scripted_rep(
+            &host,
+            0,
+            "not-a-real-method",
+            vec![Value::Resource { store_id: 1, handle_id: 0 }],
+        )
+        .expect_err("unknown method must fail");
+        assert!(err.to_string().contains("unknown method"));
+    }
+
     // ---- default_wasi_imports bundle ----
 
     #[test]
@@ -955,12 +1140,15 @@ mod tests {
         );
         assert!(default_wasi_import_for("wasi:random/random@0.2.6", &env).is_some());
         assert!(default_wasi_import_for("wasi:random/insecure@0.2.6", &env).is_some());
+        // Slice 2 — wasi:io/error.
+        assert!(default_wasi_import_for("wasi:io/error@0.2.6", &env).is_some());
     }
 
     #[test]
     fn default_wasi_import_for_returns_none_for_unimplemented_wasi() {
         let env = WasiEnvironment::sandboxed();
-        // Not yet natively implemented — resource-handle plumbing.
+        // Not yet natively implemented — resource-handle plumbing
+        // beyond wasi:io/error (which Slice 2 shipped).
         assert!(default_wasi_import_for("wasi:cli/stderr@0.2.6", &env).is_none());
         assert!(default_wasi_import_for("wasi:io/streams@0.2.6", &env).is_none());
         assert!(default_wasi_import_for("wasi:filesystem/types@0.2.6", &env).is_none());
