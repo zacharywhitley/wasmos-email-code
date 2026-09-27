@@ -142,19 +142,40 @@ from every gated method, feature `browser-sdk` off-by-default,
 feature = "browser-sdk"))]` (recon Q3), 2 native lib tests pass.
 Session 3+ pending; blockers below.
 
-**Slice 3 blockers** (revised 2026-09-26 evening from three
-to two after eliminating the phantom web-sys blocker; roadmap
-§B1): landing the first real browser roundtrip requires
+**Slice 3 blockers** (revised 2026-09-27 — scaffold now landed,
+see below): landing the first real browser roundtrip requires
 (a) a wasm-pack test harness in the workspace (currently
 absent — nearest precedent `wasm-continuity-engine-browser` is
-host-side rlib only, no in-browser test suite), (b) a live
-`@tegmentum/wasmos-browser` npm setup with the runtime-guest
-binary served locally (vela-wasm has this via
-`vela-wasm/packages/sdk`'s `link:` dep but wasmos-runtime-browser
-would need a self-contained pnpm workspace or the existing
-vela pnpm-workspace-root's cooperation). Slice 3 lands when
-at least one of these is unblocked; until then, Slice 2's
-skeleton stands as the falsification foundation.
+host-side rlib only, no in-browser test suite), (b) a local
+pnpm workspace entry for `@tegmentum/wasmos-browser` with the
+runtime-guest binary served locally via `link:` /
+`workspace:*` (the package is `private: true` — never
+publishes, only reachable from other packages in this
+checkout).
+
+**Slice 3 scaffold landed 2026-09-27**. Both (a) + (b) have
+concrete on-disk landing points:
+
+* (a) `runtime/browser/tests/wasm_bindgen_smoke.rs` — one
+  `#[wasm_bindgen_test]` that verifies `BrowserRuntime::new()`
+  runs cleanly under wasm-bindgen. `wasm-bindgen-test` is
+  already a target-scoped dev-dep and crate-type is
+  `["rlib", "cdylib"]`. Run with `wasm-pack test --node
+  runtime/browser` (Node.js V8; simplest) or
+  `wasm-pack test --headless --firefox runtime/browser`
+  (real browser). Developer needs `cargo install wasm-pack`;
+  no CI-level toolchain wiring yet.
+
+* (b) `packages/runtime-browser/` — `private: true`
+  `@tegmentum/wasmos-browser` scaffold added to root
+  `pnpm-workspace.yaml`. Currently a placeholder module
+  exporting `{ SLICE: 3, STATUS: "scaffold" }`. Slice 3 real
+  bodies replace this with the wit-js-bindgen'd runtime-guest
+  driver + wasm-pack build output of `wasmcm-runtime-guest`.
+
+Slice 3 real bodies (`compile_component` + `instantiate` +
+one export call) land next; the scaffold above unblocks the
+"where does the code go?" question.
 
 **Phantom-blocker retraction** (2026-09-26): an earlier draft
 listed a third blocker — a `web-sys` pin bump for the
