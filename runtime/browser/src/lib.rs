@@ -101,6 +101,14 @@ use wasmos_runtime_api::{
 #[cfg(all(target_arch = "wasm32", feature = "browser-sdk"))]
 mod sdk;
 
+/// Slice 3.7(c) (2026-09-27) — re-export `SharedDriver` so
+/// consumers who want to wire host-import providers directly
+/// can name the type without reaching into the private
+/// module. Only available on wasm32+browser-sdk (matches the
+/// underlying module).
+#[cfg(all(target_arch = "wasm32", feature = "browser-sdk"))]
+pub use sdk::SharedDriver;
+
 /// Slice 3.7 (2026-09-27) — scalar `Value` ↔ byte-frame codec.
 /// Slice 3.9(a) (2026-09-27) grew a `GuestMemory` trait +
 /// String/Bytes lowering. Compiled unconditionally so its
@@ -532,6 +540,45 @@ impl BrowserRuntime {
             self.metadata.capabilities.iter().cloned().collect(),
         ))
     }
+
+    /// Slice 3.7(c) (2026-09-27) — reach the underlying
+    /// `SharedDriver` for direct wiring of host-import
+    /// providers. Runs `f` on the driver if the runtime was
+    /// booted via [`Self::try_new`]; returns `None` on the
+    /// skeleton-only `new()` path.
+    ///
+    /// Consumers use this to call
+    /// [`SharedDriver::install_import_provider_with_router`]
+    /// BEFORE calling [`Runtime::instantiate`], so the guest's
+    /// import bindings are wired at instantiate time.
+    ///
+    /// Only available on `wasm32-unknown-unknown` under the
+    /// `browser-sdk` feature — the native rlib carries no
+    /// driver.
+    ///
+    /// ```ignore
+    /// let rt = BrowserRuntime::try_new(runtime_guest_bytes).await?;
+    /// rt.with_driver(|d| {
+    ///     let h = d.install_import_provider_with_router(
+    ///         "my:iface/name",
+    ///         3,
+    ///         |func_idx, args| dispatch(func_idx, args),
+    ///     )?;
+    ///     // remember h for the next call; consumer wires
+    ///     // instantiate_with_provider_handles through their
+    ///     // own path — the trait's `instantiate` uses
+    ///     // instantiate_no_imports.
+    ///     Ok::<_, String>(h)
+    /// });
+    /// ```
+    #[cfg(all(target_arch = "wasm32", feature = "browser-sdk"))]
+    #[must_use]
+    pub fn with_driver<R>(
+        &self,
+        f: impl FnOnce(&sdk::SharedDriver) -> R,
+    ) -> Option<R> {
+        self.driver.as_ref().map(f)
+    }
 }
 
 impl Default for BrowserRuntime {
@@ -610,13 +657,19 @@ impl Runtime for BrowserRuntime {
     async fn instantiate(
         &self,
         component: &CompiledComponent,
-        _context: ExecutionContext,
+        context: ExecutionContext,
     ) -> RuntimeResult<Instance> {
         // Slice 3.5 (2026-09-27) — real body via the driver.
-        // ExecutionContext (WASI env, preopens, import bindings)
-        // is currently ignored; the WASI-free / import-free
-        // path is what Slice 3 targets. Real imports plumb in
-        // Slice 3.7.
+        // Slice 3.7(c) (2026-09-27) — walk context.host_imports
+        // and install a trap-router provider per interface so
+        // components with imports at least reach the instantiate
+        // point cleanly. Guests that don't invoke any imported
+        // function run through end-to-end; guests that DO
+        // invoke them hit the console.warn diagnostic in the
+        // trap-router (see install_import_provider). Real
+        // router bodies land per-interface via
+        // BrowserRuntime::with_driver +
+        // install_import_provider_with_router.
         #[cfg(all(target_arch = "wasm32", feature = "browser-sdk"))]
         {
             let driver = self
@@ -632,11 +685,34 @@ impl Runtime for BrowserRuntime {
                          produced by this adapter (as_any downcast failed)",
                     )
                 })?;
-            let instance_handle = sdk_mode::instantiate_no_imports(
-                driver.as_driver(),
-                compiled.component_handle,
-            )
-            .map_err(RuntimeError::msg)?;
+            // Auto-wire host_imports as trap-routers.
+            // num_funcs is 0 in the scaffold; the runtime-guest
+            // tolerates undersized providers because the guest
+            // errors out only when it INVOKES an out-of-range
+            // funcIdx. A workload that needs the correct count
+            // uses with_driver + install_import_provider_with_router
+            // explicitly.
+            let mut provider_handles: Vec<u32> = Vec::new();
+            for (iface, _host_call) in context.host_imports.iter() {
+                let h = driver
+                    .install_import_provider(iface, 0)
+                    .map_err(RuntimeError::msg)?;
+                provider_handles.push(h);
+            }
+            let instance_handle = if provider_handles.is_empty() {
+                sdk_mode::instantiate_no_imports(
+                    driver.as_driver(),
+                    compiled.component_handle,
+                )
+                .map_err(RuntimeError::msg)?
+            } else {
+                sdk_mode::instantiate_with_provider_handles(
+                    driver.as_driver(),
+                    compiled.component_handle,
+                    &provider_handles,
+                )
+                .map_err(RuntimeError::msg)?
+            };
             // Slice 3.9 Option 1: after instantiate, call
             // driver.introspect(instance_handle) to get the
             // component's WIT manifest. Best-effort — if the
