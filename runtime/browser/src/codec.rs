@@ -331,6 +331,9 @@ fn flat_slot_count(ty: &WitType) -> usize {
             1 + max_payload
         }
         WitType::Enum(_) => 1,
+        WitType::Record(fields) => {
+            fields.iter().map(|f| flat_slot_count(&f.ty)).sum()
+        }
     }
 }
 
@@ -577,6 +580,18 @@ fn consume_typed(
                 .cloned()
                 .unwrap_or_else(|| format!("unknown-case-{idx}"));
             Value::Enum(case)
+        }
+        WitType::Record(fields) => {
+            // Canonical-ABI flat form for record: fields
+            // flatten field-by-field in declaration order.
+            // No discriminant, no padding — same shape as
+            // Tuple but with named fields.
+            let mut out = Vec::with_capacity(fields.len());
+            for f in fields {
+                let field_val = consume_typed(&f.ty, slots, cursor, memory)?;
+                out.push((f.name.clone(), field_val));
+            }
+            Value::Record(out)
         }
         WitType::Unknown => {
             // Untyped fallback: read one slot, interpret per
@@ -1131,6 +1146,67 @@ mod tests {
                 discriminant: "msg".to_string(),
                 payload: Some(Box::new(Value::String("hello".to_string()))),
             }]
+        );
+    }
+
+    #[test]
+    fn typed_decode_record_of_scalars() {
+        use crate::wit_sig::RecordField;
+        let ty = WitType::Record(vec![
+            RecordField {
+                name: "x".into(),
+                ty: WitType::U32,
+            },
+            RecordField {
+                name: "y".into(),
+                ty: WitType::S32,
+            },
+        ]);
+        let frame = frame_bytes(&[
+            (HOST_VT_I32, 10),
+            (HOST_VT_I32, (-2i32 as u32) as u64),
+        ]);
+        let mem = FakeGuestMemory::new_at(0xe00);
+        let decoded =
+            decode_value_frame_typed(&frame, &[ty], &mem).unwrap();
+        assert_eq!(
+            decoded,
+            vec![Value::Record(vec![
+                ("x".into(), Value::U32(10)),
+                ("y".into(), Value::S32(-2)),
+            ])]
+        );
+    }
+
+    #[test]
+    fn typed_decode_record_with_string_field() {
+        use crate::wit_sig::RecordField;
+        let ty = WitType::Record(vec![
+            RecordField {
+                name: "code".into(),
+                ty: WitType::S32,
+            },
+            RecordField {
+                name: "msg".into(),
+                ty: WitType::String,
+            },
+        ]);
+        let mem = FakeGuestMemory::new_at(0xf00);
+        let ptr = mem.alloc(2, 1).unwrap();
+        mem.write_bytes(ptr, b"hi");
+        let frame = frame_bytes(&[
+            (HOST_VT_I32, 42),
+            (HOST_VT_I32, u64::from(ptr)),
+            (HOST_VT_I32, 2),
+        ]);
+        let decoded =
+            decode_value_frame_typed(&frame, &[ty], &mem).unwrap();
+        assert_eq!(
+            decoded,
+            vec![Value::Record(vec![
+                ("code".into(), Value::S32(42)),
+                ("msg".into(), Value::String("hi".to_string())),
+            ])]
         );
     }
 

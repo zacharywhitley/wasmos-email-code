@@ -258,6 +258,20 @@ pub fn value_to_component_with_type(
             }
             Ok(ComponentValue::Tuple(out))
         }
+        (Value::Record(pairs), Some(WitType::Record(field_tys))) => {
+            let mut out = Vec::with_capacity(pairs.len());
+            for (name, val) in pairs {
+                let ty_for_field = field_tys
+                    .iter()
+                    .find(|f| f.name == *name)
+                    .map(|f| &f.ty);
+                out.push((
+                    name.clone(),
+                    value_to_component_with_type(val, ty_for_field)?,
+                ));
+            }
+            Ok(ComponentValue::Record(out))
+        }
         // Fall through — no meaningful WIT context, or the
         // Value shape doesn't need it — go the type-less path.
         (v, _) => value_to_component(v),

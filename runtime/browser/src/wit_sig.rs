@@ -70,6 +70,10 @@ pub enum WitType {
     /// A WIT `enum` with its case labels, ordered. case_index
     /// at lower time is the position of the matching label.
     Enum(Vec<String>),
+    /// A WIT `record` with its fields in declaration order.
+    /// Flat lowering / lifting concatenates each field's flat
+    /// slots — no discriminant, no padding between fields.
+    Record(Vec<RecordField>),
     /// Any WIT shape this parser doesn't know how to decode —
     /// resolved type refs (`type-<idx>`), records, resources,
     /// streams, futures. Callers fall back to the scalar-only
@@ -84,6 +88,13 @@ pub struct VariantCase {
     pub name: String,
     /// The case's payload type, or `None` for a payloadless case.
     pub payload: Option<Box<WitType>>,
+}
+
+/// One field of a WIT `record`. Follow-on to piece 5.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordField {
+    pub name: String,
+    pub ty: WitType,
 }
 
 impl WitType {
@@ -131,6 +142,9 @@ impl WitType {
             WitType::Variant(cases) => cases.iter().all(|c| {
                 c.payload.as_deref().map_or(true, WitType::is_fully_known)
             }),
+            WitType::Record(fields) => {
+                fields.iter().all(|f| f.ty.is_fully_known())
+            }
             _ => true,
         }
     }
@@ -330,10 +344,32 @@ fn parse_type(s: &str) -> Option<WitType> {
     {
         return parse_enum_body(inner);
     }
-    // Everything else — resolved refs, records, resources,
-    // streams, futures — degrades to Unknown so callers can
-    // fall back gracefully.
+    if let Some(inner) =
+        s.strip_prefix("record").and_then(|r| trim_braces(r.trim_start()))
+    {
+        return parse_record_body(inner);
+    }
+    // Everything else — resolved refs, resources, streams,
+    // futures — degrades to Unknown so callers can fall back
+    // gracefully.
     Some(WitType::Unknown)
+}
+
+fn parse_record_body(inner: &str) -> Option<WitType> {
+    let mut fields = Vec::new();
+    for part in split_top_level(inner, ',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        // Field is `name: T`.
+        let (name, ty_str) = part.split_once(':')?;
+        fields.push(RecordField {
+            name: name.trim().to_string(),
+            ty: parse_type(ty_str.trim())?,
+        });
+    }
+    Some(WitType::Record(fields))
 }
 
 /// Strip a `{ ... }` wrapping — returns the inner text.
@@ -609,5 +645,37 @@ mod tests {
         assert_eq!(ty.enum_case_index("green"), Some(1));
         assert_eq!(ty.enum_case_index("blue"), Some(2));
         assert_eq!(ty.enum_case_index("purple"), None);
+    }
+
+    #[test]
+    fn record_parses() {
+        let sig =
+            parse("func(a: record { x: u32, y: string }) -> u32").unwrap();
+        match &sig.params[0] {
+            WitType::Record(fields) => {
+                assert_eq!(fields.len(), 2);
+                assert_eq!(fields[0].name, "x");
+                assert_eq!(fields[0].ty, WitType::U32);
+                assert_eq!(fields[1].name, "y");
+                assert_eq!(fields[1].ty, WitType::String);
+            }
+            other => panic!("expected Record, got {other:?}"),
+        }
+        assert!(sig.is_fully_known());
+    }
+
+    #[test]
+    fn nested_record_in_option() {
+        let sig = parse(
+            "func() -> option<record { code: s32, msg: string }>",
+        )
+        .unwrap();
+        match sig.result {
+            Some(WitType::Option(inner)) => match *inner {
+                WitType::Record(fields) => assert_eq!(fields.len(), 2),
+                other => panic!("expected inner Record, got {other:?}"),
+            },
+            other => panic!("expected Option, got {other:?}"),
+        }
     }
 }
