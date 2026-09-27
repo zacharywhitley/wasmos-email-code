@@ -279,18 +279,23 @@ Slice 1 splits into two sub-slices:
   future slice can wire those to real backing state (Vec<u8>
   capture, std::io::Stdout inherit, or drop) once a workload asks.
 
-- **Slice 5 — vtpm-wasm end-to-end.** **BLOCKED on the CoreFunc/Sdk
-  cross-module memory-crossing gap** (see friction-ledger entry
-  "wamr-cm-host doesn't wire cross-module CoreFunc imports").
-  Rerunning the smoke after Slice 4 landing (2026-09-26) surfaces
-  the SAME `wasm_runtime_call_wasm: <empty exception>` error the
-  friction-ledger entry documents — Slices 1a/1b/1c/2/3/4's
-  plumbing is all correct, but the wamr-cm-host layer still fails
-  when the wasi-preview1 adapter's exports need to be bound as
-  libtpms's imports across separate WAMR module instances. That
-  gap's Slice 2 (routing back through canon.lift/lower to
-  translate memory across the boundary) is its own arc; this
-  slice reactivates when it lands.
+- **Slice 5 — vtpm-wasm end-to-end.** **PARTIALLY UNBLOCKED
+  2026-09-26** (`4b101ffa6`): the wamr-cm-host CoreFunc/Sdk arc's
+  Slice 3 (short-circuiting `wasi_snapshot_preview1` imports to
+  WAMR's built-in libc-wasi) closed the classic
+  cross-module-memory-crossing gap that blocked libtpms's
+  instantiation. The vtpm-wasm smoke now clears instantiation
+  and enters actual guest execution — it hits a NEW `unreachable`
+  trap inside libtpms's `_initialize`, which is a genuinely
+  different (later-stage) gap probably related to libtpms's
+  preview1 usage pattern hitting an unsupported code path.
+  Slice 5's remaining work is diagnosing the `unreachable`:
+  likely one of (a) WAMR libc-wasi returning ENOTSUP on some
+  preview1 syscall libtpms uses at init, (b) preview2 CM
+  handlers behaving differently than wasmtime-wasi, or (c) a
+  libtpms-side assertion tripped by unexpected env values. That
+  investigation is its own sub-slice; the CROSS-MODULE plumbing
+  it depended on is now closed.
 
 - **Slice 6 — trap-stub replacements landed 2026-09-26 (`?`).**
   Filled in `wasi:cli/terminal-{stdin,stdout,stderr}` (three
