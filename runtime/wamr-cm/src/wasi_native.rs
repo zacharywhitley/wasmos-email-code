@@ -803,18 +803,58 @@ impl WasiIoStreamsHost {
     /// false` with an empty vec signals "no bytes right now, try
     /// later" (guest gets `Ok(empty)` — legal for non-blocking read
     /// per WASI 0.2). Slice 8 (2026-09-27).
-    fn dispatch_read(&self, sink: &StdioSink, max_bytes: usize) -> (Vec<u8>, bool) {
+    ///
+    /// `blocking` distinguishes the guest's
+    /// `input-stream.blocking-read` from `input-stream.read`.
+    /// For an `InheritStdin` sink, blocking-read hits `std::io::stdin`
+    /// synchronously (the only stdin path we can actually honour
+    /// without a background-thread bridge); non-blocking read on the
+    /// same sink stays `Ok(empty)` because Rust's stdlib has no
+    /// non-blocking stdin API. Slice-8-extension (2026-09-27).
+    fn dispatch_read(
+        &self,
+        sink: &StdioSink,
+        max_bytes: usize,
+        blocking: bool,
+    ) -> (Vec<u8>, bool) {
         match sink {
             StdioSink::InputStdinPipe(pipe) => match pipe.try_pop(max_bytes) {
                 Ok(bytes) if bytes.is_empty() => (Vec::new(), true), // closed + drained
                 Ok(bytes) => (bytes.to_vec(), false),
                 Err(_would_block) => (Vec::new(), false),
             },
-            // Every non-pipe sink is EOF on read. `Discard` for the
-            // sandboxed default, `InheritStdin` because non-blocking
-            // read from `std::io::stdin()` isn't wired yet, output
-            // sinks (`InheritStdout` / `InheritStderr` / `Capture`)
-            // because reading from an output stream is a guest bug.
+            StdioSink::InheritStdin if blocking => {
+                // Blocking-read: read up to max_bytes from stdin.
+                // std::io::stdin().lock() serialises reads across
+                // threads; we hold the lock briefly for one read.
+                // A guest that calls blocking-read STOPS the host's
+                // execution thread on the OS-level stdin syscall
+                // — matches wasi-preview1's `fd_read` behaviour on
+                // stdin.
+                use std::io::Read;
+                let stdin = std::io::stdin();
+                let mut handle = stdin.lock();
+                let mut buf = vec![0u8; max_bytes.min(64 * 1024)];
+                match handle.read(&mut buf) {
+                    Ok(0) => (Vec::new(), true), // EOF
+                    Ok(n) => {
+                        buf.truncate(n);
+                        (buf, false)
+                    }
+                    Err(_) => (Vec::new(), true), // treat read-err as EOF
+                }
+            }
+            // Non-blocking read on InheritStdin — no non-blocking
+            // stdin API in std, so we honestly report "no bytes right
+            // now" instead of blocking the guest. Consumer that
+            // needs real streaming stdin should feed a
+            // `WasiStdinPipe` (via `env.stdin`) from a background
+            // task.
+            StdioSink::InheritStdin => (Vec::new(), false),
+            // Every other sink is EOF on read: `Discard` for the
+            // sandboxed default, output sinks (`InheritStdout` /
+            // `InheritStderr` / `Capture`) because reading from an
+            // output stream is a guest bug.
             _ => (Vec::new(), true),
         }
     }
@@ -920,6 +960,7 @@ impl HostCall for WasiIoStreamsHost {
             | ("input-stream", "blocking-read")
             | ("", "read")
             | ("", "blocking-read") => {
+                let blocking = bare == "blocking-read";
                 let max_bytes = match args.get(1) {
                     Some(Value::U64(n)) => usize::try_from(*n).unwrap_or(usize::MAX),
                     Some(other) => {
@@ -940,7 +981,7 @@ impl HostCall for WasiIoStreamsHost {
                     },
                     None => &StdioSink::Discard,
                 };
-                let (bytes, closed) = self.dispatch_read(sink, max_bytes);
+                let (bytes, closed) = self.dispatch_read(sink, max_bytes, blocking);
                 if closed {
                     // Return Err(stream-error::closed). The closed
                     // arm is a payloadless variant case.
@@ -961,6 +1002,7 @@ impl HostCall for WasiIoStreamsHost {
             | ("input-stream", "blocking-skip")
             | ("", "skip")
             | ("", "blocking-skip") => {
+                let blocking = bare == "blocking-skip";
                 let max_bytes = match args.get(1) {
                     Some(Value::U64(n)) => usize::try_from(*n).unwrap_or(usize::MAX),
                     _ => {
@@ -976,7 +1018,7 @@ impl HostCall for WasiIoStreamsHost {
                     },
                     None => &StdioSink::Discard,
                 };
-                let (bytes, closed) = self.dispatch_read(sink, max_bytes);
+                let (bytes, closed) = self.dispatch_read(sink, max_bytes, blocking);
                 if closed {
                     Ok(vec![Value::Result(Err(Some(Box::new(Value::Variant {
                         discriminant: "closed".to_string(),
@@ -2255,6 +2297,58 @@ mod tests {
             },
             other => panic!("expected Err(closed), got {other:?}"),
         }
+    }
+
+    /// Slice 8 extension (2026-09-27): non-blocking read on an
+    /// `InheritStdin` sink returns `Ok(empty)` (no non-blocking
+    /// stdin API in std; a consumer that wants streaming stdin
+    /// feeds a WasiStdinPipe via env.stdin instead).
+    #[test]
+    fn io_streams_nonblocking_read_on_inherit_stdin_returns_ok_empty() {
+        let host = WasiIoStreamsHost {
+            stdin: StdioSink::InheritStdin,
+            stdout: StdioSink::Discard,
+            stderr: StdioSink::Discard,
+        };
+        let result = call_stdio_scripted(
+            &host,
+            STDIN_REP,
+            "[method]input-stream.read",
+            vec![
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: u64::from(STDIN_REP),
+                },
+                Value::U64(16),
+            ],
+        )
+        .expect("read");
+        match &result[0] {
+            Value::Result(Ok(Some(payload))) => match payload.as_ref() {
+                Value::Bytes(b) => assert!(b.is_empty(), "expected empty bytes"),
+                other => panic!("expected Bytes, got {other:?}"),
+            },
+            other => panic!("expected Ok(Some(empty)), got {other:?}"),
+        }
+    }
+
+    /// Slice 8 extension: dispatch_read distinguishes blocking-vs-
+    /// non-blocking for the InheritStdin sink. Test doesn't
+    /// actually hit stdin (would require interactive input); it
+    /// asserts the branching path via dispatch_read directly.
+    #[test]
+    fn dispatch_read_inherit_stdin_nonblocking_returns_open_empty() {
+        let host = WasiIoStreamsHost {
+            stdin: StdioSink::InheritStdin,
+            stdout: StdioSink::Discard,
+            stderr: StdioSink::Discard,
+        };
+        // blocking=false → sink returns (empty, closed=false)
+        // meaning "no bytes now, try later" — consumer should
+        // see Ok(empty), NOT Err(closed).
+        let (bytes, closed) = host.dispatch_read(&StdioSink::InheritStdin, 16, false);
+        assert!(bytes.is_empty());
+        assert!(!closed, "non-blocking InheritStdin must not report closed");
     }
 
     /// Slice 8: skip returns the byte count consumed from the pipe.
