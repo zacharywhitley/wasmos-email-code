@@ -1812,6 +1812,67 @@ pub fn wasi_sockets_ip_name_lookup() -> Arc<dyn HostCall> {
     Arc::new(WasiSocketsIpNameLookupHost)
 }
 
+// ----------------------------------------------------------------
+// wasi:http/outgoing-handler — client-side HTTP. Slice 13
+// (2026-09-27) ships a graceful `Err(HTTP-request-denied)` for
+// the outgoing-handler.handle path. Sandboxed by default;
+// consumers wanting real HTTP replace with their own handler.
+//
+// wasi:http/types is intentionally left as trap-stub: it exposes
+// many resources (fields, outgoing-request, incoming-response,
+// etc.) with constructors + methods that don't compose without
+// real state. A guest that reaches `[constructor]outgoing-
+// request.new(...)` fails at that call — the outgoing-handler
+// short-circuit is unreachable. Consumers who want to CAPTURE
+// requests (mocking HTTP for tests) implement wasi:http/types
+// themselves.
+// ----------------------------------------------------------------
+
+/// `wasi:http/outgoing-handler@0.2.x`:
+///   `handle(request: outgoing-request, options: option<request-options>) -> result<future-incoming-response, error-code>`
+/// Sandboxed default returns `Err(error-code::HTTP-request-denied)`.
+/// `error-code` here is a WIT `variant` (unlike sockets' `enum`),
+/// so the Err payload is `Value::Variant { discriminant, payload }`.
+#[derive(Debug, Default)]
+pub struct WasiHttpOutgoingHandlerHost;
+
+impl WasiHttpOutgoingHandlerHost {
+    /// The WIT interface identity this handler satisfies.
+    #[must_use]
+    pub const fn interface_name() -> &'static str {
+        "wasi:http/outgoing-handler@0.2.0"
+    }
+}
+
+#[async_trait]
+impl HostCall for WasiHttpOutgoingHandlerHost {
+    async fn call(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        method: &str,
+        _args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        match method {
+            "handle" => Ok(vec![Value::Result(Err(Some(Box::new(
+                Value::Variant {
+                    discriminant: "HTTP-request-denied".to_string(),
+                    payload: None,
+                },
+            ))))]),
+            other => Err(RuntimeError::msg(format!(
+                "wasi:http/outgoing-handler: unknown method '{other}' \
+                 (known: handle)"
+            ))),
+        }
+    }
+}
+
+/// Boxed-Arc factory for [`WasiHttpOutgoingHandlerHost`].
+#[must_use]
+pub fn wasi_http_outgoing_handler() -> Arc<dyn HostCall> {
+    Arc::new(WasiHttpOutgoingHandlerHost)
+}
+
 /// Boxed-Arc factory for [`WasiIoPollHost`].
 #[must_use]
 pub fn wasi_io_poll() -> Arc<dyn HostCall> {
@@ -1913,6 +1974,10 @@ pub fn default_wasi_imports(env: &WasiEnvironment) -> HostImports {
             WasiSocketsIpNameLookupHost::interface_name(),
             wasi_sockets_ip_name_lookup(),
         )
+        .register(
+            WasiHttpOutgoingHandlerHost::interface_name(),
+            wasi_http_outgoing_handler(),
+        )
         .register(WasiIoPollHost::interface_name(), wasi_io_poll())
 }
 
@@ -1980,6 +2045,7 @@ pub fn default_wasi_import_for(
         "wasi:sockets/tcp-create-socket" => Some(wasi_sockets_tcp_create_socket()),
         "wasi:sockets/udp-create-socket" => Some(wasi_sockets_udp_create_socket()),
         "wasi:sockets/ip-name-lookup" => Some(wasi_sockets_ip_name_lookup()),
+        "wasi:http/outgoing-handler" => Some(wasi_http_outgoing_handler()),
         "wasi:io/poll" => Some(wasi_io_poll()),
         _ => None,
     }
@@ -3302,6 +3368,35 @@ mod tests {
         }
     }
 
+    // ---- wasi:http/outgoing-handler (Slice 13) ----
+
+    #[test]
+    fn http_outgoing_handler_handle_returns_http_request_denied() {
+        let host = WasiHttpOutgoingHandlerHost;
+        let result = call_generic(
+            &host,
+            "handle",
+            vec![
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: 0,
+                },
+                Value::Option(None),
+            ],
+        )
+        .expect("handle");
+        match &result[0] {
+            Value::Result(Err(Some(payload))) => match payload.as_ref() {
+                Value::Variant {
+                    discriminant,
+                    payload: None,
+                } => assert_eq!(discriminant, "HTTP-request-denied"),
+                other => panic!("expected Variant, got {other:?}"),
+            },
+            other => panic!("expected Err(Some(Variant)), got {other:?}"),
+        }
+    }
+
     // ---- wasi:io/poll pollable resource methods (Slice 10) ----
 
     #[test]
@@ -3537,10 +3632,19 @@ mod tests {
     fn default_wasi_import_for_returns_none_for_unimplemented_wasi() {
         let env = WasiEnvironment::sandboxed();
         // Not yet natively implemented — larger surfaces beyond
-        // Slices 2/3/4/6/11/12.
+        // Slices 2/3/4/6/11/12/13.
         assert!(default_wasi_import_for("wasi:sockets/tcp@0.2.6", &env).is_none());
         assert!(default_wasi_import_for("wasi:sockets/udp@0.2.6", &env).is_none());
         assert!(default_wasi_import_for("wasi:http/types@0.2.6", &env).is_none());
+    }
+
+    #[test]
+    fn default_wasi_import_for_http_outgoing_handler_wired() {
+        // Slice 13 (2026-09-27).
+        let env = WasiEnvironment::sandboxed();
+        assert!(
+            default_wasi_import_for("wasi:http/outgoing-handler@0.2.6", &env).is_some()
+        );
     }
 
     #[test]
