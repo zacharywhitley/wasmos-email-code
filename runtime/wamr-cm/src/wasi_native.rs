@@ -584,6 +584,18 @@ enum StdioSink {
     /// / `capture_stderr` — consumers pass the same buffer to inspect
     /// what the guest wrote.
     Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>),
+    /// Read side (Slice 8, 2026-09-27): programmatic input pipe fed
+    /// by the host. Selected by
+    /// [`wasmos_runtime_api::wasi::WasiEnvironment::stdin`] when the
+    /// rep=STDIN_REP path fires under `input-stream.read`.
+    InputStdinPipe(std::sync::Arc<wasmos_runtime_api::wasi::WasiStdinPipe>),
+    /// Inherit stdin from the host's `std::io::stdin()`. Selected by
+    /// [`wasmos_runtime_api::wasi::WasiEnvironment::inherit_stdin`].
+    /// Non-blocking read isn't well-supported on `std::io::Stdin` —
+    /// today this behaves like an EOF sink (returns closed on read).
+    /// A future slice can wire a background thread + channel if a
+    /// workload asks.
+    InheritStdin,
 }
 
 /// `wasi:io/streams@0.2.x` HostCall — Slice 3 write-side skeleton
@@ -656,6 +668,8 @@ fn sink_kind(s: &StdioSink) -> &'static str {
         StdioSink::InheritStderr => "inherit-stderr",
         StdioSink::InheritStdout => "inherit-stdout",
         StdioSink::Capture(_) => "capture",
+        StdioSink::InputStdinPipe(_) => "input-stdin-pipe",
+        StdioSink::InheritStdin => "inherit-stdin",
     }
 }
 
@@ -678,11 +692,20 @@ impl WasiIoStreamsHost {
         "wasi:io/streams@0.2.0"
     }
 
-    /// Slice 7 — build a handler that honors the caller's
-    /// [`WasiEnvironment`] stdio configuration. Inherit flags win
-    /// over capture buffers (matches wasmtime-wasi's precedence).
+    /// Slice 7 (write side) + Slice 8 (read side) — build a handler
+    /// that honors the caller's [`WasiEnvironment`] stdio config.
+    /// Inherit flags win over capture buffers (matches wasmtime-wasi
+    /// precedence). For stdin the priority is:
+    /// `stdin` (programmatic pipe) > `inherit_stdin` > discard.
     #[must_use]
     pub fn from_wasi_env(env: &WasiEnvironment) -> Self {
+        let stdin = if let Some(pipe) = env.stdin.clone() {
+            StdioSink::InputStdinPipe(pipe)
+        } else if env.inherit_stdin {
+            StdioSink::InheritStdin
+        } else {
+            StdioSink::Discard
+        };
         let stdout = if env.inherit_stdout {
             StdioSink::InheritStdout
         } else if let Some(buf) = env.capture_stdout.clone() {
@@ -698,7 +721,7 @@ impl WasiIoStreamsHost {
             StdioSink::Discard
         };
         Self {
-            stdin: StdioSink::Discard,
+            stdin,
             stdout,
             stderr,
         }
@@ -742,7 +765,13 @@ impl WasiIoStreamsHost {
     fn dispatch_write(&self, sink: &StdioSink, bytes: &[u8]) {
         use std::io::Write;
         match sink {
-            StdioSink::Discard => {}
+            StdioSink::Discard
+            | StdioSink::InputStdinPipe(_)
+            | StdioSink::InheritStdin => {
+                // Writing to an input sink is a guest bug — silently
+                // discard rather than crash. A future slice could
+                // surface this as a `stream-error::last-operation-failed`.
+            }
             StdioSink::InheritStderr => {
                 // best-effort — a failing write to stderr shouldn't
                 // trap the guest.
@@ -756,6 +785,28 @@ impl WasiIoStreamsHost {
                     guard.extend_from_slice(bytes);
                 }
             }
+        }
+    }
+
+    /// Read up to `max_bytes` from the resolved input sink. Returns
+    /// `(bytes, closed)` — `closed = true` signals EOF has been
+    /// reached (guest gets `Err(stream-error::closed)`); `closed =
+    /// false` with an empty vec signals "no bytes right now, try
+    /// later" (guest gets `Ok(empty)` — legal for non-blocking read
+    /// per WASI 0.2). Slice 8 (2026-09-27).
+    fn dispatch_read(&self, sink: &StdioSink, max_bytes: usize) -> (Vec<u8>, bool) {
+        match sink {
+            StdioSink::InputStdinPipe(pipe) => match pipe.try_pop(max_bytes) {
+                Ok(bytes) if bytes.is_empty() => (Vec::new(), true), // closed + drained
+                Ok(bytes) => (bytes.to_vec(), false),
+                Err(_would_block) => (Vec::new(), false),
+            },
+            // Every non-pipe sink is EOF on read. `Discard` for the
+            // sandboxed default, `InheritStdin` because non-blocking
+            // read from `std::io::stdin()` isn't wired yet, output
+            // sinks (`InheritStdout` / `InheritStderr` / `Capture`)
+            // because reading from an output stream is a guest bug.
+            _ => (Vec::new(), true),
         }
     }
 }
@@ -841,11 +892,92 @@ impl HostCall for WasiIoStreamsHost {
                             StdioSink::InheritStdout => {
                                 let _ = std::io::stdout().flush();
                             }
-                            StdioSink::Discard | StdioSink::Capture(_) => {}
+                            StdioSink::Discard
+                            | StdioSink::Capture(_)
+                            | StdioSink::InputStdinPipe(_)
+                            | StdioSink::InheritStdin => {}
                         }
                     }
                 }
                 Ok(vec![Value::Result(Ok(None))])
+            }
+            // input-stream.read(len: u64) -> result<list<u8>, stream-error>
+            // input-stream.blocking-read(len: u64) -> result<list<u8>, stream-error>
+            // Slice 8 (2026-09-27): route through the stdin sink.
+            // Blocking-read on a pipe-backed sink is currently a
+            // "try once, return what's there" — a future slice can
+            // add real await-on-notify support.
+            ("input-stream", "read")
+            | ("input-stream", "blocking-read")
+            | ("", "read")
+            | ("", "blocking-read") => {
+                let max_bytes = match args.get(1) {
+                    Some(Value::U64(n)) => usize::try_from(*n).unwrap_or(usize::MAX),
+                    Some(other) => {
+                        return Err(RuntimeError::msg(format!(
+                            "wasi:io/streams.{bare}: arg #1 expected U64, got {other:?}"
+                        )));
+                    }
+                    None => {
+                        return Err(RuntimeError::msg(format!(
+                            "wasi:io/streams.{bare}: expected (self, len) args"
+                        )));
+                    }
+                };
+                let sink = match args.first() {
+                    Some(handle) => match ctx.resource_rep(handle) {
+                        Ok(rep) => self.sink_for_rep(rep),
+                        Err(_) => &StdioSink::Discard,
+                    },
+                    None => &StdioSink::Discard,
+                };
+                let (bytes, closed) = self.dispatch_read(sink, max_bytes);
+                if closed {
+                    // Return Err(stream-error::closed). The closed
+                    // arm is a payloadless variant case.
+                    Ok(vec![Value::Result(Err(Some(Box::new(Value::Variant {
+                        discriminant: "closed".to_string(),
+                        payload: None,
+                    }))))])
+                } else {
+                    Ok(vec![Value::Result(Ok(Some(Box::new(Value::Bytes(
+                        bytes.into(),
+                    )))))])
+                }
+            }
+            // input-stream.skip(len: u64) -> result<u64, stream-error>
+            // input-stream.blocking-skip — same shape. Route through
+            // dispatch_read and discard the bytes.
+            ("input-stream", "skip")
+            | ("input-stream", "blocking-skip")
+            | ("", "skip")
+            | ("", "blocking-skip") => {
+                let max_bytes = match args.get(1) {
+                    Some(Value::U64(n)) => usize::try_from(*n).unwrap_or(usize::MAX),
+                    _ => {
+                        return Err(RuntimeError::msg(format!(
+                            "wasi:io/streams.{bare}: expected (self, len: u64)"
+                        )));
+                    }
+                };
+                let sink = match args.first() {
+                    Some(handle) => match ctx.resource_rep(handle) {
+                        Ok(rep) => self.sink_for_rep(rep),
+                        Err(_) => &StdioSink::Discard,
+                    },
+                    None => &StdioSink::Discard,
+                };
+                let (bytes, closed) = self.dispatch_read(sink, max_bytes);
+                if closed {
+                    Ok(vec![Value::Result(Err(Some(Box::new(Value::Variant {
+                        discriminant: "closed".to_string(),
+                        payload: None,
+                    }))))])
+                } else {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let n = bytes.len() as u64;
+                    Ok(vec![Value::Result(Ok(Some(Box::new(Value::U64(n)))))])
+                }
             }
             // Anything else — trap with a clear "not yet
             // implemented" tag so a caller sees the exact gap.
@@ -2006,22 +2138,160 @@ mod tests {
         );
     }
 
+    /// Slice 8 (2026-09-27): pipe-fed stdin makes read return bytes.
     #[test]
-    fn io_streams_input_stream_read_traps_as_not_implemented() {
-        let host = WasiIoStreamsHost::default();
-        let err = call_generic(
+    fn io_streams_read_from_stdin_pipe_returns_pushed_bytes() {
+        let pipe = wasmos_runtime_api::wasi::WasiStdinPipe::new();
+        pipe.push(bytes::Bytes::from_static(b"hello guest"));
+        let mut env = WasiEnvironment::sandboxed();
+        env.stdin = Some(pipe);
+        let host = WasiIoStreamsHost::from_wasi_env(&env);
+        let result = call_stdio_scripted(
             &host,
+            STDIN_REP,
             "[method]input-stream.read",
             vec![
                 Value::Resource {
                     store_id: 1,
-                    handle_id: 42,
+                    handle_id: u64::from(STDIN_REP),
+                },
+                Value::U64(64),
+            ],
+        )
+        .expect("read");
+        match &result[0] {
+            Value::Result(Ok(Some(payload))) => match payload.as_ref() {
+                Value::Bytes(b) => assert_eq!(&b[..], b"hello guest"),
+                other => panic!("expected Bytes payload, got {other:?}"),
+            },
+            other => panic!("expected Ok(Some(bytes)), got {other:?}"),
+        }
+    }
+
+    /// Slice 8: an empty non-closed pipe returns Ok(empty) (would-
+    /// block equivalent for the non-blocking read shape).
+    #[test]
+    fn io_streams_read_from_empty_open_pipe_returns_ok_empty() {
+        let pipe = wasmos_runtime_api::wasi::WasiStdinPipe::new();
+        let mut env = WasiEnvironment::sandboxed();
+        env.stdin = Some(pipe);
+        let host = WasiIoStreamsHost::from_wasi_env(&env);
+        let result = call_stdio_scripted(
+            &host,
+            STDIN_REP,
+            "[method]input-stream.read",
+            vec![
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: u64::from(STDIN_REP),
                 },
                 Value::U64(16),
             ],
         )
-        .expect_err("input-stream.read must trap");
-        assert!(err.to_string().contains("not yet implemented"));
+        .expect("read");
+        match &result[0] {
+            Value::Result(Ok(Some(payload))) => match payload.as_ref() {
+                Value::Bytes(b) => assert!(b.is_empty()),
+                other => panic!("expected empty Bytes, got {other:?}"),
+            },
+            other => panic!("expected Ok(Some(empty)), got {other:?}"),
+        }
+    }
+
+    /// Slice 8: a closed + drained pipe returns Err(closed).
+    #[test]
+    fn io_streams_read_from_closed_pipe_returns_closed_error() {
+        let pipe = wasmos_runtime_api::wasi::WasiStdinPipe::new();
+        pipe.close();
+        let mut env = WasiEnvironment::sandboxed();
+        env.stdin = Some(pipe);
+        let host = WasiIoStreamsHost::from_wasi_env(&env);
+        let result = call_stdio_scripted(
+            &host,
+            STDIN_REP,
+            "[method]input-stream.read",
+            vec![
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: u64::from(STDIN_REP),
+                },
+                Value::U64(16),
+            ],
+        )
+        .expect("read");
+        match &result[0] {
+            Value::Result(Err(Some(payload))) => match payload.as_ref() {
+                Value::Variant {
+                    discriminant,
+                    payload: None,
+                } => assert_eq!(discriminant, "closed"),
+                other => panic!("expected closed variant, got {other:?}"),
+            },
+            other => panic!("expected Err(closed), got {other:?}"),
+        }
+    }
+
+    /// Slice 8: skip returns the byte count consumed from the pipe.
+    #[test]
+    fn io_streams_skip_from_pipe_returns_byte_count() {
+        let pipe = wasmos_runtime_api::wasi::WasiStdinPipe::new();
+        pipe.push(bytes::Bytes::from_static(b"abcdef"));
+        let mut env = WasiEnvironment::sandboxed();
+        env.stdin = Some(pipe);
+        let host = WasiIoStreamsHost::from_wasi_env(&env);
+        let result = call_stdio_scripted(
+            &host,
+            STDIN_REP,
+            "[method]input-stream.skip",
+            vec![
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: u64::from(STDIN_REP),
+                },
+                Value::U64(4),
+            ],
+        )
+        .expect("skip");
+        match &result[0] {
+            Value::Result(Ok(Some(payload))) => match payload.as_ref() {
+                Value::U64(n) => assert_eq!(*n, 4),
+                other => panic!("expected U64, got {other:?}"),
+            },
+            other => panic!("expected Ok(Some(u64)), got {other:?}"),
+        }
+    }
+
+    /// Pre-Slice-8: `input-stream.read` on a default handler
+    /// trapped as "not yet implemented". Slice 8 (2026-09-27) now
+    /// wires input-stream.read to `dispatch_read`, and the default
+    /// handler's stdin sink is `Discard` → EOF → returns
+    /// `Err(stream-error::closed)`. Test asserts on the new shape.
+    #[test]
+    fn io_streams_input_stream_read_default_returns_closed() {
+        let host = WasiIoStreamsHost::default();
+        let result = call_stdio_scripted(
+            &host,
+            STDIN_REP,
+            "[method]input-stream.read",
+            vec![
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: u64::from(STDIN_REP),
+                },
+                Value::U64(16),
+            ],
+        )
+        .expect("read");
+        match &result[0] {
+            Value::Result(Err(Some(payload))) => match payload.as_ref() {
+                Value::Variant {
+                    discriminant,
+                    payload: None,
+                } => assert_eq!(discriminant, "closed"),
+                other => panic!("expected closed variant, got {other:?}"),
+            },
+            other => panic!("expected Err(Some(closed)), got {other:?}"),
+        }
     }
 
     // ---- wasi:cli/std{in,out,err} (Slice 4) ----

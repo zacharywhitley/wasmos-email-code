@@ -334,11 +334,31 @@ Slice 1 splits into two sub-slices:
   stdout write, default discards silently, sandboxed env → all-
   discard sinks, inherit-wins-over-capture.
 
-- **Slice 8+ (remaining) — `wasi:filesystem/types`, `wasi:sockets/*`,
-  `wasi:http/*`.** Land as consumer workloads exercise them. Each
-  interface is 1-3 days of dispatcher work + smallish surface.
-  Order-of-attack heuristic: whichever unblocks the highest-value
-  consumer smoke first.
+- **Slice 8 — `wasi:io/streams` read side + real stdin.**
+  **LANDED 2026-09-27.** Extends `StdioSink` with
+  `InputStdinPipe(Arc<WasiStdinPipe>)` + `InheritStdin`.
+  `from_wasi_env` now populates stdin: pipe > inherit > discard.
+  New method handlers:
+  - `input-stream.read(len)` / `blocking-read(len)` — reads from
+    the pipe (or returns Err(closed) for output/discard sinks).
+    Empty non-closed pipe returns `Ok(empty)` (non-blocking
+    semantics); closed + drained returns `Err(closed)`.
+  - `input-stream.skip(len)` / `blocking-skip(len)` — routes
+    through the same `dispatch_read` helper and returns the byte
+    count as `Ok(u64)`.
+  `dispatch_read(sink, max_bytes) -> (Vec<u8>, closed: bool)`
+  helper centralizes the sink-to-bytes routing. 4 new unit tests:
+  pipe read returns pushed bytes, empty-open-pipe returns
+  Ok(empty), closed-pipe returns Err(closed), skip returns byte
+  count. Previous `input-stream.read` trap test converted to
+  assert on the new closed-return shape. Vtpm-wasm smoke still
+  green.
+
+- **Slice 9+ (remaining) — `wasi:filesystem/types`,
+  `wasi:sockets/*`, `wasi:http/*`.** Land as consumer workloads
+  exercise them. Each interface is 1-3 days of dispatcher work +
+  smallish surface. Order-of-attack heuristic: whichever unblocks
+  the highest-value consumer smoke first.
 
 ## What's NOT in this arc
 
