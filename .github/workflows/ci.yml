@@ -305,19 +305,25 @@ jobs:
 
   browser-wasm-pack:
     # Slice 34 (2026-09-27) — runs `runtime/browser`'s
-    # wasm_bindgen_test suite under Node.js's V8 via
-    # `wasm-pack test --node`. Catches Path B regressions
+    # wasm_bindgen_test suite under both Node.js's V8 and a
+    # real headless Firefox. Catches Path B regressions
     # (extern block drift, sdk_mode helper breakage,
     # BrowserRuntime trait wiring) that would otherwise only
     # surface when a developer manually ran the tests locally.
     #
-    # Uses `--node` (not `--headless --firefox/--chrome`) —
-    # Node's V8 is enough to exercise the runtime-guest boot
-    # + parseComponent + introspect pipeline, and it needs
-    # neither geckodriver nor xvfb. Real headless-browser
-    # coverage lands in a follow-on that spans WebGL /
-    # DOM-facing paths (form-recovery.wasm doesn't reach any).
-    name: browser wasm-pack test (Node)
+    # Node.js V8: fast (no display needed), exercises the
+    # runtime-guest boot + parseComponent + introspect
+    # pipeline. Sufficient signal for most Path B logic.
+    #
+    # Headless Firefox (Slice 34.5, 2026-09-27): additionally
+    # exercises the actual browser JavaScript engine. Catches
+    # bugs that only show up under a real browser's
+    # WebAssembly.instantiate implementation, promising / JSPI
+    # semantics, and any web-sys / DOM-facing helper the
+    # tests eventually reach for. geckodriver ships with
+    # ubuntu-24.04's default image; wasm-pack discovers it on
+    # PATH.
+    name: browser wasm-pack test (Node + headless Firefox)
     if: ${{ github.event.repository.private != true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -338,6 +344,27 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
+      - name: Install Firefox + geckodriver (headless-browser dep)
+        # ubuntu-24.04 ships with `firefox` snap by default —
+        # snap's confinement blocks wasm-pack's driver
+        # invocation from spawning it. Install the `.deb`
+        # Firefox from mozilla directly (via the mozillateam
+        # PPA the standard image already trusts) so the CLI
+        # invocation `firefox --headless` works, then install
+        # geckodriver from PATH.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y firefox-esr xvfb
+          # firefox-esr's binary is at /usr/bin/firefox-esr;
+          # wasm-pack looks for `firefox` on PATH.
+          sudo ln -sf /usr/bin/firefox-esr /usr/local/bin/firefox
+          # geckodriver — needed for wasm-pack's --headless-firefox.
+          # Available in the standard apt repo on 24.04.
+          sudo apt-get install -y firefox-geckodriver || \
+            sudo apt-get install -y geckodriver || \
+            (curl -sSfL \
+              https://github.com/mozilla/geckodriver/releases/download/v0.35.0/geckodriver-v0.35.0-linux64.tar.gz \
+              | sudo tar -xz -C /usr/local/bin/)
       - name: Run wasm-pack test --node
         # `runtime/browser`'s `browser-sdk` feature pulls the
         # wasm-bindgen extern block + sdk_mode helpers +
@@ -346,12 +373,16 @@ jobs:
         # wit-js-bindgen/examples/wasmos-browser/runtime-guest/,
         # so no build step is needed beforehand — the fixtures
         # are versioned bytes in-tree.
-        #
-        # `--` forwards nothing yet; if a test needs a flag it
-        # lands here. The exit code is authoritative: 0 = all
-        # passed, non-zero = surface the failure.
         run: |
           wasm-pack test --node runtime/browser --features browser-sdk
+      - name: Run wasm-pack test --headless --firefox
+        # Same tests, real browser engine. Ensures Path B
+        # logic works under Firefox's WebAssembly + JS runtime,
+        # not just Node's V8 (which is Chrome-flavoured).
+        # Divergences between the two would surface as a red
+        # status here even when the Node run above stays green.
+        run: |
+          wasm-pack test --headless --firefox runtime/browser --features browser-sdk
 
   zerofs-composition:
     # 2026-09-16 — exercises `examples/v86-with-zerofs/tests/
