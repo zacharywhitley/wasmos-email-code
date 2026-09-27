@@ -562,10 +562,34 @@ pub fn wasi_io_error() -> Arc<dyn HostCall> {
 /// their own.
 const OUTPUT_STREAM_CHECK_WRITE_CEILING: u64 = 64 * 1024;
 
-/// `wasi:io/streams@0.2.x` HostCall — Slice 3 write-side skeleton.
+/// Per-stream sink policy for a Slice-7 stdio-enabled
+/// `WasiIoStreamsHost`. The rep decoded from the guest's
+/// `output-stream` handle (0=stdin, 1=stdout, 2=stderr; other =
+/// unknown) selects one of these three routes.
+#[derive(Clone)]
+enum StdioSink {
+    /// Discard all writes. Default when the caller neither inherits
+    /// nor captures the stream.
+    Discard,
+    /// Forward writes to the host's `std::io::stderr()`. Selected by
+    /// [`wasmos_runtime_api::wasi::WasiEnvironment::inherit_stderr`]
+    /// when the rep=STDERR_REP path fires.
+    InheritStderr,
+    /// Forward writes to the host's `std::io::stdout()`. Selected by
+    /// [`wasmos_runtime_api::wasi::WasiEnvironment::inherit_stdout`]
+    /// when the rep=STDOUT_REP path fires.
+    InheritStdout,
+    /// Append every write to a shared `Arc<Mutex<Vec<u8>>>`. Selected
+    /// by [`wasmos_runtime_api::wasi::WasiEnvironment::capture_stdout`]
+    /// / `capture_stderr` — consumers pass the same buffer to inspect
+    /// what the guest wrote.
+    Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>),
+}
+
+/// `wasi:io/streams@0.2.x` HostCall — Slice 3 write-side skeleton
+/// + Slice 7 (2026-09-26) real stdio inheritance.
 ///
-/// Roadmap-post-second-adapter §A1b Slice 3 (2026-09-26). Handles
-/// the output-stream write path that stdio (Slice 4) will build
+/// Handles the output-stream write path that stdio (Slice 4) builds
 /// on. Read-side + splice + subscribe surface trap with a clear
 /// "not yet implemented" message tagged by the method name.
 ///
@@ -578,18 +602,20 @@ const OUTPUT_STREAM_CHECK_WRITE_CEILING: u64 = 64 * 1024;
 /// as a defense-in-depth escape hatch for adapters that strip the
 /// prefix at their walker layer.
 ///
-/// # What Slice 3 handles
+/// # Slice 7 — real stdio inheritance
 ///
-/// - `output-stream.check-write` — reports [`OUTPUT_STREAM_CHECK_WRITE_CEILING`]
-///   bytes writable, always.
-/// - `output-stream.write` — accepts the bytes, discards them,
-///   returns Ok(_). A `/dev/null`-style sink.
-/// - `output-stream.blocking-write-and-flush` — same discard shape,
-///   returns Ok(_).
-/// - `output-stream.blocking-flush` — no-op success.
-/// - `output-stream.flush` — same no-op success.
+/// Constructed from a [`WasiEnvironment`], the handler snapshots
+/// three stdio sinks (one per rep 0/1/2) at build time. On
+/// `output-stream.write`, the handler decodes the resource's rep
+/// via [`HostCallContext::resource_rep`] and dispatches to the
+/// matching sink — `std::io::stderr()` if `.inherit_stderr()` was
+/// set, `std::io::stdout()` if `.inherit_stdout()`, an
+/// `Arc<Mutex<Vec<u8>>>` capture buffer if
+/// `capture_stdout` / `capture_stderr` was populated, or
+/// `Discard` otherwise. Unknown reps (guest minted their own
+/// stream) fall through to `Discard`.
 ///
-/// # What Slice 3 stubs (traps)
+/// # What still traps
 ///
 /// - `output-stream.subscribe` — returns a `pollable` resource;
 ///   trap for Slice 3 (poll integration is its own arc).
@@ -601,14 +627,81 @@ const OUTPUT_STREAM_CHECK_WRITE_CEILING: u64 = 64 * 1024;
 ///
 /// Consumer that hits a trap can build their own handler by wrapping
 /// this one and providing the missing method.
-#[derive(Debug, Default)]
-pub struct WasiIoStreamsHost;
+#[derive(Clone)]
+pub struct WasiIoStreamsHost {
+    /// Sink for writes to the rep=STDIN_REP stream. Almost always
+    /// [`StdioSink::Discard`] — stdin isn't a legitimate write
+    /// target — but kept in the array for uniform rep-indexed
+    /// dispatch.
+    stdin: StdioSink,
+    /// Sink for writes to the rep=STDOUT_REP stream.
+    stdout: StdioSink,
+    /// Sink for writes to the rep=STDERR_REP stream.
+    stderr: StdioSink,
+}
+
+impl core::fmt::Debug for WasiIoStreamsHost {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("WasiIoStreamsHost")
+            .field("stdin", &sink_kind(&self.stdin))
+            .field("stdout", &sink_kind(&self.stdout))
+            .field("stderr", &sink_kind(&self.stderr))
+            .finish()
+    }
+}
+
+fn sink_kind(s: &StdioSink) -> &'static str {
+    match s {
+        StdioSink::Discard => "discard",
+        StdioSink::InheritStderr => "inherit-stderr",
+        StdioSink::InheritStdout => "inherit-stdout",
+        StdioSink::Capture(_) => "capture",
+    }
+}
+
+impl Default for WasiIoStreamsHost {
+    /// Default: all three sinks discard. Matches the pre-Slice-7
+    /// behavior (Slices 3-4 shipped with unconditional discard).
+    fn default() -> Self {
+        Self {
+            stdin: StdioSink::Discard,
+            stdout: StdioSink::Discard,
+            stderr: StdioSink::Discard,
+        }
+    }
+}
 
 impl WasiIoStreamsHost {
     /// The WIT interface identity this handler satisfies.
     #[must_use]
     pub const fn interface_name() -> &'static str {
         "wasi:io/streams@0.2.0"
+    }
+
+    /// Slice 7 — build a handler that honors the caller's
+    /// [`WasiEnvironment`] stdio configuration. Inherit flags win
+    /// over capture buffers (matches wasmtime-wasi's precedence).
+    #[must_use]
+    pub fn from_wasi_env(env: &WasiEnvironment) -> Self {
+        let stdout = if env.inherit_stdout {
+            StdioSink::InheritStdout
+        } else if let Some(buf) = env.capture_stdout.clone() {
+            StdioSink::Capture(buf)
+        } else {
+            StdioSink::Discard
+        };
+        let stderr = if env.inherit_stderr {
+            StdioSink::InheritStderr
+        } else if let Some(buf) = env.capture_stderr.clone() {
+            StdioSink::Capture(buf)
+        } else {
+            StdioSink::Discard
+        };
+        Self {
+            stdin: StdioSink::Discard,
+            stdout,
+            stderr,
+        }
     }
 
     /// Peel the wit-bindgen resource-method prefix (e.g.
@@ -632,13 +725,46 @@ impl WasiIoStreamsHost {
             }
         }
     }
+
+    /// Look up the sink for a given rep. Unknown reps discard —
+    /// safest default when the guest minted its own stream that
+    /// wasn't part of our stdin/stdout/stderr trio.
+    fn sink_for_rep(&self, rep: u32) -> &StdioSink {
+        match rep {
+            STDIN_REP => &self.stdin,
+            STDOUT_REP => &self.stdout,
+            STDERR_REP => &self.stderr,
+            _ => &StdioSink::Discard,
+        }
+    }
+
+    /// Route the payload bytes through the resolved sink.
+    fn dispatch_write(&self, sink: &StdioSink, bytes: &[u8]) {
+        use std::io::Write;
+        match sink {
+            StdioSink::Discard => {}
+            StdioSink::InheritStderr => {
+                // best-effort — a failing write to stderr shouldn't
+                // trap the guest.
+                let _ = std::io::stderr().write_all(bytes);
+            }
+            StdioSink::InheritStdout => {
+                let _ = std::io::stdout().write_all(bytes);
+            }
+            StdioSink::Capture(buf) => {
+                if let Ok(mut guard) = buf.lock() {
+                    guard.extend_from_slice(bytes);
+                }
+            }
+        }
+    }
 }
 
 #[async_trait]
 impl HostCall for WasiIoStreamsHost {
     async fn call(
         &self,
-        _ctx: &mut HostCallContext<'_>,
+        ctx: &mut HostCallContext<'_>,
         method: &str,
         args: Vec<Value>,
     ) -> RuntimeResult<Vec<Value>> {
@@ -655,29 +781,72 @@ impl HostCall for WasiIoStreamsHost {
             | ("output-stream", "blocking-write-and-flush")
             | ("", "write")
             | ("", "blocking-write-and-flush") => {
-                // Byte-count-check the payload only — the actual
-                // bytes are discarded. `list<u8>` arrives as
-                // Value::List(Vec<Value::U8(_)>) OR Value::Bytes
-                // depending on the marshaller's optimisation path.
-                match args.get(1) {
-                    Some(Value::List(_)) | Some(Value::Bytes(_)) => {
-                        Ok(vec![Value::Result(Ok(None))])
+                // Slice 7 (2026-09-26): route the payload through
+                // the resource's stdio sink (STDIN_REP → stdin
+                // sink, STDOUT_REP → stdout, STDERR_REP → stderr,
+                // anything else → discard). rep resolution goes
+                // through ctx.resource_rep; a rep-lookup failure
+                // is not fatal — fall back to Discard so a broken
+                // handle doesn't crash the guest's log write.
+                let bytes: Vec<u8> = match args.get(1) {
+                    Some(Value::Bytes(b)) => b.to_vec(),
+                    Some(Value::List(items)) => items
+                        .iter()
+                        .map(|v| match v {
+                            Value::U8(n) => Ok(*n),
+                            other => Err(RuntimeError::msg(format!(
+                                "wasi:io/streams.{bare}: list<u8> element \
+                                 expected Value::U8, got {other:?}"
+                            ))),
+                        })
+                        .collect::<RuntimeResult<Vec<u8>>>()?,
+                    Some(other) => {
+                        return Err(RuntimeError::msg(format!(
+                            "wasi:io/streams.{bare}: arg #1 expected \
+                             list<u8> / Bytes, got {other:?}"
+                        )));
                     }
-                    Some(other) => Err(RuntimeError::msg(format!(
-                        "wasi:io/streams.{bare}: arg #1 expected \
-                         list<u8> / Bytes, got {other:?}"
-                    ))),
-                    None => Err(RuntimeError::msg(format!(
-                        "wasi:io/streams.{bare}: expected (self, bytes) args"
-                    ))),
-                }
+                    None => {
+                        return Err(RuntimeError::msg(format!(
+                            "wasi:io/streams.{bare}: expected (self, bytes) args"
+                        )));
+                    }
+                };
+                let sink = match args.first() {
+                    Some(handle) => match ctx.resource_rep(handle) {
+                        Ok(rep) => self.sink_for_rep(rep),
+                        Err(_) => &StdioSink::Discard,
+                    },
+                    None => &StdioSink::Discard,
+                };
+                self.dispatch_write(sink, &bytes);
+                Ok(vec![Value::Result(Ok(None))])
             }
             // output-stream.blocking-flush() -> result<_, stream-error>
             // output-stream.flush() -> result<_, stream-error>
             ("output-stream", "blocking-flush")
             | ("output-stream", "flush")
             | ("", "blocking-flush")
-            | ("", "flush") => Ok(vec![Value::Result(Ok(None))]),
+            | ("", "flush") => {
+                // Best-effort flush of the resolved sink. For
+                // capture buffers there's nothing to do; for
+                // inherit sinks we ask the OS to flush.
+                use std::io::Write;
+                if let Some(handle) = args.first() {
+                    if let Ok(rep) = ctx.resource_rep(handle) {
+                        match self.sink_for_rep(rep) {
+                            StdioSink::InheritStderr => {
+                                let _ = std::io::stderr().flush();
+                            }
+                            StdioSink::InheritStdout => {
+                                let _ = std::io::stdout().flush();
+                            }
+                            StdioSink::Discard | StdioSink::Capture(_) => {}
+                        }
+                    }
+                }
+                Ok(vec![Value::Result(Ok(None))])
+            }
             // Anything else — trap with a clear "not yet
             // implemented" tag so a caller sees the exact gap.
             _ => Err(RuntimeError::msg(format!(
@@ -689,10 +858,21 @@ impl HostCall for WasiIoStreamsHost {
     }
 }
 
-/// Boxed-Arc factory for [`WasiIoStreamsHost`].
+/// Boxed-Arc factory for [`WasiIoStreamsHost`], parameterised by
+/// [`WasiEnvironment`] so `.inherit_stderr()` / `.inherit_stdout()`
+/// / `capture_std*` actually route bytes to the host at write
+/// time. Slice 7 (2026-09-26).
 #[must_use]
-pub fn wasi_io_streams() -> Arc<dyn HostCall> {
-    Arc::new(WasiIoStreamsHost)
+pub fn wasi_io_streams(env: &WasiEnvironment) -> Arc<dyn HostCall> {
+    Arc::new(WasiIoStreamsHost::from_wasi_env(env))
+}
+
+/// Pre-Slice-7 discard-all factory for callers that don't have a
+/// WasiEnvironment handy (tests, unit smokes). Keeps the old
+/// behaviour available under a distinct name.
+#[must_use]
+pub fn wasi_io_streams_discard() -> Arc<dyn HostCall> {
+    Arc::new(WasiIoStreamsHost::default())
 }
 
 // ----------------------------------------------------------------
@@ -1140,7 +1320,7 @@ pub fn default_wasi_imports(env: &WasiEnvironment) -> HostImports {
             wasi_random_insecure(),
         )
         .register(WasiIoErrorHost::interface_name(), wasi_io_error())
-        .register(WasiIoStreamsHost::interface_name(), wasi_io_streams())
+        .register(WasiIoStreamsHost::interface_name(), wasi_io_streams(env))
         .register(WasiCliStdinHost::interface_name(), wasi_cli_stdin())
         .register(WasiCliStdoutHost::interface_name(), wasi_cli_stdout())
         .register(WasiCliStderrHost::interface_name(), wasi_cli_stderr())
@@ -1214,7 +1394,7 @@ pub fn default_wasi_import_for(
         "wasi:random/random" => Some(wasi_random_secure()),
         "wasi:random/insecure" => Some(wasi_random_insecure()),
         "wasi:io/error" => Some(wasi_io_error()),
-        "wasi:io/streams" => Some(wasi_io_streams()),
+        "wasi:io/streams" => Some(wasi_io_streams(env)),
         "wasi:cli/stdin" => Some(wasi_cli_stdin()),
         "wasi:cli/stdout" => Some(wasi_cli_stdout()),
         "wasi:cli/stderr" => Some(wasi_cli_stderr()),
@@ -1713,7 +1893,7 @@ mod tests {
 
     #[test]
     fn io_streams_check_write_returns_ok_with_ceiling() {
-        let host = WasiIoStreamsHost;
+        let host = WasiIoStreamsHost::default();
         let result = call_generic(
             &host,
             "[method]output-stream.check-write",
@@ -1734,7 +1914,7 @@ mod tests {
 
     #[test]
     fn io_streams_write_accepts_bytes_returns_ok_unit() {
-        let host = WasiIoStreamsHost;
+        let host = WasiIoStreamsHost::default();
         let bytes = Value::Bytes(bytes::Bytes::from_static(b"hello"));
         let result = call_generic(
             &host,
@@ -1757,7 +1937,7 @@ mod tests {
 
     #[test]
     fn io_streams_write_accepts_list_of_u8_bytes_form_too() {
-        let host = WasiIoStreamsHost;
+        let host = WasiIoStreamsHost::default();
         let bytes = Value::List(vec![Value::U8(1), Value::U8(2), Value::U8(3)]);
         let result = call_generic(
             &host,
@@ -1776,7 +1956,7 @@ mod tests {
 
     #[test]
     fn io_streams_blocking_flush_returns_ok_unit() {
-        let host = WasiIoStreamsHost;
+        let host = WasiIoStreamsHost::default();
         let result = call_generic(
             &host,
             "[method]output-stream.blocking-flush",
@@ -1791,7 +1971,7 @@ mod tests {
 
     #[test]
     fn io_streams_blocking_write_and_flush_accepts_bytes() {
-        let host = WasiIoStreamsHost;
+        let host = WasiIoStreamsHost::default();
         let bytes = Value::Bytes(bytes::Bytes::from_static(b"world"));
         let result = call_generic(
             &host,
@@ -1810,7 +1990,7 @@ mod tests {
 
     #[test]
     fn io_streams_subscribe_traps_as_not_implemented() {
-        let host = WasiIoStreamsHost;
+        let host = WasiIoStreamsHost::default();
         let err = call_generic(
             &host,
             "[method]output-stream.subscribe",
@@ -1828,7 +2008,7 @@ mod tests {
 
     #[test]
     fn io_streams_input_stream_read_traps_as_not_implemented() {
-        let host = WasiIoStreamsHost;
+        let host = WasiIoStreamsHost::default();
         let err = call_generic(
             &host,
             "[method]input-stream.read",
@@ -2058,6 +2238,127 @@ mod tests {
     }
 
     // ---- wasi:io/streams split_method continued ----
+
+    // ---- wasi:io/streams Slice 7 stdio inheritance ----
+
+    /// A capture-buffer stdio-enabled handler records writes; verify
+    /// bytes routed via rep=STDERR_REP land in the stderr capture
+    /// buffer.
+    #[test]
+    fn io_streams_capture_stderr_receives_write_bytes() {
+        use std::sync::{Arc as StdArc, Mutex as StdMutex};
+        let stderr_buf: StdArc<StdMutex<Vec<u8>>> = StdArc::new(StdMutex::new(Vec::new()));
+        let mut env = WasiEnvironment::sandboxed();
+        env.capture_stderr = Some(stderr_buf.clone());
+        let host = WasiIoStreamsHost::from_wasi_env(&env);
+        // Guest passes a handle whose handle_id encodes STDERR_REP
+        // (low 32 bits) — matches the Slice-1c handle_id shape
+        // WamrCmHostCallCtx uses. Test ctx returns the rep from
+        // handle_id verbatim.
+        let stderr_handle = Value::Resource {
+            store_id: 1,
+            handle_id: u64::from(STDERR_REP),
+        };
+        let bytes = Value::Bytes(bytes::Bytes::from_static(b"hello stderr"));
+        let _ = call_stdio_scripted(
+            &host,
+            STDERR_REP,
+            "[method]output-stream.write",
+            vec![stderr_handle, bytes],
+        )
+        .expect("write");
+        let captured = stderr_buf.lock().unwrap().clone();
+        assert_eq!(&captured[..], b"hello stderr");
+    }
+
+    /// A capture-buffer stdio-enabled handler records writes to
+    /// stdout via rep=STDOUT_REP.
+    #[test]
+    fn io_streams_capture_stdout_receives_write_bytes() {
+        use std::sync::{Arc as StdArc, Mutex as StdMutex};
+        let stdout_buf: StdArc<StdMutex<Vec<u8>>> = StdArc::new(StdMutex::new(Vec::new()));
+        let mut env = WasiEnvironment::sandboxed();
+        env.capture_stdout = Some(stdout_buf.clone());
+        let host = WasiIoStreamsHost::from_wasi_env(&env);
+        let stdout_handle = Value::Resource {
+            store_id: 1,
+            handle_id: u64::from(STDOUT_REP),
+        };
+        let bytes = Value::Bytes(bytes::Bytes::from_static(b"greeting"));
+        let _ = call_stdio_scripted(
+            &host,
+            STDOUT_REP,
+            "[method]output-stream.write",
+            vec![stdout_handle, bytes],
+        )
+        .expect("write");
+        let captured = stdout_buf.lock().unwrap().clone();
+        assert_eq!(&captured[..], b"greeting");
+    }
+
+    /// Default (discard) handler: writes succeed but nothing lands
+    /// anywhere. Verify by ensuring the write returns Ok(None) and
+    /// no capture buffer was touched (there is none).
+    #[test]
+    fn io_streams_default_discards_writes_silently() {
+        let host = WasiIoStreamsHost::default();
+        let stderr_handle = Value::Resource {
+            store_id: 1,
+            handle_id: u64::from(STDERR_REP),
+        };
+        let bytes = Value::Bytes(bytes::Bytes::from_static(b"ignored"));
+        let result = call_stdio_scripted(
+            &host,
+            STDERR_REP,
+            "[method]output-stream.write",
+            vec![stderr_handle, bytes],
+        )
+        .expect("write");
+        assert!(matches!(&result[0], Value::Result(Ok(None))));
+    }
+
+    /// Ctor from a plain `WasiEnvironment::sandboxed()` (no inherit
+    /// flags, no capture buffers) produces all-Discard sinks. Guards
+    /// against a future refactor accidentally routing bytes when the
+    /// caller didn't ask.
+    #[test]
+    fn io_streams_from_sandboxed_env_uses_all_discard() {
+        let env = WasiEnvironment::sandboxed();
+        let host = WasiIoStreamsHost::from_wasi_env(&env);
+        assert!(matches!(host.stdin, StdioSink::Discard));
+        assert!(matches!(host.stdout, StdioSink::Discard));
+        assert!(matches!(host.stderr, StdioSink::Discard));
+    }
+
+    /// Inherit flags win over capture buffers (matches wasmtime-wasi
+    /// precedence).
+    #[test]
+    fn io_streams_inherit_wins_over_capture() {
+        use std::sync::{Arc as StdArc, Mutex as StdMutex};
+        let buf: StdArc<StdMutex<Vec<u8>>> = StdArc::new(StdMutex::new(Vec::new()));
+        let mut env = WasiEnvironment::sandboxed().inherit_stderr();
+        env.capture_stderr = Some(buf);
+        let host = WasiIoStreamsHost::from_wasi_env(&env);
+        assert!(matches!(host.stderr, StdioSink::InheritStderr));
+    }
+
+    /// Helper: drive a HostCall against a ctx that returns a scripted
+    /// rep from resource_rep. Used to test the rep-to-sink routing
+    /// end-to-end.
+    fn call_stdio_scripted<H: HostCall>(
+        host: &H,
+        canned_rep: u32,
+        method: &str,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        use tokio::runtime::Builder;
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let mut backing = ScriptedResourceCtx { canned_rep };
+            let mut ctx = HostCallContext::new(&mut backing);
+            host.call(&mut ctx, method, args).await
+        })
+    }
 
     #[test]
     fn io_streams_split_method_handles_bracketed_and_bare_forms() {

@@ -76,7 +76,14 @@ impl VtpmEngine {
             },
             Default::default(),
         )?;
-        let env = WasiEnvironment::sandboxed().inherit_stderr();
+        // wasi-libc's __wasilibc_init_environ + argv setup expects a
+        // program name in argv[0]. Empty args triggers a subtle
+        // wasi-libc code path that on some WAMR builds can trip an
+        // unreachable during ctor init. Providing a canonical name is
+        // free on wasmtime and defensive on wamr-cm.
+        let env = WasiEnvironment::sandboxed()
+            .inherit_stderr()
+            .with_arg("vtpm-wasm");
         let instance = runtime.instantiate(
             &component,
             ExecutionContext::new()

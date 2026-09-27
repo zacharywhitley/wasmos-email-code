@@ -308,7 +308,26 @@ Slice 1 splits into two sub-slices:
   set. 9 unit tests. Registered in `default_wasi_imports` and
   `default_wasi_import_for`.
 
-- **Slice 6+ (remaining) — `wasi:filesystem/types`, `wasi:sockets/*`,
+- **Slice 7 — real stdio inheritance (LANDED 2026-09-26).** Pre-
+  Slice-7, `WasiIoStreamsHost` discarded every write regardless
+  of `WasiEnvironment` flags. Slice 7 makes the handler
+  configurable: `WasiIoStreamsHost::from_wasi_env(env)` snapshots
+  three sinks (one per rep 0/1/2) — `InheritStderr`,
+  `InheritStdout`, `Capture(Arc<Mutex<Vec<u8>>>)`, or `Discard` —
+  from the env's `inherit_stderr` / `inherit_stdout` /
+  `capture_stderr` / `capture_stdout` fields. On
+  `output-stream.write`, the handler decodes the resource's rep
+  via `ctx.resource_rep` and routes bytes to the matching sink;
+  unknown reps discard. Inherit precedence: `.inherit_stderr()`
+  wins over `capture_stderr` (matches wasmtime-wasi). Factory
+  `wasi_io_streams(env)` takes an env; `default_wasi_imports` +
+  `default_wasi_import_for` now pass it through. Legacy
+  `wasi_io_streams_discard()` preserved for callers without an
+  env (tests etc.). 5 unit tests: capture-stderr write, capture-
+  stdout write, default discards silently, sandboxed env → all-
+  discard sinks, inherit-wins-over-capture.
+
+- **Slice 8+ (remaining) — `wasi:filesystem/types`, `wasi:sockets/*`,
   `wasi:http/*`.** Land as consumer workloads exercise them. Each
   interface is 1-3 days of dispatcher work + smallish surface.
   Order-of-attack heuristic: whichever unblocks the highest-value
