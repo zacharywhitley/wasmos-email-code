@@ -1336,13 +1336,21 @@ pub(crate) async fn instantiate(
             .iter()
             .map(|(iface, _)| iface.clone())
             .collect();
+        // Slice 17 (2026-09-27): build ONE FsTable per instantiate
+        // so wasi:filesystem/preopens + wasi:filesystem/types
+        // handlers share a consistent descriptor table.
+        let fs_table = crate::wasi_native::FsTable::from_wasi_env(env_ref);
         for guest_iface in &wc.imported_instance_names {
             if already_registered.contains(guest_iface) {
                 continue;
             }
             // Real native handler wins where we have one.
             if let Some(handler) =
-                crate::wasi_native::default_wasi_import_for(guest_iface, env_ref)
+                crate::wasi_native::default_wasi_import_for_with_table(
+                    guest_iface,
+                    env_ref,
+                    Some(&fs_table),
+                )
             {
                 host_imports.push((guest_iface.clone(), handler));
                 continue;

@@ -110,6 +110,10 @@ bytes = { workspace = true }
 # Slice 3: the roundtrip test uses `wat` to assemble a tiny
 # import-free component fixture inline.
 wat = { workspace = true }
+# Slice 17: filesystem/types real-I/O tests seed a per-test
+# tempdir as the preopen root so read/write/open-at operate on
+# real fs state without touching the developer's tree.
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

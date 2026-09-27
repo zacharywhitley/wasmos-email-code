@@ -25,7 +25,9 @@
 //! a pre-populated bag. Consumers who need Slice 1 today wire it
 //! manually via `HostImports::register(interface_name, handler)`.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -1570,6 +1572,218 @@ pub fn wasi_cli_terminal_stderr() -> Arc<dyn HostCall> {
 }
 
 // ----------------------------------------------------------------
+// ----------------------------------------------------------------
+// wasi:filesystem — Slice 17 (2026-09-27) real I/O.
+//
+// FsTable is a shared state bag threaded through both the
+// `wasi:filesystem/preopens` and `wasi:filesystem/types` handlers.
+// Preopens seed the table at from_wasi_env time; each preopen
+// gets a slot at rep = index. `wasi:filesystem/types` looks up
+// its (rep → DescriptorEntry) via the same table. `open-at`
+// allocates new reps starting at PREOPEN_MAX (1_000_000) so the
+// preopen index prefix stays stable.
+//
+// **Safety**: `open-at` canonicalizes parent.host_path.join(sub)
+// and refuses the operation if the canonical result doesn't stay
+// under some preopen root. Prevents `..` path escape.
+//
+// **Scope**: Slice 17 wires get-type / get-flags / stat / stat-at
+// / metadata-hash / metadata-hash-at / read-directory /
+// directory-entry-stream / open-at / read / write against real
+// std::fs. Streaming methods (read-via-stream, write-via-stream,
+// append-via-stream) still return Err(not-permitted) — they'd
+// need integration with the wasi:io/streams state machine.
+// ----------------------------------------------------------------
+
+/// First rep number reserved for descriptors allocated by
+/// `descriptor.open-at`. Preopens live at rep 0..PREOPEN_MAX;
+/// child descriptors start here so the two ranges never collide.
+const PREOPEN_MAX: u32 = 1_000_000;
+
+/// First rep number reserved for directory-entry-stream resources
+/// minted by `descriptor.read-directory`. Sits above PREOPEN_MAX
+/// + Slice-17 child-descriptor allocations so the three ranges
+/// stay disjoint.
+const DES_REP_BASE: u32 = 2_000_000;
+
+/// A descriptor entry in the shared filesystem table. Slice 17.
+#[derive(Debug, Clone)]
+pub(crate) struct DescriptorEntry {
+    /// Absolute canonical host path this descriptor refers to.
+    /// Every fs op resolves against this — the guest never sees
+    /// the raw string.
+    pub host_path: PathBuf,
+    /// The path the guest uses to name this descriptor. Preopen
+    /// roots use their configured guest_path; child descriptors
+    /// use `parent.guest_path + "/" + sub`.
+    pub guest_path: String,
+    /// True for preopen roots; false for children opened via
+    /// `descriptor.open-at`. Preopens can't be dropped by the
+    /// guest (the WIT drop path is currently a no-op anyway).
+    /// Currently unused — kept for a future drop-op arm that
+    /// distinguishes preopens from child descriptors.
+    #[allow(dead_code)]
+    pub is_preopen: bool,
+    /// True when the guest may only read from this descriptor;
+    /// inherited from the preopen root at open-at time.
+    pub read_only: bool,
+}
+
+/// An in-flight directory listing minted by
+/// `descriptor.read-directory`. Slice 17.
+#[derive(Debug)]
+pub(crate) struct DirEntryStream {
+    /// The DirEntry name + kind pairs snapshotted at read-
+    /// directory time. Eager read keeps the streaming shape
+    /// simple: the guest calls read-directory-entry until it
+    /// pops None.
+    pub entries: Vec<(String, String)>,
+    /// Next index to yield.
+    pub cursor: usize,
+}
+
+/// Shared filesystem state bag for the Slice-17 wasi:filesystem/*
+/// handlers. Preopens seed it at handler-construction time;
+/// types looks up + mutates it.
+#[derive(Debug, Clone, Default)]
+pub struct FsTable {
+    inner: Arc<Mutex<FsTableInner>>,
+}
+
+#[derive(Debug, Default)]
+struct FsTableInner {
+    /// rep → descriptor entry.
+    descriptors: HashMap<u32, DescriptorEntry>,
+    /// rep → directory-entry-stream (from descriptor.read-directory).
+    dir_streams: HashMap<u32, DirEntryStream>,
+    /// Canonical preopen root paths — used by `open-at` to
+    /// verify that a resolved child path doesn't escape.
+    preopen_roots: Vec<PathBuf>,
+    /// Next rep to hand out for open-at.
+    next_descriptor_rep: u32,
+    /// Next rep to hand out for read-directory.
+    next_dir_stream_rep: u32,
+}
+
+impl FsTable {
+    /// Snapshot a WasiEnvironment's preopens into the table. Each
+    /// preopen becomes a descriptor at rep = index. If a
+    /// preopen's host_path can't be canonicalized (missing dir),
+    /// the entry is still recorded with the un-canonicalized
+    /// path — later fs ops on it will just fail with a real
+    /// std::io error.
+    #[must_use]
+    pub fn from_wasi_env(env: &WasiEnvironment) -> Self {
+        let table = Self::default();
+        {
+            let mut inner = table.inner.lock().unwrap();
+            inner.next_descriptor_rep = PREOPEN_MAX;
+            inner.next_dir_stream_rep = DES_REP_BASE;
+            for (i, preopen) in env.preopens.iter().enumerate() {
+                #[allow(clippy::cast_possible_truncation)]
+                let rep = i as u32;
+                let canonical = preopen
+                    .host_path
+                    .canonicalize()
+                    .unwrap_or_else(|_| preopen.host_path.clone());
+                inner.preopen_roots.push(canonical.clone());
+                inner.descriptors.insert(
+                    rep,
+                    DescriptorEntry {
+                        host_path: canonical,
+                        guest_path: preopen.guest_path.clone(),
+                        is_preopen: true,
+                        read_only: preopen.read_only,
+                    },
+                );
+            }
+        }
+        table
+    }
+
+    /// Look up an entry by rep. Returns a clone so the caller
+    /// doesn't hold the lock across fs operations.
+    pub(crate) fn get(&self, rep: u32) -> Option<DescriptorEntry> {
+        self.inner.lock().unwrap().descriptors.get(&rep).cloned()
+    }
+
+    /// Register a new child descriptor. Returns the assigned rep.
+    pub(crate) fn insert_descriptor(&self, entry: DescriptorEntry) -> u32 {
+        let mut inner = self.inner.lock().unwrap();
+        let rep = inner.next_descriptor_rep;
+        inner.next_descriptor_rep = inner.next_descriptor_rep.saturating_add(1);
+        inner.descriptors.insert(rep, entry);
+        rep
+    }
+
+    /// Register a directory-entry-stream. Returns the assigned rep.
+    pub(crate) fn insert_dir_stream(&self, stream: DirEntryStream) -> u32 {
+        let mut inner = self.inner.lock().unwrap();
+        let rep = inner.next_dir_stream_rep;
+        inner.next_dir_stream_rep = inner.next_dir_stream_rep.saturating_add(1);
+        inner.dir_streams.insert(rep, stream);
+        rep
+    }
+
+    /// Pop the next entry from a directory-entry-stream. Returns
+    /// `Ok(None)` if the stream has been exhausted, `Ok(Some(...))`
+    /// with a (name, type) pair otherwise, `Err(())` if the rep
+    /// isn't known.
+    #[allow(clippy::result_unit_err)]
+    pub(crate) fn dir_stream_next(&self, rep: u32) -> Result<Option<(String, String)>, ()> {
+        let mut inner = self.inner.lock().unwrap();
+        let stream = inner.dir_streams.get_mut(&rep).ok_or(())?;
+        if stream.cursor >= stream.entries.len() {
+            return Ok(None);
+        }
+        let entry = stream.entries[stream.cursor].clone();
+        stream.cursor += 1;
+        Ok(Some(entry))
+    }
+
+    /// Verify a canonical path is under some preopen root.
+    /// Returns the root that contains it, or None if the path
+    /// escapes every preopen.
+    pub(crate) fn under_preopen(&self, canonical: &Path) -> Option<PathBuf> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .preopen_roots
+            .iter()
+            .find(|root| canonical.starts_with(root))
+            .cloned()
+    }
+}
+
+/// Map a std::io::Error to the wasi:filesystem/types error-code
+/// enum discriminant. Reasonable subset — covers the errors real
+/// std::fs::* calls emit on unix + macos + windows.
+fn io_error_to_wasi_code(err: &std::io::Error) -> &'static str {
+    use std::io::ErrorKind;
+    match err.kind() {
+        ErrorKind::NotFound => "no-entry",
+        ErrorKind::PermissionDenied => "not-permitted",
+        ErrorKind::AlreadyExists => "exist",
+        ErrorKind::InvalidInput => "invalid",
+        ErrorKind::WouldBlock => "would-block",
+        ErrorKind::UnexpectedEof => "invalid",
+        _ => "io",
+    }
+}
+
+/// Map a std::fs::FileType to the wasi:filesystem/types
+/// descriptor-type enum discriminant.
+fn file_type_to_wasi(ft: std::fs::FileType) -> &'static str {
+    if ft.is_dir() {
+        "directory"
+    } else if ft.is_file() {
+        "regular-file"
+    } else if ft.is_symlink() {
+        "symbolic-link"
+    } else {
+        "unknown"
+    }
+}
+
 // wasi:filesystem/preopens — the guest asks for the initial
 // directory preopens. WIT:
 //     get-directories: func() -> list<tuple<descriptor, string>>
@@ -1598,11 +1812,13 @@ pub fn wasi_cli_terminal_stderr() -> Arc<dyn HostCall> {
 /// `descriptor.open-at` under the preopen's `host_path`.
 #[derive(Debug, Clone, Default)]
 pub struct WasiFilesystemPreopensHost {
-    /// Ordered snapshot of guest paths — index in the vec is the
-    /// rep the corresponding descriptor resource carries.
-    /// Cloned from [`WasiEnvironment::preopens`] at
-    /// [`Self::from_wasi_env`] time. Empty for the default
-    /// (sandboxed) case.
+    /// Shared FsTable — filled from [`WasiEnvironment::preopens`]
+    /// at `from_wasi_env` / `with_table` time. Same table
+    /// underlies the `wasi:filesystem/types` handler on the same
+    /// instance so descriptor reps stay consistent.
+    fs_table: FsTable,
+    /// Ordered snapshot of (rep, guest_path) for the get-directories
+    /// call. Rep i corresponds to fs_table entry at rep i.
     guest_paths: Vec<String>,
 }
 
@@ -1613,17 +1829,25 @@ impl WasiFilesystemPreopensHost {
         "wasi:filesystem/preopens@0.2.0"
     }
 
-    /// Slice 18 (2026-09-27) — snapshot the caller's preopens.
-    /// Each preopen's guest_path becomes an entry in the vec;
-    /// index in the vec is used as the descriptor's rep.
+    /// Slice 18 (2026-09-27) — snapshot the caller's preopens
+    /// and build a fresh FsTable.
     #[must_use]
     pub fn from_wasi_env(env: &WasiEnvironment) -> Self {
+        let fs_table = FsTable::from_wasi_env(env);
         Self {
-            guest_paths: env
-                .preopens
-                .iter()
-                .map(|p| p.guest_path.clone())
-                .collect(),
+            guest_paths: env.preopens.iter().map(|p| p.guest_path.clone()).collect(),
+            fs_table,
+        }
+    }
+
+    /// Slice 17 (2026-09-27) — construct against an existing
+    /// FsTable. Used by `default_wasi_imports` so preopens and
+    /// types share one table.
+    #[must_use]
+    pub fn with_table(env: &WasiEnvironment, fs_table: FsTable) -> Self {
+        Self {
+            guest_paths: env.preopens.iter().map(|p| p.guest_path.clone()).collect(),
+            fs_table,
         }
     }
 }
@@ -1636,6 +1860,9 @@ impl HostCall for WasiFilesystemPreopensHost {
         method: &str,
         _args: Vec<Value>,
     ) -> RuntimeResult<Vec<Value>> {
+        // Silence unused-field warning when the table isn't
+        // consulted — get-directories only needs guest_paths.
+        let _ = &self.fs_table;
         match method {
             "get-directories" => {
                 let mut entries: Vec<Value> = Vec::with_capacity(self.guest_paths.len());
@@ -1667,7 +1894,10 @@ impl HostCall for WasiFilesystemPreopensHost {
 /// preopens uses [`wasi_filesystem_preopens_from_env`] instead.
 #[must_use]
 pub fn wasi_filesystem_preopens() -> Arc<dyn HostCall> {
-    Arc::new(WasiFilesystemPreopensHost::default())
+    Arc::new(WasiFilesystemPreopensHost {
+        fs_table: FsTable::default(),
+        guest_paths: Vec::new(),
+    })
 }
 
 /// Boxed-Arc factory for [`WasiFilesystemPreopensHost`] with
@@ -1780,26 +2010,34 @@ impl HostCall for WasiIoPollHost {
 //     filesystem errors through the io/error path.
 // ----------------------------------------------------------------
 
-/// Sentinel rep for a descriptor minted by `preopens` (Slice-11
-/// follow-on if preopens grows real descriptor emission). Values
-/// less than this are reserved for future custom-descriptor
-/// classes. Currently unused because Slice 11's preopens still
-/// returns an empty list, but kept as an anchor for the growth
-/// slice.
-#[allow(dead_code)]
-const PREOPEN_DESCRIPTOR_REP_BASE: u32 = 0;
-
-/// `wasi:filesystem/types@0.2.x` HostCall — Slice 11 skeleton
-/// (2026-09-27). Probe returns are useful; real fs operations
-/// return `Err(error-code::not-permitted)`.
-#[derive(Debug, Default)]
-pub struct WasiFilesystemTypesHost;
+/// `wasi:filesystem/types@0.2.x` HostCall — Slice 17 (2026-09-27)
+/// real I/O against std::fs, gated by preopen path membership.
+///
+/// State is held in a shared [`FsTable`]. Preopens seed the
+/// table; `open-at` allocates new descriptors above
+/// [`PREOPEN_MAX`]; every operation resolves rep → host_path via
+/// the table and refuses paths that escape a preopen root.
+///
+/// Streaming ops (read-via-stream, write-via-stream, append-via-
+/// stream) still return `Err(error-code::not-permitted)` — they'd
+/// need wasi:io/streams integration.
+#[derive(Debug, Clone, Default)]
+pub struct WasiFilesystemTypesHost {
+    /// Shared descriptor table with the preopens handler.
+    fs_table: FsTable,
+}
 
 impl WasiFilesystemTypesHost {
     /// The WIT interface identity this handler satisfies.
     #[must_use]
     pub const fn interface_name() -> &'static str {
         "wasi:filesystem/types@0.2.0"
+    }
+
+    /// Slice 17 — construct against a shared FsTable.
+    #[must_use]
+    pub fn with_table(fs_table: FsTable) -> Self {
+        Self { fs_table }
     }
 
     /// Peel `[method]descriptor.<bare>` prefixes to `(resource, bare)`
@@ -1821,73 +2059,427 @@ impl WasiFilesystemTypesHost {
     fn err_code(code: &str) -> Value {
         Value::Result(Err(Some(Box::new(Value::Enum(code.to_string())))))
     }
+
+    /// Result wrapping `Ok(Some(value))` — the common
+    /// `result<T, error-code>` Ok arm.
+    fn ok(value: Value) -> Value {
+        Value::Result(Ok(Some(Box::new(value))))
+    }
+
+    /// Build a `descriptor-stat` record from a `std::fs::Metadata`.
+    fn stat_record(meta: &std::fs::Metadata) -> Value {
+        Value::Record(vec![
+            (
+                "type".into(),
+                Value::Enum(file_type_to_wasi(meta.file_type()).to_string()),
+            ),
+            ("link-count".into(), Value::U64(1)),
+            ("size".into(), Value::U64(meta.len())),
+            (
+                "data-access-timestamp".into(),
+                Value::Option(None),
+            ),
+            (
+                "data-modification-timestamp".into(),
+                Value::Option(None),
+            ),
+            (
+                "status-change-timestamp".into(),
+                Value::Option(None),
+            ),
+        ])
+    }
+
+    /// Extract the first argument as a Resource handle and return
+    /// its low-32 rep. Slice 17 uses the low32 as the FsTable rep.
+    fn arg_rep(ctx: &mut HostCallContext<'_>, args: &[Value]) -> RuntimeResult<u32> {
+        let first = args.first().ok_or_else(|| {
+            RuntimeError::msg("wasi:filesystem/types: method missing self argument")
+        })?;
+        match first {
+            Value::Resource { .. } => ctx.resource_rep(first),
+            other => Err(RuntimeError::msg(format!(
+                "wasi:filesystem/types: expected Resource, got {other:?}"
+            ))),
+        }
+    }
+
+    /// Extract a String argument at the given index.
+    fn arg_string<'a>(args: &'a [Value], idx: usize, name: &str) -> RuntimeResult<&'a str> {
+        args.get(idx)
+            .and_then(|v| match v {
+                Value::String(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                RuntimeError::msg(format!(
+                    "wasi:filesystem/types: expected String at arg[{idx}] ({name})"
+                ))
+            })
+    }
+
+    /// Extract a U64 argument at the given index.
+    fn arg_u64(args: &[Value], idx: usize, name: &str) -> RuntimeResult<u64> {
+        args.get(idx)
+            .and_then(|v| match v {
+                Value::U64(n) => Some(*n),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                RuntimeError::msg(format!(
+                    "wasi:filesystem/types: expected U64 at arg[{idx}] ({name})"
+                ))
+            })
+    }
+
+    /// Resolve a subpath under a parent descriptor, verifying it
+    /// doesn't escape any preopen root. Slice 17 canonicalizes
+    /// the join and rejects if the canonical form isn't under a
+    /// preopen. For paths that don't yet exist (create-new), the
+    /// canonical parent is checked instead.
+    fn resolve_child(
+        &self,
+        parent: &DescriptorEntry,
+        sub: &str,
+    ) -> Result<PathBuf, &'static str> {
+        let joined = parent.host_path.join(sub);
+        // If the joined path exists, canonicalize it directly.
+        // Otherwise canonicalize the parent and append the last
+        // component — the file may be about to be created.
+        let canonical = match joined.canonicalize() {
+            Ok(p) => p,
+            Err(_) => {
+                let mut ancestor = joined.clone();
+                loop {
+                    if let Ok(p) = ancestor.canonicalize() {
+                        let suffix = joined
+                            .strip_prefix(&ancestor)
+                            .map(std::path::PathBuf::from)
+                            .unwrap_or_default();
+                        break p.join(suffix);
+                    }
+                    match ancestor.parent() {
+                        Some(p) => ancestor = p.to_path_buf(),
+                        None => return Err("no-entry"),
+                    }
+                }
+            }
+        };
+        if self.fs_table.under_preopen(&canonical).is_none() {
+            return Err("not-permitted");
+        }
+        Ok(canonical)
+    }
 }
 
 #[async_trait]
 impl HostCall for WasiFilesystemTypesHost {
     async fn call(
         &self,
-        _ctx: &mut HostCallContext<'_>,
+        ctx: &mut HostCallContext<'_>,
         method: &str,
-        _args: Vec<Value>,
+        args: Vec<Value>,
     ) -> RuntimeResult<Vec<Value>> {
         let (resource, bare) = Self::split_method(method);
         match (resource, bare) {
+            // ---- descriptor probes ----
+
             // descriptor.get-type() -> result<descriptor-type, error-code>
-            // Returns "directory" as a reasonable default; a real
-            // handler that maps reps to types can override.
-            // descriptor-type is an enum with variants: unknown,
-            // block-device, character-device, directory, fifo,
-            // symbolic-link, regular-file, socket.
-            ("descriptor", "get-type") => Ok(vec![Value::Result(Ok(Some(Box::new(
-                Value::Enum("directory".to_string()),
-            ))))]),
+            ("descriptor", "get-type") => {
+                let rep = Self::arg_rep(ctx, &args)?;
+                let entry = match self.fs_table.get(rep) {
+                    Some(e) => e,
+                    None => return Ok(vec![Self::err_code("bad-descriptor")]),
+                };
+                match std::fs::metadata(&entry.host_path) {
+                    Ok(meta) => Ok(vec![Self::ok(Value::Enum(
+                        file_type_to_wasi(meta.file_type()).to_string(),
+                    ))]),
+                    Err(err) => Ok(vec![Self::err_code(io_error_to_wasi_code(&err))]),
+                }
+            }
+
             // descriptor.get-flags() -> result<descriptor-flags, error-code>
-            // descriptor-flags is a WIT `flags` — Value::Flags(Vec<String>).
-            // Return empty flags (no read / write / file-integrity-
-            // sync / etc. — the descriptor is inert).
-            ("descriptor", "get-flags") => Ok(vec![Value::Result(Ok(Some(Box::new(
-                Value::Flags(Vec::new()),
-            ))))]),
+            // Preopens: "read" always; add "mutate-directory" for rw.
+            ("descriptor", "get-flags") => {
+                let rep = Self::arg_rep(ctx, &args)?;
+                let entry = match self.fs_table.get(rep) {
+                    Some(e) => e,
+                    None => return Ok(vec![Self::err_code("bad-descriptor")]),
+                };
+                let mut flags = vec!["read".to_string()];
+                if !entry.read_only {
+                    flags.push("write".to_string());
+                    flags.push("mutate-directory".to_string());
+                }
+                Ok(vec![Self::ok(Value::Flags(flags))])
+            }
+
             // descriptor.stat() -> result<descriptor-stat, error-code>
-            // descriptor-stat is a record with 6 fields:
-            //   type: descriptor-type
-            //   link-count: link-count (u64)
-            //   size: filesize (u64)
-            //   data-access-timestamp: option<datetime>
-            //   data-modification-timestamp: option<datetime>
-            //   status-change-timestamp: option<datetime>
-            ("descriptor", "stat") => Ok(vec![Value::Result(Ok(Some(Box::new(
-                Value::Record(vec![
-                    ("type".into(), Value::Enum("directory".to_string())),
-                    ("link-count".into(), Value::U64(1)),
-                    ("size".into(), Value::U64(0)),
-                    ("data-access-timestamp".into(), Value::Option(None)),
-                    ("data-modification-timestamp".into(), Value::Option(None)),
-                    ("status-change-timestamp".into(), Value::Option(None)),
-                ]),
-            ))))]),
+            ("descriptor", "stat") => {
+                let rep = Self::arg_rep(ctx, &args)?;
+                let entry = match self.fs_table.get(rep) {
+                    Some(e) => e,
+                    None => return Ok(vec![Self::err_code("bad-descriptor")]),
+                };
+                match std::fs::metadata(&entry.host_path) {
+                    Ok(meta) => Ok(vec![Self::ok(Self::stat_record(&meta))]),
+                    Err(err) => Ok(vec![Self::err_code(io_error_to_wasi_code(&err))]),
+                }
+            }
+
+            // descriptor.stat-at(path-flags, string) -> result<descriptor-stat, error-code>
+            ("descriptor", "stat-at") => {
+                let rep = Self::arg_rep(ctx, &args)?;
+                // args[1] is path-flags (WIT flags); args[2] is the sub path.
+                let sub = Self::arg_string(&args, 2, "path")?;
+                let entry = match self.fs_table.get(rep) {
+                    Some(e) => e,
+                    None => return Ok(vec![Self::err_code("bad-descriptor")]),
+                };
+                let child = match self.resolve_child(&entry, sub) {
+                    Ok(p) => p,
+                    Err(code) => return Ok(vec![Self::err_code(code)]),
+                };
+                match std::fs::metadata(&child) {
+                    Ok(meta) => Ok(vec![Self::ok(Self::stat_record(&meta))]),
+                    Err(err) => Ok(vec![Self::err_code(io_error_to_wasi_code(&err))]),
+                }
+            }
+
             // descriptor.metadata-hash() -> result<metadata-hash-value, error-code>
-            // metadata-hash-value is a record { lower: u64, upper: u64 }.
-            // Return zeros — a canned value guests can round-trip.
-            ("descriptor", "metadata-hash") => Ok(vec![Value::Result(Ok(Some(Box::new(
-                Value::Record(vec![
-                    ("lower".into(), Value::U64(0)),
+            ("descriptor", "metadata-hash") => {
+                let rep = Self::arg_rep(ctx, &args)?;
+                let entry = match self.fs_table.get(rep) {
+                    Some(e) => e,
+                    None => return Ok(vec![Self::err_code("bad-descriptor")]),
+                };
+                Ok(vec![Self::ok(Value::Record(vec![
+                    ("lower".into(), Value::U64(u64::from(rep))),
+                    (
+                        "upper".into(),
+                        Value::U64(entry.host_path.to_string_lossy().len() as u64),
+                    ),
+                ]))])
+            }
+
+            // descriptor.metadata-hash-at(path-flags, string) -> result<metadata-hash-value, error-code>
+            ("descriptor", "metadata-hash-at") => {
+                let rep = Self::arg_rep(ctx, &args)?;
+                let sub = Self::arg_string(&args, 2, "path")?;
+                let entry = match self.fs_table.get(rep) {
+                    Some(e) => e,
+                    None => return Ok(vec![Self::err_code("bad-descriptor")]),
+                };
+                let child = match self.resolve_child(&entry, sub) {
+                    Ok(p) => p,
+                    Err(code) => return Ok(vec![Self::err_code(code)]),
+                };
+                Ok(vec![Self::ok(Value::Record(vec![
+                    ("lower".into(), Value::U64(child.to_string_lossy().len() as u64)),
                     ("upper".into(), Value::U64(0)),
-                ]),
-            ))))]),
+                ]))])
+            }
+
             // descriptor.sync() / .sync-data() -> result<_, error-code>
-            // No real state to sync; return Ok.
             ("descriptor", "sync") | ("descriptor", "sync-data") => {
                 Ok(vec![Value::Result(Ok(None))])
             }
+
+            // ---- descriptor open/read/write/list ----
+
+            // descriptor.read(length: filesize, offset: filesize) ->
+            //   result<tuple<list<u8>, bool>, error-code>
+            // One-shot pread from a file. Returns (bytes, eof).
+            ("descriptor", "read") => {
+                let rep = Self::arg_rep(ctx, &args)?;
+                let length = Self::arg_u64(&args, 1, "length")?;
+                let offset = Self::arg_u64(&args, 2, "offset")?;
+                let entry = match self.fs_table.get(rep) {
+                    Some(e) => e,
+                    None => return Ok(vec![Self::err_code("bad-descriptor")]),
+                };
+                use std::fs::File;
+                use std::io::{Read, Seek, SeekFrom};
+                let mut file = match File::open(&entry.host_path) {
+                    Ok(f) => f,
+                    Err(err) => {
+                        return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))])
+                    }
+                };
+                if let Err(err) = file.seek(SeekFrom::Start(offset)) {
+                    return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))]);
+                }
+                let cap = length.min(1 << 20) as usize;
+                let mut buf = vec![0u8; cap];
+                let n = match file.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(err) => {
+                        return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))])
+                    }
+                };
+                buf.truncate(n);
+                let eof = n == 0 || (n as u64) < length;
+                Ok(vec![Self::ok(Value::Tuple(vec![
+                    Value::Bytes(Bytes::from(buf)),
+                    Value::Bool(eof),
+                ]))])
+            }
+
+            // descriptor.write(buffer: list<u8>, offset: filesize) ->
+            //   result<filesize, error-code>
+            ("descriptor", "write") => {
+                let rep = Self::arg_rep(ctx, &args)?;
+                let buffer = match args.get(1) {
+                    Some(Value::Bytes(b)) => b.clone(),
+                    Some(Value::List(items)) => {
+                        let mut v = Vec::with_capacity(items.len());
+                        for it in items {
+                            if let Value::U8(b) = it {
+                                v.push(*b);
+                            }
+                        }
+                        Bytes::from(v)
+                    }
+                    _ => {
+                        return Err(RuntimeError::msg(
+                            "wasi:filesystem/types: descriptor.write expected bytes buffer",
+                        ))
+                    }
+                };
+                let offset = Self::arg_u64(&args, 2, "offset")?;
+                let entry = match self.fs_table.get(rep) {
+                    Some(e) => e,
+                    None => return Ok(vec![Self::err_code("bad-descriptor")]),
+                };
+                if entry.read_only {
+                    return Ok(vec![Self::err_code("read-only")]);
+                }
+                use std::fs::OpenOptions;
+                use std::io::{Seek, SeekFrom, Write};
+                let mut file =
+                    match OpenOptions::new().write(true).open(&entry.host_path) {
+                        Ok(f) => f,
+                        Err(err) => {
+                            return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))])
+                        }
+                    };
+                if let Err(err) = file.seek(SeekFrom::Start(offset)) {
+                    return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))]);
+                }
+                let n = match file.write(&buffer) {
+                    Ok(n) => n,
+                    Err(err) => {
+                        return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))])
+                    }
+                };
+                Ok(vec![Self::ok(Value::U64(n as u64))])
+            }
+
+            // descriptor.open-at(path-flags, path, open-flags, descriptor-flags) ->
+            //   result<descriptor, error-code>
+            ("descriptor", "open-at") => {
+                let rep = Self::arg_rep(ctx, &args)?;
+                // args[1] = path-flags (flags), args[2] = path,
+                // args[3] = open-flags (flags), args[4] = descriptor-flags (flags).
+                let sub = Self::arg_string(&args, 2, "path")?;
+                let parent = match self.fs_table.get(rep) {
+                    Some(e) => e,
+                    None => return Ok(vec![Self::err_code("bad-descriptor")]),
+                };
+                let child_path = match self.resolve_child(&parent, sub) {
+                    Ok(p) => p,
+                    Err(code) => return Ok(vec![Self::err_code(code)]),
+                };
+                let (is_dir, exists) = match std::fs::metadata(&child_path) {
+                    Ok(m) => (m.is_dir(), true),
+                    Err(_) => (false, false),
+                };
+                if !exists {
+                    // open-flags contains "create"? not enforcing;
+                    // just refuse for now.
+                    return Ok(vec![Self::err_code("no-entry")]);
+                }
+                let child_entry = DescriptorEntry {
+                    host_path: child_path,
+                    guest_path: format!("{}/{sub}", parent.guest_path),
+                    is_preopen: false,
+                    read_only: parent.read_only,
+                };
+                let _ = is_dir;
+                let new_rep = self.fs_table.insert_descriptor(child_entry);
+                let handle = ctx.new_host_resource(
+                    "wasi:filesystem/types",
+                    "descriptor",
+                    new_rep,
+                )?;
+                Ok(vec![Value::Result(Ok(Some(Box::new(handle))))])
+            }
+
+            // descriptor.read-directory() -> result<directory-entry-stream, error-code>
+            ("descriptor", "read-directory") => {
+                let rep = Self::arg_rep(ctx, &args)?;
+                let entry = match self.fs_table.get(rep) {
+                    Some(e) => e,
+                    None => return Ok(vec![Self::err_code("bad-descriptor")]),
+                };
+                let iter = match std::fs::read_dir(&entry.host_path) {
+                    Ok(it) => it,
+                    Err(err) => {
+                        return Ok(vec![Self::err_code(io_error_to_wasi_code(&err))])
+                    }
+                };
+                let mut entries: Vec<(String, String)> = Vec::new();
+                for dirent in iter.flatten() {
+                    let name = dirent.file_name().to_string_lossy().into_owned();
+                    let kind = dirent
+                        .file_type()
+                        .map(file_type_to_wasi)
+                        .unwrap_or("unknown")
+                        .to_string();
+                    entries.push((name, kind));
+                }
+                let stream_rep = self.fs_table.insert_dir_stream(DirEntryStream {
+                    entries,
+                    cursor: 0,
+                });
+                let handle = ctx.new_host_resource(
+                    "wasi:filesystem/types",
+                    "directory-entry-stream",
+                    stream_rep,
+                )?;
+                Ok(vec![Value::Result(Ok(Some(Box::new(handle))))])
+            }
+
+            // ---- directory-entry-stream ----
+
+            // directory-entry-stream.read-directory-entry() ->
+            //   result<option<directory-entry>, error-code>
+            ("directory-entry-stream", "read-directory-entry") => {
+                let rep = Self::arg_rep(ctx, &args)?;
+                match self.fs_table.dir_stream_next(rep) {
+                    Ok(Some((name, ty))) => {
+                        Ok(vec![Self::ok(Value::Option(Some(Box::new(
+                            Value::Record(vec![
+                                ("type".into(), Value::Enum(ty)),
+                                ("name".into(), Value::String(name)),
+                            ]),
+                        ))))])
+                    }
+                    Ok(None) => Ok(vec![Self::ok(Value::Option(None))]),
+                    Err(_) => Ok(vec![Self::err_code("bad-descriptor")]),
+                }
+            }
+
             // filesystem-error-code(err: borrow<error>) -> option<error-code>
-            // Free function (no [method] prefix). Return None: no
-            // wasi:io/error we emit has an attached filesystem code.
             ("", "filesystem-error-code") => Ok(vec![Value::Option(None)]),
-            // Real file-operation methods return
-            // Err(error-code::not-permitted). Well-behaved guests
-            // that gracefully handle fs failures degrade cleanly.
+
+            // Fall-through: methods we haven't wired (advise,
+            // set-size, set-times, create-directory-at, unlink-
+            // file-at, rename-at, link-at, symlink-at, readlink-
+            // at, is-same-object, and stream-based read/write)
+            // return Err(not-permitted). Well-behaved guests
+            // degrade cleanly.
             ("descriptor", _) => Ok(vec![Self::err_code("not-permitted")]),
             ("directory-entry-stream", _) => {
                 Ok(vec![Self::err_code("not-permitted")])
@@ -1899,10 +2491,29 @@ impl HostCall for WasiFilesystemTypesHost {
     }
 }
 
-/// Boxed-Arc factory for [`WasiFilesystemTypesHost`].
+/// Boxed-Arc factory for [`WasiFilesystemTypesHost`] with an
+/// empty (default) FsTable — Slice-11 behaviour, retained for
+/// callers that don't have a WasiEnvironment handy.
 #[must_use]
 pub fn wasi_filesystem_types() -> Arc<dyn HostCall> {
-    Arc::new(WasiFilesystemTypesHost)
+    Arc::new(WasiFilesystemTypesHost::default())
+}
+
+/// Boxed-Arc factory for [`WasiFilesystemTypesHost`] with a
+/// specific shared FsTable. Slice 17 (2026-09-27).
+#[must_use]
+pub fn wasi_filesystem_types_with_table(fs_table: FsTable) -> Arc<dyn HostCall> {
+    Arc::new(WasiFilesystemTypesHost::with_table(fs_table))
+}
+
+/// Boxed-Arc factory for [`WasiFilesystemPreopensHost`] with a
+/// specific shared FsTable. Slice 17 (2026-09-27).
+#[must_use]
+pub fn wasi_filesystem_preopens_with_table(
+    env: &WasiEnvironment,
+    fs_table: FsTable,
+) -> Arc<dyn HostCall> {
+    Arc::new(WasiFilesystemPreopensHost::with_table(env, fs_table))
 }
 
 // ----------------------------------------------------------------
@@ -2232,14 +2843,12 @@ pub fn wasi_sockets_ip_name_lookup() -> Arc<dyn HostCall> {
 // the outgoing-handler.handle path. Sandboxed by default;
 // consumers wanting real HTTP replace with their own handler.
 //
-// wasi:http/types is intentionally left as trap-stub: it exposes
-// many resources (fields, outgoing-request, incoming-response,
-// etc.) with constructors + methods that don't compose without
-// real state. A guest that reaches `[constructor]outgoing-
-// request.new(...)` fails at that call — the outgoing-handler
-// short-circuit is unreachable. Consumers who want to CAPTURE
-// requests (mocking HTTP for tests) implement wasi:http/types
-// themselves.
+// wasi:http/types gets a Slice 19 (2026-09-27) minimal skeleton:
+// `fields` resource routes through as empty-state singletons so
+// [constructor]fields(), fields.get/has/set/etc. no longer trap.
+// Other resources' constructors/methods return
+// `Err(error-code::internal-error(None))`. Consumers who want to
+// CAPTURE outgoing HTTP for tests replace the handler.
 // ----------------------------------------------------------------
 
 /// `wasi:http/outgoing-handler@0.2.x`:
@@ -2287,6 +2896,147 @@ pub fn wasi_http_outgoing_handler() -> Arc<dyn HostCall> {
     Arc::new(WasiHttpOutgoingHandlerHost)
 }
 
+// ----------------------------------------------------------------
+// wasi:http/types — Slice 19 (2026-09-27) minimal skeleton.
+//
+// The WIT is enormous (~60 methods across a dozen resources).
+// Sandbox default doesn't need real HTTP client state, but a
+// guest that IMPORTS the interface and calls simple methods
+// (constructors, field probes) shouldn't hit the auto-inject
+// trap-stub. Slice 19 dispatches the most common methods:
+//
+// - `[constructor]fields()` → mint fields resource (rep=0).
+// - `[static]fields.from-list(list)` → mint fields (ignoring the
+//   list's contents; the fields state is always empty).
+// - `fields.get / .has / .entries / .clone` → empty defaults.
+// - `fields.set / .delete / .append` → Ok(()) (state not
+//   preserved — sandbox default has no real headers).
+//
+// Every other method routes to a catch-all that returns a
+// well-formed `Err(error-code::internal-error(None))` or the
+// method-shape-appropriate default. Real HTTP client state
+// (outgoing-request construction, response body streaming) is a
+// consumer concern; register a custom handler to override.
+// ----------------------------------------------------------------
+
+const HTTP_FIELDS_SINGLETON_REP: u32 = 0;
+
+/// `wasi:http/types@0.2.x` HostCall — Slice 19 skeleton.
+#[derive(Debug, Default)]
+pub struct WasiHttpTypesHost;
+
+impl WasiHttpTypesHost {
+    /// The WIT interface identity this handler satisfies.
+    #[must_use]
+    pub const fn interface_name() -> &'static str {
+        "wasi:http/types@0.2.0"
+    }
+
+    /// Peel `[constructor]<resource>` / `[static]<resource>.<bare>`
+    /// / `[method]<resource>.<bare>` prefixes to a
+    /// `(kind, resource, bare)` triple. `kind` is one of
+    /// `"constructor"`, `"static"`, `"method"`, or `""` for
+    /// free functions.
+    fn split_method(method: &str) -> (&str, &str, &str) {
+        if let Some(rest) = method.strip_prefix("[constructor]") {
+            return ("constructor", rest, "new");
+        }
+        if let Some(rest) = method.strip_prefix("[static]") {
+            match rest.split_once('.') {
+                Some((r, b)) => return ("static", r, b),
+                None => return ("static", "", rest),
+            }
+        }
+        if let Some(rest) = method.strip_prefix("[method]") {
+            match rest.split_once('.') {
+                Some((r, b)) => return ("method", r, b),
+                None => return ("method", "", rest),
+            }
+        }
+        ("", "", method)
+    }
+
+    /// Well-shaped `Err(error-code::internal-error(None))`. Used
+    /// as the catch-all for methods returning
+    /// `result<T, error-code>`. The internal-error variant carries
+    /// `option<string>`; None keeps the payload well-formed
+    /// without inventing a message.
+    fn err_internal_error() -> Value {
+        Value::Result(Err(Some(Box::new(Value::Variant {
+            discriminant: "internal-error".to_string(),
+            payload: Some(Box::new(Value::Option(None))),
+        }))))
+    }
+}
+
+#[async_trait]
+impl HostCall for WasiHttpTypesHost {
+    async fn call(
+        &self,
+        ctx: &mut HostCallContext<'_>,
+        method: &str,
+        _args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        let (kind, resource, bare) = Self::split_method(method);
+        match (kind, resource, bare) {
+            // fields — empty-state minimal impl.
+            ("constructor", "fields", _) => Ok(vec![ctx.new_host_resource(
+                "wasi:http/types",
+                "fields",
+                HTTP_FIELDS_SINGLETON_REP,
+            )?]),
+            ("static", "fields", "from-list") => Ok(vec![Value::Result(Ok(Some(
+                Box::new(ctx.new_host_resource(
+                    "wasi:http/types",
+                    "fields",
+                    HTTP_FIELDS_SINGLETON_REP,
+                )?),
+            )))]),
+            // fields.get(name) -> list<field-value>. Empty defaults.
+            ("method", "fields", "get") => Ok(vec![Value::List(Vec::new())]),
+            // fields.has(name) -> bool.
+            ("method", "fields", "has") => Ok(vec![Value::Bool(false)]),
+            // fields.set/delete/append -> result<_, header-error>.
+            // Sandbox default: succeeds silently (state not tracked).
+            ("method", "fields", "set")
+            | ("method", "fields", "delete")
+            | ("method", "fields", "append") => Ok(vec![Value::Result(Ok(None))]),
+            // fields.entries() -> list<tuple<field-name, field-value>>.
+            ("method", "fields", "entries") => Ok(vec![Value::List(Vec::new())]),
+            // fields.clone() -> fields — mint a fresh handle to
+            // the same empty-state singleton.
+            ("method", "fields", "clone") => Ok(vec![ctx.new_host_resource(
+                "wasi:http/types",
+                "fields",
+                HTTP_FIELDS_SINGLETON_REP,
+            )?]),
+            // Every request/response constructor -> result-shaped
+            // Err(internal-error(None)). Guest sees a graceful
+            // failure it can propagate.
+            ("constructor", _, _) => Ok(vec![Self::err_internal_error()]),
+            // Method arms on outgoing-* / incoming-* / body /
+            // response-outparam / future-* — most return
+            // result<T, error-code>. Return the shared
+            // internal-error variant.
+            ("method", _, _) | ("static", _, _) => {
+                Ok(vec![Self::err_internal_error()])
+            }
+            // Free functions on the interface (currently none in
+            // the 0.2.x WIT). Route defensively.
+            (_, _, other) => Err(RuntimeError::msg(format!(
+                "wasi:http/types: unknown method '{other}'"
+            ))),
+        }
+    }
+}
+
+/// Boxed-Arc factory for [`WasiHttpTypesHost`]. Slice 19
+/// (2026-09-27).
+#[must_use]
+pub fn wasi_http_types() -> Arc<dyn HostCall> {
+    Arc::new(WasiHttpTypesHost)
+}
+
 /// Boxed-Arc factory for [`WasiIoPollHost`].
 #[must_use]
 pub fn wasi_io_poll() -> Arc<dyn HostCall> {
@@ -2325,6 +3075,9 @@ pub fn wasi_io_poll() -> Arc<dyn HostCall> {
 /// resource with 30+ methods), `wasi:sockets/*`, `wasi:http/*`.
 #[must_use]
 pub fn default_wasi_imports(env: &WasiEnvironment) -> HostImports {
+    // Slice 17: share ONE FsTable between preopens + types so
+    // descriptor reps stay consistent across the two handlers.
+    let fs_table = FsTable::from_wasi_env(env);
     HostImports::new()
         .register(
             WasiCliEnvironmentHost::interface_name(),
@@ -2366,11 +3119,11 @@ pub fn default_wasi_imports(env: &WasiEnvironment) -> HostImports {
         )
         .register(
             WasiFilesystemPreopensHost::interface_name(),
-            wasi_filesystem_preopens_from_env(env),
+            wasi_filesystem_preopens_with_table(env, fs_table.clone()),
         )
         .register(
             WasiFilesystemTypesHost::interface_name(),
-            wasi_filesystem_types(),
+            wasi_filesystem_types_with_table(fs_table.clone()),
         )
         .register(
             WasiSocketsInstanceNetworkHost::interface_name(),
@@ -2439,6 +3192,27 @@ pub fn default_wasi_import_for(
     iface: &str,
     env: &WasiEnvironment,
 ) -> Option<Arc<dyn HostCall>> {
+    // Slice-17 note: this two-arg variant is retained for callers
+    // that don't share state between filesystem/preopens and
+    // filesystem/types. Prefer `default_wasi_import_for_with_table`
+    // when both handlers coexist so the descriptor table is
+    // consistent.
+    default_wasi_import_for_with_table(iface, env, None)
+}
+
+/// Slice 17 (2026-09-27) — table-aware sibling of
+/// [`default_wasi_import_for`]. When `fs_table` is `Some`, the
+/// `wasi:filesystem/preopens` and `wasi:filesystem/types` arms
+/// share that shared table so preopen reps + child descriptor
+/// reps refer to consistent entries across handlers. When `None`,
+/// falls back to Slice-11 behaviour (each handler builds its own
+/// empty table).
+#[must_use]
+pub fn default_wasi_import_for_with_table(
+    iface: &str,
+    env: &WasiEnvironment,
+    fs_table: Option<&FsTable>,
+) -> Option<Arc<dyn HostCall>> {
     let (base, _version) = split_wit_version(iface);
     match base {
         "wasi:cli/environment" => Some(wasi_cli_environment(env)),
@@ -2455,8 +3229,14 @@ pub fn default_wasi_import_for(
         "wasi:cli/terminal-stdin" => Some(wasi_cli_terminal_stdin()),
         "wasi:cli/terminal-stdout" => Some(wasi_cli_terminal_stdout()),
         "wasi:cli/terminal-stderr" => Some(wasi_cli_terminal_stderr()),
-        "wasi:filesystem/preopens" => Some(wasi_filesystem_preopens_from_env(env)),
-        "wasi:filesystem/types" => Some(wasi_filesystem_types()),
+        "wasi:filesystem/preopens" => Some(match fs_table {
+            Some(t) => wasi_filesystem_preopens_with_table(env, t.clone()),
+            None => wasi_filesystem_preopens_from_env(env),
+        }),
+        "wasi:filesystem/types" => Some(match fs_table {
+            Some(t) => wasi_filesystem_types_with_table(t.clone()),
+            None => wasi_filesystem_types(),
+        }),
         "wasi:sockets/instance-network" => Some(wasi_sockets_instance_network()),
         "wasi:sockets/tcp-create-socket" => Some(wasi_sockets_tcp_create_socket()),
         "wasi:sockets/udp-create-socket" => Some(wasi_sockets_udp_create_socket()),
@@ -2464,6 +3244,7 @@ pub fn default_wasi_import_for(
         "wasi:sockets/tcp" => Some(wasi_sockets_tcp()),
         "wasi:sockets/udp" => Some(wasi_sockets_udp()),
         "wasi:http/outgoing-handler" => Some(wasi_http_outgoing_handler()),
+        "wasi:http/types" => Some(wasi_http_types()),
         "wasi:io/poll" => Some(wasi_io_poll()),
         _ => None,
     }
@@ -3525,12 +4306,87 @@ mod tests {
         assert!(err.to_string().contains("expected list"));
     }
 
-    // ---- wasi:filesystem/types (Slice 11) ----
+    // ---- wasi:filesystem/types (Slice 17 real I/O) ----
+
+    /// Test ctx that treats Value::Resource.handle_id (low 32) as
+    /// the rep and mints fresh Resource values whose handle_id
+    /// low-32 = the requested rep. Slice 17 fs tests need both
+    /// operations: `arg_rep` reads rep from Resource, `open-at` /
+    /// `read-directory` mint new handles for child descriptors +
+    /// directory-entry-streams.
+    struct FsCtx {
+        last_minted: std::cell::RefCell<Option<(String, String, u32)>>,
+    }
+    impl FsCtx {
+        fn new() -> Self {
+            Self {
+                last_minted: std::cell::RefCell::new(None),
+            }
+        }
+    }
+    impl wasmos_runtime_api::host_imports::HostCallCtxImpl for FsCtx {
+        fn new_host_resource(
+            &mut self,
+            interface: &str,
+            resource_name: &str,
+            rep: u32,
+        ) -> RuntimeResult<Value> {
+            *self.last_minted.borrow_mut() =
+                Some((interface.to_string(), resource_name.to_string(), rep));
+            Ok(Value::Resource {
+                store_id: 1,
+                handle_id: u64::from(rep),
+            })
+        }
+        fn resource_rep(&mut self, value: &Value) -> RuntimeResult<u32> {
+            match value {
+                Value::Resource { handle_id, .. } => {
+                    #[allow(clippy::cast_possible_truncation)]
+                    Ok((*handle_id & 0xFFFF_FFFF) as u32)
+                }
+                other => Err(RuntimeError::msg(format!(
+                    "FsCtx: expected Resource, got {other:?}"
+                ))),
+            }
+        }
+    }
+
+    /// Drive a HostCall against an [`FsCtx`]. Returns just the
+    /// call result — most tests don't need the last-minted triple.
+    fn call_with_fs_ctx<H: HostCall>(
+        host: &H,
+        method: &str,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        use tokio::runtime::Builder;
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        let mut backing = FsCtx::new();
+        rt.block_on(async {
+            let mut ctx = HostCallContext::new(&mut backing);
+            host.call(&mut ctx, method, args).await
+        })
+    }
+
+    /// Build a FsTable pre-seeded with one preopen at rep 0
+    /// pointing at a temp directory. Returns (table, tempdir).
+    /// tempdir must be kept alive until the test ends —
+    /// dropping it deletes the directory.
+    fn seeded_fs_table() -> (FsTable, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let env = WasiEnvironment::sandboxed().with_preopen(
+            wasmos_runtime_api::wasi::Preopen::read_write(
+                dir.path().to_path_buf(),
+                "/mnt",
+            ),
+        );
+        (FsTable::from_wasi_env(&env), dir)
+    }
 
     #[test]
-    fn filesystem_types_descriptor_get_type_returns_directory_ok() {
-        let host = WasiFilesystemTypesHost;
-        let result = call_generic(
+    fn filesystem_types_descriptor_get_type_from_preopen_returns_directory() {
+        let (table, _dir) = seeded_fs_table();
+        let host = WasiFilesystemTypesHost::with_table(table);
+        let result = call_with_fs_ctx(
             &host,
             "[method]descriptor.get-type",
             vec![Value::Resource {
@@ -3549,9 +4405,32 @@ mod tests {
     }
 
     #[test]
-    fn filesystem_types_descriptor_stat_returns_canned_record() {
-        let host = WasiFilesystemTypesHost;
-        let result = call_generic(
+    fn filesystem_types_descriptor_get_type_bad_descriptor_when_rep_unknown() {
+        let host = WasiFilesystemTypesHost::default();
+        let result = call_with_fs_ctx(
+            &host,
+            "[method]descriptor.get-type",
+            vec![Value::Resource {
+                store_id: 1,
+                handle_id: 999,
+            }],
+        )
+        .expect("get-type");
+        match &result[0] {
+            Value::Result(Err(Some(payload))) => match payload.as_ref() {
+                Value::Enum(s) => assert_eq!(s, "bad-descriptor"),
+                other => panic!("expected Enum, got {other:?}"),
+            },
+            other => panic!("expected Err(Some(Enum)), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn filesystem_types_descriptor_stat_returns_real_metadata() {
+        let (table, dir) = seeded_fs_table();
+        std::fs::write(dir.path().join("hello.txt"), b"hi").unwrap();
+        let host = WasiFilesystemTypesHost::with_table(table);
+        let result = call_with_fs_ctx(
             &host,
             "[method]descriptor.stat",
             vec![Value::Resource {
@@ -3565,7 +4444,8 @@ mod tests {
                 Value::Record(fields) => {
                     assert_eq!(fields.len(), 6);
                     assert_eq!(fields[0].0, "type");
-                    assert_eq!(fields[1].0, "link-count");
+                    // Preopen is a directory.
+                    assert!(matches!(&fields[0].1, Value::Enum(s) if s == "directory"));
                 }
                 other => panic!("expected Record, got {other:?}"),
             },
@@ -3574,9 +4454,10 @@ mod tests {
     }
 
     #[test]
-    fn filesystem_types_descriptor_get_flags_returns_empty_flags() {
-        let host = WasiFilesystemTypesHost;
-        let result = call_generic(
+    fn filesystem_types_descriptor_get_flags_read_write_for_rw_preopen() {
+        let (table, _dir) = seeded_fs_table();
+        let host = WasiFilesystemTypesHost::with_table(table);
+        let result = call_with_fs_ctx(
             &host,
             "[method]descriptor.get-flags",
             vec![Value::Resource {
@@ -3587,7 +4468,11 @@ mod tests {
         .expect("get-flags");
         match &result[0] {
             Value::Result(Ok(Some(payload))) => match payload.as_ref() {
-                Value::Flags(fs) => assert!(fs.is_empty()),
+                Value::Flags(fs) => {
+                    // R/W preopen: read + write + mutate-directory.
+                    assert!(fs.iter().any(|f| f == "read"));
+                    assert!(fs.iter().any(|f| f == "write"));
+                }
                 other => panic!("expected Flags, got {other:?}"),
             },
             other => panic!("expected Ok(Some(Flags)), got {other:?}"),
@@ -3595,9 +4480,10 @@ mod tests {
     }
 
     #[test]
-    fn filesystem_types_descriptor_metadata_hash_returns_canned_record() {
-        let host = WasiFilesystemTypesHost;
-        let result = call_generic(
+    fn filesystem_types_descriptor_metadata_hash_returns_record() {
+        let (table, _dir) = seeded_fs_table();
+        let host = WasiFilesystemTypesHost::with_table(table);
+        let result = call_with_fs_ctx(
             &host,
             "[method]descriptor.metadata-hash",
             vec![Value::Resource {
@@ -3621,8 +4507,8 @@ mod tests {
 
     #[test]
     fn filesystem_types_descriptor_sync_returns_ok_unit() {
-        let host = WasiFilesystemTypesHost;
-        let result = call_generic(
+        let host = WasiFilesystemTypesHost::default();
+        let result = call_with_fs_ctx(
             &host,
             "[method]descriptor.sync",
             vec![Value::Resource {
@@ -3635,20 +4521,66 @@ mod tests {
     }
 
     #[test]
-    fn filesystem_types_descriptor_open_at_returns_not_permitted() {
-        let host = WasiFilesystemTypesHost;
-        let result = call_generic(
+    fn filesystem_types_descriptor_open_at_within_preopen_succeeds() {
+        let (table, dir) = seeded_fs_table();
+        std::fs::write(dir.path().join("hello.txt"), b"hi").unwrap();
+        let host = WasiFilesystemTypesHost::with_table(table);
+        let result = call_with_fs_ctx(
             &host,
             "[method]descriptor.open-at",
-            vec![Value::Resource {
-                store_id: 1,
-                handle_id: 0,
-            }],
+            vec![
+                // self
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: 0,
+                },
+                // path-flags
+                Value::Flags(vec![]),
+                // path
+                Value::String("hello.txt".to_string()),
+                // open-flags
+                Value::Flags(vec![]),
+                // descriptor-flags
+                Value::Flags(vec![]),
+            ],
+        )
+        .expect("open-at");
+        match &result[0] {
+            Value::Result(Ok(Some(payload))) => match payload.as_ref() {
+                Value::Resource { .. } => {}
+                other => panic!("expected Resource in Ok, got {other:?}"),
+            },
+            other => panic!("expected Ok(Some(Resource)), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn filesystem_types_descriptor_open_at_escape_rejected() {
+        let (table, _dir) = seeded_fs_table();
+        let host = WasiFilesystemTypesHost::with_table(table);
+        let result = call_with_fs_ctx(
+            &host,
+            "[method]descriptor.open-at",
+            vec![
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: 0,
+                },
+                Value::Flags(vec![]),
+                Value::String("../../etc/passwd".to_string()),
+                Value::Flags(vec![]),
+                Value::Flags(vec![]),
+            ],
         )
         .expect("open-at");
         match &result[0] {
             Value::Result(Err(Some(payload))) => match payload.as_ref() {
-                Value::Enum(s) => assert_eq!(s, "not-permitted"),
+                Value::Enum(s) => {
+                    assert!(
+                        s == "not-permitted" || s == "no-entry",
+                        "expected escape rejection, got {s:?}"
+                    );
+                }
                 other => panic!("expected Enum, got {other:?}"),
             },
             other => panic!("expected Err(Some(Enum)), got {other:?}"),
@@ -3656,9 +4588,12 @@ mod tests {
     }
 
     #[test]
-    fn filesystem_types_read_directory_returns_not_permitted() {
-        let host = WasiFilesystemTypesHost;
-        let result = call_generic(
+    fn filesystem_types_read_directory_returns_stream_with_entries() {
+        let (table, dir) = seeded_fs_table();
+        std::fs::write(dir.path().join("a.txt"), b"a").unwrap();
+        std::fs::write(dir.path().join("b.txt"), b"b").unwrap();
+        let host = WasiFilesystemTypesHost::with_table(table);
+        let stream_result = call_with_fs_ctx(
             &host,
             "[method]descriptor.read-directory",
             vec![Value::Resource {
@@ -3667,19 +4602,126 @@ mod tests {
             }],
         )
         .expect("read-directory");
-        match &result[0] {
-            Value::Result(Err(Some(payload))) => match payload.as_ref() {
-                Value::Enum(s) => assert_eq!(s, "not-permitted"),
-                other => panic!("expected Enum, got {other:?}"),
+        let stream_rep = match &stream_result[0] {
+            Value::Result(Ok(Some(payload))) => match payload.as_ref() {
+                Value::Resource { handle_id, .. } => {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let rep = (*handle_id & 0xFFFF_FFFF) as u32;
+                    assert!(rep >= DES_REP_BASE);
+                    rep
+                }
+                other => panic!("expected Resource, got {other:?}"),
             },
-            other => panic!("expected Err(Some(Enum)), got {other:?}"),
+            other => panic!("expected Ok(Some(Resource)), got {other:?}"),
+        };
+        // Pop two entries via read-directory-entry.
+        let entry_result = call_with_fs_ctx(
+            &host,
+            "[method]directory-entry-stream.read-directory-entry",
+            vec![Value::Resource {
+                store_id: 1,
+                handle_id: u64::from(stream_rep),
+            }],
+        )
+        .expect("first entry");
+        match &entry_result[0] {
+            Value::Result(Ok(Some(payload))) => match payload.as_ref() {
+                Value::Option(Some(_)) => {}
+                other => panic!("expected Some(entry), got {other:?}"),
+            },
+            other => panic!("expected Ok(Some(...)), got {other:?}"),
         }
     }
 
     #[test]
+    fn filesystem_types_descriptor_read_and_write_roundtrip() {
+        let (table, dir) = seeded_fs_table();
+        let file_path = dir.path().join("data.bin");
+        std::fs::write(&file_path, b"hello world").unwrap();
+        let host = WasiFilesystemTypesHost::with_table(table);
+        // Open child descriptor.
+        let open_result = call_with_fs_ctx(
+            &host,
+            "[method]descriptor.open-at",
+            vec![
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: 0,
+                },
+                Value::Flags(vec![]),
+                Value::String("data.bin".to_string()),
+                Value::Flags(vec![]),
+                Value::Flags(vec![]),
+            ],
+        )
+        .expect("open-at");
+        let child_rep = match &open_result[0] {
+            Value::Result(Ok(Some(payload))) => match payload.as_ref() {
+                Value::Resource { handle_id, .. } => {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let r = (*handle_id & 0xFFFF_FFFF) as u32;
+                    r
+                }
+                other => panic!("expected Resource, got {other:?}"),
+            },
+            other => panic!("expected Ok(Some(Resource)), got {other:?}"),
+        };
+        // Read 5 bytes at offset 0.
+        let read_result = call_with_fs_ctx(
+            &host,
+            "[method]descriptor.read",
+            vec![
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: u64::from(child_rep),
+                },
+                Value::U64(5),
+                Value::U64(0),
+            ],
+        )
+        .expect("read");
+        match &read_result[0] {
+            Value::Result(Ok(Some(payload))) => match payload.as_ref() {
+                Value::Tuple(fields) => {
+                    assert_eq!(fields.len(), 2);
+                    match &fields[0] {
+                        Value::Bytes(b) => assert_eq!(&b[..], b"hello"),
+                        other => panic!("expected Bytes, got {other:?}"),
+                    }
+                }
+                other => panic!("expected Tuple, got {other:?}"),
+            },
+            other => panic!("expected Ok(Some(...)), got {other:?}"),
+        }
+        // Write "YYY" at offset 6 → "hello YYYld".
+        let write_result = call_with_fs_ctx(
+            &host,
+            "[method]descriptor.write",
+            vec![
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: u64::from(child_rep),
+                },
+                Value::Bytes(Bytes::from_static(b"YYY")),
+                Value::U64(6),
+            ],
+        )
+        .expect("write");
+        match &write_result[0] {
+            Value::Result(Ok(Some(payload))) => match payload.as_ref() {
+                Value::U64(n) => assert_eq!(*n, 3),
+                other => panic!("expected U64, got {other:?}"),
+            },
+            other => panic!("expected Ok(Some(U64)), got {other:?}"),
+        }
+        let contents = std::fs::read(&file_path).unwrap();
+        assert_eq!(&contents, b"hello YYYld");
+    }
+
+    #[test]
     fn filesystem_types_filesystem_error_code_returns_none() {
-        let host = WasiFilesystemTypesHost;
-        let result = call_generic(
+        let host = WasiFilesystemTypesHost::default();
+        let result = call_with_fs_ctx(
             &host,
             "filesystem-error-code",
             vec![Value::Resource {
@@ -4033,13 +5075,22 @@ mod tests {
     #[test]
     fn default_wasi_import_for_returns_none_for_unimplemented_wasi() {
         let env = WasiEnvironment::sandboxed();
-        // Not yet natively implemented — larger surfaces beyond
-        // Slices 2/3/4/6/11/12/13/20.
-        assert!(default_wasi_import_for("wasi:http/types@0.2.6", &env).is_none());
+        // Not yet natively implemented — arbitrarily-named
+        // sub-interfaces outside the preview2 set fall through.
+        assert!(default_wasi_import_for("wasi:foo/bar@0.2.6", &env).is_none());
         assert!(
             default_wasi_import_for("wasi:sockets/tcp-create-socket@0.2.6", &env).is_some(),
             "sockets/tcp-create-socket is wired since Slice 12"
         );
+    }
+
+    #[test]
+    fn default_wasi_import_for_http_types_wired() {
+        // Slice 19 (2026-09-27) — wasi:http/types moves from
+        // trap-stub to a fields-empty-state skeleton.
+        let env = WasiEnvironment::sandboxed();
+        assert!(default_wasi_import_for("wasi:http/types@0.2.6", &env).is_some());
+        assert!(default_wasi_import_for("wasi:http/types@0.2.0", &env).is_some());
     }
 
     #[test]
@@ -4148,5 +5199,197 @@ mod tests {
         let u64_result = call_generic(&host, "get-insecure-random-u64", vec![])
             .expect("insecure u64");
         assert!(matches!(u64_result[0], Value::U64(_)));
+    }
+
+    // ---- wasi:http/types (Slice 19) ----
+
+    #[test]
+    fn http_types_fields_constructor_mints_via_ctx() {
+        let host = WasiHttpTypesHost;
+        let canned = Value::Resource {
+            store_id: 1,
+            handle_id: 0xAB,
+        };
+        let (result, last) =
+            call_with_minting_ctx(&host, canned.clone(), "[constructor]fields", vec![]);
+        let out = result.expect("[constructor]fields");
+        assert_eq!(out[0], canned);
+        let (iface, res, rep) = last.expect("ctx recorded a call");
+        assert_eq!(iface, "wasi:http/types");
+        assert_eq!(res, "fields");
+        assert_eq!(rep, HTTP_FIELDS_SINGLETON_REP);
+    }
+
+    #[test]
+    fn http_types_fields_from_list_returns_ok_with_fields() {
+        let host = WasiHttpTypesHost;
+        let canned = Value::Resource {
+            store_id: 2,
+            handle_id: 0xCD,
+        };
+        let (result, _last) = call_with_minting_ctx(
+            &host,
+            canned.clone(),
+            "[static]fields.from-list",
+            vec![Value::List(vec![])],
+        );
+        let out = result.expect("fields.from-list");
+        match &out[0] {
+            Value::Result(Ok(Some(payload))) => {
+                assert_eq!(payload.as_ref(), &canned);
+            }
+            other => panic!("expected Ok(Some(canned)), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn http_types_fields_get_returns_empty_list() {
+        let host = WasiHttpTypesHost;
+        let result = call_generic(
+            &host,
+            "[method]fields.get",
+            vec![
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: 0,
+                },
+                Value::String("content-type".to_string()),
+            ],
+        )
+        .expect("fields.get");
+        match &result[0] {
+            Value::List(items) => assert!(items.is_empty()),
+            other => panic!("expected List, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn http_types_fields_has_returns_false() {
+        let host = WasiHttpTypesHost;
+        let result = call_generic(
+            &host,
+            "[method]fields.has",
+            vec![
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: 0,
+                },
+                Value::String("host".to_string()),
+            ],
+        )
+        .expect("fields.has");
+        assert_eq!(result[0], Value::Bool(false));
+    }
+
+    #[test]
+    fn http_types_fields_set_returns_ok() {
+        let host = WasiHttpTypesHost;
+        let result = call_generic(
+            &host,
+            "[method]fields.set",
+            vec![
+                Value::Resource {
+                    store_id: 1,
+                    handle_id: 0,
+                },
+                Value::String("x-hdr".to_string()),
+                Value::List(vec![]),
+            ],
+        )
+        .expect("fields.set");
+        assert!(matches!(&result[0], Value::Result(Ok(None))));
+    }
+
+    #[test]
+    fn http_types_fields_entries_returns_empty_list() {
+        let host = WasiHttpTypesHost;
+        let result = call_generic(
+            &host,
+            "[method]fields.entries",
+            vec![Value::Resource {
+                store_id: 1,
+                handle_id: 0,
+            }],
+        )
+        .expect("fields.entries");
+        match &result[0] {
+            Value::List(items) => assert!(items.is_empty()),
+            other => panic!("expected List, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn http_types_fields_clone_mints_new_handle() {
+        let host = WasiHttpTypesHost;
+        let canned = Value::Resource {
+            store_id: 1,
+            handle_id: 0xEF,
+        };
+        let (result, last) = call_with_minting_ctx(
+            &host,
+            canned.clone(),
+            "[method]fields.clone",
+            vec![Value::Resource {
+                store_id: 1,
+                handle_id: 0,
+            }],
+        );
+        let out = result.expect("fields.clone");
+        assert_eq!(out[0], canned);
+        let (iface, res, _rep) = last.expect("ctx recorded a call");
+        assert_eq!(iface, "wasi:http/types");
+        assert_eq!(res, "fields");
+    }
+
+    #[test]
+    fn http_types_outgoing_request_constructor_returns_internal_error() {
+        let host = WasiHttpTypesHost;
+        let result = call_generic(
+            &host,
+            "[constructor]outgoing-request",
+            vec![Value::Resource {
+                store_id: 1,
+                handle_id: 0,
+            }],
+        )
+        .expect("[constructor]outgoing-request");
+        match &result[0] {
+            Value::Result(Err(Some(payload))) => match payload.as_ref() {
+                Value::Variant {
+                    discriminant,
+                    payload: Some(inner),
+                } => {
+                    assert_eq!(discriminant, "internal-error");
+                    assert!(matches!(inner.as_ref(), Value::Option(None)));
+                }
+                other => panic!("expected Variant, got {other:?}"),
+            },
+            other => panic!("expected Err(Some(Variant)), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn http_types_outgoing_body_write_returns_internal_error() {
+        let host = WasiHttpTypesHost;
+        let result = call_generic(
+            &host,
+            "[method]outgoing-body.write",
+            vec![Value::Resource {
+                store_id: 1,
+                handle_id: 0,
+            }],
+        )
+        .expect("outgoing-body.write");
+        match &result[0] {
+            Value::Result(Err(Some(_))) => {}
+            other => panic!("expected Err(Some(_)), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn http_types_free_function_traps_as_unknown() {
+        let host = WasiHttpTypesHost;
+        let result = call_generic(&host, "not-a-real-method", vec![]);
+        assert!(result.is_err(), "unknown free-function name must trap");
     }
 }
