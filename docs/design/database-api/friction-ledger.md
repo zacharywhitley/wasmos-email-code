@@ -415,42 +415,36 @@ categories added only when an entry genuinely does not fit.
 - **Frequency:** 1 today; will recur for every cargo-component-
   produced component running through wamr-cm.
 - **Date filed:** 2026-09-26 evening (post-A1a Slice 3 landing).
-- **Status:** PARTIALLY CLOSED. Slice 1 (2026-09-26 evening):
-  landed `CallbackEntry::CrossModuleTrampoline` variant, wired
-  the shared native-symbol trampoline to route it via
-  `WamrEngine::call_cross_module_source`, and swapped the
-  original `UnsupportedFeature` return in
-  `HostEngine::instantiate` for a native-symbol install that
-  reads the source Sdk row's `FuncType` via
-  `ffi::reflection::function_type` and reserves a fresh callback
-  slot. Also publishes `ENGINE_TLS` around
-  `Instance::new_with_args` so trampoline-fires during
-  instantiation can reach the engine.
-  Slice 2 (still open — deeper than initially thought): the
-  trampoline now fires but `wasm_runtime_call_wasm` on the
-  source instance returns `!ok` with an empty exception.
-  Investigation surfaced a fundamental design gap: direct
-  cross-module `wasm_runtime_call_wasm` PRESERVES scalar arg
-  values verbatim but the classic composed-component shape
-  (cargo-component's wasi-preview1 adapter feeding libtpms)
-  passes MEMORY POINTERS between modules — pointers valid only
-  in the caller's linear memory, garbage in the callee's. Where
-  wasmtime's `Linker::alias` or a wac-composed static link can
-  fuse two modules into a shared memory space, the raw WAMR
-  embedder API has no equivalent. Real closure requires either
-  (a) routing back through wasmcm-runtime's canon.lift/lower
-  machinery to translate memory across the boundary, or (b)
-  driving the pointer-passing imports through wasmcm-runtime's
-  synthesised host trampolines end-to-end (avoiding the
-  cross-module CoreFunc path for pointer-carrying signatures).
-  Both require substantial upstream wasmcm-runtime cooperation;
-  keep Slice 2 open under this ledger entry as its own
-  investigation arc.
-  Note: Slice 1's plumbing (variant + trampoline routing +
-  ENGINE_TLS) remains correct and sufficient for scalar-only
-  cross-module CoreFunc bindings; the plumbing itself doesn't
-  need to be undone. Slice 2 addresses the memory-crossing
-  extension.
+- **Status:** SIDESTEPPED. Slice 1 (2026-09-26 evening) landed
+  `CallbackEntry::CrossModuleTrampoline` and its dispatch
+  routing. Slice 2 investigation surfaced that direct cross-
+  module `wasm_runtime_call_wasm` passes memory pointers
+  verbatim between WAMR module_insts with disjoint linear
+  memories, which is fundamentally broken for the classic
+  wasi-preview1-adapter → libtpms composition shape.
+  **Slice 3 (2026-09-26 evening) sidesteps the whole memory-
+  crossing problem** for the biggest concrete workload:
+  `HostEngine::instantiate` skips native-symbol registration
+  for imports whose module name is `wasi_snapshot_preview1`,
+  letting WAMR's own built-in libc-wasi (enabled at build via
+  `WAMR_BUILD_LIBC_WASI=1`, wired through
+  `Module::set_wasi_context` in the re-load path) resolve
+  those imports directly at LOAD time. This eliminates the
+  cross-module call chain for the preview1-adapter case
+  entirely — libtpms's `wasi_snapshot_preview1.*` imports
+  short-circuit to WAMR's native implementation, and the
+  wasi-preview1-adapter core module is effectively bypassed.
+  The vtpm-wasm smoke now clears instantiation and enters
+  actual guest execution (surfacing an `unreachable` trap in
+  libtpms's own code — that's a NEW class of gap, unrelated to
+  the cross-module wiring).
+  What the Slice-1 CrossModuleTrampoline plumbing still
+  handles: `ExternBinding::CoreFunc(Sdk)` bindings whose
+  source is NOT `wasi_snapshot_preview1` — a hypothetical
+  scalar-only cross-module composition still uses the
+  trampoline. But the classic pointer-carrying preview1 case
+  is now out-of-band, and that's the case every
+  cargo-component-produced component actually hits.
   which passes `heap_size = 64 * 1024` (exactly 1 wasm page) to
   `wasm_runtime_instantiate`. WAMR allocates that heap INSIDE
   the app's linear memory; when the guest's declared initial

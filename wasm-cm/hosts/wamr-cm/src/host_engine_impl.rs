@@ -317,6 +317,26 @@ impl HostEngine for WamrEngine {
                 let ExternBinding::CoreFunc(fh) = &imp.binding else {
                     continue;
                 };
+                // Skip `wasi_snapshot_preview1` imports — WAMR's own
+                // built-in libc-wasi (enabled via `WAMR_BUILD_LIBC_WASI=1`
+                // in the wamr-sys build; wired through
+                // `Module::set_wasi_context` in the re-load path
+                // below) resolves those at LOAD time directly. If we
+                // installed our own CrossModuleTrampoline native
+                // symbol for `wasi_snapshot_preview1.*`, WAMR would
+                // pick our stub over its libc-wasi implementation,
+                // then the trampoline would fail because
+                // `wasm_runtime_call_wasm` mid-instantiation across
+                // instances is not supported (see friction-ledger
+                // entry "wamr-cm-host doesn't wire cross-module
+                // CoreFunc imports"). The correct trade — recognized
+                // 2026-09-26 while debugging the vtpm-wasm smoke — is
+                // to let WAMR handle preview1 natively and rely on
+                // WASI-preview2 imports being routed through
+                // wasmcm-runtime's HostCallbackDispatch as normal.
+                if imp.key.module == "wasi_snapshot_preview1" {
+                    continue;
+                }
                 // The FuncHandle usually came from `create_host_func`
                 // on THIS engine (funcs-table row = Callback{slot}).
                 // A second, wider case (2026-09-26 cross-module fix):
