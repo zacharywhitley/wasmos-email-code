@@ -108,6 +108,12 @@ mod sdk;
 /// wasmos-runtime-browser` without needing wasm-pack.
 mod codec;
 
+/// Path B 3.9 Option 1 (2026-09-27) — Value ↔ ComponentValue
+/// converter, bridging `wasmos_runtime_api::Value` (runtime-API
+/// surface) with `wasmcm_canonical::ComponentValue` (canonical-
+/// ABI machinery). Compiled unconditionally; runs on native.
+mod value_convert;
+
 // Slice 3.9(a) (2026-09-27) — implement the codec's
 // `GuestMemory` trait for `SharedDriver`. `driver.alloc`
 // requests dispatch scratch; `write_guest_bytes` copies into

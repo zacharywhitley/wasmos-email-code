@@ -77,6 +77,19 @@ js-sys = { version = "0.3", optional = true }
 [dependencies.bytes]
 workspace = true
 
+# Path B 3.9 Option 1 (2026-09-27) — reuse the in-tree canonical
+# ABI. wasmcm-canonical is `no_std` with only `wasmcm-ir` +
+# `thiserror` as deps, so pulling it in is cheap. The codec
+# module's `value_convert` submodule bridges wasmos-runtime-api's
+# `Value` ↔ wasmcm-canonical's `ComponentValue`.
+[dependencies.wasmcm-canonical]
+path = "../../wasm-cm/crates/wasmcm-canonical"
+
+# Optional companion — wit-typed callers need `wasmcm-ir::PrimValType`
+# to describe expected signatures at lift/lower time.
+[dependencies.wasmcm-ir]
+path = "../../wasm-cm/crates/wasmcm-ir"
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }
 bytes = { workspace = true }
