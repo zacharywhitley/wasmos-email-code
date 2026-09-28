@@ -46,7 +46,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "hex",
- "sqlink-parsers",
+ "sqlink-bundle-parser-wasm",
  "wit-bindgen",
  "wit-bindgen-rt",
 ]
@@ -364,7 +364,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
-name = "sqlink-parsers"
+name = "sqlink-bundle-parser-wasm"
 version = "0.1.0"
 
 [[package]]

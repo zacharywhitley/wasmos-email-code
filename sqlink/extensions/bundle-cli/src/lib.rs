@@ -260,7 +260,7 @@ underlying set-hash row.";
     }
 
     fn sub_save(args: &[&str]) -> InvokeResult {
-        let parsed = match sqlink_parsers::bundle_cli_argv::parse_save(args) {
+        let parsed = match sqlink_bundle_parser_wasm::bundle_cli_argv::parse_save(args) {
             Ok(p) => p,
             Err(e) => return err(e),
         };
@@ -549,7 +549,7 @@ underlying set-hash row.";
     }
 
     fn sub_build(args: &[&str]) -> InvokeResult {
-        let parsed = match sqlink_parsers::bundle_cli_argv::parse_build(args) {
+        let parsed = match sqlink_bundle_parser_wasm::bundle_cli_argv::parse_build(args) {
             Ok(p) => p,
             Err(e) => return err(e),
         };
@@ -733,7 +733,7 @@ underlying set-hash row.";
     }
 
     fn sub_gc(args: &[&str]) -> InvokeResult {
-        let parsed = match sqlink_parsers::bundle_cli_argv::parse_gc(args) {
+        let parsed = match sqlink_bundle_parser_wasm::bundle_cli_argv::parse_gc(args) {
             Ok(p) => p,
             Err(e) => return err(e),
         };
@@ -756,7 +756,7 @@ underlying set-hash row.";
         ok()
     }
 
-    use sqlink_parsers::duration::parse_duration;
+    use sqlink_bundle_parser_wasm::duration::parse_duration;
 
     fn truncate(s: &str, n: usize) -> String {
         if s.len() <= n {

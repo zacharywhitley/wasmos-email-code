@@ -3419,6 +3419,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sqlink-bundle-parser-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "sqlink-cli-argv"
 version = "0.1.0"
 

@@ -1,0 +1,26 @@
+[package]
+name = "sqlink-bundle-parser-wasm"
+version = "0.1.0"
+edition = "2021"
+description = """
+Wasm-side parser for the `.bundle` dot-command argv grammar.
+
+Produces the record shapes defined by `sqlink:bundle-argv@0.1.0`
+(see `wasmos/sqlink/wit/bundle-argv.wit`). Sibling to the
+native-side implementation at `~/git/sqlink/sqlink-parsers::bundle_cli_argv`
++ `::duration`.
+
+Repository split (2026-09-28): wasm and native each own their
+parser; the WIT record shape is the shared contract. A future
+fuzz corpus (planned) runs `.bundle` argv strings through both
+implementations and asserts byte-identity on the WIT-typed
+output.
+
+`no_std + alloc only` so this crate is safe to depend on from
+any wasm extension (target `wasm32-wasip2`).
+"""
+license = "MIT"
+publish = false
+
+[lib]
+path = "src/lib.rs"

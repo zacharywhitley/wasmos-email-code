@@ -19,6 +19,10 @@ resolver = "2"
 members = [
     "cli",
     "sqlink-cli-argv",
+    # 2026-09-28: wasm-side fork of the .bundle argv/duration parsers.
+    # Shape contract at wit/bundle-argv.wit; native side is
+    # ~/git/sqlink/sqlink-parsers.
+    "crates/sqlink-bundle-parser-wasm",
     "extensions/json1",
     "extensions/csv",
     "extensions/math",

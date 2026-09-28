@@ -42,4 +42,11 @@ blake3 = { version = "1", default-features = false }
 hex = { version = "0.4", default-features = false, features = ["alloc"] }
 # no_std + alloc-only so it compiles for wasm32-wasip2; the
 # `load_args` module behind the std feature stays unbuilt here.
-sqlink-parsers = { path = "../../../../sqlink/sqlink-parsers", default-features = false }
+# 2026-09-28 wasmos-vs-standalone split: bundle-cli used to path-dep
+# `sqlink-parsers` from `~/git/sqlink/sqlink-parsers` (native repo).
+# That was the last cross-repo Rust dep in wasmos/sqlink; retired
+# in favour of the forked wasm-side parser here. Shape contract is
+# `sqlink:bundle-argv@0.1.0` (see wasmos/sqlink/wit/bundle-argv.wit);
+# the native `sqlink-parsers::bundle_cli_argv` produces the same
+# record shapes.
+sqlink-bundle-parser-wasm = { path = "../../crates/sqlink-bundle-parser-wasm" }

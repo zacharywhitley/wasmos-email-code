@@ -1,0 +1,54 @@
+package sqlink:bundle-argv@0.1.0;
+
+/// Shape contract for `.bundle` subcommand argv parsing.
+///
+/// The wasm side (`wasmos/sqlink/crates/sqlink-bundle-parser-wasm`)
+/// and the native side (`~/git/sqlink/sqlink-parsers::bundle_cli_argv`)
+/// each ship their own PARSER implementation. Both parsers must
+/// produce results equivalent to these WIT records — this is the
+/// only cross-boundary contract the .bundle grammar has after the
+/// 2026-09-28 wasmos-vs-standalone repo split.
+///
+/// **Drift check.** A shared fuzz corpus (planned) generates
+/// `.bundle` argv strings, runs them through both parsers, and
+/// compares the resulting records for byte-identity. A divergence
+/// there is a regression on one side.
+///
+/// This interface is TYPES ONLY — no functions. The parsers are
+/// pure Rust code on each side; consumers producing a `parsed`
+/// value read/write these fields directly. There's no runtime
+/// dispatch across a WIT boundary here.
+interface types {
+    /// Result of `.bundle save [--no-build] NAME`.
+    record save-args {
+        /// The bundle name (only positional). Non-empty per parser
+        /// contract; empty is rejected as an error at parse time.
+        name: string,
+        /// Whether `--no-build` was passed. Default false.
+        no-build: bool,
+    }
+
+    /// Result of `.bundle build NAME [--target TRIPLE]`.
+    record build-args {
+        /// The bundle name (only positional).
+        name: string,
+        /// The `--target TRIPLE` value if present. `none` when the
+        /// flag is absent.
+        target: option<string>,
+    }
+
+    /// Result of `.bundle gc [--keep N] [--older-than DURATION]`.
+    /// At least one of `keep-last` / `older-than` must be set;
+    /// both parsers reject an all-`none` payload at parse time.
+    record gc-args {
+        /// `--keep N` value. Non-negative; parser errors on
+        /// non-integer or negative input.
+        keep-last: option<u32>,
+        /// `--older-than DURATION` raw string (e.g. `"30d"`,
+        /// `"12h"`, `"86400s"`). Parsers keep the raw form
+        /// because the duration grammar is a separate contract
+        /// (`sqlink:duration` — TBD, currently in
+        /// `sqlink-parsers::duration` on both sides).
+        older-than: option<string>,
+    }
+}
