@@ -35,4 +35,8 @@ wasmos-oidc = { workspace = true }
 wasmos-tokens = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "macros"] }
+# Cross-crate composition test (design §33 full-stack discriminator).
+iam-types = { workspace = true }
+wasmos-authorization = { workspace = true }
+wasmos-identity = { workspace = true }
