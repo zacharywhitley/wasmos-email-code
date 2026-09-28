@@ -67,6 +67,7 @@ pub mod metadata;
 pub mod preemption;
 pub mod resolution;
 pub mod resource;
+pub mod resource_hierarchy;
 pub mod runtime;
 pub mod services;
 pub mod shared_memory;
@@ -83,6 +84,9 @@ pub use config::{CompileCacheConfig, CompileOptions, ExecutionLimits, RuntimeCon
 pub use authority::{AuthorityGraph, Delegator, GrantRecord, GrantSource};
 pub use context::{ExecutionContext, InstanceGrant, ServiceGrant};
 pub use resolution::{ResolutionBinding, ResolutionPlan};
+pub use resource_hierarchy::{
+    HierarchyEdge, HierarchyError, ResourceHierarchy, ResourceKey,
+};
 pub use spec::{ExecutionSpec, RuntimeExt};
 pub use core_imports::{
     CoreImportContext, CoreImportCtxImpl, CoreImportFn, CoreImports, StaticCoreImport,
