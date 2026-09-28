@@ -628,6 +628,10 @@ dependencies = [
 [[package]]
 name = "iam-types"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror",
+]
 
 [[package]]
 name = "icu_collections"
@@ -1780,6 +1784,7 @@ name = "wasmos-authorization"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "iam-types",
  "thiserror",
  "tokio",
 ]

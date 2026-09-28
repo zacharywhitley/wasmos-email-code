@@ -14,6 +14,17 @@ path = "src/lib.rs"
 [dependencies]
 async-trait = { workspace = true }
 thiserror = { workspace = true }
+# Slice B follow-on (2026-09-28): iam-types now carries the Rust
+# mirrors of the wasmos:identity/types WIT records. The
+# `AuthorizationRequest.subject` field re-exports `iam_types::Principal`
+# so consumers can share the same concrete shape across the identity
+# and authorization boundaries without a second definition.
+iam-types = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }
+# Integration tests use `iam_types::PrincipalKind` directly when
+# constructing test Principals. The regular `[dependencies]` entry
+# above satisfies the library; tests need their own reference to
+# name the type by its origin crate.
+iam-types = { workspace = true }

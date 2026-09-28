@@ -7,9 +7,21 @@ use wasmos_authorization::{
     ResourceReference,
 };
 
+/// Build a minimal `Principal` for tests. iam-types dropped the Default
+/// derive because `PrincipalKind` has no obvious default variant; tests
+/// pick `Service` explicitly.
+fn test_principal() -> Principal {
+    Principal {
+        id: "test-subject".into(),
+        kind: iam_types::PrincipalKind::Service,
+        display_name: None,
+        attributes: vec![],
+    }
+}
+
 fn sample_request(kind: &str) -> AuthorizationRequest {
     AuthorizationRequest::new(
-        Principal::default(),
+        test_principal(),
         Action::new("read"),
         ResourceReference::new(kind, "id-42"),
     )

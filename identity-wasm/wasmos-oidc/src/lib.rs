@@ -55,6 +55,9 @@ pub use pkce::{PkceChallenge, PkceChallengeMethod, PkceVerifier};
 pub mod dpop;
 pub use dpop::{normalize_htu, DpopEnvelope, DpopError, DpopKey};
 
+pub mod mtls;
+pub use mtls::{compute_x5t_s256, verify_x5t_s256, MtlsBinding};
+
 use std::hash::{Hash, Hasher};
 
 use async_trait::async_trait;

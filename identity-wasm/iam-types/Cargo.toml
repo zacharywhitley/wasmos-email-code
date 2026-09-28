@@ -12,3 +12,10 @@ description = "Shared host-side mirrors of the wasmos:identity/types WIT contrac
 path = "src/lib.rs"
 
 [dependencies]
+# Every type mirrors a WIT record / enum / variant. serde derives let
+# these types move across service boundaries (JSON audit trails, tokens,
+# storage) without a second definition, and `thiserror` gives the
+# `IamError` variant an idiomatic Rust error surface without pulling
+# any async / network deps into a plain types crate.
+serde = { workspace = true }
+thiserror = { workspace = true }

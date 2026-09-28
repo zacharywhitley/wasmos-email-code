@@ -9,6 +9,16 @@ use wasmos_authorization::{
     CapabilityDeriver, Decision, DeriveAdapter, DerivedCapabilities, Principal, ResourceReference,
 };
 
+/// Build a minimal `Principal` for tests. Matches `basic.rs`'s helper.
+fn test_principal() -> Principal {
+    Principal {
+        id: "test-subject".into(),
+        kind: iam_types::PrincipalKind::Service,
+        display_name: None,
+        attributes: vec![],
+    }
+}
+
 /// In-file deriver that always returns a fixed capability bundle.
 struct StaticDeriver {
     caps: DerivedCapabilities,
@@ -27,7 +37,7 @@ impl CapabilityDeriver for StaticDeriver {
 
 fn request(kind: &str, action: &str) -> AuthorizationRequest {
     AuthorizationRequest::new(
-        Principal::default(),
+        test_principal(),
         Action::new(action),
         ResourceReference::new(kind, "id-42"),
     )

@@ -72,19 +72,19 @@ use thiserror::Error;
 pub mod derive_adapter;
 pub use derive_adapter::{Capability, CapabilityDeriver, DeriveAdapter, DerivedCapabilities};
 
-/// A placeholder for the identity of the requesting principal.
+/// Re-export of the concrete principal shape from `iam-types`.
 ///
-/// `iam-types` is intentionally empty in Slice B.1; the concrete
-/// principal shape (mirroring the `wasmos:identity/types` WIT records)
-/// lands in a follow-on slice that concretises `iam-types`. Until then
-/// wasmos-authorization exposes an opaque marker type so downstream
-/// consumers can wire the trait shape without waiting for the
-/// concretisation.
+/// Mirrors the `wasmos:identity/types` WIT record. Slice B.1 shipped a
+/// placeholder here while `iam-types` was intentionally empty; the
+/// concretisation follow-on (2026-09-28) filled `iam-types` with the
+/// full Rust mirrors and this crate now consumes them.
 ///
-/// TODO(iam-types concretisation): replace this with a re-export of
-/// `iam_types::AuthenticatedPrincipal`.
-#[derive(Debug, Clone, Default)]
-pub struct Principal;
+/// Consumers that want the fuller `AuthenticatedPrincipal` (which
+/// carries authentication context + claims + authorities + evidence)
+/// pull it directly from `iam_types`; the authorization boundary
+/// takes the minimal `Principal` because §18 explicitly separates
+/// authorization from authentication.
+pub use iam_types::Principal;
 
 /// An opaque action name, e.g. "read", "delete", "sign-report".
 ///
