@@ -1,0 +1,8 @@
+# act config (nektos/act). Loaded automatically when act is invoked
+# from this repo. Choose an image with a reasonable rust toolchain to
+# cut cold-start install time; the CI workflow still `dtolnay/rust-toolchain`s
+# the specific version it wants.
+-P ubuntu-latest=catthehacker/ubuntu:full-latest
+# Skip Setting up runner status noise; use bind for a smaller image if you
+# don't want the full runtime.
+--container-architecture linux/amd64

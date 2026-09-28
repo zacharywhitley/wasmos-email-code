@@ -1,0 +1,25 @@
+[package]
+name = "s3-adapter"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.44"
+wit-bindgen-rt = { version = "0.44", features = ["bitflags"] }
+
+[package.metadata.component]
+package = "zerofs:s3-adapter"
+
+[package.metadata.component.target]
+path = "wit"
+world = "adapter"
+
+[package.metadata.component.target.dependencies]
+"component:s3-wasm" = { path = "wit/deps/s3-wasm" }
+"wasi:cli" = { path = "wit/deps/cli" }
+"zerofs:component" = { path = "wit/deps/zerofs" }

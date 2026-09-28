@@ -1,0 +1,48 @@
+[package]
+name = "guest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# The ZeroFS fork's fs-core library, built for wasm. Relative path assumes
+# ~/git/zerofs-wasm and ~/git/ZeroFS are siblings; see the top-level Cargo.toml
+# `[patch]` comment for the same layout note.
+zerofs = { path = "../../ZeroFS/zerofs" }
+wit-bindgen-rt = { version = "0.44", features = ["bitflags"] }
+# Current-thread runtime to drive ZeroFS's async ops; no net/io on wasm.
+tokio = { version = "1.49", default-features = false, features = ["rt", "macros", "time"] }
+bytes = "1.10"
+anyhow = "1"
+# For HostObjectStore: impl object_store::ObjectStore over the WIT import. Must
+# match the version ZeroFS/slatedb use so the trait objects unify.
+object_store = { version = "0.14.0", default-features = false }
+# For BatchGetRanges impl on HostObjectStore + fs_api's inline DbBuilder ->
+# with_batch_reader wire-up. Same git rev as ZeroFS/slatedb's wasm build
+# (redirected to the local wasm-patched fork by the workspace [patch]); on
+# wasm we take the `moka` cache instead of `foyer` (which pulls C zstd-sys +
+# background threads that don't compile for wasip2).
+slatedb = { git = "https://github.com/Barre/slatedb.git", rev = "9fd0ffa6fa9ce8f359dd55f57a15010efa717b3c", default-features = false, features = ["moka"] }
+async-trait = "0.1"
+futures = "0.3"
+chrono = "0.4"
+
+[package.metadata.component]
+package = "zerofs:component"
+
+[package.metadata.component.target]
+path = "wit"
+world = "zerofs-component"
+
+[package.metadata.component.target.dependencies]
+"wasi:io" = { path = "wit/deps/io.wit" }
+"wasi:clocks" = { path = "wit/deps/clocks.wit" }
+"wasi:filesystem" = { path = "wit/deps/filesystem.wit" }
+"wasi:cli" = { path = "wit/deps/cli.wit" }
+"wasi:random" = { path = "wit/deps/random.wit" }
+"tegmentum:aead-algorithm" = { path = "wit/deps/aead-algorithm" }
+"tegmentum:compression-algorithm" = { path = "wit/deps/compression-algorithm" }

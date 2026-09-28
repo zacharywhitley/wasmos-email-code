@@ -1,0 +1,7 @@
+/target
+Cargo.lock
+**/*.rs.bk
+/.claude/
+/.wrangler/
+# fs-mux composed fixture — rebuild via crates/fs-mux/tests/fixtures/README.md
+crates/fs-mux/tests/fixtures/composed.wasm

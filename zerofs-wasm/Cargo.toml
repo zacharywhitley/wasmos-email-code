@@ -1,0 +1,45 @@
+[workspace]
+resolver = "2"
+members = [
+    "guest",
+    "s3-adapter",
+    "stdfs-consumer",
+    "fshost-consumer",
+    "zerofs-host",
+    "zerofs-cli",
+    "crates/fs-mux",
+    "crates/backend-a-adapter",
+    "crates/backend-b-adapter",
+]
+
+# `cargo build` / `cargo test` at the root only touch the native crates. The
+# guest components are built explicitly with `cargo component build -p <name>
+# --target wasm32-wasip2`, since they only compile for wasm.
+default-members = ["zerofs-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0"
+repository = "https://github.com/zacharywhitley/zerofs-wasm"
+
+# The `guest` component depends on the ZeroFS fork, which pulls slatedb via
+# git. Redirect it to the local wasm-patched fork (this [patch] must live in
+# the workspace root actually being built; the fork's own [patch] is ignored
+# when zerofs is consumed as a path dependency).
+#
+# Layout assumption: this repo and the ZeroFS / slatedb forks are siblings
+# under a common parent directory (e.g. all under `~/git/`). Any consumer
+# who clones them elsewhere just needs to preserve that side-by-side layout.
+[patch."https://github.com/Barre/slatedb.git"]
+slatedb = { path = "../slatedb/slatedb" }
+slatedb-common = { path = "../slatedb/slatedb-common" }
+slatedb-txn-obj = { path = "../slatedb/slatedb-txn-obj" }
+
+# --- EXPERIMENT: size-reduction tuning (revert if not adopted) ---
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+opt-level = "z"
+panic = "abort"

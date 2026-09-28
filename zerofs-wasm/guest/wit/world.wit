@@ -1,0 +1,209 @@
+// M2b: the ZeroFS fs-core component. Imports a generic object-store interface
+// (path -> bytes) that the host (or, later, an s3-wasm adapter) satisfies, and
+// exports filesystem operations. The object-store shape mirrors the subset of
+// object_store::ObjectStore that ZeroFS + slatedb actually use.
+package zerofs:component@0.1.0;
+
+interface object-store {
+    /// Metadata about a stored object.
+    record object-meta {
+        location: string,
+        size: u64,
+        /// Last-modified time as Unix-epoch nanoseconds.
+        last-modified-ns: s64,
+        e-tag: option<string>,
+        version: option<string>,
+    }
+
+    /// Write preconditions, mirroring object_store::PutMode.
+    variant put-mode {
+        /// Unconditional overwrite.
+        overwrite,
+        /// Fail if the object already exists (If-None-Match: *).
+        create,
+        /// Fail unless the current object matches this e-tag/version.
+        update(precondition),
+    }
+    record precondition {
+        e-tag: option<string>,
+        version: option<string>,
+    }
+    record put-result {
+        e-tag: option<string>,
+        version: option<string>,
+    }
+
+    /// Error kinds, mapped to object_store::Error on the guest side.
+    variant store-error {
+        not-found(string),
+        already-exists(string),
+        precondition-failed(string),
+        not-modified(string),
+        not-implemented(string),
+        other(string),
+    }
+
+    /// Read a whole object.
+    get: func(path: string) -> result<list<u8>, store-error>;
+    /// Read `length` bytes starting at `offset`.
+    get-range: func(path: string, offset: u64, length: u64) -> result<list<u8>, store-error>;
+    /// Object metadata without the body.
+    head: func(path: string) -> result<object-meta, store-error>;
+    /// Write an object under the given precondition.
+    put: func(path: string, data: list<u8>, mode: put-mode) -> result<put-result, store-error>;
+    /// Delete an object (succeeds even if absent, matching object_store).
+    delete: func(path: string) -> result<_, store-error>;
+    /// List every object whose key starts with `prefix` (recursive, no delimiter).
+    list-objects: func(prefix: option<string>) -> result<list<object-meta>, store-error>;
+    /// Copy an object, overwriting the destination.
+    copy: func(source: string, dest: string) -> result<_, store-error>;
+    /// Copy only if the destination does not already exist.
+    copy-if-not-exists: func(source: string, dest: string) -> result<_, store-error>;
+
+    // ---- Batch ops ---------------------------------------------------------
+    //
+    // One WIT round-trip for N underlying object-store ops. The host fans them
+    // out concurrently (join_all over the native `object_store` trait), which
+    // is the only way for a single-fibered wasip2 guest to overlap store I/O
+    // -- every non-batch call above suspends the whole fiber for its duration.
+    //
+    // Results are POSITIONAL: `result[i]` corresponds to `input[i]`. Errors
+    // are per-item; one 404 does NOT poison the batch (semantics match the
+    // native `join_all`/`buffer_unordered` shape slatedb + ZeroFS already
+    // expect). No cross-item ordering guarantee -- concurrent submissions.
+    // Two writes to the same key inside one call are UB (caller must not).
+
+    /// Batch `get`. Positional. Partial-failure.
+    get-many: func(paths: list<string>) -> list<result<list<u8>, store-error>>;
+
+    /// One item of a batch ranged-get.
+    record get-range-req {
+        path: string,
+        offset: u64,
+        length: u64,
+    }
+    /// Batch `get-range`. Positional. Partial-failure.
+    get-range-many: func(reqs: list<get-range-req>)
+        -> list<result<list<u8>, store-error>>;
+
+    /// Batch `head`. Positional. Partial-failure.
+    head-many: func(paths: list<string>) -> list<result<object-meta, store-error>>;
+
+    /// One item of a batch put (per-item mode: overwrite / create / update).
+    record put-req {
+        path: string,
+        data: list<u8>,
+        mode: put-mode,
+    }
+    /// Batch `put`. Positional. Partial-failure.
+    put-many: func(reqs: list<put-req>) -> list<result<put-result, store-error>>;
+
+    /// Batch `delete`. Positional. Absent items succeed (matches `delete`).
+    delete-many: func(paths: list<string>) -> list<result<_, store-error>>;
+
+    /// Batch `list-objects`: run N listings concurrently on the host, one per
+    /// input prefix. Each entry is that prefix's fully-materialized listing
+    /// (drained from the underlying object-store stream). Positional, per-item
+    /// errors. Wraps ZeroFS's segment-store fan-out over its 256 shard
+    /// prefixes into one WIT hop.
+    list-many: func(prefixes: list<option<string>>)
+        -> list<result<list<object-meta>, store-error>>;
+}
+
+world zerofs-component {
+    import object-store;
+
+    /// AEAD side-channel (Track 3A): a WIT-imported cipher-provider takes
+    /// over frame seal/open on wasm when a caller wires it in via
+    /// `FrameCodec::with_wasm_aead`. The component composed as the plug must
+    /// export XChaCha20-Poly1305 for wire-format compatibility with data
+    /// written natively -- typically `xchacha20poly1305-wasm`. When no plug
+    /// is composed, the guest falls back to the in-process
+    /// `chacha20poly1305` crate (already built into the wasm binary).
+    import tegmentum:aead-algorithm/cipher-provider@0.1.0;
+
+    /// Compression side-channel (Track 2): a WIT-imported compression-provider
+    /// takes over per-frame compress/decompress on wasm when wired in via
+    /// `FrameCodec::with_wasm_compressor`. The compose-time plug picks the
+    /// codec (deflate-wasm, lzma2-wasm, etc.). When no plug is composed, the
+    /// guest's built-in lz4_flex fallback is used (unchanged historical
+    /// on-disk format).
+    import tegmentum:compression-algorithm/compression-provider@0.1.0;
+
+    /// Names a ZeroFS type; proves the fs-core library is linked.
+    export version: func() -> string;
+
+    // Stateful, path-based filesystem API. `mount` constructs a ZeroFS (over the
+    // imported object store) and holds it, with its runtime, for the lifetime of
+    // the component instance, so writes persist across separate calls.
+    export mount: func() -> result<_, string>;
+    /// Create a directory (absolute path, parents must exist).
+    export make-dir: func(path: string) -> result<_, string>;
+    /// Create or overwrite a file with the given contents.
+    export write-file: func(path: string, data: list<u8>) -> result<_, string>;
+    /// Read a file's full contents.
+    export read-file: func(path: string) -> result<list<u8>, string>;
+    /// List the entry names in a directory.
+    export list-dir: func(path: string) -> result<list<string>, string>;
+    /// Durability barrier: flush pending writes so they survive process exit
+    /// (commits slatedb's memtable to the object store).
+    export sync: func() -> result<_, string>;
+
+    /// Diagnostic probe: enumerate every segment object (via ZeroFS's 256-shard
+    /// listing fan-out, which routes through `BatchObjectStore::list_many` when
+    /// a batch reader is registered). Returns the segment count. Used by
+    /// `zerofs bench` to exercise the list-many batch surface end-to-end.
+    export probe-list-segments: func() -> result<u32, string>;
+
+    // The WasmMachine goal: export the standard WASI filesystem interface backed
+    // by ZeroFS, so any wasip2 guest doing file I/O can be composed onto it. To
+    // make the descriptor's *-via-stream methods work, the component must OWN the
+    // wasi:io stream resources it returns, so it EXPORTS wasi:io/streams (+ error,
+    // poll) and implements input-stream/output-stream backed by ZeroFS.
+    export wasi:io/error@0.2.12;
+    export wasi:io/poll@0.2.12;
+    export wasi:io/streams@0.2.12;
+    import wasi:clocks/wall-clock@0.2.12;
+    export wasi:filesystem/types@0.2.12;
+    export wasi:filesystem/preopens@0.2.12;
+
+    // Full wasi virtualization for a std consumer.
+    //
+    // A Rust `std::fs` program (wasm32-wasip2) needs its ENTIRE wasi surface --
+    // stdio, args/env, exit, clocks, random, filesystem -- satisfied from a
+    // single, consistent set of resource types. In particular `wasi:cli/stdin`
+    // returns an `input-stream` and `wasi:filesystem` returns `input-stream`s
+    // too; the component model requires those to be the SAME resource type.
+    //
+    // Because this component OWNS (exports) `wasi:io/streams`, it must also own
+    // every interface that hands out streams/pollables to the consumer -- i.e.
+    // `wasi:cli/{stdin,stdout,stderr}` -- and, for a consistent instance graph,
+    // the rest of `wasi:cli`, `wasi:clocks`, and `wasi:random`. These exports are
+    // thin virtualizations: stdio wraps the host-imported stdio streams in our
+    // own exported stream resources; the others forward straight to the host.
+    //
+    // With these in place, `wac plug`-ing this component into a std consumer
+    // leaves only host-satisfiable imports (cli/clocks/random/io at the host's
+    // version, plus object-store), and the composed command validates.
+    import wasi:cli/stdin@0.2.12;
+    import wasi:cli/stdout@0.2.12;
+    import wasi:cli/stderr@0.2.12;
+    import wasi:cli/environment@0.2.12;
+    import wasi:cli/exit@0.2.12;
+    import wasi:clocks/monotonic-clock@0.2.12;
+    import wasi:random/random@0.2.12;
+
+    export wasi:cli/stdin@0.2.12;
+    export wasi:cli/stdout@0.2.12;
+    export wasi:cli/stderr@0.2.12;
+    export wasi:cli/environment@0.2.12;
+    export wasi:cli/exit@0.2.12;
+    export wasi:cli/terminal-input@0.2.12;
+    export wasi:cli/terminal-output@0.2.12;
+    export wasi:cli/terminal-stdin@0.2.12;
+    export wasi:cli/terminal-stdout@0.2.12;
+    export wasi:cli/terminal-stderr@0.2.12;
+    export wasi:clocks/wall-clock@0.2.12;
+    export wasi:clocks/monotonic-clock@0.2.12;
+    export wasi:random/random@0.2.12;
+}

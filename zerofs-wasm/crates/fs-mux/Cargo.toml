@@ -1,0 +1,38 @@
+[package]
+name = "fs-mux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Wasm-component, same shape as `guest/`: `cargo component build -p fs-mux
+# --target wasm32-wasip2` produces the mux component. Native `cargo check` on
+# this crate is a no-op skeleton (the mux logic is gated on target_arch =
+# "wasm32"; on native the crate exposes only the small provider-tag types the
+# unit tests exercise).
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44", features = ["bitflags"] }
+
+# Only pulled in by the integration test that drives the composed graph.
+# Pinned to the same wasmtime version already used by the zerofs-host stack
+# so the compile is a cache hit against the existing workspace build.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+wasmtime = "=47.0.2"
+wasmtime-wasi = "=47.0.2"
+anyhow = "1"
+tokio = { version = "1", features = ["rt", "macros"] }
+
+[package.metadata.component]
+package = "mux:fs"
+
+[package.metadata.component.target]
+path = "wit"
+world = "fs-mux"
+
+[package.metadata.component.target.dependencies]
+"wasi:io" = { path = "wit/deps/io.wit" }
+"wasi:clocks" = { path = "wit/deps/clocks.wit" }
+"wasi:filesystem" = { path = "wit/deps/filesystem.wit" }

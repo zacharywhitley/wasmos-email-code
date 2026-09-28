@@ -1,0 +1,47 @@
+package tegmentum:aead-algorithm@0.1.0;
+
+/// Low-level AEAD (authenticated encryption with associated data) interface —
+/// the symmetric-encryption complement to tegmentum:crypto-hash-algorithm. A
+/// single AEAD cipher (AES-GCM, ChaCha20-Poly1305, ...) per component; the
+/// building blocks fronted by the aead multiplexer. Stateless: keys and nonces
+/// are passed per call, so there is no resource.
+interface cipher-provider {
+    /// Information about an AEAD cipher.
+    record cipher-info {
+        /// Cipher name, e.g. "aes256gcm", "chacha20poly1305".
+        name: string,
+        version: string,
+        /// Required key length in bytes.
+        key-size: u32,
+        /// Required nonce length in bytes.
+        nonce-size: u32,
+        /// Authentication tag length in bytes (appended to the ciphertext).
+        tag-size: u32,
+    }
+
+    /// Authenticated encryption. Returns ciphertext with the tag appended.
+    /// Errors on an invalid key or nonce length.
+    seal: func(
+        key: list<u8>,
+        nonce: list<u8>,
+        aad: list<u8>,
+        plaintext: list<u8>,
+    ) -> result<list<u8>, string>;
+
+    /// Authenticated decryption of ciphertext-with-tag. Errors on an invalid
+    /// key/nonce length or on authentication failure (tampering).
+    open: func(
+        key: list<u8>,
+        nonce: list<u8>,
+        aad: list<u8>,
+        ciphertext: list<u8>,
+    ) -> result<list<u8>, string>;
+
+    /// Information about this cipher.
+    get-info: func() -> cipher-info;
+}
+
+/// World for AEAD cipher components (aes256gcm, chacha20poly1305, ...).
+world aead-algorithm {
+    export cipher-provider;
+}

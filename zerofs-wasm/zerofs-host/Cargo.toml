@@ -1,0 +1,62 @@
+[package]
+name = "zerofs-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Shared native-host library for driving the ZeroFS wasip2 component under
+# wasmtime. Bundles:
+#   * ONE `bindgen!` invocation for the zerofs-component world
+#   * HostState + WasiView boilerplate
+#   * The async ObjectStoreHost impl backed by the native `object_store` crate
+#   * An `ObjectStoreConfig` env-driven backend factory (in-memory or S3)
+#   * Wasmtime `Engine` / `Linker` builders wired for async_support
+#   * `native-zerofs` feature: a sync `ZfsHandle` (worker thread + tokio rt)
+#     that hosts NATIVE ZeroFS for consumers like v86-fs-host that expose a
+#     custom wasi:filesystem over it.
+
+[features]
+default = ["s3"]
+s3 = ["object_store/aws"]
+# Enables the native ZeroFS worker (`zfs_worker` module). Pulls in the ZeroFS
+# fork + a matching slatedb build. Off by default so the base library stays
+# lean for pure guest-driving consumers.
+native-zerofs = ["dep:zerofs", "dep:slatedb"]
+
+[dependencies]
+wasmtime = "=47.0.2"
+wasmtime-wasi = "=47.0.2"
+# The `add_to_linker_async` fn for the wasi:io subset -- needed by
+# `build_linker_with_ro_preopens` which composes wasi:filesystem out of our
+# custom shim + wasmtime-wasi's everything-else. wasmtime-wasi's own
+# `add_to_linker_async` bundles filesystem, so we build the linker piecewise.
+wasmtime-wasi-io = "=47.0.2"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
+anyhow = "1"
+object_store = { version = "0.14" }
+futures = "0.3"
+# Needed for `#[async_trait] impl ObjectStore` on our `WriteTrappingObjectStore`
+# wrapper -- object_store's `ObjectStore` trait itself uses `#[async_trait]`,
+# so downstream impls must too.
+async-trait = "0.1"
+# For `--preopen <kind>:<mount>:<uri>` uri parsing before handing to
+# `object_store::parse_url`.
+url = "2"
+# Native impl of the WIT `tegmentum:aead-algorithm/cipher-provider` import
+# the guest now uses. Same crate + algorithm ZeroFS uses natively, so
+# on-disk format is byte-identical whether the AEAD hop is served by this
+# host or by a wac-composed `xchacha20poly1305-wasm` plug.
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+# Native impl of the WIT `tegmentum:compression-algorithm/compression-provider`
+# import. Matches the historical wasm-guest on-disk format (lz4_flex with a
+# size prefix) so an already-populated store keeps roundtripping.
+lz4_flex = "0.11"
+# Native ZeroFS + slatedb (feature-gated). Version/rev matches v86-fs-host's
+# native mount path exactly so trait objects unify. Workspace `[patch]` at the
+# root redirects the git slatedb dep to the local wasm-patched fork.
+#
+# Relative path assumes side-by-side ~/git/zerofs-wasm and ~/git/ZeroFS
+# checkouts (same assumption the top-level Cargo.toml `[patch]` makes).
+zerofs = { path = "../../ZeroFS/zerofs", optional = true }
+slatedb = { git = "https://github.com/Barre/slatedb.git", rev = "9fd0ffa6fa9ce8f359dd55f57a15010efa717b3c", default-features = false, features = ["foyer"], optional = true }

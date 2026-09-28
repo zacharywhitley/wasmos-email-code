@@ -1,0 +1,58 @@
+package zerofs:component@0.1.0;
+
+interface object-store {
+    /// Metadata about a stored object.
+    record object-meta {
+        location: string,
+        size: u64,
+        /// Last-modified time as Unix-epoch nanoseconds.
+        last-modified-ns: s64,
+        e-tag: option<string>,
+        version: option<string>,
+    }
+
+    /// Write preconditions, mirroring object_store::PutMode.
+    variant put-mode {
+        /// Unconditional overwrite.
+        overwrite,
+        /// Fail if the object already exists (If-None-Match: *).
+        create,
+        /// Fail unless the current object matches this e-tag/version.
+        update(precondition),
+    }
+    record precondition {
+        e-tag: option<string>,
+        version: option<string>,
+    }
+    record put-result {
+        e-tag: option<string>,
+        version: option<string>,
+    }
+
+    /// Error kinds, mapped to object_store::Error on the guest side.
+    variant store-error {
+        not-found(string),
+        already-exists(string),
+        precondition-failed(string),
+        not-modified(string),
+        not-implemented(string),
+        other(string),
+    }
+
+    /// Read a whole object.
+    get: func(path: string) -> result<list<u8>, store-error>;
+    /// Read `length` bytes starting at `offset`.
+    get-range: func(path: string, offset: u64, length: u64) -> result<list<u8>, store-error>;
+    /// Object metadata without the body.
+    head: func(path: string) -> result<object-meta, store-error>;
+    /// Write an object under the given precondition.
+    put: func(path: string, data: list<u8>, mode: put-mode) -> result<put-result, store-error>;
+    /// Delete an object (succeeds even if absent, matching object_store).
+    delete: func(path: string) -> result<_, store-error>;
+    /// List every object whose key starts with `prefix` (recursive, no delimiter).
+    list-objects: func(prefix: option<string>) -> result<list<object-meta>, store-error>;
+    /// Copy an object, overwriting the destination.
+    copy: func(source: string, dest: string) -> result<_, store-error>;
+    /// Copy only if the destination does not already exist.
+    copy-if-not-exists: func(source: string, dest: string) -> result<_, store-error>;
+}

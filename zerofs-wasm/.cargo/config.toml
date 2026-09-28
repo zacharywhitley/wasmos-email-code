@@ -1,0 +1,7 @@
+# Native ZeroFS (consumed as a path dependency by `v86-fs-host`) uses tokio's
+# named-task `Builder` on non-wasm targets, which requires the `tokio_unstable`
+# cfg. ZeroFS's own `.cargo/config.toml` isn't applied when it's a path dep, so
+# set the flag here at the workspace root. It's a no-op for the wasm guest builds
+# (they take the `target_family = "wasm"` code path).
+[build]
+rustflags = ["--cfg", "tokio_unstable"]

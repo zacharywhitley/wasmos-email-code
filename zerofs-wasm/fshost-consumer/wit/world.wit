@@ -1,0 +1,19 @@
+// The fs+http consumer world. It reproduces v86's exact resource-sharing
+// constraint: the guest imports BOTH `wasi:filesystem` and `wasi:http`, which
+// share the `wasi:io/streams` `input-stream`/`output-stream` resource types.
+// `wac` composition cannot satisfy this when the filesystem provider owns
+// io/streams; only a host that owns io/streams (wasmtime-wasi) and ALSO provides
+// wasi:filesystem (over native ZeroFS) can. This component exports
+// `wasi:cli/run` and is driven by that host.
+package zerofs:fshost-consumer;
+
+world fshost-consumer {
+    // std::fs already pulls the wasi:filesystem + wasi:io + wasi:cli imports at
+    // the Rust std layer; declaring the http import here forces the world to
+    // import BOTH wasi:filesystem and wasi:http (sharing io/streams), which is
+    // exactly what blocks `wac` composition and what this host proves out.
+    import wasi:http/outgoing-handler@0.2.12;
+    import wasi:http/types@0.2.12;
+
+    export wasi:cli/run@0.2.12;
+}

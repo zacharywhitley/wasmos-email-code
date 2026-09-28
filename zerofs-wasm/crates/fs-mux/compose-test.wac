@@ -1,0 +1,46 @@
+// compose-test.wac -- composition recipe used by the fs-mux integration
+// smoke test (`crates/fs-mux/tests/routing.rs::end_to_end_smoke_two_backends`).
+//
+// Same shape as `compose.wac` but omits the downstream consumer -- the
+// smoke test drives the mux's wasi:filesystem export directly from
+// wasmtime, so the composed component only needs to re-export what the
+// mux exports.
+//
+// Inputs (produced by `cargo component build --target wasm32-wasip2`):
+//   mux:fs                    -> target/wasm32-wasip1/debug/fs_mux.wasm
+//   mux:backend-a-adapter     -> target/wasm32-wasip1/debug/backend_a_adapter.wasm
+//   mux:backend-b-adapter     -> target/wasm32-wasip1/debug/backend_b_adapter.wasm
+//
+// Usage (from repo root):
+//   wac compose crates/fs-mux/compose-test.wac \
+//     -d mux:fs=target/wasm32-wasip1/debug/fs_mux.wasm \
+//     -d mux:backend-a-adapter=target/wasm32-wasip1/debug/backend_a_adapter.wasm \
+//     -d mux:backend-b-adapter=target/wasm32-wasip1/debug/backend_b_adapter.wasm \
+//     -o crates/fs-mux/tests/fixtures/composed.wasm
+//
+// Result: a component that imports only host-satisfiable WASI (io,
+// filesystem, clocks, cli) and re-exports the mux's aggregated
+// wasi:filesystem/{types,preopens}. Both backend adapters share the same
+// host wasi:filesystem import; the mux surfaces backend-a's preopens as
+// /a/... and backend-b's as /b/....
+
+package mux:composed-test@0.1.0;
+
+// Instantiate both adapters. Their wasi:filesystem/{types,preopens} imports
+// are left unfulfilled at this level -- wac will merge them into the
+// composed component's own top-level imports.
+let a = new mux:backend-a-adapter { ... };
+let b = new mux:backend-b-adapter { ... };
+
+// Instantiate the mux, wiring each backend slot to the corresponding
+// adapter's export.
+let mux = new mux:fs {
+    "mux:fs/backend-a@0.1.0": a["mux:fs/backend-a@0.1.0"],
+    "mux:fs/backend-b@0.1.0": b["mux:fs/backend-b@0.1.0"],
+    ...,
+};
+
+// Surface the mux's aggregated wasi:filesystem back out as the composed
+// component's export. The smoke test binds these on the wasmtime side.
+export mux["wasi:filesystem/types@0.2.12"];
+export mux["wasi:filesystem/preopens@0.2.12"];

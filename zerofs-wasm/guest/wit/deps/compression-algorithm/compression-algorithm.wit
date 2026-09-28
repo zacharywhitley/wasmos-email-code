@@ -1,0 +1,155 @@
+package tegmentum:compression-algorithm@0.1.0;
+
+/// Low-level compression algorithm interface
+/// Implements specific compression algorithms like DEFLATE, BZIP2, ZSTD, LZMA, etc.
+///
+/// These are the building blocks used by archive formats (ZIP, TAR, 7Z).
+interface compression-provider {
+    /// Compression algorithm instance
+    resource compressor {
+        /// Create a new compressor with specified compression level
+        /// Level: 0 (no compression) to 9 (maximum compression)
+        constructor(level: u8);
+
+        /// Compress data
+        /// Returns compressed bytes
+        compress: func(input: list<u8>) -> result<list<u8>, error-code>;
+
+        /// Compress data incrementally (streaming)
+        /// Allows compression of data larger than memory
+        compress-chunk: func(
+            input: list<u8>,
+            is-final: bool
+        ) -> result<list<u8>, error-code>;
+
+        /// Reset the compressor state
+        reset: func();
+    }
+
+    /// Decompression algorithm instance
+    resource decompressor {
+        /// Create a new decompressor
+        constructor();
+
+        /// Decompress data
+        /// Returns decompressed bytes
+        decompress: func(input: list<u8>) -> result<list<u8>, error-code>;
+
+        /// Decompress data incrementally (streaming)
+        decompress-chunk: func(
+            input: list<u8>,
+            is-final: bool
+        ) -> result<list<u8>, error-code>;
+
+        /// Reset the decompressor state
+        reset: func();
+    }
+
+    /// Error codes for compression operations
+    enum error-code {
+        /// Invalid input data
+        invalid-input,
+        /// Corrupted compressed data
+        corrupted-data,
+        /// Buffer too small
+        buffer-too-small,
+        /// Unsupported compression level
+        invalid-level,
+        /// Internal compression error
+        compression-failed,
+        /// Internal decompression error
+        decompression-failed,
+    }
+
+    /// Get basic information about this compression algorithm
+    get-info: func() -> algorithm-info;
+
+    /// Get performance characteristics of this algorithm
+    get-performance-profile: func() -> performance-profile;
+
+    /// Get capabilities supported by this algorithm
+    get-capabilities: func() -> capabilities;
+
+    /// Information about a compression algorithm
+    record algorithm-info {
+        /// Algorithm name (e.g., "deflate", "bzip2", "zstd", "lzma")
+        name: string,
+        /// Algorithm version
+        version: string,
+        /// Minimum compression level supported
+        min-level: u8,
+        /// Maximum compression level supported
+        max-level: u8,
+        /// Default compression level
+        default-level: u8,
+        /// Whether streaming is supported
+        supports-streaming: bool,
+    }
+
+    /// Performance characteristics for algorithm selection
+    record performance-profile {
+        /// Compression speed (1-10, where 10 is fastest)
+        compression-speed: u8,
+        /// Decompression speed (1-10, where 10 is fastest)
+        decompression-speed: u8,
+        /// Compression ratio (1-10, where 10 is best compression)
+        compression-ratio: u8,
+        /// Typical memory usage during compression (in KB)
+        compression-memory-kb: u32,
+        /// Typical memory usage during decompression (in KB)
+        decompression-memory-kb: u32,
+    }
+
+    /// Algorithm capabilities and features
+    record capabilities {
+        /// Whether dictionary pre-loading is supported
+        supports-dictionary: bool,
+        /// Whether parallel compression is supported
+        supports-parallel: bool,
+        /// Maximum block size for optimal compression (in bytes, 0 = unlimited)
+        optimal-block-size: u64,
+        /// Recommended use cases for this algorithm
+        use-cases: list<use-case>,
+        /// Data types this algorithm works best with
+        best-for-data-types: list<data-type>,
+    }
+
+    /// Recommended use cases for compression algorithms
+    enum use-case {
+        /// General-purpose compression
+        general-purpose,
+        /// Network transfer (balance of speed and size)
+        network-transfer,
+        /// Long-term archival (prioritize compression ratio)
+        archival,
+        /// Backup storage
+        backup-storage,
+        /// Configuration files
+        config-files,
+        /// Real-time streaming
+        real-time-streaming,
+        /// Log file compression
+        log-files,
+    }
+
+    /// Data types that benefit from specific compression algorithms
+    enum data-type {
+        /// Plain text
+        text,
+        /// Structured data (JSON, XML, etc.)
+        structured-data,
+        /// Binary executable code
+        executable,
+        /// Multimedia (already compressed, may not benefit)
+        multimedia,
+        /// Repetitive data
+        repetitive,
+        /// Random data
+        random,
+    }
+}
+
+/// World for DEFLATE compression algorithm component
+world deflate-compression {
+    export compression-provider;
+}

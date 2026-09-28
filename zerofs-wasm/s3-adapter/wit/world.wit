@@ -1,0 +1,16 @@
+// s3-adapter: bridges ZeroFS's generic object-store interface onto the s3-wasm
+// component's s3-base interface. EXPORTS zerofs:component/object-store (the seam
+// ZeroFS imports), IMPORTS component:s3-wasm/s3-base (the real S3 client), and
+// reads its bucket/endpoint/credentials from the environment via wasi:cli.
+package zerofs:s3-adapter@0.1.0;
+
+world adapter {
+    // The S3 client component this adapter drives.
+    import component:s3-wasm/s3-base;
+
+    // Config (bucket, endpoint, region, credentials) is read from env vars.
+    import wasi:cli/environment@0.2.8;
+
+    // The interface ZeroFS imports; the adapter satisfies it.
+    export zerofs:component/object-store@0.1.0;
+}

@@ -1,0 +1,243 @@
+// fs-mux: a wasm-component that EXPORTS wasi:filesystem and IMPORTS it from N
+// named upstream providers (fixed N=2 in this landing: `backend-a`,
+// `backend-b`). At compose time each import is wired to a distinct provider
+// component; at runtime the mux aggregates preopens (prefixing each provider's
+// preopen paths with a mount point) and routes every descriptor operation to
+// the provider that owns that descriptor.
+//
+// # Why not import wasi:filesystem twice
+//
+// WIT does not permit importing the same interface at more than one name (each
+// import instance is identified by its fully-qualified interface name), so the
+// mux cannot literally `import wasi:filesystem/types` twice under different
+// aliases. Nor is there parametric-N-imports syntax today.
+//
+// The pragmatic workaround: declare TWO local interfaces (`backend-a` and
+// `backend-b`) that MIRROR the shape of the wasi:filesystem operations the mux
+// forwards. Both interfaces share the same `backend-types` interface for
+// records/enums/flags to avoid drift, but each carries its OWN `descriptor`
+// (and `directory-entry-stream`) resource -- that's what gives us two distinct
+// slots. At compose time you wire each backend slot to a `wasi:filesystem`
+// provider via a wac rename (see `compose.wac`).
+//
+// # Stream identity
+//
+// `descriptor.read-via-stream` returns a `wasi:io/streams.input-stream`. The
+// mux does NOT own its streams; it imports `wasi:io/streams` from the host and
+// so do the backends. Streams handed back from a backend are host-owned and
+// flow through the mux's export unchanged (same identity across the graph).
+// This constrains what backends can be composed under the mux: they must
+// import wasi:io/streams from the same host instance, rather than owning
+// (exporting) their own streams. The existing `guest/` in this repo owns its
+// streams and would need adapter wrapping before it can sit under the mux --
+// see README.md.
+//
+// TODO(parametric-N): grow to N>=3 (adds an OPFS slot) by copy-paste of the
+// backend-b interface into a backend-c. When wasm-tools grows parametric
+// imports we replace this with a single generic interface.
+// TODO(mirror-full): mirror the full wasi:filesystem/types surface in
+// `backend-types` (currently a working subset; unmirrored ops surface as
+// Err(unsupported) at the mux export).
+package mux:fs@0.1.0;
+
+// Types shared between backend-a and backend-b. Kept in a separate interface
+// (rather than duplicated) so a stat returned by backend-a and one returned
+// by backend-b are the SAME record type on the Rust side -- only the
+// `descriptor` resource identity differs per backend.
+interface backend-types {
+    use wasi:io/streams@0.2.12.{input-stream, output-stream, error};
+    use wasi:clocks/wall-clock@0.2.12.{datetime};
+
+    // Mirror of wasi:filesystem/types.error-code (subset). Full enum lives on
+    // the wasi:filesystem side; anything not in the subset returns the
+    // conservative `io` catch-all from the mux's converter.
+    enum error-code {
+        access,
+        would-block,
+        already,
+        bad-descriptor,
+        busy,
+        exist,
+        invalid,
+        io,
+        is-directory,
+        loop,
+        name-too-long,
+        no-entry,
+        insufficient-space,
+        not-directory,
+        not-empty,
+        not-permitted,
+        not-recoverable,
+        overflow,
+        pipe,
+        read-only,
+        unsupported,
+    }
+
+    enum descriptor-type {
+        unknown,
+        block-device,
+        character-device,
+        directory,
+        fifo,
+        symbolic-link,
+        regular-file,
+        socket,
+    }
+
+    flags descriptor-flags {
+        read,
+        write,
+        file-integrity-sync,
+        data-integrity-sync,
+        requested-write-sync,
+        mutate-directory,
+    }
+
+    flags path-flags {
+        symlink-follow,
+    }
+
+    flags open-flags {
+        create,
+        directory,
+        exclusive,
+        truncate,
+    }
+
+    variant new-timestamp {
+        no-change,
+        now,
+        timestamp(datetime),
+    }
+
+    record descriptor-stat {
+        %type: descriptor-type,
+        link-count: u64,
+        size: u64,
+        data-access-timestamp: option<datetime>,
+        data-modification-timestamp: option<datetime>,
+        status-change-timestamp: option<datetime>,
+    }
+
+    record metadata-hash-value {
+        lower: u64,
+        upper: u64,
+    }
+
+    record directory-entry {
+        %type: descriptor-type,
+        name: string,
+    }
+}
+
+// One backend "slot" — mirrors the subset of wasi:filesystem/{types,preopens}
+// that the mux forwards. The `descriptor` and `directory-entry-stream`
+// resources are DISTINCT per backend interface (that's how routing works: a
+// mux-owned descriptor knows which backend interface it belongs to because
+// the inner resource has a distinct Rust type).
+interface backend-a {
+    use backend-types.{
+        error-code, descriptor-type, descriptor-flags, descriptor-stat,
+        path-flags, open-flags, new-timestamp, metadata-hash-value,
+        directory-entry,
+    };
+    use wasi:io/streams@0.2.12.{input-stream, output-stream, error};
+
+    resource descriptor {
+        read-via-stream: func(offset: u64) -> result<input-stream, error-code>;
+        write-via-stream: func(offset: u64) -> result<output-stream, error-code>;
+        append-via-stream: func() -> result<output-stream, error-code>;
+        get-type: func() -> result<descriptor-type, error-code>;
+        get-flags: func() -> result<descriptor-flags, error-code>;
+        stat: func() -> result<descriptor-stat, error-code>;
+        stat-at: func(path-flags: path-flags, path: string) -> result<descriptor-stat, error-code>;
+        read: func(length: u64, offset: u64) -> result<tuple<list<u8>, bool>, error-code>;
+        write: func(buffer: list<u8>, offset: u64) -> result<u64, error-code>;
+        open-at: func(path-flags: path-flags, path: string, open-flags: open-flags, %flags: descriptor-flags) -> result<descriptor, error-code>;
+        create-directory-at: func(path: string) -> result<_, error-code>;
+        unlink-file-at: func(path: string) -> result<_, error-code>;
+        remove-directory-at: func(path: string) -> result<_, error-code>;
+        read-directory: func() -> result<directory-entry-stream, error-code>;
+        sync: func() -> result<_, error-code>;
+        sync-data: func() -> result<_, error-code>;
+        set-size: func(size: u64) -> result<_, error-code>;
+        set-times: func(a: new-timestamp, m: new-timestamp) -> result<_, error-code>;
+        set-times-at: func(path-flags: path-flags, path: string, a: new-timestamp, m: new-timestamp) -> result<_, error-code>;
+        rename-at: func(old-path: string, new-descriptor: borrow<descriptor>, new-path: string) -> result<_, error-code>;
+        is-same-object: func(other: borrow<descriptor>) -> bool;
+        metadata-hash: func() -> result<metadata-hash-value, error-code>;
+        metadata-hash-at: func(path-flags: path-flags, path: string) -> result<metadata-hash-value, error-code>;
+    }
+
+    resource directory-entry-stream {
+        read-directory-entry: func() -> result<option<directory-entry>, error-code>;
+    }
+
+    get-directories: func() -> list<tuple<descriptor, string>>;
+    filesystem-error-code: func(err: borrow<error>) -> option<error-code>;
+}
+
+// Second slot -- identical shape to backend-a; distinct interface so the
+// descriptor resource is a distinct Rust type on the mux side. Do NOT edit
+// this in isolation; it must stay in lock-step with backend-a.
+interface backend-b {
+    use backend-types.{
+        error-code, descriptor-type, descriptor-flags, descriptor-stat,
+        path-flags, open-flags, new-timestamp, metadata-hash-value,
+        directory-entry,
+    };
+    use wasi:io/streams@0.2.12.{input-stream, output-stream, error};
+
+    resource descriptor {
+        read-via-stream: func(offset: u64) -> result<input-stream, error-code>;
+        write-via-stream: func(offset: u64) -> result<output-stream, error-code>;
+        append-via-stream: func() -> result<output-stream, error-code>;
+        get-type: func() -> result<descriptor-type, error-code>;
+        get-flags: func() -> result<descriptor-flags, error-code>;
+        stat: func() -> result<descriptor-stat, error-code>;
+        stat-at: func(path-flags: path-flags, path: string) -> result<descriptor-stat, error-code>;
+        read: func(length: u64, offset: u64) -> result<tuple<list<u8>, bool>, error-code>;
+        write: func(buffer: list<u8>, offset: u64) -> result<u64, error-code>;
+        open-at: func(path-flags: path-flags, path: string, open-flags: open-flags, %flags: descriptor-flags) -> result<descriptor, error-code>;
+        create-directory-at: func(path: string) -> result<_, error-code>;
+        unlink-file-at: func(path: string) -> result<_, error-code>;
+        remove-directory-at: func(path: string) -> result<_, error-code>;
+        read-directory: func() -> result<directory-entry-stream, error-code>;
+        sync: func() -> result<_, error-code>;
+        sync-data: func() -> result<_, error-code>;
+        set-size: func(size: u64) -> result<_, error-code>;
+        set-times: func(a: new-timestamp, m: new-timestamp) -> result<_, error-code>;
+        set-times-at: func(path-flags: path-flags, path: string, a: new-timestamp, m: new-timestamp) -> result<_, error-code>;
+        rename-at: func(old-path: string, new-descriptor: borrow<descriptor>, new-path: string) -> result<_, error-code>;
+        is-same-object: func(other: borrow<descriptor>) -> bool;
+        metadata-hash: func() -> result<metadata-hash-value, error-code>;
+        metadata-hash-at: func(path-flags: path-flags, path: string) -> result<metadata-hash-value, error-code>;
+    }
+
+    resource directory-entry-stream {
+        read-directory-entry: func() -> result<option<directory-entry>, error-code>;
+    }
+
+    get-directories: func() -> list<tuple<descriptor, string>>;
+    filesystem-error-code: func(err: borrow<error>) -> option<error-code>;
+}
+
+world fs-mux {
+    // Two backend slots (see comments above for why not a single import).
+    import backend-a;
+    import backend-b;
+
+    // wasi:io/streams flow through the mux unchanged; host provides.
+    import wasi:io/error@0.2.12;
+    import wasi:io/poll@0.2.12;
+    import wasi:io/streams@0.2.12;
+    import wasi:clocks/wall-clock@0.2.12;
+
+    // The mux's payload: a downstream consumer sees a single wasi:filesystem
+    // interface whose preopens come from both backends and whose descriptors
+    // route by tag.
+    export wasi:filesystem/types@0.2.12;
+    export wasi:filesystem/preopens@0.2.12;
+}

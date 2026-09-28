@@ -1,0 +1,30 @@
+[package]
+name = "backend-a-adapter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Wasm-component that wraps a wasi:filesystem provider as the fs-mux's
+# `mux:fs/backend-a` interface. Same build shape as `crates/fs-mux/`:
+# native `cargo check` is a no-op skeleton (routing is `#[cfg(target_arch =
+# "wasm32")]`-gated), and the deployable artifact is produced by
+# `cargo component build -p backend-a-adapter --target wasm32-wasip2`.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44", features = ["bitflags"] }
+
+[package.metadata.component]
+package = "mux:backend-a-adapter"
+
+[package.metadata.component.target]
+path = "wit"
+world = "adapter"
+
+[package.metadata.component.target.dependencies]
+"wasi:io" = { path = "wit/deps/io.wit" }
+"wasi:clocks" = { path = "wit/deps/clocks.wit" }
+"wasi:filesystem" = { path = "wit/deps/filesystem.wit" }
+"mux:fs" = { path = "wit/deps/mux.wit" }

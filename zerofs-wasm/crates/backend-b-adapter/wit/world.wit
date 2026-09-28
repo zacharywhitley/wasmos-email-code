@@ -1,0 +1,25 @@
+// backend-b-adapter: wraps a wasi:filesystem provider as `mux:fs/backend-b`.
+//
+// Copy-paste twin of backend-a-adapter -- see the header comment there
+// for the design rationale. The ONLY difference between the two is the
+// `mux:fs/backend-a` vs `mux:fs/backend-b` export at the bottom of the
+// world.
+//
+// TODO(dedupe-adapters): fold into a single parametric adapter when
+// wit-bindgen supports parametric imports/exports.
+package mux:backend-b-adapter@0.1.0;
+
+world adapter {
+    // Upstream wasi:filesystem provider (host or another component).
+    import wasi:filesystem/types@0.2.12;
+    import wasi:filesystem/preopens@0.2.12;
+
+    // wasi:io/streams flows through unchanged.
+    import wasi:io/error@0.2.12;
+    import wasi:io/poll@0.2.12;
+    import wasi:io/streams@0.2.12;
+    import wasi:clocks/wall-clock@0.2.12;
+
+    // The mux backend-b slot.
+    export mux:fs/backend-b@0.1.0;
+}

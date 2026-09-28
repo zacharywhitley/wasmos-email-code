@@ -1,0 +1,18 @@
+// Host-side bindgen target for the read-only wasi:filesystem shim over an
+// ObjectStore (Track: multi-backend, Option A -- the `--preopen s3ro:...` CLI
+// flag's remaining piece).
+//
+// We only need `bindgen!` to generate the HOST `Host` traits for
+// wasi:filesystem/{types,preopens} so we can implement them backed by a
+// read-only view of an `object_store::ObjectStore`. Everything else --
+// io/streams, cli, clocks, random -- comes from wasmtime-wasi via
+// `add_to_linker_async` (minus the filesystem interfaces this world serves).
+//
+// The impl lives in `zerofs-host/src/backends/wasi_fs_ro.rs`; this file
+// exists only to give it a stable bindgen target.
+package zerofs:host-fs-ro;
+
+world fs-provider-ro {
+    import wasi:filesystem/types@0.2.12;
+    import wasi:filesystem/preopens@0.2.12;
+}

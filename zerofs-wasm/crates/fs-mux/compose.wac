@@ -1,0 +1,47 @@
+// Compose recipe: two `wasi:filesystem`-flavored backends -> fs-mux ->
+// a single-preopen consumer. Emits a component that EXPORTS wasi:filesystem
+// (aggregated across both backends) so any wasip2 consumer (e.g.
+// stdfs-consumer) can be plugged onto it.
+//
+//   backend-a-adapter  exports mux:fs/backend-a  <- wraps a wasi:filesystem provider
+//   backend-b-adapter  exports mux:fs/backend-b  <- wraps a wasi:filesystem provider
+//     -> fs-mux        exports wasi:filesystem, imports both backends
+//       -> consumer    imports wasi:filesystem (satisfied by fs-mux)
+//
+// The four inputs must already be built. See README.md for how to produce
+// the per-backend adapter (it's a ~50-line wasm-component that re-exports
+// wasi:filesystem/{types,preopens} under the mux's backend-a or backend-b
+// interface name; the mux WIT is deliberately shaped to make this a
+// mechanical translation).
+//
+// Usage:
+//   wac compose crates/fs-mux/compose.wac \
+//     -d mux:fs=<fs_mux.wasm> \
+//     -d mux:backend-a-adapter=<backend_a_adapter.wasm> \
+//     -d mux:backend-b-adapter=<backend_b_adapter.wasm> \
+//     -d your:consumer=<consumer.wasm> \
+//     -o composed/mux_over_two.wasm
+
+package mux:composed@0.1.0;
+
+// Wire each backend adapter first. Adapters are stateless w.r.t. the mux;
+// they satisfy the mux's `backend-a` / `backend-b` imports by re-exporting
+// a wasi:filesystem provider under the mux's local backend interface name.
+let a = new mux:backend-a-adapter { ... };
+let b = new mux:backend-b-adapter { ... };
+
+// Instantiate the mux with both slots wired.
+let mux = new mux:fs {
+    "mux:fs/backend-a@0.1.0": a["mux:fs/backend-a@0.1.0"],
+    "mux:fs/backend-b@0.1.0": b["mux:fs/backend-b@0.1.0"],
+    ...,
+};
+
+// Feed the mux's aggregated wasi:filesystem into the consumer.
+let app = new your:consumer {
+    "wasi:filesystem/types@0.2.12": mux["wasi:filesystem/types@0.2.12"],
+    "wasi:filesystem/preopens@0.2.12": mux["wasi:filesystem/preopens@0.2.12"],
+    ...,
+};
+
+export app...;
