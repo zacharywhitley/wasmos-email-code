@@ -55,7 +55,7 @@ pub mod checks;
 pub mod fixtures;
 pub mod report;
 
-pub use report::{Check, ConformanceReport, Outcome};
+pub use report::{Check, ConformanceReport, Outcome, SnapshotParseError};
 
 use wasmos_runtime_api::Runtime;
 

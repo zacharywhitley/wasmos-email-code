@@ -289,3 +289,110 @@ fn outcomes_equivalent(l: &Outcome, r: &Outcome) -> bool {
         _ => false,
     }
 }
+
+/// Path B differential arc — Slice 4a (2026-09-28). Diff a
+/// live `ConformanceReport` against a text-format snapshot of
+/// another adapter's report. The snapshot format is exactly
+/// what [`ConformanceReport`]'s `Display` impl emits and
+/// [`ConformanceReport::parse_snapshot`][pspot] reads back.
+///
+/// The Path B use case: `runtime/browser`'s wasm_bindgen_test
+/// harness produces a live `ConformanceReport` from
+/// `BrowserRuntime` in-browser; that report diffs against a
+/// pre-generated wasmtime-v48 snapshot (bundled via
+/// `include_str!` because the browser context can't do
+/// filesystem reads). Same shape supports offline
+/// differential across ANY two adapters that can each
+/// produce a `ConformanceReport`.
+///
+/// [pspot]: wasmos_runtime_conformance::ConformanceReport::parse_snapshot
+pub fn diff_against_snapshot(
+    live: ConformanceReport,
+    snapshot: &str,
+    mode: DiffMode,
+) -> Result<DifferentialReport, wasmos_runtime_conformance::SnapshotParseError> {
+    let baseline = ConformanceReport::parse_snapshot(snapshot)?;
+    Ok(diff_with(live, baseline, mode))
+}
+
+#[cfg(test)]
+mod snapshot_diff_tests {
+    use super::*;
+    use wasmos_runtime_api::RuntimeCapabilities;
+    use wasmos_runtime_api::metadata::{
+        RuntimeApiVersion, RuntimeChannel, RuntimeMetadata,
+    };
+
+    fn stub_metadata(adapter: &'static str) -> RuntimeMetadata {
+        RuntimeMetadata {
+            api_version: RuntimeApiVersion::new(1),
+            implementation: std::borrow::Cow::Borrowed("stub"),
+            implementation_version: std::borrow::Cow::Borrowed("0.1.0"),
+            adapter: std::borrow::Cow::Borrowed(adapter),
+            channel: RuntimeChannel::Lts,
+            capabilities: RuntimeCapabilities::new(),
+        }
+    }
+
+    #[test]
+    fn diff_against_snapshot_agrees_when_identical() {
+        let mut baseline = ConformanceReport::new(stub_metadata("v48"));
+        baseline.record("cat.a", Outcome::Passed);
+        baseline.record("cat.b", Outcome::Passed);
+        let snapshot = baseline.render_snapshot();
+
+        let mut live = ConformanceReport::new(stub_metadata("browser"));
+        live.record("cat.a", Outcome::Passed);
+        live.record("cat.b", Outcome::Passed);
+
+        let report =
+            diff_against_snapshot(live, &snapshot, DiffMode::Strict).expect("parse ok");
+        assert!(report.is_equivalent(), "expected agreement: {report}");
+        assert_eq!(report.agreements, 2);
+    }
+
+    #[test]
+    fn diff_against_snapshot_flags_divergent_outcome() {
+        let mut baseline = ConformanceReport::new(stub_metadata("v48"));
+        baseline.record("cat.a", Outcome::Passed);
+        let snapshot = baseline.render_snapshot();
+
+        let mut live = ConformanceReport::new(stub_metadata("browser"));
+        live.record("cat.a", Outcome::Failed("regression".to_string()));
+
+        let report =
+            diff_against_snapshot(live, &snapshot, DiffMode::Strict).expect("parse ok");
+        assert!(!report.is_equivalent());
+        assert_eq!(report.disagreements.len(), 1);
+        assert_eq!(report.disagreements[0].check, "cat.a");
+    }
+
+    #[test]
+    fn diff_against_snapshot_intersection_treats_skips_as_agreement() {
+        let mut baseline = ConformanceReport::new(stub_metadata("v48"));
+        baseline.record("cat.a", Outcome::Passed);
+        baseline.record("cat.b", Outcome::Passed);
+        let snapshot = baseline.render_snapshot();
+
+        let mut live = ConformanceReport::new(stub_metadata("browser"));
+        live.record("cat.a", Outcome::Passed);
+        live.record("cat.b", Outcome::Skipped("no wasi in browser".to_string()));
+
+        let report = diff_against_snapshot(live, &snapshot, DiffMode::IntersectionOnly)
+            .expect("parse ok");
+        assert!(report.is_equivalent(), "IntersectionOnly excused skip");
+        assert_eq!(report.excluded, 1);
+    }
+
+    #[test]
+    fn diff_against_snapshot_surfaces_parse_errors() {
+        let live = ConformanceReport::new(stub_metadata("browser"));
+        match diff_against_snapshot(live, "not a snapshot", DiffMode::Strict) {
+            Ok(_) => panic!("bad snapshot must Err"),
+            Err(e) => assert_eq!(
+                e,
+                wasmos_runtime_conformance::SnapshotParseError::MissingHeader
+            ),
+        }
+    }
+}
