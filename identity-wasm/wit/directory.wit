@@ -1,0 +1,38 @@
+package wasmos:identity@0.1.0;
+
+/// Read-only identity resolution.
+///
+/// The directory API answers "who is this?" independent of authentication
+/// (§12). It never emits credentials, never emits authorities, and never
+/// mutates identity — administrative writes live in the separate
+/// `admin-directory` package (§43).
+interface directory {
+    use types.{principal, principal-id};
+
+    /// A resolution key. Multiple keys exist because callers arrive from
+    /// different starting points — a session cookie carries an id, an
+    /// OIDC id_token carries an (issuer, subject) pair, and a login form
+    /// carries a username.
+    variant principal-query {
+        id(principal-id),
+        username(string),
+        email(string),
+        external-id(external-id-query),
+    }
+
+    /// External identity coordinate (§22). Providers SHOULD use this
+    /// tuple as the canonical federation key rather than matching on
+    /// email or display name (§22 — automatic email match is untrusted
+    /// by default).
+    record external-id-query {
+        issuer: string,
+        subject: string,
+    }
+
+    /// Resolve a principal. Returns `ok(none)` for "no such principal"
+    /// and `err` only for provider or storage failures — callers that
+    /// treat "not found" as an error MUST do so themselves.
+    resolve: func(
+        query: principal-query,
+    ) -> result<option<principal>, string>;
+}

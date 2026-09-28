@@ -1,0 +1,91 @@
+package wasmos:identity@0.1.0;
+
+/// Public verifying-key metadata.
+///
+/// Callers use this to discover the keys they should accept as valid
+/// token-signature verifiers (§28 "published key discovery"). It is the
+/// contract behind an OIDC JWKS endpoint — the server never needs to
+/// hold the signing material itself.
+///
+/// Private key custody stays behind §27's key capability. This
+/// interface exposes only what a verifier would learn from JWKS.
+interface keys {
+    /// Signature algorithms a provider may use for token issuance.
+    /// EdDSA today; ES256/RS256 will be added when the corresponding
+    /// signing paths are.
+    enum key-alg {
+        ed-dsa,
+        es256,
+        rs256,
+    }
+
+    /// Public metadata for one verifying key. `public-key` is the
+    /// alg-native encoded key — for EdDSA that is the raw 32-byte
+    /// Ed25519 public point.
+    record verifying-key {
+        kid: string,
+        alg: key-alg,
+        public-key: list<u8>,
+    }
+
+    /// Enumerate every key a caller should currently accept as a
+    /// valid token verification key. During rotation (§28) there may
+    /// be more than one; new keys enter the set before the signing
+    /// key rotates so verification tolerates overlap.
+    list-verifying-keys: func() -> list<verifying-key>;
+
+    /// In-band signing-key rotation. On success returns the new
+    /// active kid; on failure returns an iam-error. Callers of the
+    /// admin surface trigger this after a compromise or on a scheduled
+    /// cadence (§28). Providers MAY refuse with `unsupported` when
+    /// their signing keys are held out-of-band (KMS / HSM).
+    ///
+    /// Follow-up: allow the caller to specify an alg (currently
+    /// implementation picks a fresh EdDSA key). When ES256 / RS256
+    /// rotation is wired the signature adds an `alg` argument.
+    rotate-signing-key: func() -> result<string, string>;
+
+    /// Where a signing key physically lives. `software` = seed bytes
+    /// travel through the guest (default, legacy). `external-handle`
+    /// = the seed lives in a host-controlled KMS / PKCS#11 slot; the
+    /// guest only ever sees an opaque handle string. Emitted on
+    /// `list-verifying-keys` when the caller is on WIT v3+; older
+    /// callers still see the flat record and stay compatible.
+    variant key-custody {
+        software,
+        external-handle(string),
+    }
+}
+
+/// External signing bridge — WIT v3 opt-in interface.
+///
+/// Providers that support out-of-band signing (KMS / HSM / PKCS#11)
+/// implement `key-custody` alongside `keys`. Providers whose signing
+/// key material lives in-process (default reference-native path)
+/// simply don't `use` this interface in their world; the host
+/// treats an unimplemented `key-custody` as "software-only" and never
+/// calls into it.
+///
+/// Splitting this off from `keys` (rather than adding the funcs to
+/// the base interface) keeps the WIT v2 provider surface — which
+/// every shipped provider currently binds — unchanged. Adopting
+/// external custody is an additive world change, not a breaking one.
+interface key-custody {
+    use keys.{key-alg};
+
+    /// External signing bridge. When the provider's signing key was
+    /// minted with `keys.key-custody::external-handle(h)`, the guest
+    /// calls `sign-with-handle(h, message)` and the host routes the
+    /// payload through the configured KMS / HSM adapter. Wire
+    /// contract: hand it bytes, get bytes back — the signature is
+    /// alg-native encoded (raw 64-byte EdDSA / DER-encoded ECDSA /
+    /// raw RSA-PKCS1v15).
+    sign-with-handle: func(handle: string, message: list<u8>) -> result<list<u8>, string>;
+
+    /// Attach an external-custody handle to a fresh verifying key. The
+    /// caller (usually `/admin/keys/import`) supplies the public
+    /// verifying material and the opaque handle string; the provider
+    /// stores the pair so a follow-up `sign-jwt` on that kid routes
+    /// via `sign-with-handle`.
+    import-external-key: func(kid: string, alg: key-alg, public-key: list<u8>, handle: string) -> result<_, string>;
+}

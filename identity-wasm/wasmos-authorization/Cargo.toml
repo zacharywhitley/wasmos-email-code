@@ -1,0 +1,19 @@
+[package]
+name = "wasmos-authorization"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "WasmOS authorization substrate — design §18–§22 AuthorizationProvider trait + reference providers. Slice E of the IAM consolidation arc."
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+async-trait = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

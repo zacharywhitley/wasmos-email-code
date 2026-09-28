@@ -1,0 +1,39 @@
+package wasmos:identity@0.1.0;
+
+/// SAML 2.0 protocol adapter (§7 Phase 7, §56.7).
+///
+/// SAML support intentionally lives behind a compatibility adapter
+/// (§42) rather than seeping into the core identity model. This
+/// interface exposes the SP-side ingress an IAM deployment needs
+/// to accept SAML assertions from an upstream IdP and normalise
+/// them onto the shared authenticated-principal shape.
+interface saml {
+    use types.{authenticated-principal};
+
+    variant saml-error {
+        malformed-response(string),
+        unknown-issuer(string),
+        signature-invalid,
+        assertion-expired,
+        replay-detected,
+        no-such-request-id(string),
+        internal(string),
+    }
+
+    /// A `SAMLResponse` POST body, base64-decoded. Provider verifies
+    /// signature, issuer, audience, notBefore/notOnOrAfter, and
+    /// returns the normalised authenticated-principal.
+    consume-response: func(
+        saml-response: list<u8>,
+        expected-audience: string,
+    ) -> result<authenticated-principal, saml-error>;
+
+    /// Build a `SAMLRequest` (AuthnRequest) for an outbound flow.
+    /// Returns the serialised XML bytes for the SP to POST or
+    /// redirect the browser to the IdP with.
+    build-authn-request: func(
+        issuer: string,
+        destination: string,
+        relay-state: option<string>,
+    ) -> result<list<u8>, saml-error>;
+}

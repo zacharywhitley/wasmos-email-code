@@ -1,0 +1,81 @@
+package wasmos:identity@0.1.0;
+
+/// Provider capability discovery.
+///
+/// External identity systems — Entra, Keycloak, Kanidm, Auth0, SAML IdPs,
+/// SMART, SPIFFE, and the native Tegmentum provider — are each modelled as
+/// a component that implements `provider` plus whatever protocol-specific
+/// interfaces its declared features require (§20).
+///
+/// Rule 5 (§58): every provider MUST declare its capabilities. Callers may
+/// not assume providers are functionally equivalent.
+interface provider {
+    use types.{provider-id};
+
+    /// The set of things a provider is willing to do. `describe` returns
+    /// the subset actually supported by this instance; feature detection
+    /// is dynamic (an OIDC-only adapter and a full identity server both
+    /// implement `provider`).
+    enum feature {
+        /// Direct credential authentication via `authentication`.
+        authenticate,
+
+        /// Multi-step / redirect / WebAuthn flows via `interaction`.
+        interactive-authentication,
+
+        /// Issues session or access tokens via `tokens`.
+        token-issue,
+
+        /// Can verify tokens issued by this provider.
+        token-verify,
+
+        /// Supports token revocation / introspection.
+        token-revoke,
+
+        /// Answers `directory.resolve` queries.
+        principal-lookup,
+
+        /// Supports the administrative directory surface (§43).
+        principal-management,
+
+        /// Owns session state that can be listed and revoked (§15).
+        session-management,
+
+        /// Acts as an upstream federated IdP (§22).
+        federation,
+
+        /// Accepts password credentials.
+        password-authentication,
+
+        /// Supports WebAuthn / passkey credentials.
+        webauthn,
+
+        /// Implements OpenID Connect.
+        oidc,
+
+        /// Implements OAuth 2.x.
+        oauth2,
+
+        /// Implements SAML.
+        saml,
+
+        /// Speaks LDAP.
+        ldap,
+
+        /// Supports service / workload / device identity flows (§36–§37).
+        machine-identity,
+    }
+
+    /// Static description of a provider instance. Trust configuration —
+    /// issuer URL, audiences, keys, allowed algorithms — is not part of
+    /// the descriptor; it is set out-of-band and validated per-request
+    /// (§38, §39).
+    record descriptor {
+        id: provider-id,
+        name: string,
+        features: list<feature>,
+    }
+
+    /// Return the descriptor for this provider instance.
+    describe: func() -> descriptor;
+}

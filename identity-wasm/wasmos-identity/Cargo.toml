@@ -1,0 +1,15 @@
+[package]
+name = "wasmos-identity"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "WasmOS identity substrate — re-exports iam-types plus the execution-scoped identity() accessor per design §8 of the Identity & Authorization Substrate design."
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+iam-types = { workspace = true }

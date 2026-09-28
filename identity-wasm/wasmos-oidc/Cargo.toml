@@ -1,0 +1,42 @@
+[package]
+name = "wasmos-oidc"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "WasmOS OIDC / OAuth 2.x client substrate — discovery, JWKS, JWT validation. Design §16 client territory; Ed25519 verify only in Slice D. HTTP is abstracted behind an HttpClient trait so real reqwest wiring lives in its own follow-on crate."
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+# Slice D.a — opt-in reqwest-backed [`HttpClient`] impl. Off by
+# default so wasm-guest consumers stay free of reqwest's native
+# rustls/hyper/tokio graph.
+reqwest = ["dep:reqwest"]
+
+[dependencies]
+async-trait = { workspace = true }
+base64 = { workspace = true }
+bytes = { workspace = true }
+ed25519-dalek = { workspace = true }
+# Slice D.b — ES256 verify via `p256::ecdsa::VerifyingKey`.
+p256 = { workspace = true }
+# Slice D.a — reqwest-backed HttpClient; opt-in via `reqwest` feature.
+reqwest = { workspace = true, optional = true }
+# Slice D.b — RS256 verify via `rsa::pkcs1v15::VerifyingKey<Sha256>`.
+rsa = { workspace = true }
+sha2 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+# Slice D.a smoke test uses a tokio TcpListener + writes a raw
+# HTTP/1.1 response — no wiremock, no hyper. Needs `net` for the
+# listener, `rt-multi-thread` so the mock server + reqwest client
+# run concurrently, and `io-util` for `AsyncWriteExt::write_all`.
+tokio = { workspace = true, features = ["net", "rt-multi-thread", "io-util"] }

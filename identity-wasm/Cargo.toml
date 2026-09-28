@@ -1,0 +1,110 @@
+[workspace]
+resolver = "2"
+# Slice B (2026-09-28) of the IAM consolidation arc. See
+# `../docs/iam-boundary.md` for the boundary decision, and design
+# doc "WasmOS Identity & Authorization Substrate" for the seven-slice
+# migration plan this umbrella opens.
+#
+# Slice B members: `iam-types` (host-side type mirrors of the
+# wasmos:identity/types WIT contract) + `wasmos-identity` (re-export
+# crate carrying the execution-scoped `identity()` accessor per
+# design §8).
+#
+# Slice C member (2026-09-28): `wasmos-credentials` — CredentialProvider
+# trait + software/file reference providers (design §11–§13).
+# Hardware adapters land as follow-ons (`wasmos-credentials-pkcs11`,
+# `wasmos-credentials-tpm`) that implement the same trait.
+#
+# Slice D members (2026-09-28): `wasmos-oidc` (OIDC discovery, JWKS,
+# JWT verify) + `wasmos-tokens` (AccessToken, TokenCache,
+# ClientCredentialsProvider). Ed25519 verify only; RS256/ES256 land
+# in a follow-on when the credentials trait grows those algorithms.
+# HTTP is abstracted behind an `HttpClient` trait so the reqwest-backed
+# impl can live in its own crate (`wasmos-oidc-reqwest`, follow-on).
+#
+# Slice E member (2026-09-28): `wasmos-authorization` — AuthorizationProvider
+# trait + reference AllowAll/DenyAll providers + AuthorizationRegistry
+# (design §18–§22, §27). Coupled with the WIT rename
+# `tegmentum:iam/fortunecookie` → `wasmos:authorization/provider@0.1.0`
+# at `identity-wasm/wit/authorization.wit`.
+#
+# Slice F member (2026-09-28): `wasmos-workload-identity` — the first
+# arc slice that is genuinely new work (design §36: "Workload identity:
+# not present in either tree"). Provides `WorkloadSubject` (a
+# `wasmos://component/<tenant>/<name>` URL), `WorkloadIdentity` (a
+# subject bound to an Arc<CredentialHandle>), and a JWT-bearer
+# assertion flow through `JwtBearerEndpoint` yielding a
+# `wasmos_tokens::AccessToken`. See design §24.
+members = [
+    "iam-types",
+    "wasmos-identity",
+    "wasmos-credentials",
+    "wasmos-oidc",
+    "wasmos-tokens",
+    "wasmos-authorization",
+    "wasmos-workload-identity",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.83"
+license = "Apache-2.0"
+repository = "https://github.com/tegmentum/wasmos"
+authors = ["Tegmentum"]
+
+[workspace.dependencies]
+# --- in-tree crates ------------------------------------------------------
+iam-types = { path = "iam-types", version = "0.1.0" }
+wasmos-identity = { path = "wasmos-identity", version = "0.1.0" }
+wasmos-credentials = { path = "wasmos-credentials", version = "0.1.0" }
+wasmos-oidc = { path = "wasmos-oidc", version = "0.1.0" }
+wasmos-tokens = { path = "wasmos-tokens", version = "0.1.0" }
+wasmos-authorization = { path = "wasmos-authorization", version = "0.1.0" }
+wasmos-workload-identity = { path = "wasmos-workload-identity", version = "0.1.0" }
+
+# --- external deps for Slice C -----------------------------------------
+async-trait = "0.1"
+bytes = "1"
+# `default-features = false` so consumers can pick their own set;
+# alloc + zeroize cover Slice C's needs (deterministic Ed25519, no RNG).
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "zeroize"] }
+# Slice C needs `rt` (executor for async trait), `macros` (test attr),
+# `sync` (RwLock), `fs` (async file I/O in FileProvider).
+tokio = { version = "1", features = ["rt", "macros", "sync", "fs"] }
+thiserror = "2"
+zeroize = "1"
+# `rand_core` is not yet used by any Slice C member — the crate lands
+# here so a future SoftwareProvider::generate() can take a CryptoRng
+# argument without a workspace-dep churn. Slice C leaves key
+# generation to callers (deterministic seeds only).
+rand_core = "0.9"
+
+# --- external deps for Slice D -----------------------------------------
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = { version = "2", features = ["serde"] }
+base64 = "0.22"
+# Slice D.a — reqwest-backed HttpClient impl in wasmos-oidc (opt-in
+# `reqwest` cargo feature). rustls + http2 matches the wasmos root
+# `[workspace.dependencies]` pin so a build that pulls both trees
+# unifies on the same rustls graph.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2"] }
+
+# --- external deps for Slice D.b (RS256 + ES256) -----------------------
+# ECDSA P-256 + SHA-256 for ES256 signatures. `pkcs8` feature carries
+# `p256`'s DER helpers along in case downstream needs them.
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
+# RSA-PKCS#1-v1.5 + SHA-256 for RS256 signatures. `sha2` feature lets
+# `pkcs1v15::VerifyingKey<Sha256>` compose without extra glue.
+rsa = { version = "0.9", default-features = false, features = ["sha2", "std"] }
+sha2 = "0.10"
+
+# --- dev-deps ----------------------------------------------------------
+tempfile = "3"
+hex = "0.4"
+# `rand` 0.8 exposes an `OsRng` that satisfies `rsa` 0.9's
+# `CryptoRngCore` (rand_core 0.6) bound for one-shot RSA test-key
+# generation. Kept dev-only — the crypto crates themselves manage
+# their runtime randomness.
+rand = "0.8"

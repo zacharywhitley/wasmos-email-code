@@ -1,0 +1,75 @@
+package wasmos:identity@0.1.0;
+
+/// Audit event ingestion.
+///
+/// Every security-relevant operation SHALL produce an audit event
+/// (§30). This interface is the write path — components emit events
+/// through it. Read/query lives in an admin package because query
+/// consumers have very different capability needs from event producers.
+///
+/// Audit payloads MUST NOT contain secrets: raw credentials, token
+/// values, private key material, or password hashes are forbidden here
+/// (§29, §30).
+interface audit {
+    use types.{principal-id, provider-id, session-id, timestamp};
+
+    /// Broad category of the audit event. Providers MAY emit strings
+    /// beyond this list via the `other` variant, but SHOULD prefer a
+    /// standard category where one applies.
+    enum event-category {
+        authentication-success,
+        authentication-failure,
+        credential-created,
+        credential-revoked,
+        principal-created,
+        principal-disabled,
+        session-created,
+        session-revoked,
+        token-issued,
+        token-revoked,
+        provider-federation,
+        identity-linked,
+        identity-unlinked,
+        key-rotated,
+        admin-change,
+    }
+
+    /// Overall result of the audited operation.
+    enum event-result {
+        success,
+        failure,
+        error,
+    }
+
+    variant category {
+        standard(event-category),
+        other(string),
+    }
+
+    /// Free-form structured attributes on an event.
+    record event-attribute {
+        name: string,
+        value: string,
+    }
+
+    /// A single audit event.
+    record event {
+        event-id: string,
+        timestamp: timestamp,
+        category: category,
+        %result: event-result,
+        actor: option<principal-id>,
+        subject: option<principal-id>,
+        provider: option<provider-id>,
+        session: option<session-id>,
+        source: option<string>,
+        correlation-id: option<string>,
+        attributes: list<event-attribute>,
+    }
+
+    /// Record an audit event. Errors here are logged separately —
+    /// audit-write failure MUST NOT block the underlying security
+    /// operation from returning to the caller, but MUST itself be
+    /// observable.
+    emit: func(evt: event) -> result<_, string>;
+}

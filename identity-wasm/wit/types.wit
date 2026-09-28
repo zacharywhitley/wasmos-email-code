@@ -1,0 +1,138 @@
+package wasmos:identity@0.1.0;
+
+/// Core identity types shared across every other wasmos:identity interface.
+///
+/// These types are the architectural boundary the design document freezes
+/// early (§41): `principal`, `authenticated-principal`, `authentication-context`,
+/// `evidence`, `claim`, `authority`. They must remain stable across protocol
+/// and provider changes.
+///
+/// Rule 1 (§58): identity and executable authority are distinct concepts.
+/// Nothing in this interface implies a FortuneCookie capability.
+interface types {
+    /// Stable opaque identifier for a principal. Consumers MUST NOT derive
+    /// semantics from the textual representation (§7.1).
+    type principal-id = string;
+
+    /// Identifier of a provider registered with the provider-registry.
+    type provider-id = string;
+
+    /// Server-side session identifier (§15).
+    type session-id = string;
+
+    /// Credential identifier (§13). Refers to credential metadata; raw
+    /// credential material is never exposed through the runtime API.
+    type credential-id = string;
+
+    /// Application / OAuth client identifier (§19).
+    type application-id = string;
+
+    /// A high-resolution wall-clock timestamp in seconds since the Unix
+    /// epoch. Higher-precision variants may be added later without changing
+    /// this contract.
+    type timestamp = u64;
+
+    /// The kind of entity a principal represents. AI-agent principals are
+    /// modelled as `service` at this layer; the human ↔ AI distinction is
+    /// carried in delegation records maintained by FortuneCookie (§24).
+    enum principal-kind {
+        human,
+        service,
+        workload,
+        device,
+        external,
+    }
+
+    /// Free-form directory attribute. Multi-valued to match the shape of
+    /// upstream LDAP/Entra/Kanidm attributes without imposing a schema.
+    record attribute {
+        name: string,
+        values: list<string>,
+    }
+
+    /// The minimal externally observable identity of a principal.
+    ///
+    /// Attributes are directory metadata (mail, dept, phone, …). Claims,
+    /// authorities, and authentication evidence are attached only to the
+    /// `authenticated-principal` (§9) — they are never implicit properties
+    /// of the principal itself.
+    record principal {
+        id: principal-id,
+        kind: principal-kind,
+        display-name: option<string>,
+        attributes: list<attribute>,
+    }
+
+    /// An asserted fact about the principal (e.g. email = jane@example.org).
+    /// A claim does not imply authorization (§8).
+    record claim {
+        name: string,
+        values: list<string>,
+    }
+
+    /// Authorization-related information supplied by an identity provider —
+    /// group, role, scope, etc. Kept namespaced because the meaning of
+    /// bare tokens like `admin` is provider-specific (§35).
+    record authority {
+        namespace: string,
+        name: string,
+        values: list<string>,
+    }
+
+    /// How a principal authenticated in this session (§9). `methods` uses
+    /// AMR-style strings (`pwd`, `webauthn`, `mfa`, `mtls`, `pkey`, …).
+    /// `assurance-level` follows the NIST/eIDAS-style label the provider
+    /// asserts (`aal1`, `aal2`, `substantial`, …) when known.
+    record authentication-context {
+        provider: provider-id,
+        methods: list<string>,
+        assurance-level: option<string>,
+        authenticated-at: timestamp,
+    }
+
+    /// Provenance record for a piece of authentication evidence — the token,
+    /// assertion, or credential-verification event that supports the
+    /// authentication (§9, §31). Consumers MAY re-verify evidence
+    /// independently.
+    record evidence {
+        issuer: string,
+        subject: string,
+        issued-at: option<timestamp>,
+        expires-at: option<timestamp>,
+        credential-kind: option<string>,
+        evidence-id: option<string>,
+    }
+
+    /// The normalized authenticated result — the primary boundary type
+    /// between IAM and FortuneCookie (§9). FortuneCookie consumes this
+    /// verbatim and never reaches behind it into provider-specific data.
+    record authenticated-principal {
+        principal: principal,
+        authn: authentication-context,
+        claims: list<claim>,
+        authorities: list<authority>,
+        evidence: list<evidence>,
+    }
+
+    /// Structured error surface for runtime IAM operations (§40).
+    ///
+    /// Interfaces are encouraged to use this over `result<T, string>` once
+    /// the design matures. Provider-specific diagnostic detail may be
+    /// carried in `message` but MUST NOT contain secrets.
+    variant iam-error {
+        not-found,
+        invalid-request(string),
+        unauthenticated,
+        forbidden,
+        expired,
+        revoked,
+        unsupported,
+        conflict,
+        rate-limited,
+        temporarily-unavailable,
+        provider-failure(string),
+        storage-failure(string),
+        crypto-failure(string),
+        internal(string),
+    }
+}

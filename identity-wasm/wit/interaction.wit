@@ -1,0 +1,100 @@
+package wasmos:identity@0.1.0;
+
+/// Stateful multi-step authentication.
+///
+/// WebAuthn, MFA, external redirects, SAML, email challenges, and device
+/// authorization all follow the same shape: begin a flow, receive one or
+/// more challenges, submit responses, eventually complete with an
+/// `authenticated-principal` (§11).
+///
+/// This generic form avoids embedding protocol-specific data into the core
+/// authentication API. Protocol-specific detail travels in `challenge`
+/// variants (e.g. WebAuthn `PublicKeyCredentialCreationOptions` as an
+/// opaque byte blob the frontend hands to the browser API).
+interface interaction {
+    use types.{authenticated-principal};
+
+    /// Identifier for an in-flight flow. Providers MAY encode state
+    /// server-side or MAY sign a self-contained token here — callers
+    /// treat it as opaque.
+    type flow-id = string;
+
+    /// Optional hints supplied when starting a flow (login_hint,
+    /// preferred locale, hardware capability, existing session id, …).
+    record begin-request {
+        /// Free-form label describing the purpose of the flow
+        /// (`login`, `enrollment`, `step-up`, `reauth`, …).
+        purpose: string,
+        /// The consumer application the flow is happening for.
+        application: option<string>,
+        /// Provider-specific hints as key/value pairs.
+        hints: list<tuple<string, string>>,
+    }
+
+    /// A challenge the caller must present to the end user (or the
+    /// end-user's authenticator). Each variant carries just enough
+    /// structure to be renderable without cross-referencing another
+    /// package.
+    variant challenge {
+        /// Redirect the browser to this URL and expect a return via
+        /// `continue`.
+        redirect-url(string),
+
+        /// Show the user a code + verification URI (RFC 8628 device
+        /// authorization grant, or similar).
+        user-code(user-code-challenge),
+
+        /// Ask the user for a specific piece of information
+        /// (`kind` = `password`, `otp`, `email-otp`, `captcha`, …).
+        prompt(prompt-challenge),
+
+        /// Protocol-specific opaque payload — WebAuthn options, SAML
+        /// AuthnRequest bytes, TPM nonce, etc.
+        opaque(opaque-challenge),
+    }
+
+    record user-code-challenge {
+        verification-uri: string,
+        code: string,
+    }
+
+    record prompt-challenge {
+        kind: string,
+        parameters: list<tuple<string, string>>,
+    }
+
+    record opaque-challenge {
+        kind: string,
+        data: list<u8>,
+    }
+
+    /// A flow that has been started and needs the caller to respond.
+    record pending-flow {
+        id: flow-id,
+        challenge: challenge,
+    }
+
+    /// Result of `continue`: either another challenge in the same flow,
+    /// or a completed authentication.
+    variant continue-result {
+        pending(challenge),
+        complete(authenticated-principal),
+    }
+
+    /// Start a new flow. Failure returns a diagnostic string until the
+    /// generic error surface stabilises (§40).
+    begin: func(
+        request: begin-request,
+    ) -> result<pending-flow, string>;
+
+    /// Submit a response to the pending challenge. `response` is
+    /// opaque bytes matched to the current challenge shape.
+    continue: func(
+        id: flow-id,
+        response: list<u8>,
+    ) -> result<continue-result, string>;
+
+    /// Explicitly abandon an in-flight flow. Providers SHOULD reclaim
+    /// any server-side state; a missing flow-id is not an error.
+    cancel: func(id: flow-id);
+}

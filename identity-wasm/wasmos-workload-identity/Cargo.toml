@@ -1,0 +1,26 @@
+[package]
+name = "wasmos-workload-identity"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Workload identity for WasmOS components (design §24, §32 Slice F). A WorkloadIdentity binds a `wasmos://component/<tenant>/<name>` subject to a wasmos-credentials CredentialHandle, produces RFC 7523 JWT-bearer assertions, and trades them at a JwtBearerEndpoint for AccessTokens."
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+async-trait = { workspace = true }
+base64 = { workspace = true }
+bytes = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+wasmos-credentials = { workspace = true }
+wasmos-oidc = { workspace = true }
+wasmos-tokens = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread"] }

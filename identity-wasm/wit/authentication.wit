@@ -1,0 +1,87 @@
+package wasmos:identity@0.1.0;
+
+/// Direct-credential authentication.
+///
+/// This interface is intentionally narrow. Interactive flows (WebAuthn,
+/// MFA, external redirects, device code, SAML AuthnRequest, email OTP)
+/// live in `interaction` (§11); protocol-shaped flows (OAuth token
+/// endpoint, SAML AttributeQuery) live in their own protocol packages.
+///
+/// The API MUST NOT assume password-based identity (§10). Passwords are
+/// one variant among many; service and workload identities routinely
+/// authenticate via bearer tokens, API keys, or external assertions.
+interface authentication {
+    use types.{authenticated-principal, iam-error};
+
+    /// A submitted credential. Opaque variants exist so provider-specific
+    /// credential shapes (TPM attestations, HSM-wrapped keys, hardware
+    /// tokens) can pass through without needing a WIT ABI change.
+    variant credential {
+        /// Username + password bytes. The password is `list<u8>` rather
+        /// than `string` so callers can zeroize it after transport (§29).
+        password(password-credential),
+
+        /// Opaque bearer token — for example an internal session cookie
+        /// value that the provider itself minted.
+        bearer-token(string),
+
+        /// Long-lived API key (§36). Discouraged for humans; supported
+        /// for service compatibility.
+        api-key(string),
+
+        /// A token minted by another IdP that this provider trusts and
+        /// can verify (§22).
+        external-token(external-token-credential),
+
+        /// Escape hatch for provider-specific credential formats. The
+        /// `kind` string is provider-namespaced (`tpm-attestation`,
+        /// `spiffe-svid`, …).
+        opaque(opaque-credential),
+    }
+
+    record password-credential {
+        username: string,
+        password: list<u8>,
+    }
+
+    record external-token-credential {
+        issuer: string,
+        token: string,
+    }
+
+    record opaque-credential {
+        kind: string,
+        value: list<u8>,
+    }
+
+    /// A single authentication attempt. `requested-audience` lets callers
+    /// hint at where the resulting evidence will be used, so providers can
+    /// bind tokens or select algorithms accordingly.
+    record authenticate-request {
+        credential: credential,
+        requested-audience: option<string>,
+    }
+
+    /// Non-generic failure modes distinguished so callers can render
+    /// appropriate UI without parsing strings. `interaction-required`
+    /// tells callers to fall back to `interaction.begin` (§11).
+    variant authentication-error {
+        invalid-credentials,
+        expired,
+        locked,
+        disabled,
+        interaction-required,
+        unsupported,
+        rate-limited,
+        provider-unavailable,
+        provider-error(string),
+    }
+
+    /// Verify a credential and return the normalized authenticated
+    /// principal on success. Failures MUST be returned as
+    /// `authentication-error`, not `iam-error`, to keep failure modes
+    /// consistent across providers.
+    authenticate: func(
+        request: authenticate-request,
+    ) -> result<authenticated-principal, authentication-error>;
+}

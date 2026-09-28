@@ -1,0 +1,74 @@
+package wasmos:authorization@0.1.0;
+
+/// The wasmos:identity ↔ authorization boundary.
+///
+/// wasmos:identity answers **who is this principal and how do we know**.
+/// A `wasmos:authorization/provider` answers **what executable authority
+/// does that principal carry**. This interface is the single narrow
+/// contract across the two systems: identity emits a fully-normalised
+/// `authenticated-principal`, an authorization provider consumes it and
+/// returns a bundle of derived capabilities.
+///
+/// The interface intentionally exposes only what the identity layer
+/// needs to know about the authorization provider: a request-response
+/// call. Capability derivation, trust evaluation, delegation,
+/// attenuation, and provenance all happen inside the provider behind
+/// this boundary. FortuneCookie is one specific implementer.
+///
+/// Rule 10 (§58): the identity layer must work without any authorization
+/// provider wired. Rule 11: authorization providers must work with
+/// identity sources other than the reference one. Both hold — this
+/// interface is optional on both sides.
+interface provider {
+    use wasmos:identity/types@0.1.0.{authenticated-principal, timestamp};
+
+    /// One resource and the rights on it that the provider
+    /// authorised for this principal. `resource` is a URI-like
+    /// namespaced identifier (e.g. "dicom://hospital/study/123"),
+    /// `rights` is a set of application-defined tokens ("read",
+    /// "annotate", "sign-report").
+    record capability {
+        %resource: string,
+        rights: list<string>,
+        /// When the capability expires (unix seconds). None = no
+        /// enforced expiry.
+        expires-at: option<timestamp>,
+        /// Free-form constraint attributes, e.g. ("no-export", "true")
+        /// or ("workspace", "radiology-1"). Application code
+        /// interprets these; the boundary does not.
+        constraints: list<tuple<string, string>>,
+    }
+
+    /// Result of one derivation call.
+    record derived-capabilities {
+        capabilities: list<capability>,
+        /// Provenance chain — the provider MAY record which trust
+        /// policy / rule / delegation graph led to each capability.
+        /// Passed through opaquely to callers.
+        provenance-id: option<string>,
+    }
+
+    /// Errors specific to the boundary. `not-authorised` is the
+    /// "principal is authenticated but not authorised for anything
+    /// in this context" answer.
+    variant derive-error {
+        not-authorised,
+        policy-refused(string),
+        temporarily-unavailable,
+        internal(string),
+    }
+
+    /// Ask the provider to derive capabilities from an identity
+    /// evidence bundle. Callers should include only the identity
+    /// context the derivation actually needs — extra claims are
+    /// ignored, but the whole authenticated-principal is a
+    /// convenient carrier because it already normalises across
+    /// identity-provider variants.
+    derive: func(
+        subject: authenticated-principal,
+        /// Optional caller-chosen scope hint. The provider MAY
+        /// return a subset of capabilities that match this hint —
+        /// e.g. "dicom" narrows to imaging-related resources.
+        scope-hint: option<string>,
+    ) -> result<derived-capabilities, derive-error>;
+}

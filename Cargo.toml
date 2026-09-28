@@ -378,6 +378,20 @@ exclude = [
     # ~/git/ZeroFS/ + ~/git/slatedb/ (still-sibling refs, +1 `../`
     # per Cargo.toml comment inside).
     "zerofs-wasm",
+    # Nested workspace — identity-wasm/ opens Slice B (2026-09-28) of
+    # the IAM consolidation arc, the closing slice of the wasmos
+    # consolidation campaign. Umbrella-of-many following the tpm-wasm
+    # and pkcs11-wasm pattern. Members land per slice: Slice B ships
+    # `iam-types` + `wasmos-identity` plus the `wasmos:identity@0.1.0`
+    # WIT package (lifted from tegmentum:iam with the Q3-resolution
+    # namespace rename). Slice C adds `wasmos-credentials`; Slice D
+    # adds `wasmos-oidc` + `wasmos-tokens`; Slice E adds
+    # `wasmos-authorization` (and the `wasmos:authorization@0.1.0`
+    # WIT package with the Q5 fortunecookie rename); Slice F adds
+    # `wasmos-workload-identity`. See `docs/iam-boundary.md` for the
+    # boundary decision and `identity-wasm/README.md` for the
+    # per-slice member roster.
+    "identity-wasm",
     # Isolated workspace root — the wasmos-audit-provider crate is a
     # wasm32-wasip2 cdylib built with `cargo build --target wasm32-wasip2`
     # (not `cargo build --workspace`). Its own [workspace] block plus

@@ -1,0 +1,29 @@
+[package]
+name = "wasmos-tokens"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "WasmOS access-token substrate — AccessToken, TokenCache, ClientCredentialsProvider. Design §14 model + §15 acquisition + §17 caching. Slice D ships the client_credentials flow; authorization-code / refresh_token / token-exchange land as follow-ons."
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+async-trait = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+ed25519-dalek = { workspace = true }
+base64 = { workspace = true }
+bytes = { workspace = true }
+serde_json = { workspace = true }
+url = { workspace = true }
+tokio = { workspace = true }
+wasmos-credentials = { workspace = true }
+wasmos-oidc = { workspace = true }

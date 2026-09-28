@@ -1,0 +1,117 @@
+package wasmos:identity@0.1.0;
+
+/// Token issuance, verification, and revocation.
+///
+/// Token format is deliberately unspecified — some providers mint JWTs,
+/// some mint opaque bearer tokens, some mint reference tokens backed by
+/// server-side introspection. Callers work with the wrapper record and
+/// consult the provider for format-specific detail (§16).
+interface tokens {
+    use types.{authenticated-principal, claim, timestamp, iam-error};
+
+    /// The kind of token being requested. Providers MAY refuse a kind
+    /// they do not implement by returning `unsupported`.
+    enum token-kind {
+        /// Access token used to call resource APIs.
+        access,
+        /// OIDC id_token — always bound to a specific audience/client.
+        identity,
+        /// Refresh token used to re-mint access tokens.
+        refresh,
+        /// Long-lived token for a service or workload principal (§36).
+        service,
+        /// OIDC Back-Channel Logout token (§10.2). Providers stamp
+        /// `typ=logout+jwt`, embed the `events` claim, and refuse the
+        /// `nonce` claim per the profile.
+        logout,
+    }
+
+    /// A token issuance request. `claims` are additional claims beyond
+    /// what the provider derives from `subject`; providers MAY refuse
+    /// unsafe claim requests.
+    /// Extra claims a provider stamps onto the minted JWT when set.
+    /// Each field is optional so the host only fills the ones that
+    /// apply to the grant. Providers MAY ignore an unrecognised
+    /// combination; strict clients rely on the profile check for the
+    /// resulting token to catch drift.
+    record token-extensions {
+        /// OIDC §3.1.3.6 `nonce` — echoed back from the client's
+        /// authorize request.
+        nonce: option<string>,
+        /// OIDC §2 `acr` — assurance level context the caller was
+        /// authenticated under (`aal2`, `substantial`, …).
+        acr: option<string>,
+        /// OIDC §2 `auth_time` — unix seconds of the primary auth
+        /// event.
+        auth-time: option<u64>,
+        /// OIDC Back-Channel Logout §2 `sid` — session id embedded so
+        /// an RP receiving a logout_token can locate the right
+        /// session-to-drop.
+        sid: option<string>,
+        /// RFC 9449 §4 confirmation claim (`cnf.jkt`) — JWK
+        /// thumbprint of the DPoP proof the caller presented.
+        cnf-jkt: option<string>,
+        /// RFC 8705 §3 confirmation claim (`cnf.x5t#S256`) — SHA-256
+        /// fingerprint of the client's mTLS certificate.
+        cnf-x5t-s256: option<string>,
+        /// Header `typ` override. Access-token requests stamp
+        /// `at+jwt` (RFC 9068). Logout tokens stamp `logout+jwt`.
+        typ: option<string>,
+        /// OIDC RP-Initiated Logout §5 `azp` — the party the token
+        /// was issued for. When absent providers derive from the
+        /// first audience.
+        azp: option<string>,
+    }
+
+    record token-request {
+        kind: token-kind,
+        subject: authenticated-principal,
+        audience: list<string>,
+        claims: list<claim>,
+        lifetime-seconds: option<u64>,
+        /// Extra claims + header overrides the host wants stamped.
+        /// Empty for grants that don't need them.
+        extensions: option<token-extensions>,
+    }
+
+    /// A minted token. `value` is opaque bytes-as-string — callers MUST
+    /// treat it as-is and not attempt to parse structure out of it.
+    record issued-token {
+        value: string,
+        expires-at: option<timestamp>,
+    }
+
+    /// A verification request. `expected-audience` / `expected-issuer`
+    /// let callers pin trust decisions per-endpoint; verification MUST
+    /// fail closed when these disagree with the token payload.
+    record verify-request {
+        token: string,
+        expected-audience: option<string>,
+        expected-issuer: option<string>,
+    }
+
+    /// The verified projection of a token.
+    record verified-token {
+        subject: authenticated-principal,
+        issuer: option<string>,
+        audience: list<string>,
+        expires-at: option<timestamp>,
+    }
+
+    /// Mint a token. `iam-error::unsupported` signals the provider does
+    /// not implement the requested `token-kind`.
+    issue: func(
+        request: token-request,
+    ) -> result<issued-token, iam-error>;
+
+    /// Verify a token. On success returns the projected subject; on
+    /// failure returns the specific failure reason.
+    verify: func(
+        request: verify-request,
+    ) -> result<verified-token, iam-error>;
+
+    /// Revoke a token. For reference tokens this is immediate; for
+    /// self-contained tokens the caller SHOULD also shorten future
+    /// lifetimes or rely on session invalidation (§49).
+    revoke: func(token: string) -> result<_, iam-error>;
+}

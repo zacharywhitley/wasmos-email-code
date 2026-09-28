@@ -1,0 +1,17 @@
+package wasmos:identity@0.1.0;
+
+/// A provider component that supports direct-credential authentication
+/// and identity resolution. This is the smallest useful surface — the
+/// in-memory test provider (§60) targets this world.
+///
+/// Slice B (2026-09-28) intentionally lifts only this world. Later slices
+/// re-introduce the fuller worlds (`token-provider`, `verifier`,
+/// `native-provider`, `native-provider-sqlite`, `fortunecookie-provider`,
+/// `saml-provider`, `ldap-provider`, `radius-provider`) as they land the
+/// interfaces those worlds reference (sessions/tokens/credentials/keys/
+/// interaction/audit/configure/fortunecookie/saml/ldap/radius).
+world minimal-provider {
+    export provider;
+    export authentication;
+    export directory;
+}

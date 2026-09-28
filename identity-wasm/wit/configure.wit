@@ -1,0 +1,65 @@
+package wasmos:identity@0.1.0;
+
+/// One-shot runtime configuration for a provider component.
+///
+/// A wasm provider bakes sensible defaults at build time (URN
+/// issuer, deterministic signing seed for tests). A host binary
+/// then overrides those defaults once at startup via this
+/// interface — no environment variables, no config files inside
+/// the guest. The provider caches the override behind a
+/// `OnceLock`; a second call after the first successful one
+/// returns `already-configured` rather than silently overwriting.
+///
+/// Rule 4 (§58) — WIT is the stable boundary. Config crosses it
+/// like any other operation.
+interface configure {
+    variant configure-error {
+        already-configured,
+        invalid(string),
+    }
+
+    /// Set the OIDC issuer URL published in tokens' `iss` claim
+    /// and used by the provider's own verify path. Callers should
+    /// pass the exact URL a discovery client will see.
+    set-issuer: func(issuer: string) -> result<_, configure-error>;
+}
+
+/// Trust-anchor configuration for verify-only adapters (§21+, §50/§52).
+///
+/// External-provider adapters (Keycloak, Kanidm, Entra) ship with an
+/// embedded fixture key so they build as standalone components. A
+/// production host fetches the upstream IdP's JWKS via its own
+/// networking capability (wasi:http is intentionally not granted to
+/// the adapter itself) and installs the resulting (issuer, kid, key)
+/// on the running instance. `install-trust-anchor` is
+/// idempotent-additive: a second call with a different kid appends;
+/// a repeat of the same kid replaces the entry.
+interface trust-anchor {
+    variant trust-anchor-error {
+        invalid(string),
+    }
+
+    /// JWT signing algorithms an adapter accepts on install. The
+    /// `EdDsa` variant carries a raw 32-byte Ed25519 public key.
+    /// `Rs256` carries the RSA modulus + public exponent, packed
+    /// as `n-length: u16 big-endian` `n-bytes` `e-bytes`. `Es256`
+    /// carries the uncompressed SEC1 encoding `0x04 || X (32B) || Y (32B)`.
+    /// Adapters MUST refuse `alg = none` and any variant they cannot
+    /// verify at request time.
+    variant anchor-material {
+        ed-dsa(list<u8>),
+        rs256(list<u8>),
+        es256(list<u8>),
+    }
+
+    record anchor {
+        issuer: string,
+        kid: string,
+        material: anchor-material,
+    }
+
+    install-trust-anchor: func(anchor: anchor) -> result<_, trust-anchor-error>;
+    /// Remove an anchor by kid. Returns whether one was actually
+    /// present.
+    forget-trust-anchor: func(kid: string) -> bool;
+}

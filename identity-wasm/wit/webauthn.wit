@@ -1,0 +1,114 @@
+package wasmos:identity@0.1.0;
+
+/// WebAuthn / passkey authentication (Phase 3, §14).
+///
+/// This interface intentionally stays wire-shape rather than trying
+/// to model the full W3C ceremony: the guest emits the
+/// `PublicKeyCredentialCreationOptions` / `RequestOptions` bytes
+/// verbatim, the browser calls its own `navigator.credentials.*`
+/// on them, and the response bytes come back for verification.
+/// Real deployments layer a WebAuthn crate (webauthn-rs) inside the
+/// guest impl; this contract is stable across that swap.
+interface webauthn {
+    use types.{principal-id, credential-id, timestamp};
+
+    /// Attestation policy the provider will enforce on register.
+    enum attestation-conveyance {
+        none,
+        indirect,
+        direct,
+        enterprise,
+    }
+
+    /// User verification requirement (RP-side policy).
+    enum user-verification {
+        required,
+        preferred,
+        discouraged,
+    }
+
+    /// A registration challenge the provider hands to the browser.
+    /// `options` is the CBOR-encoded PublicKeyCredentialCreationOptions
+    /// per WebAuthn L3; opaque to the tegmentum:iam layer.
+    record register-challenge {
+        challenge-id: string,
+        options: list<u8>,
+        expires-at: timestamp,
+    }
+
+    /// A client-produced attestation payload (base64url-decoded
+    /// AuthenticatorAttestationResponse fields plus the credential
+    /// public key).
+    record attestation {
+        challenge-id: string,
+        credential-id: list<u8>,
+        client-data-json: list<u8>,
+        attestation-object: list<u8>,
+    }
+
+    /// An authentication challenge (assertion request).
+    record authenticate-challenge {
+        challenge-id: string,
+        options: list<u8>,
+        expires-at: timestamp,
+    }
+
+    /// A client-produced assertion payload.
+    record assertion {
+        challenge-id: string,
+        credential-id: list<u8>,
+        client-data-json: list<u8>,
+        authenticator-data: list<u8>,
+        signature: list<u8>,
+        user-handle: option<list<u8>>,
+    }
+
+    variant webauthn-error {
+        no-such-challenge,
+        challenge-expired,
+        invalid-attestation(string),
+        invalid-assertion(string),
+        credential-already-registered,
+        unknown-credential,
+        principal-disabled,
+        internal(string),
+    }
+
+    /// Metadata about a registered credential returned to callers.
+    record registered-credential {
+        id: credential-id,
+        principal: principal-id,
+        credential-id: list<u8>,
+        aaguid: option<list<u8>>,
+        transports: list<string>,
+        sign-count: u32,
+        created-at: timestamp,
+    }
+
+    /// Start a registration ceremony bound to `principal`.
+    begin-register: func(
+        principal: principal-id,
+        attestation-policy: attestation-conveyance,
+        user-verification: user-verification,
+    ) -> result<register-challenge, webauthn-error>;
+
+    /// Verify an attestation and record the credential.
+    finish-register: func(
+        response: attestation,
+    ) -> result<registered-credential, webauthn-error>;
+
+    /// Start an authentication ceremony. When `principal` is
+    /// `some(...)` the challenge is bound to that principal
+    /// (usernameless flows pass `none` and rely on discoverable
+    /// credentials).
+    begin-authenticate: func(
+        principal: option<principal-id>,
+        user-verification: user-verification,
+    ) -> result<authenticate-challenge, webauthn-error>;
+
+    /// Verify an assertion and — on success — return the
+    /// principal-id whose credential signed it.
+    finish-authenticate: func(
+        response: assertion,
+    ) -> result<principal-id, webauthn-error>;
+}
