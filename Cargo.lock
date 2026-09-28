@@ -7073,6 +7073,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-bindgen-spike"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "wasmos-runtime-api",
+]
+
+[[package]]
 name = "wasmos-bootstrap-log"
 version = "0.1.0"
 

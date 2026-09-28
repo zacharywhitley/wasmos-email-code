@@ -1,0 +1,18 @@
+[package]
+name = "wasmos-bindgen-spike"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Slice 0 of the wasmos-bindgen arc — hand-written illustration of the target Rust shape a wasmos-native bindgen macro would emit for a small WIT world. Not a shipping crate; proves the shape compiles against wasmos-runtime-api before we build the actual codegen (Slices 1+). See docs/design/runtime-abstraction/wasmos-bindgen-arc.md."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+wasmos-runtime-api = { workspace = true }
+async-trait = { workspace = true }
+
+[lints]
+workspace = true

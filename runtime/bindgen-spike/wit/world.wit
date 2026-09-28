@@ -1,0 +1,24 @@
+// Slice 0 of the wasmos-bindgen arc.
+//
+// This WIT drives what the hand-written spike in ../src/lib.rs
+// illustrates. Kept as reference only — the spike does NOT parse
+// this file; the Rust code was written directly to match this
+// shape. When Slice 1 lands the actual emitter, this WIT becomes
+// the emitter's first regression fixture.
+
+package demo:example@0.1.0;
+
+/// Host-imported interface. The consumer implements `Host` and
+/// hands it to `add_to_host_imports`; the guest calls
+/// `demo:example/greet.hello("world")` and receives the host's
+/// return.
+interface greet {
+    hello: func(name: string) -> string;
+}
+
+/// The world the guest satisfies. Imports the greet interface;
+/// exports a single top-level `ping-pong` function.
+world demo {
+    import greet;
+    export ping-pong: func(msg: string) -> string;
+}
